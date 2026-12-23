@@ -15,6 +15,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,8 +31,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1302,7 +1307,7 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 // and a person's done closes it while its check after the merge has no pass. The test then takes
 // the snapshot and the pull request row out of its record, so its production check of generation
 // 1, closed recorded, is the one row that names the merge: its merge history is ANSWERED by that
-// row alone. The controller comments "Reopened after an early close:" and asks todo with its grant.
+// row alone. The registered controller comments and reopens the issue in Dispatch.
 // The request saves the snapshot that row knows and reads no candidate, and it starts the issue's
 // next change at generation 2 with its gate kept. The change's branch moves to main's head before
 // its first task, and the pull request's read fills the base and the final head the snapshot
@@ -1561,23 +1566,32 @@ func (r *doneByChecksRig) mergeReads(issue string) int {
 	return count
 }
 
-// controllerRequest is the controller's request for new work on issue, a closed issue whose work
-// merged, as D17's procedure has the controller make it. The rig's registered controller
-// (registerController) mints its grant, comments `Reopened after an early close:` on the issue from
-// its session, reads the issue's sequence after its comment, as set_status requires the sequence of
-// the caller's reading, and asks todo with that grant at that sequence. It answers how many requests
-// the GitHub stand-in had taken before the ask, from which the test reads the daemon's requests.
+// Exercise Dispatch's controller identity and wait for the actual reopen event.
 func (r *doneByChecksRig) controllerRequest(issue string) int {
 	t := r.t
 	t.Helper()
 	session := r.controllerSession
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: session, Secret: r.controllerSecret}, false)
-	if status != http.StatusOK {
-		t.Fatalf("mint the controller's grant = %d %s, want 200", status, body)
+	// Enable the rule that records status_role on a proven controller's move. Publish the
+	// binding through Dispatch, as the daemon's broker-authenticated publication does.
+	r.dispatch.stop()
+	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
+	r.dispatch.start()
+	broker := sharedScratchBroker()
+	identity := broker.withDaemonIdentity(nil)
+	cfg := config.Config{Project: r.cfg.Project, DispatchURL: r.dispatch.base, DispatchTokenBroker: true}
+	transport, err := settledDispatch(t.Context(), cfg, func(name string) string {
+		value, _ := envValue(identity, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		t.Fatalf("authenticate the test's controller publisher: %v", err)
 	}
-	var grant api.GrantResponse
-	if err := json.Unmarshal(body, &grant); err != nil {
-		t.Fatalf("decode the controller's grant %s: %v", body, err)
+	daemon := daemonDispatchClient(cfg, transport, "", quietLogger())
+	binding, err := daemon.PutProjectController(t.Context(), r.cfg.Project, dispatch.ProjectControllerPublication{
+		StatusSession: &session, Revision: 1,
+	})
+	if err != nil || binding.StatusSession == nil || *binding.StatusSession != session {
+		t.Fatalf("publish the controller status binding: %+v, %v", binding, err)
 	}
 	if code, posted := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body":  "Reopened after an early close: the widgets report no merge on main. The early-close table of this project records it.",
@@ -1585,21 +1599,25 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	}); code != http.StatusCreated {
 		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
 	}
-	code, read := r.agent(http.MethodGet, "/api/v1/issues/"+issue, nil)
-	if code != http.StatusOK {
-		t.Fatalf("read %s after the controller's comment = %d %s, want 200", issue, code, read)
+	reading := scratchIssueOf(t, r.dispatch.base, issue)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var reading createdIssue
-	if err := json.Unmarshal(read, &reading); err != nil {
-		t.Fatalf("decode %s as Dispatch reads it %s: %v", issue, read, err)
-	}
+	token := broker.mint(session, r.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 	_, from := r.standIn.requestsSince(0)
-	status, body = r.d.request(http.MethodPost, "/legion/v1/issues/status",
-		api.IssueStatusRequest{GrantID: grant.GrantID, Issue: issue, Status: "todo", ExpectedSequence: reading.LastSeq}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, status, body)
+	status, body := dispatchAnswerWithClient(t, client, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"status": "todo", "expected_sequence": reading.LastSeq}, func(request *http.Request) {
+			request.Header.Set("Authorization", "DPoP "+token)
+		})
+	var written scratchIssue
+	if err := json.Unmarshal(body, &written); err != nil || status != http.StatusOK || written.Status != "todo" || written.LastSeq <= reading.LastSeq {
+		t.Fatalf("the controller's Dispatch todo on %s = %d %s (%v), want todo after %d", issue, status, body, err, reading.LastSeq)
 	}
-	t.Logf("the controller (session %s) commented on %s and asked todo with its grant: %d %s", session, issue, status, body)
+	r.awaitApplied("the controller's Dispatch todo", issue, func(event doneByChecksEvent) bool {
+		return event.Seq == written.LastSeq && event.Type == "issue.updated"
+	})
 	return from
 }
 
@@ -1641,8 +1659,8 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 		t.Fatalf("%s after the request stands at generation %d with next change %d of %d started, want generation 2, its first next change",
 			issue, row.Generation, row.NextChange, row.NextChanges)
 	}
-	if request, held := r.openRequest(issue); !held || request.Role != claim.RoleController || request.CarriedBy != 2 {
-		t.Fatalf("%s's open request after the controller's todo is %+v (held %t), want the controller's, carried by generation 2", issue, request, held)
+	if request, held := r.openRequest(issue); !held || request.Role != claim.RoleController || request.Person != "" || request.CarriedBy != 2 {
+		t.Fatalf("%s's open request after the controller's todo is %+v (held %t), want the controller's, carried by generation 2 with no person", issue, request, held)
 	}
 	t.Logf("the request on %s saved #%d at %s as its snapshot, read no candidate, kept its gate, and started generation 2 in %s",
 		issue, row.Merge.Number, row.Merge.SHA, row.Phase)

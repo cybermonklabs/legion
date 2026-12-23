@@ -131,10 +131,8 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 // The architect of a tree is the claim of its root's key at every generation
 // (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
 // owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// the architect's release of the child starts the child at implementing, the first step of the
-// plan given for it, carried to the child's generation from its start; no planner of the child
-// runs. The control: the same release of a child its owner gave no plan starts planning, the first
-// of the project's default steps, and runs no implementer.
+// a person's Dispatch todo starts the child at the first step of the stored plan. Without a
+// plan, the same Dispatch move starts planning instead.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -205,11 +203,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			})
 			r.reattach(r.worker(claim.RoleArchitect))
 
-			status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-				api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
-			if status != http.StatusOK {
-				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
-			}
+			r.moveChildToTodo(child)
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
@@ -271,9 +265,7 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 	}
 }
 
-// childInBacklog creates a child of the walk's issue in Dispatch, as a person, and moves it to
-// backlog, where an architect's release_children takes it from. The daemon records nothing of it
-// until that release. It answers the child's key.
+// Keep the child out of admission until the test is ready to start it.
 func (r *ownerStepsRig) childInBacklog() string {
 	r.t.Helper()
 	var created createdIssue
@@ -281,6 +273,13 @@ func (r *ownerStepsRig) childInBacklog() string {
 		"parent": r.key}, http.StatusCreated, &created)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	return created.Key
+}
+
+func (r *ownerStepsRig) moveChildToTodo(child string) {
+	r.t.Helper()
+	var moved createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, &moved)
+	r.relayIssueEvent(child, "todo", "issue.updated", moved)
 }
 
 // storedPlan is the plan of issue at generation as the daemon's store holds it, nil for none.

@@ -69,10 +69,8 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote a delivered event, or, for a
-	// listing, the session that made the status change the listing's preparation read from the
-	// issue's log (the daemon's listedWrite), so the engine sets that change back as it sets back
-	// the change's own event.
+	// ActorSession names the session of a non-daemon Dispatch event, or the session
+	// whose status change a listing recovered from the event log.
 	ActorSession string
 	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
@@ -107,13 +105,9 @@ type DispatchIssue struct {
 	// event by WriteSeq and records its match at it (record.StatusWriteID.MatchedSeq). Zero where
 	// WriteID is empty.
 	WriteSeq int64
-	// Requester is who asked for the status the daemon's own write made for a caller
-	// (OwnStatusWrite): the controller, an architect, or a person, the operator's legion issue
-	// status among them, as the write's row names it (record.OwnWriteAsker; the header of
-	// migration 20261207090000_request_asker lists each writer). A request for new work on a
-	// merged issue carries it to the request it writes. An event as decoded, whose actor says who
-	// wrote it, carries none. The event of such a write, as ApplyFact applies it, carries the asker
-	// its writer recorded before the write, taken from the write's row (takeOwnWriteAsker).
+	// Requester identifies a status move by the controller as recorded by Dispatch,
+	// or the requester of a retained status write that the daemon made for a caller.
+	// Request records can retain the source without deriving authority from a session.
 	Requester claim.Role
 	// ResolvedRepo is the repository (owner/name) Dispatch resolves the issue to at the event: its
 	// own, else its nearest ancestor's, else its project's default; empty when it resolves to none.
@@ -164,9 +158,8 @@ type DispatchIssue struct {
 	// the record its correction writes nothing and asks a follow of the issue instead
 	// (ApplyRepositoryChange says why).
 	PreparedAgainst string
-	// Ancestry is the keys of the issue's Dispatch parent chain, from its parent upward to the top,
-	// stopping only at a repeated key or back at the issue: the chain release_children's own walk
-	// reads. It is read from Dispatch when the fact is prepared, outside the fact lock, for a
+	// Ancestry is the Dispatch parent chain, bounded by a repeated key or a return to the issue.
+	// It is read outside the fact lock for a
 	// labelled todo of an unrecorded issue or a recorded root under a parent, recorded or not;
 	// empty for any other fact. Admission records it, and keeps such a root out of its waiting line
 	// while any live root is on it (record.Waiting).
@@ -201,14 +194,10 @@ type DispatchIssue struct {
 	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
 	// issue fact of the issue has applied (the copy's applied sequence,
 	// record.Store.DispatchIssueApplied): ApplyFact,
-	// under the fact lock, applies Delivered in its place once the issue is recorded
-	// (release_children, or another delivery, recording it meanwhile), or nothing when Delivered is
-	// nil, so a state the view shows never reaches a record without the actor of the event that
-	// wrote it.
+	// under the fact lock, applies Delivered in its place once another delivery has recorded
+	// the issue. If Delivered is nil, the view cannot replace the recorded event.
 	Observed bool
-	// Delivered is the event an Observed fact was prepared in place of, as it was delivered, or the
-	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
-	// place of no event (release_children's view of a child Dispatch already showed todo).
+	// Delivered is the event this view was prepared in place of, nil if no event made the view.
 	Delivered *DispatchIssue
 	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
 	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
@@ -354,8 +343,7 @@ func (i DispatchIssue) DispatchUser() string {
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
 // Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
 // labels, hand-over, blockers, repository and links to pull requests (DetailLinks), with no
-// event's type or actor, since no one event wrote that state. release_children's todo child and
-// an unrecorded issue's admission event are applied from it.
+// event's type or actor, since no one event wrote that state.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -478,37 +466,11 @@ type Handover struct {
 
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
 
-// ChildAdoption is an architect's release of children recorded outside its tree Tree, the root
-// key its grant names, under the Dispatch parent the release read: each a root that queued in
-// admission before a person made it a child of Tree, or a member of a closed or a parked tree,
-// which a parked tree gives up with every record of it beneath that member. Admission adopts every
-// one into Tree or, when any cannot join it (workflow's AdoptionRefusal, or Tree is not live),
-// refuses the whole fact and writes nothing.
-type ChildAdoption struct {
-	Tree     string
-	Children []AdoptedChild
-}
-
-// AdoptedChild is one child a ChildAdoption moves into its tree, as the release's own Dispatch
-// read showed it: its Dispatch parent, the status and the keys it waits on, and the sequence
-// Dispatch had run to at that read. The daemon's copy of those links can be older than the read
-// — a person's re-parent and link are one edit of Dispatch, whose event the consumer may not have
-// delivered — and an adopted root is already recorded, so no observation of it applies to correct
-// the copy (settleObserved). The read therefore travels with the fact: the mirror takes it
-// (blockers.Mirror) before the adoption judges the child, as a reading of the parent, the status
-// and the blockers at Seq, each of which it changes only where the copy holds it from an older
-// reading or from none, leaving the labels and the rank, which the read does not carry, as the
-// copy holds them; and the workflow holds the child on it as well as on the copy's row (workflow's
-// enterChild).
+// AdoptedChild names the queued root and its parent in the admission pass's recorded view.
 type AdoptedChild struct {
-	Issue     string
-	Parent    string
-	Status    string
-	BlockedBy []string
-	Seq       int64
+	Issue  string
+	Parent string
 }
-
-func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 
@@ -2400,15 +2362,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // group runs the project's default steps, passes it over. GivenBy is the claim of the architect
 // whose grant gave it, which is how the first step tells its owner's plan from an earlier owner's.
 //
-// Adopting is the giver's tree where the record holds the issue in another tree and Dispatch's
-// parent chain of the issue reaches the giver's tree, as the route read it: an issue the giver's
-// release_children would adopt (workflow's AdoptionRefusal), such as a member of a parked tree a
-// person moved under the giver's tree. Its plan is given at generation 0 too, where it waits for
-// the first step of the issue's run in the giver's tree, which the release starts, so the plan is
-// given before that release as it is for an issue the daemon has not recorded. The workflow takes
-// it only while that release would adopt the issue and the plan would wait (workflow's
-// requestRefusal and waitsAtZero), and refuses it ISSUE_OUTSIDE_TREE otherwise. Adopting is ""
-// for every other give.
+// Adopting is the giver's tree for a queued root whose Dispatch parent chain leads there.
+// Its plan waits at generation 0 until its first start under that tree.
 //
 // The workflow judges the giver and the generation again in the fact's own transaction, since
 // the route read them before the fact lock: a giver that owns the issue no longer is refused
@@ -3762,20 +3717,6 @@ func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers
 	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s.", issue, before, waits)
 }
 
-// ChildInOtherTree is the 409 CHILD_IN_OTHER_TREE refusal of key, a child recorded in the tree of
-// tree, when it is asked to join want: it is that tree's, not want's. A release of children and
-// the workflow's adoption both answer it.
-func ChildInOtherTree(key, tree, want string) *Refusal {
-	return &Refusal{Status: 409, Code: "CHILD_IN_OTHER_TREE", Message: fmt.Sprintf("%s runs in the tree of %s, not %s", key, tree, want)}
-}
-
-// ChildNotAdoptable is the 409 CHILD_NOT_ADOPTABLE refusal of key, a recorded root, when it is
-// asked to join the tree of tree and cannot, for reason. The workflow's adoption and a release of
-// children both answer it.
-func ChildNotAdoptable(key, tree, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "CHILD_NOT_ADOPTABLE", Message: fmt.Sprintf("%s cannot join the tree of %s: %s", key, tree, reason)}
-}
-
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a
 // claim of role on issue, whose step another claim, worker, works (the claim of the step's open
 // run, workflow's StepWorker; "" where the role runs no step), and nil when the completion goes
@@ -4375,9 +4316,9 @@ func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
 // (takingEvent), since settling drops a view's Observed.
 //
 // Dispatch's fence makes a write's events the first after its reading, and its status event the
-// first issue event among them, while every reading the daemon writes at is a sequence Dispatch
-// showed (set_status reads Dispatch before it records its row), which never falls inside one
-// write's events. So where the event is the daemon's own write, the newest row below it is that
+// first issue event among them, while the daemon's reading is always a Dispatch sequence,
+// never a position between the events of one write.
+// For the daemon's own write, the newest row below that event is the
 // write's own row, which the write recorded before it went and nothing took since: any row above
 // it would be at a reading inside the write's events. The event takes that row's asker as the
 // route's own fact names it — Requester, PersonActor where the row names a person, and

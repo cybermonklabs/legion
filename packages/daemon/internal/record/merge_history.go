@@ -185,13 +185,9 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 
 // ReentersAtFirstStep says, writing nothing, whether issue, a child of its tree parked at done
 // (StandsAt phase.Done) and no next change of its own, runs again at a first step at the next
-// request for new work on it: that request runs as today (RequestRunsToday), so its todo, from a
-// person, rerun_child or release_children, re-enters it at a new generation (workflow's
-// ReenterChild), whose first step takes the newest plan its owner gave. An adoption leaves such a
-// record of each record it moves beneath a released member, and a person's move to the backlog
-// leaves one of a child. register_plan takes such a record's plan at generation 0, to wait for that
-// step (api's planOwner, workflow's waitsAtZero). A tree's root at done is admission's to re-admit,
-// so it is none.
+// request for new work: a Dispatch todo starts a new generation (workflow's ReenterChild),
+// whose first step takes the newest plan its owner gave. register_plan takes that plan at
+// generation 0 so it can wait for the step. Admission re-admits the tree root separately.
 func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
 	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
 		return false, nil

@@ -116,24 +116,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// D16 door 7: the owning architect's done on a merged child is set back and judges the close
-	// (setBackAndJudge), which a check with no result keeps waiting.
-	t.Run("a/the owning architect's done on a merged child", func(t *testing.T) {
-		t.Parallel()
-		rig := newWaitRig(t, "")
-		rig.seedRoot(phase.Implementing, "in_progress")
-		rig.seedChild(waitChild, phase.Merging, "retro")
-		seedArchitectClaim(t, rig.pool, waitRoot)
-		rig.mergeChild()
-		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
-		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-			ActorSession: "session-architect"})
-		holdsItsWait(t, rig, waitChild)
-		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-		closedOnChecks(t, rig, waitChild)
-	})
-
-	// The automatic close in a lingering tree (closeOnChecks's closeLingeringMember).
 	t.Run("a/the close of a lingering tree's member", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -322,10 +304,8 @@ var closeDoorSites = map[string]string{
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
-	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
-	// close does not wait (owningArchitectsMove); and close_root.
-	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
+	// (b) A leave due to a Dispatch status event or close_root.
+	"dispatchIssue: leave(fact.Status)":                  "b: apply a Dispatch status that ends the workflow",
 	"leaveSteps: endTaskWithLeave":                       "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":               "b: leave a root of the operator's tree",

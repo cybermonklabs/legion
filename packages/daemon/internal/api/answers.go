@@ -86,7 +86,6 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerWaveRelease        AnswerID = "wave-release"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -154,12 +153,34 @@ var frozenTypedSettings = []TypedSetting{
 }
 
 // Answers is one row per answer a plugin parses: the rows of the numbered entries
-// (frozenAnswers) and then each entry's, in number order, with the routes an entry adds to an
-// older answer and the state's row typing typedSettings (contracts.go). The operator's claim
+// (frozenAnswers) and then each entry's, in number order, with routes added or removed by entries
+// applied and the state's row typing typedSettings (contracts.go). The operator's claim
 // answers, the operator's pause and resume answers (`legion project pause|resume`), the
 // operator's replay and discard of the intake's give-ups (`legion intake replay|discard`) and the
 // controller's secret and credential answers are no rows: no plugin parses them.
 func Answers() []Answer { return registry().answers }
+
+func withoutRemovedAnswerRoutes(answers []Answer, removed func(string) bool) []Answer {
+	var active []Answer
+	for i, answer := range answers {
+		if slices.ContainsFunc(answer.Routes, removed) {
+			if active == nil {
+				active = append(make([]Answer, 0, len(answers)), answers[:i]...)
+			}
+			answer.Routes = slices.DeleteFunc(slices.Clone(answer.Routes), removed)
+			if len(answer.Routes) == 0 {
+				continue
+			}
+		}
+		if active != nil {
+			active = append(active, answer)
+		}
+	}
+	if active == nil {
+		return answers
+	}
+	return active
+}
 
 // frozenAnswers is the rows of Answers that the numbered entries wrote. Its state's row types the
 // numbered entries' settings alone (frozenTypedSettings), which the registry's copy replaces with
@@ -221,7 +242,7 @@ var frozenAnswers = []Answer{
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
 	// Older than the floor: the wave release's answer, which version.go's 38 gave its `started`
 	// and `held` and which 46 is the floor for here.
-	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
+	{ID: "wave-release", Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	// Older than the floor: one sentence under `error`, which every route refuses with and which
 	// a client parses on every answer that is not a success. It has no route of its own.
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},

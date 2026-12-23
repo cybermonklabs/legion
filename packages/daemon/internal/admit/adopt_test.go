@@ -550,10 +550,7 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A labelled todo child of a root held under a running tree's unreleased child is recorded in the
-// held root's tree, as any todo child of a waiting root is: it waits with the held root and takes no
-// slot and no architect, even with a slot free. When the running tree's architect releases the held
-// root, the child joins that tree with it.
+// A child must not take a slot ahead of its ancestry-held root, but it joins when that root is reparented.
 func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -578,7 +575,8 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		}
 	}
 
-	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
+	apply(t, pool, admission, "reparent-held-root", intake.DispatchIssue{Key: held, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: held, Parent: tree, Rank: "B", HandedOver: handed, Ancestry: []string{tree}}, admission.engine)
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)

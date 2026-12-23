@@ -232,6 +232,27 @@ func (r *ownerMoveRig) write(session, status string) int64 {
 	return entry.seq
 }
 
+// Earlier daemons queued child set-backs. Preserve the fence on rows already waiting at upgrade.
+func (r *ownerMoveRig) legacySetBack() int64 {
+	r.t.Helper()
+	entry := r.dispatch.append(dispatch.Actor{Kind: "session", ID: ownerMoveWorker}, "backlog")
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set dispatch_status = $1, last_dispatch_seq = $2 where key = $3`,
+			entry.status, entry.seq, ownerMoveChild); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(ownerMoveChild, record.ReassertStatusWrite("in_progress", entry.status, entry.seq), time.Now())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		r.t.Fatalf("seed the queued child set-back: %v", err)
+	}
+	r.applied = entry.seq
+	return entry.seq
+}
+
 // catchUp applies each event of the log after the last one the handlers took, oldest first,
 // decoded as the daemon's consumer decodes it, so the daemon's own writes come back with its actor.
 func (r *ownerMoveRig) catchUp() {
@@ -424,37 +445,37 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 2: a worker's backlog with its set-back queued, then the owner's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"row 2: a queued set-back, then the owner's done", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			move := r.write(ownerMoveArchitect, record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 3: a worker's backlog with its set-back leased and its read taken, then the owner's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"row 3: the set-back's read, then the owner's done", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)
 		}},
-		{"row 4: a worker's backlog with its set-back leased and its read taken, then the owner's icebox and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"row 4: the set-back's read, then the owner's icebox and backlog", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(false, &move, "icebox", "backlog")
 			r.run()
 			r.holds("backlog", move)
 			r.yielded(move)
 		}},
-		{"row 5: a worker's backlog with its set-back leased, the owner's icebox and backlog, then its first read", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"row 5: the owner's icebox and backlog, then the set-back's read", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(true, &move, "icebox", "backlog")
 			r.run()
 			r.holds("backlog", move)
 			r.yielded(move)
 		}},
-		{"row 6: a worker's backlog with its set-back leased and its read taken, then the owner's done and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
+		{"row 6: the set-back's read, then the owner's done and backlog", func(r *ownerMoveRig) {
+			r.legacySetBack()
 			var move int64
 			r.inFlight(false, &move, record.DoneStatus, "backlog")
 			r.run()
@@ -464,20 +485,23 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			r.holdsRecorded("backlog", record.DoneStatus, move)
 			r.yielded(move)
 		}},
-		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, record.DoneStatus)
+		{"row 7: a queued set-back, then a non-status edit", func(r *ownerMoveRig) {
+			first := r.legacySetBack()
+			edit := r.dispatch.append(dispatch.Actor{Kind: "session", ID: ownerMoveArchitect}, "backlog")
+			edit.changed = []string{"title"}
+			r.dispatch.log[len(r.dispatch.log)-1] = edit
+			r.catchUp()
 			r.run()
 			r.restored(first)
 		}},
-		{"row 8: a worker's backlog, then the worker's backlog again", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, "backlog")
+		{"row 8: a queued set-back, then the same backlog", func(r *ownerMoveRig) {
+			first := r.legacySetBack()
+			r.write(ownerMoveArchitect, "backlog")
 			r.run()
 			r.restored(first)
 		}},
-		{"row 9: a worker's backlog with its set-back in flight, the owner's backlog, then the owner's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
+		{"row 9: a set-back in flight, the owner's unchanged backlog, then the owner's done", func(r *ownerMoveRig) {
+			first := r.legacySetBack()
 			var same int64
 			r.inFlight(false, &same, "backlog")
 			r.run()

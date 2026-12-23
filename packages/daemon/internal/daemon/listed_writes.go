@@ -67,8 +67,8 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 // that status event, which the fact carries as its WriteSeq. A next change's own todo write
 // carries one (workflow's ownNextChangeWrite), so the engine then takes the listed todo as it
 // takes that write's event: with no move, and the identity matched at the write's sequence. A
-// route's todo, a person's status, and a write that never landed carry none, so the listing
-// applies them as any status it shows. Its DaemonActor says whether the daemon made that change
+// person's status, and a write that never landed carry none, so the listing takes an ordinary
+// status observation. Its DaemonActor says whether the daemon made that change
 // (intake.StatusChange.DaemonActor), which the fact carries whatever its WriteID, so the engine
 // takes the listed status as it takes that change's own event: a phase status the daemon wrote
 // before a close the record holds committed keeps the close (workflow's echoUnderClose), and a

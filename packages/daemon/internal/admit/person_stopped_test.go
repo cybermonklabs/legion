@@ -25,18 +25,7 @@ func rowsOf(t *testing.T, pool *pgxpool.Pool, key string) []effect {
 	return got
 }
 
-// The daemon starts nothing a person stopped: C5 of dispatch://INFRA-3107. A member of a tree
-// parked to backlog, a root whose record says the Legion label is off and a member of a closed
-// tree no architect has released get no route out of where they stand — one admission pass writes
-// no Dispatch status for any of them, moves no record of them and makes a tree root of none of
-// them — and each stands in admission.held with the one word for why. A person's own act is what
-// moves such an issue, which is read here as the one act C4 gives: the live tree's architect
-// releases the closed tree's member, and that record moves while the other two stand.
-//
-// The rule for a root whose label a person took off is read as it stands today: the root leaves
-// the waiting line, and the tree running under it is not stopped — its member at work keeps its
-// slot, its record and every claim it holds, because taking the label off is a pause the label
-// ends (admit's unslotted, which this change leaves exactly as it was).
+// Turning off the root's Legion label pauses its admission, not the members already at work.
 func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	t.Parallel()
 	const parkedTree, parkedMember = "LEGION-700", "LEGION-701"
@@ -70,8 +59,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 		}
 	})
 
-	// A tree whose root is done with no linger left to run, holding a member at admitted that no
-	// architect has released.
+	// The member did not start before its root finished and its linger expired.
 	putIssue(t, pool, closedRoot(closedTreeOfItsOwn, 3))
 	putIssue(t, pool, treeMember(closedMember, closedTreeOfItsOwn, closedTreeOfItsOwn, "D", 3))
 
@@ -119,23 +107,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	}
 	assertWaiting(t, pool, nil)
 
-	// The one act that moves any of them: the live tree's architect takes the closed tree's
-	// member. The two a person stopped stand where they stood.
-	if refusal := releaseInto(t, pool, admission, "release", liveTree,
-		intake.AdoptedChild{Issue: closedMember, Parent: liveTree}); refusal != nil {
-		t.Fatalf("the release of %s = %#v, want it accepted", closedMember, refusal)
-	}
-	if got := issue(t, pool, closedMember); got.Tree != liveTree || got.Phase != phase.Admitted || got.Generation != before[closedMember].Generation+1 {
-		t.Fatalf("%s = %#v, want it admitted in the tree of %s at generation %d", closedMember, got, liveTree, before[closedMember].Generation+1)
-	}
-	for _, key := range []string{parkedMember, labelOffRoot, labelOffMember} {
-		if got := issue(t, pool, key); !reflect.DeepEqual(got, before[key]) {
-			t.Fatalf("%s after the release = %#v, want it as it stood, %#v", key, got, before[key])
-		}
-	}
-	assertHeld(t, pool, admission, record.HeldTreeParked, parkedMember)
-	assertHeld(t, pool, admission, record.HeldLabelOff, labelOffRoot)
 	if writes := dispatchWrites(t, pool); writes != 0 {
-		t.Fatalf("Dispatch writes = %d, want none: C5 writes no status for a held issue, and the adoption writes the record alone", writes)
+		t.Fatalf("Dispatch writes after the pass = %d, want none for held issues", writes)
 	}
 }

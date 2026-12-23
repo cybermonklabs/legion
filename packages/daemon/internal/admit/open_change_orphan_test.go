@@ -22,15 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The controller's todo reaches a labelled child whose next change runs in implementing, through
-// the workflow and then admission, as the daemon applies a Dispatch event. Under a live tree the
-// workflow keeps that change: the child keeps its generation, its change markers and its tree,
-// takes the observation and is set back to in_progress, and admission stops at the sequence fence
-// the kept observation wrote. Under a tree whose root closed and lingers, the workflow writes
-// nothing, so admission's orphan door still takes the child as a root of its own
-// (readmitOrphan), as before: it carries its run's phase and takes the slot the closed root
-// released. A kept observation there would have stopped admission as outdated and stranded the
-// child in a tree that runs nothing.
+// The same Dispatch todo must not restart a child in a live tree or strand it in a lingering one.
 func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -137,9 +129,8 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 						got, afterPlan, afterGates, afterPhases, afterRuns)
 				}
 			} else {
-				apply(t, pool, admission, "controller-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-					Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: handed, DaemonActor: true, StatusMoveSeq: 3,
-					Requester: claim.RoleController}, engine)
+				apply(t, pool, admission, "dispatch-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+					Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: handed, ActorSession: "ses-controller"}, engine)
 			}
 			got := issue(t, pool, child)
 			reasserts := 0
@@ -150,9 +141,9 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 			}
 			if !tc.lingering {
 				if got.Tree != root || got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Implementing ||
-					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || reasserts != 1 {
-					t.Fatalf("the child under its live tree = %#v with %d re-assertions, want it in tree %s at generation 2 on its first next change 2, "+
-						"implementing at in_progress, Dispatch at todo at sequence 3, and one re-assertion", got, reasserts, root)
+					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || reasserts != 0 {
+					t.Fatalf("the child under its live tree = %#v with %d re-assertions; want it in tree %s at generation 2 on its first next change 2, "+
+						"implementing, Dispatch at todo at sequence 3, and no re-assertion", got, reasserts, root)
 				}
 				return
 			}

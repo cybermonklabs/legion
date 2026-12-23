@@ -235,8 +235,8 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 // todo, the controller reads the issue's event log outside intake transactions.
 // It rechecks the current record in the tick's transaction (workflow's keepStaleTodo).
 // A consumed source or an exact write identity proving the next change ended before the close
-// lets the record keep done. A daemon actor alone proves nothing: rerun_child also writes an
-// unmarked todo. The turn records a proven stale reading with the committed done kept, so the row
+// lets the record keep done. The daemon's actor is not proof of that exact write.
+// The turn records a proven stale reading with the committed done kept, so the row
 // is no longer newer than the record and holds nothing at this pass or any later one.
 //
 // After the close echo, a mirror row past the record's sequence (Issue.Behind) at a status in the

@@ -20,7 +20,7 @@ const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
 test("the Legion MCP tool advertises no Dispatch status writes", () => {
-  const op = legionToolDefinition().inputSchema.properties?.op
+  const op = legionToolDefinition().inputSchema.properties?.["op"]
   if (typeof op !== "object") throw new Error("missing operation schema")
   expect(op.enum).toContain("read_record")
   for (const retired of ["set_status", "release_children", "rerun_child"]) {
@@ -868,8 +868,8 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     branchHead: noBranchHead,
   }
   await expect(
-    executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
-  ).rejects.toThrow()
+    executeLegionTool(runtime, { op: "replace_pod", issue: "LEGION-208" }),
+  ).rejects.toThrow("op is one of")
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
   ).rejects.toThrow('read_record does not accept field "summary"')

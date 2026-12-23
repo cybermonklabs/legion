@@ -313,7 +313,7 @@ func TestTheRegisteredControllerMintsControllerGrants(t *testing.T) {
 // the first capability no longer registers, the first registration no longer mints grants, and a
 // grant the first minted before the rotation no longer redeems.
 func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
-	h, _, statuses := newArchitectHarness(t, nil, nil)
+	h, _, _ := newArchitectHarness(t, nil, nil)
 	first := h.mintedSecret()
 	registration := h.registeredController(first, "ses_first")
 	recorder := h.controllerSessionGrant("ses_first", registration.Secret)
@@ -327,12 +327,8 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 
 	wantRefusal(t, h.register(first, "ses_first"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 	refused(t, h.controllerSessionGrant("ses_first", registration.Secret), http.StatusForbidden, "INVALID_SESSION_SECRET")
-	status := h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
-	refused(t, status, http.StatusForbidden, "GRANT_UNAVAILABLE")
-	if len(statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes = %+v, want none from a revoked controller grant", statuses.writes)
-	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: earlier.GrantID, Issue: "LEGION-208"}, nil), http.StatusForbidden, "GRANT_UNAVAILABLE")
 
 	replacement := h.registeredController(second, "ses_second")
 	if replacement.Generation != 2 {
@@ -344,14 +340,8 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 	}
 	var current GrantResponse
 	decodeInto(t, recorder, &current)
-	status = h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
-	if status.Code != http.StatusOK {
-		t.Fatalf("issue status with the second controller's grant = %d; body %s", status.Code, status.Body)
-	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: "LEGION-208", status: "backlog", seq: 7}) {
-		t.Fatalf("Dispatch writes = %+v, want LEGION-208 backlog", statuses.writes)
-	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: current.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
 }
 
 // A token that is neither a launch's boot token nor the current controller capability is the one
@@ -446,11 +436,8 @@ func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 		{"/legion/v1/grants", `{"sessionId":"s","tree":"LEGION-208","issue":"LEGION-208"}`, "secret"},
 		{"/legion/v1/grants", `{"sessionId":"s"}`, "secret"},
 		{"/legion/v1/handoff/complete", `{"grantId":"g"}`, "summary"},
-		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208"}`, "status"},
-		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208","status":"todo"}`, "expectedSequence"},
 		{"/legion/v1/signoff", `{"grantId":"g"}`, "issue"},
 		{"/legion/v1/controller/github-credential", "{}", "secret"},
-		{"/legion/v1/children/rerun", `{"grantId":"g"}`, "issue"},
 	} {
 		t.Run(route.path+" "+route.body, func(t *testing.T) {
 			refusedSaying(t, h.request(http.MethodPost, route.path, route.body, nil), http.StatusBadRequest, "MISSING_FIELD", route.field+" is required")

@@ -494,17 +494,8 @@ func TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent(t *testing.T) {
 	}
 }
 
-// A store that lost the identity of the child's change's todo write, and the event of that write
-// then comes back new to the record: the consumer cannot tell it from any other todo, so it takes
-// main's path, the path of a todo with no write id. The child's next change runs in planning in its
-// live tree, so on that path the running-child guard keeps the change (ReenterChild's
-// keepNextChange): a request never starts a new run, and a newer todo on
-// a running change re-asserts its status with its generation and its change unchanged. The child
-// keeps its generation, its change, its phase, its status and its re-admission, the record takes
-// Dispatch's todo at the event's sequence, one row writes in_progress back over the todo, and no
-// architect is told of a re-entry. Re-entered at the next generation, the child would run a new
-// generation that is no change. A Warn line names the issue and the write the daemon keeps no
-// identity of.
+// Without the write identity, an echo takes the ordinary todo path: it records the observation
+// without re-entering the child or writing back over Dispatch.
 func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -531,10 +522,8 @@ func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, told) {
 		t.Fatalf("the child-status notices of %s = %+v, want the start's alone, %+v: nothing re-entered", waitChild, notices, told)
 	}
-	want := append(queued, record.ReassertStatusWrite("in_progress", "todo", event.Seq))
-	if writes := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(writes, want) {
-		t.Fatalf("the status writes of %s = %+v, want those before the event and the guard's one write of in_progress back over the todo, %+v",
-			waitChild, writes, want)
+	if writes := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(writes, queued) {
+		t.Fatalf("the status writes of %s = %+v, want the original writes only: %+v", waitChild, writes, queued)
 	}
 	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")
 	if len(warned) != 1 || warned[0]["issue"] != waitChild || warned[0]["write"] != lost || warned[0]["seq"] != float64(event.Seq) {

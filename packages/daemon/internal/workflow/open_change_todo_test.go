@@ -44,13 +44,7 @@ func (r *waitRig) reassertions(issue, status string) int {
 	return count
 }
 
-// A todo on a child whose next change runs, in each phase of the change's work and whoever writes
-// it, asks for the work that change is doing already, and only reasserts its status. The child
-// stays on that change: at its generation, in its phase and at its status, with its change markers,
-// its gates and the controller's one request carried by it, as they were. The record takes the
-// observation, Dispatch at todo at its sequence, and one write sets the change's status back over
-// the todo. Re-entered, the child ran a new generation that was no change, and its request moved
-// there.
+// The todo is not a request for a second generation while the first change runs.
 func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,10 +66,13 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			t.Parallel()
 			rig, request, gates := runningChange(t, tc.at, tc.status, nil)
 			before := rig.issue(waitChild)
-			if got := rig.reassertions(waitChild, tc.status); got != 0 {
-				t.Fatalf("%s holds %d re-assertions of %s before the todo, want none", waitChild, got, tc.status)
+			writes := statusWrites(t, rig.pool, waitChild)
+			todo := todoBy(tc.asker, before.LastDispatchSeq+1)
+			if tc.asker == "controller" {
+				todo.ActorSession, todo.StatusChanged = "session-controller", true
+				todo.DaemonActor, todo.StatusMoveSeq = false, 0
 			}
-			rig.fact(todoBy(tc.asker, before.LastDispatchSeq+1))
+			rig.fact(todo)
 			got := rig.issue(waitChild)
 			if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != 1 || got.Phase != tc.at ||
 				got.Status != tc.status || got.DispatchStatus != "todo" || got.LastDispatchSeq != before.LastDispatchSeq+1 {
@@ -90,8 +87,8 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			if after := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(after, gates) {
 				t.Fatalf("the gates of %s after the %s's todo = %+v, want them as they stood, %+v", waitChild, tc.asker, after, gates)
 			}
-			if got := rig.reassertions(waitChild, tc.status); got != 1 {
-				t.Fatalf("%s holds %d re-assertions of %s after the %s's todo, want one", waitChild, got, tc.status, tc.asker)
+			if after := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(after, writes) {
+				t.Fatalf("%s's status writes after the %s's todo = %+v, want the original writes only: %+v", waitChild, tc.asker, after, writes)
 			}
 		})
 	}

@@ -559,9 +559,7 @@ func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 }
 
 // An event of an issue on no held root's chain reads nothing of Dispatch and reads no chain again;
-// an event of a key on one held root's chain reads that root's chain again, and no other's; and
-// release_children's view of a child (prepareObserved) reads no chain again at all, though the
-// same issue's event would.
+// an event of a key on one held root's chain reads that root's chain again, and no other's.
 func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	t.Parallel()
 	const tree, movedParent, moved, keptParent, kept, unrelated = "LEGION-168", "LEGION-171", "LEGION-215", "LEGION-169", "LEGION-214", "LEGION-300"
@@ -582,7 +580,7 @@ func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	line.client.reads = nil
 	observed, err := line.w.prepareObserved(ctx, intake.ObservedIssue(line.client.issues[movedParent]))
 	if err != nil || observed.Reread != nil || line.client.reads[movedParent] != 0 {
-		t.Fatalf("release_children's view of %s prepared as %#v, %v, reading %v from Dispatch; want no chain read again", movedParent, observed, err, line.client.reads)
+		t.Fatalf("the direct observation of %s prepared as %#v, %v, reading %v; want no chain read again", movedParent, observed, err, line.client.reads)
 	}
 
 	line.client.reads = nil

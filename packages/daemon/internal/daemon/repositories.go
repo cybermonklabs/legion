@@ -583,20 +583,13 @@ type repositoryReadBounds struct {
 	// that job's cause stands (refreshRepositories, retrying): Initial doubling to Max, without
 	// limit (Attempts is unused), back to Initial once the cause is gone.
 	retry bootprobe.Retry
-	// holdBound is how long a recovery's release waits stay untold while its listing is held for
-	// the Dispatch consumer (recoverRepositories).
-	holdBound time.Duration
 }
 
-// productionRepositoryReads are the bounds a daemon's runtime reads on: an attempt as long as any
-// one GitHub call the boot waits for (productionAppCalls' attempt); a retry of 30 s doubling to 10
-// min; and a hold bound of the hold watchdog's warning interval (defaultHoldWarnEvery), by which a
-// hold that has not released is a fault worth naming.
+// Bound each GitHub read and back off repeated recovery failures.
 func productionRepositoryReads() repositoryReadBounds {
 	return repositoryReadBounds{
-		attempt:   productionAppCalls().attempt,
-		retry:     bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
-		holdBound: defaultHoldWarnEvery,
+		attempt: productionAppCalls().attempt,
+		retry:   bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
 	}
 }
 
@@ -1002,10 +995,7 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //     (rereadWake), so its clock is taken at once.
 //  3. The unread repositories recovered (recoverRepositories), at once when leaveUnread,
 //     leaveForRecovery or readAnswered wakes it (recoverWake, markUnread), and on reads().retry
-//     while any repository is unread or to recover (unreadReasons, recoveringReasons). While a held
-//     recovery has release waits to tell, the wait is cut to the time left to reads().holdBound,
-//     or to none once that time is up, until a run begins past the bound; recoveryHoldLeft's doc
-//     has the rule. Such a cut wait does not move the backoff on.
+//     while any repository is unread or to recover (unreadReasons, recoveringReasons).
 //  4. The heard set published again (republishHeard), at once when a record's own consumer update
 //     was refused (hearRecorded, heardWake), and on reads().retry while it fails (heardPending).
 //  5. A held default branch read again (rereadHeldBranches), at the end of each rate limit a
@@ -1049,14 +1039,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
 		listedWrites.stand(w.owesListedWrites(), now, retry)
-		recoverAt, cut := recovery.due, false
-		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
-			recoverAt, cut = now.Add(left), true
-		}
 		heldAt := w.heldDue()
 		var next time.Time
 		issueReconcile.stand(w.owesIssueReconcile(), now, retry)
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
+		for _, at := range []time.Time{reread.due, recovery.due, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1090,15 +1076,11 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				w.rereadBadAnswers(ctx)
 				reread.ran(retry)
 			}
-			if isDue(recoverAt, now) {
+			if isDue(recovery.due, now) {
 				w.log.Info("workflow: recovering again the issues of the repositories GitHub did not answer for",
 					"waiting", unread, "waited", recovery.wait.String())
 				w.recoverRepositories(ctx)
-				if cut {
-					recovery.due = time.Time{}
-				} else {
-					recovery.ran(retry)
-				}
+				recovery.ran(retry)
 			}
 			if isDue(heard.due, now) {
 				_ = w.republishHeard(ctx)
@@ -1254,40 +1236,6 @@ func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	return nil
 }
 
-// recoveryHoldLeft is the time left to reads().holdBound for a recovery whose listing is held with
-// release waits to tell, zero once the bound has passed, and whether a run is due at that time: one
-// is, until a run of the recovery has begun with the bound passed (recoveryBoundChecked). The waits
-// are those of the repositories to recover and of the repositories left unread alike: a pass that
-// would let one of the latter go puts it back while the listing is held (recoverRepositories), and
-// its waits are told at the bound as the former's are, so the refresher's wait is cut to the bound
-// for both.
-//
-// A bound that passed while another job of the refresher ran (a read of the live records, say) is
-// still due: the refresher's wait was cut to it before that job began, and the loop that comes
-// back from the job finds no time left, so the run is due at once. Once a run has begun past the
-// bound, whatever it then meets (a listing that fails, a notice that fails, GitHub failing again),
-// the next run waits the backoff, so a fault past the bound never turns the refresher into a busy
-// loop. A run that begins just before the bound and fails after it is followed by one more run
-// at once, which begins past the bound.
-func (w *workflowRuntime) recoveryHoldLeft() (time.Duration, bool) {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	if w.recoveryHeldSince.IsZero() || w.recoveryBoundChecked {
-		return 0, false
-	}
-	waits := false
-	for repo := range w.recovering {
-		waits = waits || len(w.releaseWaits[repo]) != 0
-	}
-	for repo := range w.unread {
-		waits = waits || len(w.releaseWaits[repo]) != 0
-	}
-	if !waits {
-		return 0, false
-	}
-	return max(0, w.reads().holdBound-time.Since(w.recoveryHeldSince)), true
-}
-
 // recoveringReasons is every repository still to recover, as the refresher logs what it waits on.
 func (w *workflowRuntime) recoveringReasons() []string {
 	w.recoveringMu.Lock()
@@ -1313,19 +1261,7 @@ func (w *workflowRuntime) recoveringReasons() []string {
 // issue then ends where its event would have ended had the repository been served: a labelled
 // root admitted or queued, a child of a live tree recorded under it (parents first), and a
 // person's issue left as it is. A listing the consumer may still be behind is held as the boot's
-// is (admission's pending), and released by pollHoldRelease. Then the architects are told, once,
-// of every child a release_children left unrecorded on one of them that is still unrecorded: each
-// child's architect is the one that owns its parent when the record holds that parent in the tree,
-// else the tree's (tellReleaseWaits). While the listing stays held, that telling waits, but for
-// reads().holdBound at most: a hold that outlasts it (the consumer stuck below the stream's last
-// position, an event that fails at every delivery, say) is told the waits still unrecorded then,
-// once, and the full recovery still runs when the hold releases. The clock starts when a run first
-// finds the listing held with waits to tell, and runs on across holds released and made again,
-// so a hold that flaps is told at the bound all the same; it stops when the recovery commits. The
-// repositories are let go once
-// both commit; a failed one stays to recover, tried again on the refresher's backoff. A restart
-// loses the set, and the boot's reconcile is that recovery; what a release left waiting is told to
-// no one then.
+// is (admission's pending), and released by pollHoldRelease.
 //
 // Every repository whose reads GitHub has not answered (leaveUnread), or that
 // the boot's listing left unread without reading GitHub (leaveForRecovery), is listed with them,
@@ -1334,11 +1270,7 @@ func (w *workflowRuntime) recoveringReasons() []string {
 // would record on it, which this listing makes. Being listed is not being recovered. A repository
 // is recovered by a pass only once GitHub has answered for it (recovering, which readAnswered moves
 // it to, and not left unread again) and nothing fell silent for it while the pass ran
-// (settleRecovery): a pass whose own re-preparation GitHub failed again tells the architect
-// nothing, keeps its release waits and lists it again on the refresher's backoff, never in a
-// loop. The architect's notice says GitHub answered for the repository again, or that GitHub's
-// answer for another name answers for it (deferUnreadIssues), so a pass that ran while neither was
-// so must not send it, nor drop the waits that it would tell.
+// (settleRecovery). A pass where GitHub still fails leaves the repository for the normal backoff.
 //
 // The silenced issues of every listed repository are taken out of the set for the pass and put
 // back only by a pass that does not finish (putBackSilenced). Each of them is in the listing's
@@ -1363,11 +1295,6 @@ func (w *workflowRuntime) recoveringReasons() []string {
 // fact.
 func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	w.recoveringMu.Lock()
-	// A run that begins with the hold's bound passed is the run the bound was due for: the next
-	// one waits the backoff, whatever this one meets (recoveryHoldLeft).
-	if !w.recoveryHeldSince.IsZero() && time.Since(w.recoveryHeldSince) >= w.reads().holdBound {
-		w.recoveryBoundChecked = true
-	}
 	repos := make(map[string]bool, len(w.recovering)+len(w.unread))
 	maps.Copy(repos, w.recovering)
 	// unread is each repository GitHub has not answered for as the pass takes its set: the pass
@@ -1381,7 +1308,6 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	taken := make(map[string]map[string]bool, len(repos))
 	// silenced is every issue taken from the set, by key, with the repository it was taken for.
 	silenced := map[string]string{}
-	waits := make(map[string]map[string]releaseWait, len(repos))
 	// marks is each listed repository's last mark as the pass takes its set (unreadMarks, zero
 	// for none), which settleRecovery compares to let a repository go only where no preparation
 	// left it unread while the pass ran.
@@ -1393,9 +1319,6 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				silenced[key] = repo
 			}
 			delete(w.silenced, repo)
-		}
-		if held := w.releaseWaits[repo]; len(held) != 0 {
-			waits[repo] = maps.Clone(held)
 		}
 		marks[repo] = w.unreadMarks[repo]
 	}
@@ -1451,74 +1374,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 			"issues", refused)
 	}
 	w.deferUnreadIssues(ctx, attempt, deferred)
-	answered, told, dropped := w.settleRecovery(names, waits, marks)
-	held := w.admission != nil && w.admission.Held()
-	// heldBack is whether this pass put repositories it would let go back for the hold, which
-	// keeps the hold's clock running for them: a pass that otherwise commits must not reset it.
-	heldBack := false
-	if waiting := waitingLetGo(dropped); len(waiting) != 0 {
-		// The listing waits on the consumer (admission's pending), so a child it records is not
-		// recorded yet: telling an architect now that nothing will ever record one would be
-		// false of a child this very listing is about to record. Those repositories are left
-		// unread with their waits, and a later pass lets them go once the hold has released, or
-		// tells them once the hold has lasted reads().holdBound, on the clock the waits of the
-		// repositories to recover are told on: a hold that never releases would otherwise keep
-		// them untold, and listed again on the backoff, for the life of the daemon.
-		if held && !w.heldPastBound() {
-			w.putBackLetGo(waiting)
-			heldBack = true
-			w.log.Info("workflow: the recovery's listing waits on the Dispatch consumer, so the repositories it would stop reading GitHub for are read again until it is released",
-				"repositories", letGoNames(waiting))
-		} else if err := w.tellLetGoWaits(attempt, waiting, issues); err != nil {
-			w.putBackLetGo(waiting)
-			w.putBackSilenced(taken)
-			w.log.Warn("workflow: the architects of the children left on repositories the daemon stops reading GitHub for were not told, so the repositories stay unread and a later pass tells them",
-				"repositories", letGoNames(waiting), "error", err)
-			return
-		}
-	}
-	if len(told) != 0 && held {
-		// The listing waits on the consumer (admission's pending), so a child it records is not
-		// recorded yet: the waits are told once it is released, or once the hold has lasted
-		// reads().holdBound, whichever comes first. The recovery itself runs again until the
-		// hold releases, so its silenced issues stay in its scope.
-		w.putBackSilenced(taken)
-		if !w.heldPastBound() {
-			w.log.Info("workflow: the recovery's listing waits on the Dispatch consumer; its release waits are told once it is released", "repositories", answered)
-			return
-		}
-		if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
-			w.log.Warn("workflow: the release waits of a recovery held past its bound were not told; telling them again", "repositories", answered, "error", err)
-			return
-		}
-		w.log.Warn("workflow: the recovery's listing has waited on the Dispatch consumer past its bound, so its release waits still unrecorded are told now",
-			"repositories", answered, "bound", w.reads().holdBound.String())
-		w.recoveringMu.Lock()
-		for _, repo := range answered {
-			for key := range waits[repo] {
-				delete(w.releaseWaits[repo], key)
-			}
-		}
-		w.recoveringMu.Unlock()
-		return
-	}
-	if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
-		w.putBackSilenced(taken)
-		w.log.Warn("workflow: the release waits of the repositories GitHub answered for again, or that GitHub's answer for another name answers for, were not told; recovering them again",
-			"repositories", answered, "error", err)
-		return
-	}
-	w.recoveringMu.Lock()
-	if !heldBack {
-		w.recoveryHeldSince, w.recoveryBoundChecked = time.Time{}, false
-	}
-	for _, repo := range answered {
-		delete(w.recovering, repo)
-		for key := range waits[repo] {
-			delete(w.releaseWaits[repo], key)
-		}
-	}
-	w.recoveringMu.Unlock()
+	answered := w.settleRecovery(names, marks)
 	if len(answered) != 0 {
 		w.log.Info("workflow: recovered the issues of the repositories GitHub answered for again, or that GitHub's answer for another name answers for", "repositories", answered)
 	}
@@ -1593,26 +1449,8 @@ func (w *workflowRuntime) deferUnreadIssues(ctx, attempt context.Context, issues
 	}
 }
 
-// heldPastBound is whether a recovery's listing, found held now with release waits to tell, has
-// been held for reads().holdBound: the clock starts at the first pass that finds it so
-// (recoveryHeldSince) and runs on across holds released and made again, so a hold that flaps is
-// told at the bound all the same. The waits of the repositories to recover and of the repositories
-// a pass would let go run on this one clock (recoveryHoldLeft).
-func (w *workflowRuntime) heldPastBound() bool {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	if w.recoveryHeldSince.IsZero() {
-		w.recoveryHeldSince = time.Now()
-	}
-	return time.Since(w.recoveryHeldSince) >= w.reads().holdBound
-}
-
-// settleRecovery is, of names, the repositories a pass whose listing has applied recovered, with
-// the release waits to tell for them (of waits, each repository's as the pass began): each
-// GitHub answered for (recovering) that is not left unread again and that nothing fell silent
-// for since the pass took its silenced issues (recoverRepositories). A repository still unread
-// is never one of them, whatever the pass did: its re-preparation's failure was swallowed
-// (prepareRead), so the listing succeeded while GitHub answered nothing.
+// Settle only repositories whose reads answered and whose issues did not fall silent after
+// the pass took its scope.
 //
 // It also lets go of each repository left unread with nothing fallen silent for it and no new
 // mark: one no preparation will read GitHub for again. Every unrecorded issue admission would
@@ -1624,13 +1462,6 @@ func (w *workflowRuntime) heldPastBound() bool {
 // its backoff, up to every 10 min, for ever. An issue that comes back to todo on it is prepared
 // afresh and leaves it unread again if GitHub still does not answer.
 //
-// What a release left to that repository's recovery is taken out with its marker, in this one
-// step, and returned for its architects to be told (letGo, tellLetGoWaits): the two belong
-// together, since once the marker is gone no pass lists the repository again, so a wait left
-// behind is one no recovery would ever read and no architect would ever hear of, while its
-// release_children answered that the child was released. A telling that fails puts both back
-// (putBackLetGo), so the next pass finds the repository as this one did.
-//
 // Neither is settled while a preparation marked the repository during the pass: its mark is not
 // the one the pass took (marks, unreadMarks). A marker already present is no evidence that nothing
 // happened, since leaveUnread writes nothing new over one, and the pass's own window is where it
@@ -1641,92 +1472,32 @@ func (w *workflowRuntime) heldPastBound() bool {
 // the defect readAnswered's recovery exists to end. Kept, it is listed again on the backoff, with
 // that issue in its scope. An answer GitHub gave during the pass marks the repository too
 // (readAnswered), so a repository is counted recovered only by a pass that began after it.
-func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[string]releaseWait, marks map[string]uint64) (answered []string, told map[string]releaseWait, dropped []letGo) {
-	told = map[string]releaseWait{}
+func (w *workflowRuntime) settleRecovery(names []string, marks map[string]uint64) (answered []string) {
+	var dropped []string
 	w.recoveringMu.Lock()
 	for _, repo := range names {
-		reason, unread := w.unread[repo]
+		_, unread := w.unread[repo]
 		quiet := len(w.silenced[repo]) == 0 && w.unreadMarks[repo] == marks[repo]
 		switch {
 		case unread:
 			if !quiet {
 				continue
 			}
-			dropped = append(dropped, letGo{repo: repo, reason: reason, waits: w.releaseWaits[repo]})
+			dropped = append(dropped, repo)
 			delete(w.unread, repo)
-			delete(w.releaseWaits, repo)
 			delete(w.unreadMarks, repo)
 		case w.recovering[repo] && quiet:
 			answered = append(answered, repo)
-			maps.Copy(told, waits[repo])
+			delete(w.recovering, repo)
 			delete(w.unreadMarks, repo)
 		}
 	}
 	w.recoveringMu.Unlock()
 	if len(dropped) != 0 {
 		w.log.Info("workflow: no issue is left for a preparation to read GitHub for on these repositories GitHub did not answer for, so the daemon stops reading them again",
-			"repositories", letGoNames(dropped))
+			"repositories", dropped)
 	}
-	return answered, told, dropped
-}
-
-// letGo is a repository a pass stopped waiting for GitHub to answer for (settleRecovery), with
-// everything that left the daemon's memory with its marker: the reason it was left unread, and
-// the children a release_children left to its recovery, by key.
-type letGo struct {
-	repo   string
-	reason string
-	waits  map[string]releaseWait
-}
-
-// waitingLetGo is each of dropped a release left a child to: the repositories whose letting go
-// an architect is owed a word about. A repository no release waits on is let go whatever the
-// pass found, since there is nobody to tell.
-func waitingLetGo(dropped []letGo) []letGo {
-	var waiting []letGo
-	for _, gone := range dropped {
-		if len(gone.waits) != 0 {
-			waiting = append(waiting, gone)
-		}
-	}
-	return waiting
-}
-
-// letGoNames is the repository of each of dropped, as the refresher logs them.
-func letGoNames(dropped []letGo) []string {
-	names := make([]string, 0, len(dropped))
-	for _, gone := range dropped {
-		names = append(names, gone.repo)
-	}
-	return names
-}
-
-// putBackLetGo leaves each repository of dropped unread again, with the children a release left
-// to its recovery, when the telling that goes with letting it go did not reach the architects
-// (tellLetGoWaits): the marker and those waits leave together or not at all, so a pass that
-// could not tell them leaves the next one exactly what it found. A marker a preparation wrote
-// since the pass let the repository go is kept as it stands, with the mark it carries.
-func (w *workflowRuntime) putBackLetGo(dropped []letGo) {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	for _, gone := range dropped {
-		if w.unread == nil {
-			w.unread = map[string]string{}
-		}
-		if _, marked := w.unread[gone.repo]; !marked {
-			w.unread[gone.repo] = gone.reason
-		}
-		if len(gone.waits) == 0 {
-			continue
-		}
-		if w.releaseWaits == nil {
-			w.releaseWaits = map[string]map[string]releaseWait{}
-		}
-		if w.releaseWaits[gone.repo] == nil {
-			w.releaseWaits[gone.repo] = map[string]releaseWait{}
-		}
-		maps.Copy(w.releaseWaits[gone.repo], gone.waits)
-	}
+	return answered
 }
 
 // putBackSilenced returns to the silenced set the issues a pass took out of it
@@ -1744,12 +1515,6 @@ func (w *workflowRuntime) putBackSilenced(taken map[string]map[string]bool) {
 		}
 		maps.Copy(w.silenced[repo], keys)
 	}
-}
-
-// releaseWait is a child release_children left unrecorded while a repository was unread
-// (awaitRecovery): the tree it was released in, and its Dispatch parent.
-type releaseWait struct {
-	tree, parent string
 }
 
 // noteUnread is the workflow's Config.NoteUnread: key's apply said nothing because resolved was
@@ -1906,178 +1671,6 @@ func (w *workflowRuntime) unreadReasons() []string {
 	return reasons
 }
 
-// awaitRecovery is api.Options.AwaitRecovery: child, released in tree under parent, is left
-// unrecorded while repo is unread, and the recovery of repo tells an architect if it is still
-// unrecorded then (tellReleaseWaits). It answers whether it held the wait, which is whether repo is
-// unread now: no entry records issues on it (lookup), and GitHub's reads for it went unanswered
-// (the marker). A repository a pass has stopped waiting on since release_children read it unread
-// (settleRecovery) is no longer, and a wait held on it would be read by no recovery and told to no
-// architect, so it is refused and the route falls back to the child-release retry.
-//
-// Both readings, the entry's and the marker, are made under recoveringMu, the lock a pass takes
-// its set and its waits under (recoverRepositories) and settleRecovery drops the marker under, so
-// the answer and the filing are one step against them. With the reads made outside the lock, a
-// call descheduled between the two read the repository unread, then filed the wait after the pass
-// had taken its set, or after it had committed: no pass held the repository to recover any
-// longer, so the child was told to no architect and recorded by nothing until the next boot.
-// Nesting the repository state's lock (repositories.mu) inside this one is sound: nothing holding
-// the state's lock ever takes recoveringMu, since the state calls out to nothing.
-func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	if _, recorded := w.repositories.lookup(repo); recorded {
-		return false
-	}
-	repo = strings.ToLower(repo)
-	if _, unread := w.unread[repo]; !unread {
-		return false
-	}
-	if w.releaseWaits == nil {
-		w.releaseWaits = map[string]map[string]releaseWait{}
-	}
-	if w.releaseWaits[repo] == nil {
-		w.releaseWaits[repo] = map[string]releaseWait{}
-	}
-	w.releaseWaits[repo][child] = releaseWait{tree: tree, parent: parent}
-	return true
-}
-
-// tellReleaseWaits tells the architects of the children of waits the recovery of repos left
-// unrecorded what to release again, each child with whether its parent is recorded now: one
-// child-release-stalled notice for each issue a child's notice is queued on, which is its parent
-// when the record holds that parent in the child's tree, and else the tree root. The owner walk
-// takes a notice on the parent to the architect that owns the parent, which is the architect that
-// releases the parent's children; a parent the record does not hold, or holds in another tree, has
-// no architect of this tree, so the child is the tree's architect's to release.
-func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, waits map[string]releaseWait) error {
-	why := fmt.Sprintf("GitHub answered for %s again, or GitHub's answer for another name answers for it, and the daemon recovered its issues from Dispatch's listing, but these children a release_children released while it was unread are still not recorded",
-		strings.Join(repos, ", "))
-	return w.tellWaitingArchitects(ctx, why, waits,
-		func(child string, wait releaseWait, parentRecorded bool) string {
-			if !parentRecorded {
-				return fmt.Sprintf("%s (%s)", child, releaseParentFirst(child, wait))
-			}
-			return fmt.Sprintf("%s (its parent %s is recorded now: release %s again)", child, wait.parent, child)
-		})
-}
-
-// tellLetGoWaits tells the architects, in the same notices tellReleaseWaits writes, which children a
-// release_children left to the recovery of the repositories a pass has just let go
-// (settleRecovery), so that no recovery will ever record them. The notice opens with why the
-// repositories were let go, since that is what decides what is true of them: no todo issue
-// labelled for Legion or under a parent of its own project names any of them now, the only issues
-// whose preparation reads GitHub for such a repository. Its notices are written in one transaction.
-//
-// Each child is named with the status listing, Dispatch's own project listing of this pass, gives
-// it, since that status is why nothing records it: a child a person moved out of todo is recorded
-// again only once it is todo again. A child whose parent the workflow does not record is named
-// with that parent instead, as tellReleaseWaits names it: a release_children files a child under
-// its parent's unread repository when the parent is what waits (enterOnUnreadRepository), and the
-// child, todo all along, is recorded only under a recorded parent, so the step is the parent's
-// release first. A child no wait is left for is told nothing, and so is a repository whose waits
-// are empty.
-//
-// It is the pair of tellReleaseWaits and not a second telling of its kind: the two share one
-// body, which decides which children are still unrecorded, reads each one's parent and writes one
-// notice per issue a child's notice is queued on, and differ in the reason's opening and in the line each child is named on
-// alone. The architect hears child-release-stalled either way, so no reader of the notices learns
-// a new kind.
-func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, listing []dispatch.IssueSummary) error {
-	var repos []string
-	waits := map[string]releaseWait{}
-	for _, gone := range dropped {
-		if len(gone.waits) == 0 {
-			continue
-		}
-		repos = append(repos, gone.repo)
-		maps.Copy(waits, gone.waits)
-	}
-	if len(waits) == 0 {
-		return nil
-	}
-	listed := make(map[string]string, len(listing))
-	for _, summary := range listing {
-		listed[summary.Key] = summary.Status
-	}
-	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children a release_children released while it was unread were never recorded",
-		strings.Join(repos, ", "))
-	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait releaseWait, parentRecorded bool) string {
-		status := listed[child]
-		if status == "" {
-			status = "no longer listed"
-		}
-		if !parentRecorded {
-			return fmt.Sprintf("%s (%s in Dispatch now, and %s)", child, status, releaseParentFirst(child, wait))
-		}
-		return fmt.Sprintf("%s (%s in Dispatch now: release it again once it is todo)", child, status)
-	})
-}
-
-// releaseParentFirst is the step for a child whose parent the workflow does not record, which
-// tellReleaseWaits and tellLetGoWaits both name it with: the daemon records a child only under a
-// recorded parent.
-func releaseParentFirst(child string, wait releaseWait) string {
-	return fmt.Sprintf("its parent %s is not recorded: release %s first, then %s", wait.parent, wait.parent, child)
-}
-
-// tellWaitingArchitects is the body tellReleaseWaits and tellLetGoWaits share: one
-// child-release-stalled notice for each issue a child's notice is queued on, naming every child of
-// waits the workflow still does not record, as why opens the notice and line names each child,
-// with whether the workflow records that child's parent, read here once for both callers.
-// A child's notice is queued on its parent when the record holds that parent in the child's tree,
-// and else on the tree root, so the owner walk takes it to the architect that releases the
-// parent's children, or to the tree's architect where no architect of the tree owns the parent
-// (tellReleaseWaits). A child recorded since is told nothing; its record's own notices carry it. Every notice is written in one transaction, so a
-// failure tells no architect anything and the caller's put-back leaves nothing half told, and
-// nothing is written where every child is recorded.
-func (w *workflowRuntime) tellWaitingArchitects(ctx context.Context, why string, waits map[string]releaseWait,
-	line func(child string, wait releaseWait, parentRecorded bool) string) error {
-	type notice struct{ issue, reason string }
-	var notices []notice
-	byIssue := map[string][]string{}
-	for _, child := range slices.Sorted(maps.Keys(waits)) {
-		wait := waits[child]
-		recorded, err := w.recordOf(ctx, child)
-		if err != nil {
-			return err
-		}
-		if recorded != nil {
-			continue
-		}
-		parent, err := w.recordOf(ctx, wait.parent)
-		if err != nil {
-			return err
-		}
-		on := wait.tree
-		if parent != nil && parent.Tree == wait.tree {
-			on = parent.Key
-		}
-		byIssue[on] = append(byIssue[on], line(child, wait, parent != nil))
-	}
-	for _, issue := range slices.Sorted(maps.Keys(byIssue)) {
-		notices = append(notices, notice{issue: issue, reason: why + ": " + strings.Join(byIssue[issue], "; ")})
-	}
-	if len(notices) == 0 {
-		return nil
-	}
-	now := time.Now().UTC()
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, told := range notices {
-			row, err := record.NewOutboxRow(told.issue, record.Notice{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: told.reason}, now)
-			if err != nil {
-				return err
-			}
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("tell the architects of the children the recovery left unrecorded: %w", err)
-	}
-	return nil
-}
-
 // recoveredOn is recoverRepositories' scope over listing: an issue records does not hold whose
 // repository repos names (lowercased), one of whose ancestors in listing resolves to one, or one
 // silenced names, which maps each such key to the repository it was silenced for. It answers too
@@ -2117,27 +1710,6 @@ func recoveredOn(repos map[string]bool, silenced map[string]string, listing []di
 		}
 		return "", false
 	}
-}
-
-// repositoryUnread is whether the daemon is waiting on a read of resolved before it can record an
-// issue on it: release_children's answer for a child whose apply recorded nothing
-// (api.Options.RepositoryUnread), which that route reads as a recovery that is coming.
-//
-// One an entry records issues on is never unread: GitHub answered for both its installations and
-// its name, and an issue on it is recorded from that answer. Any other is unread only while a
-// preparation's reads went unanswered, or the boot's listing left it for the recovery to read,
-// which is the marker leaveUnread and leaveForRecovery write and readAnswered drops, and which the
-// refresher is reading GitHub for. A refused one is not, because nothing is reading GitHub for it
-// and no recovery will record the child. So a child left by a refusal is answered as one the
-// recovery will not record, and its architect is told to act rather than to wait.
-func (w *workflowRuntime) repositoryUnread(resolved string) bool {
-	if _, recorded := w.repositories.lookup(resolved); recorded {
-		return false
-	}
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	_, waiting := w.unread[strings.ToLower(resolved)]
-	return waiting
 }
 
 // heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
@@ -2215,8 +1787,7 @@ func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository
 // costs one atomic load of the set and a comparison of owner and name, without case, against each
 // repository in it: no lock, no allocation and no call. So the ordinary recording, on a
 // repository another record already named, waits on nothing and asks JetStream nothing; a
-// recording runs on the Dispatch consumer's goroutine or in release_children's handler, so a lock
-// taken first would have intake stand still behind every publication of the set.
+// lock taken first would have the Dispatch consumer wait behind every publication of the set.
 //
 // Answering from the held set without the lock is sound because that set is what intake was last
 // told and it only grows: every write of it holds heardMu — the boot's (heardAtBoot), the whole
@@ -2718,9 +2289,8 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // not as the event says: a person who withdrew the issue meanwhile is not overruled, and an issue
 // whose repository changed with no event of its own (an ancestor's, or the project's default) is
 // admitted on the one it resolves to now. That view applies only while the issue stays unrecorded
-// (intake.DispatchIssue.Observed): once release_children records it first, the event applies as
-// it was delivered, and once the issue is recorded, a stale event below its sequence is fenced as
-// any is.
+// (intake.DispatchIssue.Observed). If another delivery records the issue first, the original
+// event applies as delivered and the new record's sequence fences a stale event.
 //
 // Every labelled todo of an issue unrecorded or recorded as a root, under a Dispatch parent recorded
 // or not, also reads that parent's chain from Dispatch (withAncestry), which keeps the issue out
@@ -2744,19 +2314,12 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 	return w.prepareIssue(ctx, issue, true)
 }
 
-// prepareObserved readies release_children's todo child, already observed as Dispatch's row of
-// the issue shows it now (intake.ObservedIssue), as prepareRepository readies an event's, but
-// reads no other root's chain again: the view is no re-parent.
+// An acceptance rollback passes an observation already read directly from Dispatch.
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, false)
 }
 
-// prepareIssue is prepareRepository, preparing an admission event from Dispatch's current view, and
-// reading other roots' chains again, only when observe is set: release_children's child is that
-// view already. It first applies, in order, the Dispatch events of an earlier status write a
-// caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
-// them as it did in Dispatch.
-func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, refresh bool) (intake.DispatchIssue, error) {
 	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
 	var recorded *record.Issue
 	var pending *intake.OwnWritePending
@@ -2781,18 +2344,18 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 			return issue, err
 		}
 	}
-	return w.prepareIssueOn(ctx, issue, recorded, observe)
+	return w.prepareIssueOn(ctx, issue, recorded, refresh)
 }
 
-// prepareIssueOn is prepareIssue's preparation of issue once recorded is its record as it stands.
-func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
+// prepareIssueOn prepares an event against the issue record that survived catch-up.
+func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, refresh bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
-		return w.withAncestry(ctx, prepared, recorded, observe)
+		return w.withAncestry(ctx, prepared, recorded, refresh)
 	}
 	if !issue.AdmissionBound() {
 		if issue.LabelledTriageRoot() {
@@ -2804,10 +2367,10 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if err != nil {
 			return prepared, err
 		}
-		return w.withAncestry(ctx, prepared, nil, observe)
+		return w.withAncestry(ctx, prepared, nil, refresh)
 	}
-	delivered := issue.Seq
-	if observe {
+	if refresh {
+		delivered := issue.Seq
 		now, err := w.dispatch.IssueRow(ctx, issue.Key)
 		if err != nil {
 			return issue, fmt.Errorf("read %s from Dispatch before applying its admission event %d: %w", issue.Key, delivered, err)
@@ -2818,11 +2381,8 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 			issue.CreatedAt = event.CreatedAt
 		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
-		// The view may show the root back in triage with the label, a person's move after the
-		// event: it is then the labelled triage root an event of that move would be, so it carries
-		// who set the label as such an event does, and a person's label queues the handover from the
-		// view. The move's own event comes at the view's sequence or below it, and intake marks it
-		// outdated (intake.DispatchIssue.OutdatedBy), so it queues nothing.
+		// A view can reach triage before the triage event arrives. Only its label setter
+		// can show whether the issue is owed a handover.
 		if issue.LabelledTriageRoot() {
 			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
 				return issue, err
@@ -2833,7 +2393,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	if err != nil {
 		return prepared, err
 	}
-	return w.withAncestry(ctx, prepared, nil, observe)
+	return w.withAncestry(ctx, prepared, nil, refresh)
 }
 
 // labelSetter is the kind of the Dispatch actor that added the label to key, by
@@ -3529,10 +3089,8 @@ type ancestry map[string]string
 
 // chainOf is the keys of key's Dispatch parent chain, read up walk from parent upward, stopping at
 // a repeated key, back at key, or before the first ancestor of another project than key's; nil
-// when parent is "" or is of another project. It reads no record: it is the chain
-// release_children's own walk reads (api's releasableChild), which ends at the same edge, so an
-// ancestry hold lasts exactly while a live root on it could release the issue into its tree
-// (record.Waiting).
+// when parent is "" or is of another project. It reads no record: a queued root can
+// wait under a live tree only while its Dispatch parent chain reaches that tree.
 //
 // The chain ends before an ancestor of another project because that ancestor's own project's
 // daemon runs its tree, and this daemon runs none of it: a key's project is the text before its

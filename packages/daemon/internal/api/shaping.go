@@ -445,7 +445,7 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 // step-run waits entry.
 func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 
-// frozenIdentityAnswers is the identity answers of the numbered entries, one row each: no key had
+// frozenIdentityAnswers is the still-served identity answers of the numbered entries. No key had
 // arrived on any of them by the last numbered contract. One key has gone: AnswerHandoffComplete
 // lost its `note` at stateMachineContract, and no reader from ServingFloor to 85 requires it, so
 // no stand-in is written for it (version.go's 86). AnswerTurnOutcome arrived whole at
@@ -459,7 +459,7 @@ func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 // of shapeAnswer, which runs before the identity check, takes each off a caller below its entry.
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
-	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
+	AnswerCompact, AnswerTurnOutcome, AnswerProjectPause, AnswerProjectResume,
 	AnswerPlanRegister, AnswerIntakeReplay, AnswerIntakeDiscard}
 
 // tookOff is what one shaping of the state took off that body: the rows of stateNarrowings and

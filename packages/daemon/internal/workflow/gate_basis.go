@@ -1341,18 +1341,10 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 // nothing, and leaves the wait to the seed, whose verdict reads the same copy first
 // (record.SeedAcceptance).
 //
-// It ends nothing on a session's write (intake.DispatchIssue.ActorSession), which the daemon may
-// set back (sessionStatusWrite) later in this transaction. The daemon's own retro needs no rule
-// here: a sign_off's write ahead of its fact is no cue at all (signOffWriteAhead), and every other
-// retro the daemon writes is of an issue its record holds accepted, whose move ended these waits.
-// Nor does it end them while the daemon has a set-back over retro queued
-// (record.ReassertedStatuses): a session's write queues one, and so does a sign_off's route before
-// it writes retro ahead of its fact (api's queueSetBack), so an event no session made, of the
-// issue, in either window finds no acceptance, and the seed takes no such status as acceptance
-// either: a move the daemon refuses accepts nothing. A later status change that the daemon did not
-// make retires such a set-back first, in its own transaction (dispatchIssue's
-// retireSupersededSetBacks), so a person's retro after a session's is not held to the set-back of
-// the session's write.
+// A session can change a displayed status, but that event alone is not the workflow's
+// acceptance of its work. A sign-off's own status write may still be awaiting its fact and
+// have a rollback row queued over it, so the seed does not take it as acceptance either.
+// A later Dispatch move retires an earlier rollback row in the same transaction.
 //
 // It ends them only on the event that moves the issue into retro, not on an edit made while retro
 // stood. Every fact's own status must be the copy's retro, whether or not the fact changed the

@@ -140,11 +140,8 @@ type doneByChecksIssueSpec struct {
 // and the rig's own GitHub (standIn), which Dispatch's App and the daemon both read.
 type doneByChecksRig struct {
 	*stepRecordsRig
-	standIn *doneByChecksGitHub
-	// controllerSession and controllerSecret are the project's registered controller's
-	// (registerController): its session holds the controller's role at the listener, and its
-	// registration secret mints the grant its requests take.
-	controllerSession, controllerSecret string
+	standIn           *doneByChecksGitHub
+	controllerSession string
 }
 
 // newDoneByChecksRigWith starts the GitHub stand-in and a scratch Dispatch whose App reads it, with
@@ -304,7 +301,6 @@ func (r *doneByChecksRig) registerController() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
-	r.controllerSecret = registered.Secret
 	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }

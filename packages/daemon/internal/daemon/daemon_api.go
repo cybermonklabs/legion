@@ -70,8 +70,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
-	var unread func(string) bool
-	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var streamPoint func(context.Context) (intake.StreamPoint, error)
@@ -103,7 +101,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
-		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
+		claimReady, prepare = workflow.claimReady, workflow.prepareObserved
 		handoffCompleted = workflow.handoffCompleted
 		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
@@ -181,8 +179,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StateTransactions:    st.Pool(),
 		Handlers:             handlers,
 		PrepareRepository:    prepare,
-		RepositoryUnread:     unread,
-		AwaitRecovery:        await,
 		Record:               records,
 		Dispatch:             client,
 		Tokens:               tokens,
@@ -206,10 +202,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
-		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
-		// overrides.afterSignOffStatusWrite); nil in production.
+		// Test seams, nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
-		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
 		Completions:             completions,

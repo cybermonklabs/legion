@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Change an issue's status in Dispatch with `dispatch issue-update`.
+  The daemon no longer accepts the three status-write routes or checks who owns a child before following its Dispatch status change.
+  The operator's `legion issue status` command is removed.
+time: 2026-12-22T23:51:49Z
+custom:
+  Issue: INFRA-3570

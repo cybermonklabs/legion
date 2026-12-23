@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -58,18 +59,14 @@ type fenceOrderAnswer struct {
 	err     error
 }
 
-// fenceOrderCaller holds the original route before its real keyed send and after its real
-// answer. Losing that answer leaves recovery to the actual Dispatch event, as a broken connection
-// does. The route's reservation and in-flight registration are the route's own.
+// Hold a reserved write before the send and after Dispatch's actual answer.
 type fenceOrderCaller struct {
 	dispatch.Client
 	before, after *fenceOrderGate
-	entered       chan string
 	answered      chan fenceOrderAnswer
 }
 
 func (d *fenceOrderCaller) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
-	d.entered <- key
 	if err := d.before.hold(ctx); err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -224,17 +221,6 @@ func fenceOrderAPI(r *causalRig, client dispatch.Client) http.Handler {
 	}).Handler
 }
 
-func startFenceOrderStatus(t *testing.T, r *causalRig, client dispatch.Client, sequence int64) *fenceOrderHTTP {
-	t.Helper()
-	grant, err := r.grants.MintController("ses-fence-order-controller", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return startFenceOrderHTTP(t, fenceOrderAPI(r, client), "/legion/v1/issues/status", map[string]any{
-		"grantId": grant.ID, "issue": mnwChild, "status": "todo", "expectedSequence": sequence,
-	})
-}
-
 func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Client) *fenceOrderHTTP {
 	t.Helper()
 	grant, err := r.grants.Mint(r.architect)
@@ -271,13 +257,7 @@ func fenceOrderRequests(t *testing.T, r *causalRig) []string {
 	return requests
 }
 
-// newFenceOrderRig starts closed and merged for the outbox proof. The acceptance proof first
-// accepts a real controller request through the route and its event, and answers the delivery-rank
-// read admission asked for (ranked), so the change the request started leaves admitted for its
-// first phase as the daemon's reader would have it. It then stands that change at its owner's
-// acceptance (standAtAcceptance), at a real needs_review reading, with the request still carried. A
-// todo there reasserts status; it must not invent a second request (the causal matrix's same
-// oracle).
+// The acceptance must already be carrying a request when its sign-off meets another write.
 func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	t.Helper()
 	d, client, rootSeq := causalDispatch(t)
@@ -286,19 +266,17 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	if !accepting {
 		return r
 	}
-	initial := r.beginCausalRoute(t, claim.RoleController, causalLanded)
-	initial.releaseOnce.Do(func() { close(initial.release) })
-	answer := testwait.Receive(t, "the initial controller request to be accepted", initial.done)
-	initial.finished, initial.ownApplied = true, true
-	if answer.Code != http.StatusOK || initial.echo == nil {
-		t.Fatalf("the initial request = %d %s, event %+v; want its accepted real status write", answer.Code, answer.Body, initial.echo)
+	before := scratchIssueOf(t, d.server.base, mnwChild)
+	reopened := movedByPerson(t, d.server.base, mnwChild, "todo")
+	facts := issueFactsOf(loggedEventsAfter(t, client, mnwChild, before.LastSeq))
+	if len(facts) != 1 || facts[0].Seq != reopened.LastSeq || facts[0].DispatchUser() != "smoke" || !facts[0].StatusChanged {
+		t.Fatalf("the person's reopen events = %+v, want the actual todo at %d", facts, reopened.LastSeq)
 	}
-	r.consumerApply(t, *initial.echo)
-	initial.echoApplied = true
+	r.consumerApply(t, facts[0])
 	// This synchronous rig has no timer to pay admission's pass before the rank read.
 	settleOwedPasses(t, r.pool, r.handlers...)
 	r.ranked()
-	r.started(mnwChild, 2, claim.RoleController)
+	r.started(mnwChild, 2, record.RequesterPerson)
 	sequence := d.patch(mnwChild, map[string]any{"status": "needs_review"})
 	standAtAcceptance(t, r, sequence)
 	return r
@@ -423,8 +401,8 @@ func (c fenceOrderChange) holds(t *testing.T, r *causalRig, when string) {
 		t.Fatalf("%s: %s stands at generation %d in %s with change %d of %d, want generation 2 accepting on its first next change, 2",
 			when, mnwChild, got.Generation, got.Phase, got.NextChange, got.NextChanges)
 	}
-	if requests := r.requests(mnwChild); len(requests) != 1 || requests[0].role != claim.RoleController || requests[0].carriedBy != 2 {
-		t.Fatalf("%s: the requests of %s = %+v, want the controller's one request, carried by change 2", when, mnwChild, requests)
+	if requests := r.requests(mnwChild); len(requests) != 1 || requests[0].role != record.RequesterPerson || requests[0].carriedBy != 2 {
+		t.Fatalf("%s: the requests of %s = %+v, want the person's one request, carried by change 2", when, mnwChild, requests)
 	}
 	now := acceptedChangeOf(t, r)
 	if !reflect.DeepEqual(now.task, c.task) || !maps.Equal(now.gates, c.gates) {
@@ -446,13 +424,29 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 		change.holds(t, r, "before the original route")
 	}
 	original := &fenceOrderCaller{Client: r.client, before: newFenceOrderGate(), after: newFenceOrderGate(),
-		entered: make(chan string, 1), answered: make(chan fenceOrderAnswer, 1)}
+		answered: make(chan fenceOrderAnswer, 1)}
 	defer original.before.open()
 	defer original.after.open()
-	call := startFenceOrderStatus(t, r, original, reading.LastSeq)
-	operation := receiveBeforeAnswer[string](t, "the original route to reserve its reading before sending", original.entered, call)
+	write := record.OwnWriteAsker{Issue: mnwChild, ReadingSeq: reading.LastSeq, Status: "todo",
+		Requester: claim.RoleController, Operation: "legion:set_status:" + mnwChild + ":in-flight"}
+	operation := write.Operation
+	originalDone := make(chan error, 1)
+	t.Cleanup(func() {
+		if originalDone != nil {
+			testwait.Receive(t, "the pending write to finish during cleanup", originalDone)
+		}
+	})
+	go func(done chan<- error) {
+		done <- intake.WriteOwnStatus(r.ctx, r.pool, r.records, intake.OwnWrite{Asker: write,
+			Send: func(row record.OwnWriteAsker, _ bool) (bool, error) {
+				_, err := original.SetStatusAtKeyed(r.ctx, reading, row.Status, row.Operation)
+				return dispatch.VerdictOf(err) == dispatch.Refused, err
+			},
+		})
+	}(originalDone)
+	testwait.Receive(t, "the pending write to reserve its reading before sending", original.before.reached)
 	if !r.pool.InFlight().Active(operation) {
-		t.Fatal("the original route is not locally in flight at its reserved reading")
+		t.Fatal("the pending write is not locally in flight at its reserved reading")
 	}
 	standing := ownWriteRowsIn(t, r.pool, mnwChild)
 	if want := []string{fmt.Sprintf(`(%d,todo,controller,"")`, reading.LastSeq)}; !slices.Equal(standing, want) {
@@ -536,13 +530,15 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 		}
 	}
 	original.after.open()
-	answer := call.finish(t)
-	wantCode := http.StatusConflict
+	writeErr := testwait.Receive(t, "the original write to finish", originalDone)
+	originalDone = nil
+	wantVerdict := dispatch.Refused
 	if statusFirst {
-		wantCode = http.StatusBadGateway
+		wantVerdict = dispatch.Unsettled
 	}
-	if answer.Code != wantCode || r.pool.InFlight().Active(operation) {
-		t.Fatalf("the original route = %d %s, in flight %v; want %d and its registration released", answer.Code, answer.Body, r.pool.InFlight().Active(operation), wantCode)
+	if verdict := dispatch.VerdictOf(writeErr); verdict != wantVerdict || r.pool.InFlight().Active(operation) {
+		t.Fatalf("the original write = %v (verdict %v), in flight %v; want verdict %v and its registration released",
+			writeErr, verdict, r.pool.InFlight().Active(operation), wantVerdict)
 	}
 	if accepting {
 		change.holds(t, r, "after the original route answered")
@@ -561,8 +557,8 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 				and payload->>'kind' = $2 and payload->>'status' = 'needs_review'`, mnwChild, string(record.ReassertStatusRow)).Scan(&reasserts); err != nil {
 				t.Fatal(err)
 			}
-			if reasserts != 1 {
-				t.Fatalf("the original todo on the accepting change queued %d re-assertions of needs_review, want one", reasserts)
+			if reasserts != 0 {
+				t.Fatalf("the original todo on the accepting change queued %d reassertions of needs_review, want none", reasserts)
 			}
 		}
 		if !accepting {
@@ -605,22 +601,20 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	}
 }
 
-func TestAnOutboxFenceOrdersAnInFlightRouteAgainstScratchDispatch(t *testing.T) {
+func TestAnOutboxFenceOrdersAnInFlightStatusWriteAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("status-commits-before-fence", func(t *testing.T) { runFenceOrder(t, false, true) })
 	t.Run("fence-commits-before-status", func(t *testing.T) { runFenceOrder(t, false, false) })
 }
 
-func TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch(t *testing.T) {
+func TestAnAcceptanceFenceOrdersAnInFlightStatusWriteAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("status-commits-before-fence", func(t *testing.T) { runFenceOrder(t, true, true) })
 	t.Run("fence-commits-before-status", func(t *testing.T) { runFenceOrder(t, true, false) })
 }
 
-// The refused-route bound also protects writes with no requester: each actual writer is held
-// unsent at the reservation it recorded. The competing route must leave it unfenced, and after
-// release the real outbox/acceptance status request must still commit at its original sequence.
-func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t *testing.T) {
+// A stale Dispatch status update must not disturb an active sign-off or outbox write.
+func TestAStalePersonPatchLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	for _, accepting := range []bool{false, true} {
 		name := "outbox"
@@ -666,10 +660,9 @@ func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t 
 			if want := []string{fmt.Sprintf(`(%d,%s,"","")`, reading.LastSeq, status)}; !slices.Equal(standing, want) {
 				t.Fatalf("the active %s reservation = %q, want %q", name, standing, want)
 			}
-			refused := r.beginCausalRoute(t, record.RequesterPerson, causalLanded)
-			if !refused.finished || len(refused.remote.keys) != 0 || refused.own != nil || refused.echo != nil || refused.request != nil {
-				t.Fatalf("the refused route = %+v, want 409 with no status request, own fact, event or request", refused)
-			}
+			code, answer := dispatchAnswerAs(t, r.d.server.base, http.MethodPatch, "/api/v1/issues/"+mnwChild,
+				map[string]any{"status": "icebox", "expected_sequence": reading.LastSeq - 1}, asPerson)
+			refusedAs(t, "the person's stale status patch", code, answer, http.StatusConflict, "ISSUE_CHANGED")
 			if after, err := r.client.IssueRow(r.ctx, mnwChild); err != nil || after.LastSeq != reading.LastSeq || after.Status != reading.Status {
 				t.Fatalf("the refused route fenced the active %s writer: %+v, %v; want %+v", name, after, err, reading)
 			}

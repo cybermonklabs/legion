@@ -24,7 +24,6 @@ import {
   LegionActivityRequest,
   LegionAgentActionResponse,
   LegionCapabilityReport,
-  LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
@@ -53,7 +52,6 @@ import {
   LegionIntakeReplayRequest,
   LegionIntakeReplayResponse,
   LegionIssueRecordResponse,
-  LegionIssueStatusRequest,
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
@@ -96,8 +94,6 @@ import {
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
   legionStateMessage,
 } from "./legion-api";
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
@@ -105,14 +101,13 @@ import { PlanRatingCases } from "./plan-rating-cases";
 
 test("the daemon contract exports no schemas for Dispatch status writes", () => {
   expect(legionApi).toHaveProperty("LegionPodUpdateRequest");
-  for (const retired of [
+  const retired = [
     "LegionIssueStatusRequest",
     "LegionChildRequest",
     "LegionWaveReleaseRequest",
     "LegionWaveReleaseResponse",
-  ]) {
-    expect(legionApi).not.toHaveProperty(retired);
-  }
+  ];
+  expect(retired.filter((name) => Object.hasOwn(legionApi, name))).toEqual([]);
 });
 
 test("a look's report names its check and carries no step's record or commit", () => {
@@ -398,7 +393,6 @@ const schemas: Record<string, z.ZodType> = {
   "handoff-complete.json": LegionHandoffCompleteResponse,
   // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
   "review-submit.json": LegionReviewSubmitResponse,
-  "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
@@ -409,12 +403,10 @@ const schemas: Record<string, z.ZodType> = {
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
   "gate-register.json": LegionEmptyResponse,
-  "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
-  "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
   // The owner's plan (contract 219): what register_plan took, and stop_task's empty answer.
   "plan-register.json": LegionPlanRegisterResponse,
@@ -922,7 +914,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
-  "wave-release": [LegionWaveReleaseResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
@@ -2787,11 +2778,6 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", event: "approve", body: "" },
     ],
     [
-      "issue status",
-      LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
-    ],
-    [
       "project pause",
       LegionProjectPauseRequest,
       { grantId: "controller-grant-1", reason: "the model provider is refusing every turn" },
@@ -2859,7 +2845,6 @@ test("every request the plugin sends parses and names its required fields", () =
         version: 7,
       },
     ],
-    ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
     [
       "phase backward",
       LegionPhaseBackwardRequest,
@@ -2890,7 +2875,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionRootCloseRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
     ],
-    ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
       "review assignment",
       LegionReviewAssignRequest,
@@ -3424,23 +3408,6 @@ test("an issue's closeWait names each pull request that holds its close", () => 
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
 });
 
-// The controller's status write names the Dispatch `last_seq` of the reading it was decided on, a
-// whole number from 1, and the daemon refuses a request without one (`400 MISSING_FIELD`), so the
-// schema refuses it too and the request never leaves the pane.
-test("an issue status write requires expectedSequence, a whole number from 1", () => {
-  const request = { grantId: "grant-208", issue: "LEGION-208", status: "todo" };
-  expect(
-    LegionIssueStatusRequest.safeParse({ ...request, expectedSequence: 1 }).success
-  ).toBeTrue();
-  expect(LegionIssueStatusRequest.safeParse(request).success).toBeFalse();
-  for (const expectedSequence of [0, -3, 1.5, "10"]) {
-    expect(
-      LegionIssueStatusRequest.safeParse({ ...request, expectedSequence }).success,
-      `expectedSequence ${JSON.stringify(expectedSequence)}`
-    ).toBeFalse();
-  }
-});
-
 test("a workflow refusal preserves its stable code and message", () => {
   expect(
     LegionErrorResponse.safeParse({
@@ -3538,27 +3505,6 @@ test("the state names the live trees and each issue's own tree", () => {
   }
   issue.tree = "not an issue key";
   expect(LegionStateResponse.safeParse(malformed).success).toBeFalse();
-});
-
-// Contract 38: a release is accepted whatever its children's links say, so the answer says which
-// of them it started and which it left held, with what each held child waits on. No plugin code
-// reads the answer — the `legion` tool hands it to the agent whole — so a body with `released`
-// alone is read, and `held` carries the same `{issue, blockedBy}` row the state's `blocked` does.
-test("a wave release answers what it started and what it held", () => {
-  expect(LegionWaveReleaseResponse.parse(fixture("wave-release.json"))).toEqual({
-    released: ["LEGION-209"],
-    started: [],
-    held: [],
-  });
-  expect(
-    LegionWaveReleaseResponse.safeParse({
-      released: ["LEGION-209", "LEGION-210"],
-      started: ["LEGION-210"],
-      held: [{ issue: "LEGION-209", blockedBy: ["LEGION-300"] }],
-    }).success
-  ).toBeTrue();
-  expect(LegionWaveReleaseResponse.safeParse({ released: ["LEGION-209"] }).success).toBeTrue();
-  expect(LegionWaveReleaseResponse.safeParse({ released: "LEGION-209" }).success).toBeFalse();
 });
 
 test("the Stage 3 state golden carries the record status and pending Dispatch status write", () => {

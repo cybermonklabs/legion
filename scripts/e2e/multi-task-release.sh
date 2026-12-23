@@ -912,7 +912,7 @@ m_done() {
 left_backlog() { dispatch_get "issues/$1" | jq -e '.status != "backlog"' >/dev/null || rest; }
 # p-child-started-by-architect: P's architect started C1 itself, by writing `todo` on it in
 # Dispatch: the status change that moved C1 out of backlog names a session of P's architect, not
-# the daemon, which writes a child's todo for release_children. C2 stays in backlog.
+# the daemon. C2 stays in backlog.
 p_child_started_by_architect() {
   local changes start sessions
   architect_ready "$issue_p"

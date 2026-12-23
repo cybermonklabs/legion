@@ -621,18 +621,15 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
-// A session's backlog of a running root, whose event the daemon lost, is set back by the reconcile
-// as its delivered event is (workflow's sessionStatusWrite): the root keeps working, where a
-// person's backlog would stop it, and the set-back's own status write is queued through the outbox,
-// as the delivered event queues it. The reconcile itself calls no write of the Dispatch client.
-func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
+// Reconciliation of a lost, accepted session move must leave the same record as live delivery.
+func TestALostSessionBacklogAppliesAsItsEventDoes(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
 		delivered.deliver(t, "backlog", delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog))
 	})
-	if want.Phase != phase.Implementing || want.Status != "in_progress" || !want.Slot {
-		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it set back, at work in implementing with its slot", reconcileRunning, want)
+	if want.Phase != phase.Done || want.DispatchStatus != "backlog" || want.Slot {
+		t.Fatalf("the delivered Dispatch backlog leaves %s at %+v, want it stopped in backlog without a slot", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
@@ -641,9 +638,8 @@ func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if got, want := reassertRows(t, rig.w.pool, reconcileRunning), record.ReassertStatusWrite("in_progress", "backlog", 2); len(got) != 1 || got[0] != want {
-		t.Fatalf("the re-assert rows of %s after the reconcile = %+v, want the set-back's one write of in_progress back over the backlog at 2, %+v",
-			reconcileRunning, got, want)
+	if got := reassertRows(t, rig.w.pool, reconcileRunning); len(got) != 0 {
+		t.Fatalf("reconcile queued status set-backs over the accepted backlog: %+v", got)
 	}
 	rig.client.assertNoWrite(t)
 }

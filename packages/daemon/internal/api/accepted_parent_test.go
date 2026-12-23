@@ -33,33 +33,33 @@ func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
 }
 
-// ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
-// consumer delivers it. Dispatch shows the write at the issue's next sequence, and the write's
-// event, whose actor is owner's session, is applied through handlers, the daemon's own chain. The
-// daemon takes that write as it takes a person's move (dispatch://INFRA-3178/spec R1), so key
-// leaves the workflow at the write's sequence and nothing sets it back.
+func dispatchStatusMove(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder, key, status string) {
+	t.Helper()
+	statuses.moved(key, status)
+	event := intake.ObservedIssue(statuses.issues[key])
+	event.Observed, event.Type, event.PersonActor, event.StatusChanged = false, "issue.updated", "fixture-owner", true
+	if applied, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", fmt.Sprintf("status-%s-%d", key, event.Seq), event, handlers...); err != nil || applied.Refusal != nil {
+		t.Fatalf("apply %s on %s: %+v, %v", status, key, applied, err)
+	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
+}
+
 func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder, owner liveClaim, key string) {
 	t.Helper()
-	shown := statuses.issues[key]
-	shown.Status, shown.LastSeq = "backlog", shown.LastSeq+1
-	statuses.issues[key] = shown
-	parent := ""
-	if shown.Parent != nil {
-		parent = *shown.Parent
-	}
-	backlog := intake.DispatchIssue{Key: key, Seq: shown.LastSeq, Type: "issue.updated", Status: "backlog", Title: shown.Title, Parent: parent,
-		Rank: shown.Rank, HandedOver: shown.HandedOver, ResolvedRepo: shown.ResolvedRepo, ActorSession: owner.session}
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", fmt.Sprintf("owner-backlog-%s-%d", key, shown.LastSeq), backlog, handlers...); err != nil {
+	statuses.moved(key, "backlog")
+	event := intake.ObservedIssue(statuses.issues[key])
+	event.Observed, event.Type, event.ActorSession, event.StatusChanged = false, "issue.updated", owner.session, true
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", fmt.Sprintf("owner-backlog-%s-%d", key, event.Seq), event, handlers...); err != nil {
 		t.Fatalf("apply the owning architect's backlog of %s: %v", key, err)
 	}
 	settleOwedPasses(t, h.store.Pool(), handlers...)
-	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != shown.LastSeq {
+	if got := recordedChild(t, h, key); got == nil || got.Phase != phase.Done || got.Status != "backlog" || got.LastDispatchSeq != event.Seq {
 		t.Fatalf("%s after its owning architect's backlog = %#v, want it out of the workflow at phase done, status backlog, at the write's sequence %d",
-			key, got, shown.LastSeq)
+			key, got, event.Seq)
 	}
 }
 
-func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
+func TestChildTodoRestartsAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -79,19 +79,16 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 			} else {
 				acceptPhase(t, h, statusRoot, tc.at)
 			}
-			recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("rerun under a root in %s = %d %s, want 200", tc.name, recorder.Code, recorder.Body)
-			}
+			dispatchStatusMove(t, h, handlers, statuses, statusChild, "todo")
 			if got := recordedChild(t, h, statusChild); got == nil || got.Tree != statusRoot || !record.InWorkflow(*got) {
-				t.Fatalf("rerun recorded the child as %#v, want it back in the workflow in %s", got, statusRoot)
+				t.Fatalf("todo recorded the child as %#v, want it back in the workflow in %s", got, statusRoot)
 			}
 			wantPhase := tc.at
 			if tc.held {
 				wantPhase = phase.Held
 			}
 			if got := recordedChild(t, h, statusRoot); got == nil || got.Phase != wantPhase {
-				t.Fatalf("rerun left its root at %#v, want %s", got, wantPhase)
+				t.Fatalf("the child's todo left its root at %#v, want %s", got, wantPhase)
 			}
 		})
 	}
@@ -180,9 +177,8 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	})
 }
 
-func TestWaveReleaseTakesAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
-	h, _, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+func TestChildTodoAdmitsAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
+	h, handlers, statuses := statusHarness(t)
 	acceptPhase(t, h, statusRoot, phase.Merging)
 	acceptPhase(t, h, statusChild, phase.Done)
 	const grandchild = "LEGION-300"
@@ -190,11 +186,8 @@ func TestWaveReleaseTakesAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
 	statuses.issues[grandchild] = dispatch.Issue{Key: grandchild, ResolvedRepo: "acme/widgets", Title: "grandchild",
 		Status: "backlog", Parent: &parent, Rank: "C", LastSeq: 7}
 
-	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{grandchild}}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("release under a root in merging = %d %s, want 200", recorder.Code, recorder.Body)
-	}
+	dispatchStatusMove(t, h, handlers, statuses, grandchild, "todo")
 	if got := recordedChild(t, h, grandchild); got == nil || got.Tree != statusRoot || got.Parent == nil || *got.Parent != statusChild || !record.InWorkflow(*got) {
-		t.Fatalf("release recorded the grandchild as %#v, want it in %s's workflow under %s", got, statusRoot, statusChild)
+		t.Fatalf("todo recorded the grandchild as %#v, want it in %s's workflow under %s", got, statusRoot, statusChild)
 	}
 }

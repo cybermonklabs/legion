@@ -1040,29 +1040,24 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 	}
 }
 
-// An owner gives the plan before the work starts: a root after its own start and before
-// its gate opens, and a child before release_children records it, which the daemon has no record
-// of yet. The route takes a plan for such a child when Dispatch's parent chain reaches the
-// architect's tree and the child has not entered the workflow, and records it at generation 0;
-// it answers an issue whose chain does not reach the tree, a key Dispatch does not have, one in
-// the workflow already, and a recorded issue of another tree, as release_children answers them.
-//
-// This is the route's half: what the engine does with the fact — the
-// root's gate opens and its first step is implementing, the released child's first phase is
-// implementing, and the same child released with no plan given starts planning — is the engine's
-// half, which reads these facts by these names (intake.PlanGiven).
+// The record has no tree for an unrecorded child. Its Dispatch parent chain has to reach the
+// architect's tree without crossing a project boundary before the plan can wait at generation 0.
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	seedIssueAt(t, h, "LEGION-500", phase.Admitted)
 	root, otherRoot := "LEGION-208", "LEGION-299"
+	foreign := "OTHR-1"
 	statuses.issues = map[string]dispatch.Issue{
 		"LEGION-208": {Key: "LEGION-208", Status: "todo", LastSeq: 7},
 		"LEGION-209": {Key: "LEGION-209", Status: "backlog", Parent: &root},
 		"LEGION-211": {Key: "LEGION-211", Status: "in_progress", Parent: &root},
 		"LEGION-299": {Key: "LEGION-299", Status: "todo"},
 		"LEGION-300": {Key: "LEGION-300", Status: "backlog", Parent: &otherRoot},
+		foreign:      {Key: foreign, Status: "todo", Parent: &root},
+		"LEGION-301": {Key: "LEGION-301", Status: "backlog", Parent: &foreign},
 	}
+	statuses.readFails = map[string]error{"LEGION-209": errors.New("detail read failed")}
 	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 	statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
 
@@ -1070,10 +1065,13 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 		t.Fatalf("register the root's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-209", childDoc, 1); recorder.Code != http.StatusOK {
-		t.Fatalf("register the unreleased child's plan = %d %s, want 200", recorder.Code, recorder.Body)
+		t.Fatalf("register the unrecorded child's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-300", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"LEGION-300 is outside the architect tree LEGION-208")
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-301", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
+		"LEGION-301 is outside the architect tree LEGION-208: its parent OTHR-1 is of another project, "+
+			"so LEGION-301 is at the top of a tree of its own, which the daemon of its own project, LEGION, runs once LEGION-301 has the legion label and is todo")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-404", childDoc, 1), http.StatusNotFound, "ISSUE_NOT_FOUND",
 		"LEGION-404 is not a Dispatch issue")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-211", childDoc, 1), http.StatusConflict, "ISSUE_ALREADY_RELEASED",
@@ -1090,18 +1088,7 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	}
 }
 
-// A plan names the owner that gave it: the architect of tree LEGION-208 gives a plan for
-// LEGION-209 before releasing it, and the fact names that architect. Once LEGION-209 is admitted
-// again as a root of its own, the plan is its new architect's to give: that architect's plan is
-// recorded at the issue's run, naming it. Dispatch still puts LEGION-209 under LEGION-208, so the
-// first architect's next give reaches the workflow at generation 0, naming LEGION-208 as the tree
-// whose release would have to take the issue (intake.PlanGiven.Adopting). The workflow refuses it
-// for a root handed over as a root of its own (workflow's releasedToFirstStep, AdoptionRefusal),
-// which TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns holds on the engine.
-//
-// This is the route's half: that the first step of the re-admitted root
-// takes no plan of an earlier owner — the default steps or its own owner's plan, the log line and
-// the `plan-not-taken` notice — is the engine's half, which reads GivenBy.
+// The old Dispatch parent does not let a previous architect register a plan for the issue.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	earlier := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1122,16 +1109,10 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	if recorder := registerPlan(h, owner.grant(t), "LEGION-209", childDoc, 2); recorder.Code != http.StatusOK {
 		t.Fatalf("the new owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if recorder := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
-		t.Fatalf("the first owner's give after the issue left its tree = %d %s, want it handed to the workflow", recorder.Code, recorder.Body)
-	}
-
-	adopting := givenPlan("LEGION-209", 0, earlier.token, childDoc, 3, implementerReviewer...)
-	adopting.Adopting = "LEGION-208"
+	refused(t, registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 	want := []intake.Fact{
 		givenPlan("LEGION-209", 0, earlier.token, childDoc, 1, implementerReviewer...),
 		givenPlan("LEGION-209", 1, owner.token, childDoc, 2, implementerReviewer...),
-		adopting,
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: each plan naming the owner that gave it", got, want)

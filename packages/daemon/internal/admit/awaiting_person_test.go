@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -445,31 +446,33 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	}
 }
 
-// A root waiting on a person is a running tree: a session's lifecycle write on it is set back and
-// its architect told, as on a root that holds its slot.
-func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
+func TestADispatchBacklogWhileARootWaitsOnAPersonFreesItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
 	engine := admission.engine
 	tick(t, pool, admission, "tick-1")
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
-		t.Fatalf("phase = %s, want the root waiting", got)
+	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.AwaitingPerson || got.Awaiting == nil {
+		t.Fatalf("root = %+v; want it waiting on a person", got)
 	}
-	apply(t, pool, admission, "session-write", intake.DispatchIssue{Key: "LEGION-208", Seq: 30, Type: "issue.updated", Status: "done",
-		Title: "root", Rank: "U", HandedOver: handed, ActorSession: "ses_elsewhere", ResolvedRepo: "acme/widgets"}, engine)
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
+
+	apply(t, pool, admission, "dispatch-backlog", intake.DispatchIssue{Key: "LEGION-208", Seq: 30, Type: "issue.updated", Status: "backlog",
+		Title: "root", Rank: "U", HandedOver: handed, ActorSession: "ses_elsewhere", ResolvedRepo: "acme/widgets", StatusChanged: true}, engine)
+
 	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.AwaitingPerson || root.Status != "in_progress" {
-		t.Fatalf("root = %+v, want the session's write set back and the wait kept", root)
+	if root.Phase != phase.Done || root.Status != "backlog" || root.Awaiting != nil || root.LingerUntil == nil || root.LastDispatchSeq != 30 {
+		t.Fatalf("root = %+v; want it out of the workflow at backlog, lingering without the wait, at sequence 30", root)
 	}
-	var reasserted int
-	for _, e := range effects(t, pool) {
-		if write, ok := e.payload.(record.StatusWrite); ok && e.issue == "LEGION-208" && write.Status == "in_progress" {
-			reasserted++
-		}
+	rows := rowsFor(effects(t, pool), root.Key)
+	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
+		t.Fatalf("queued status writes = %+v; want none after the Dispatch backlog", writes)
 	}
-	if reasserted != 1 {
-		t.Fatalf("status writes setting the root back = %d, want one", reasserted)
+	if !slices.Contains(rolesOf(rows, "suspend"), claim.RoleArchitect) {
+		t.Fatal("the waiting root's architect claim was not suspended")
+	}
+	if holdsSlot(t, pool, root.Key) {
+		t.Fatal("the parked root still holds an admission slot")
 	}
 }
 

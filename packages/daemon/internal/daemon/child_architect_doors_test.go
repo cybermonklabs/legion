@@ -161,17 +161,14 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
 }
 
-// written is a route of the daemon's own write of the child's status in Dispatch — an architect's
-// release_children or rerun_child — as Dispatch answered it (issue), and the fact the route then
-// applies (api's recordOwnStatusWrite): Dispatch's view of the issue, which applies to an issue the
-// record does not hold, carrying the write's own event, which applies to one it holds.
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
-	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
-	r.apply(id, fact)
+	r.apply(id, intake.DispatchIssue{
+		Key: issue.Key, Status: issue.Status, Title: issue.Title, Parent: intake.ParentKey(issue.Parent),
+		Seq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, Rank: issue.Rank,
+		Type: "issue.updated", PersonActor: "operator", StatusChanged: true,
+	})
 }
 
 // drain runs the outbox until no row it may run is due: each pass runs the rows due when it starts,
@@ -306,31 +303,16 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
-// the rows they write through the real outbox runner, and the architect's launch through its
-// claim's machine: the start creates and spawns the child's architect claim, on the child and in
-// the root's tree, and the first notice published to that architect is its catch-up, naming the
-// child and every issue under it. A child that waits for the issue it is held by gets no architect
-// while it waits: the architect starts with the child's first phase and not with its entry.
+// A fresh start, a return after closing and a blocker closing all start the child's own
+// architect. While the blocker is still open the architect must not start.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
-	t.Run("release_children", func(t *testing.T) {
-		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
-		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
-	})
-
-	t.Run("rerun_child", func(t *testing.T) {
+	t.Run("a closed child returns", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
-		// The child closed with no merge in its record: an architect's rerun runs it as today only
-		// on a person's confirmation that its work never merged (D17).
+		// Without confirmation of no merge, a new todo must inspect the closed child's history.
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
+		rig.personMoves("return", childAt("todo", 2))
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -410,7 +392,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
 			}
 
-			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+			rig.personMoves("child-todo", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2})
 			rig.drain()
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {

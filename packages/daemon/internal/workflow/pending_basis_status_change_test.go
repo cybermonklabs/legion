@@ -18,9 +18,6 @@ import (
 // (endPendingOnLeave).
 const retroAct = "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."
 
-// Who makes an event of LEGION-100's issue in these tests (ancestorEvent): a person, a session that
-// holds no claim in LEGION-100's tree, which runs, so the daemon sets its status back
-// (sessionStatusWrite), or the daemon.
 const (
 	byPerson  = "alice"
 	bySession = "session-outside"
@@ -87,17 +84,13 @@ func stillWaits(t *testing.T, pool *pgxpool.Pool, what string) {
 	}
 }
 
-// sessionRetroSetBack applies a session's retro of LEGION-100 at seq 12, with its changed list, over
-// the record's in_progress at seq 11: the daemon sets it back (sessionStatusWrite), queuing a
-// set-back over retro observed at seq 12, and the step's wait stands.
-func sessionRetroSetBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+func seedRetroSetBack(t *testing.T, pool *pgxpool.Pool) record.StatusWrite {
 	t.Helper()
-	ancestorRecorded(t, pool, "in_progress", 11)
-	applyMirrored(t, pool, engine, "session-retro", ancestorEvent(12, "retro", true, bySession))
-	if got, want := setBacksOn(t, pool), []record.StatusWrite{record.ReassertStatusWrite("in_progress", "retro", 12)}; !slices.Equal(got, want) {
-		t.Fatalf("set-backs of %s after the session's retro = %+v, want %+v", basisAncestor, got, want)
-	}
-	stillWaits(t, pool, "the session's retro")
+	ancestorRecorded(t, pool, "retro", 12)
+	copyReading(t, pool, basisAncestor, "retro", 12)
+	write := record.ReassertStatusWrite("in_progress", "retro", 12)
+	seedOutboxRow(t, pool, basisAncestor, write)
+	return write
 }
 
 // spent says whether the fact under id is marked applied, as applyFacts marks it (source api).
@@ -110,17 +103,11 @@ func spent(t *testing.T, pool *pgxpool.Pool, id string) bool {
 	return marked
 }
 
-// A person's status change after a session's write the daemon sets back retires that set-back in
-// the change's own transaction (retireSupersededSetBacks), as the outbox would finish it without
-// writing (the daemon's setBackOwed): the set-back undoes the session's write at seq 12, and the
-// person's in_progress at seq 13 came after it. The in_progress is no leave, so the wait stands.
-// The person's retro at seq 14 then finds no set-back over retro, and the copy of Dispatch showing
-// it, so it ends the wait at its own event, with one basis-ended notice and no seed, though the
-// status lane that held the set-back never ran.
+// Retirement must happen before the pending-basis cue, without waiting for the outbox.
 func TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
-	sessionRetroSetBack(t, pool, engine)
+	seedRetroSetBack(t, pool)
 	seeds := len(pendingSeeds(t, pool, gatedRoot))
 
 	applyMirrored(t, pool, engine, "person-in-progress", ancestorEvent(13, "in_progress", true, byPerson))
@@ -137,37 +124,22 @@ func TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent
 	}
 }
 
-// A later session's status change supersedes the set-back of an earlier session's write and is
-// set back in turn: after one session's retro at seq 12, set back over retro, a second session,
-// which also holds no claim in LEGION-100's tree, writes needs_review at seq 13. The event retires
-// the set-back observed at seq 12 in its own transaction (retireSupersededSetBacks), and the
-// daemon sets the second session's write back (sessionStatusWrite), so the outbox holds one
-// set-back, over needs_review and observed at seq 13. The wait stands.
-func TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn(t *testing.T) {
+func TestALaterSessionsStatusChangeRetiresTheEarlierSetBackWithoutReplacingIt(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
-	sessionRetroSetBack(t, pool, engine)
+	seedRetroSetBack(t, pool)
 
 	later := ancestorEvent(13, "needs_review", true, bySession)
 	later.ActorSession = "session-outside-later"
 	applyMirrored(t, pool, engine, "session-needs-review", later)
 
-	if got, want := setBacksOn(t, pool), []record.StatusWrite{record.ReassertStatusWrite("in_progress", "needs_review", 13)}; !slices.Equal(got, want) {
-		t.Fatalf("set-backs of %s after the session's needs_review at seq 13 = %+v, want %+v: the change retires the set-back of seq 12 and is set back itself", basisAncestor, got, want)
+	if got := setBacksOn(t, pool); len(got) != 0 {
+		t.Fatalf("set-backs of %s after the session's needs_review at seq 13 = %+v, want none: the change supersedes the row at seq 12", basisAncestor, got)
 	}
 	stillWaits(t, pool, "the session's needs_review")
 }
 
-// Nothing but a status change of anyone but the daemon, after the write a set-back undoes, retires
-// that set-back, and while it stands a person's retro accepts nothing. Each case queues the
-// session's set-back over retro at seq 12 first (or, for the legacy row, a set-back with no
-// sequence), applies its event, and holds the set-back and the wait as they stood: a person's edit
-// of the title, which carries no changed list; the daemon's own status change; the session's own
-// event at seq 12 delivered again; and a person's status change over a set-back with no sequence,
-// after which the person's changed retro still ends nothing. The daemon's own changed retro of an
-// issue its record holds in the workflow and not accepted, a sign_off's write ahead of its fact,
-// ends nothing and queues no seed (signOffWriteAhead), its changed list notwithstanding, and it
-// retires the route's set-back of that write neither.
+// Only a newer status change not authored by the daemon can retire a sequenced set-back.
 func TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -185,13 +157,12 @@ func TestAnEditTheDaemonsChangeOrTheSetBacksOwnEventRetireNothing(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, _ := registeredPending(t)
-			sessionRetroSetBack(t, pool, engine)
-			before := setBacksOn(t, pool)
+			before := seedRetroSetBack(t, pool)
 
 			applyMirrored(t, pool, engine, tc.name, tc.event)
 
-			if got := setBacksOn(t, pool); !slices.Equal(got, before) {
-				t.Fatalf("set-backs of %s after the event = %+v, want %+v: it supersedes nothing", basisAncestor, got, before)
+			if got := setBacksOn(t, pool); !slices.Equal(got, []record.StatusWrite{before}) {
+				t.Fatalf("set-backs of %s after the event = %+v, want just %+v: it supersedes nothing", basisAncestor, got, before)
 			}
 			stillWaits(t, pool, tc.name)
 		})
@@ -410,8 +381,8 @@ func TestASeedReadUnderASetBackIsLeftUnspentAndJudgedAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a read under the set-back, judged again once the set-back is gone", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, apply := registeredPending(t)
-		sessionRetroSetBack(t, pool, engine)
+		pool, _, apply := registeredPending(t)
+		seedRetroSetBack(t, pool)
 		read := seedRead(requestOpen(), intake.AncestorRead{Status: "retro", HandedOver: true})
 		const id = "seed-read-retro"
 

@@ -23,20 +23,12 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
-// A child's architect leaves the workflow with its child and comes back with it. The architect
-// above the child writes backlog on it in Dispatch, and the daemon takes that write's event, whose
-// actor is that architect's session, as it takes a person's move: the child leaves the workflow,
-// which suspends every claim of the child (the workflow's leave), the child's architect's among
-// them. The claim stays the child's, suspended by the daemon with the session its agent
-// registered, and its process is stopped once. The rerun_child of the architect above (its own
-// write of todo on the child in backlog) starts the child's first phase again, and that start
-// resumes the child's architect's claim in its session: the runtime is asked to resume the
-// process from the session file the claim recorded, and no fresh one is spawned. Its ready tells
-// it the child at the generation the rerun opened.
+// A backlog accepted in Dispatch stops the child's architect once. A later todo must resume
+// the same session and send the catch-up for the new generation.
 func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("child-todo", childAt("todo", 2))
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
@@ -50,7 +42,7 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	// on the child in Dispatch, and the consumer delivers that write's event.
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
-		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
+		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect", StatusChanged: true})
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s; want it out of the workflow, done and in backlog", got.Phase, got.Status)
@@ -71,7 +63,7 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	}
 
 	called := len(rig.rt.Calls())
-	rig.written("rerun", childAt("todo", 4))
+	rig.personMoves("child-todo-again", childAt("todo", 4))
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	if child.Phase != phase.Planning || child.Generation <= started.Generation {

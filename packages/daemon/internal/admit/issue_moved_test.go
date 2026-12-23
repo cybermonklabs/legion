@@ -237,29 +237,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	}
 	assertMoved("a Dispatch event carrying the status the record already holds", at(24))
 
-	// The same event with the daemon as its author, which is the third exclusion: the status the
-	// daemon writes to Dispatch comes back as an event its own session authored, and the daemon
-	// talking to itself is no movement of the issue. The two paths that bring one back come round
-	// in this one shape — the status repair, which queues the status of the phase the issue
-	// already stands in (workflow's statusRepairTick), and the re-assertion the daemon queues when
-	// somebody else wrote a status (workflow's sessionStatusWrite) — because each enqueues a
-	// status write, the outbox writes it to Dispatch, and the consumer decodes the event that
-	// write makes with intake.DispatchIssue.DaemonActor set, by the actor being the issue's own
-	// daemon session (intake's decodeDispatchEvent; a route's own write carries the same flag,
-	// through intake.OwnStatusWrite). Counting one would make a stopped tree move for ever:
-	// nothing outside the daemon happened, and the daemon's own re-assertion would keep
-	// refreshing the mark of an issue nobody is working, so the tree this measure exists to
-	// notice would never reach the bound and the notice would never be sent.
-	//
-	// So the event is written in the shape those paths make and no other: the status the record
-	// already holds, which is what both of them write, at the next sequence, which clears the
-	// engine's sequence fence. Everything else about it is the person's edit above, so the only
-	// thing between the two cases is the author — the mark the one writes and the other must not
-	// is governed by fact.DaemonActor alone (workflow's dispatchIssue), standing as it does above
-	// the status fence both of these events stop at. The engine's clock stands past every time
-	// this test asserts, so a mark written for this event would be newer than the one the record
-	// carries and this assertion would see it. The record still takes the event's own sequence,
-	// below the engine, which is what says this case drove something.
+	// A status repair must not refresh the movement clock or a stalled tree could look active indefinitely.
 	now = at(25)
 	echoed := issue(t, pool, movedIssue)
 	apply(t, pool, admission, "own-status-write-echo", intake.DispatchIssue{Key: movedIssue, Seq: 4, Type: "issue.updated",

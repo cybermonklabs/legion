@@ -54,15 +54,13 @@ func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string)
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
 
-// releaseChild applies the todo event the architect's release_children makes for a child of
-// parent, which is how a child enters its tree.
 func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key}, admission.engine)
 }
 
-// moveChild applies a person's or an architect's move of key to status.
+// moveChild uses the mirrored event path because the parent reads its children's Dispatch statuses.
 func moveChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent, status string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,

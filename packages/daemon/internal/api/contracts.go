@@ -353,6 +353,11 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 		}
 	}
 
+	r.answers = withoutRemovedAnswerRoutes(r.answers, func(route string) bool {
+		_, removed := r.removedRoutes[route]
+		return removed
+	})
+
 	resolved := func(contract int) int {
 		if number, ofAnEntry := r.numbers[contract]; ofAnEntry {
 			return number

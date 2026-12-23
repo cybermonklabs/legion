@@ -743,11 +743,9 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// object: READY and the daemon's merge went, and the `note` that reported them with
 		// them, so the body this route writes carries no key at any contract from 86 on.
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
-		// The empty object the fact routes answer. Six Go types write it, and none of them
-		// declares a field, so the record of this answer is an empty set of key paths over a
-		// body that exists.
+		// The fact routes that answer an empty object share one shape.
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
+			roots: typesOf(EmptyResponse{}, GateRegisterResponse{},
 				PhaseBackwardResponse{}, PhaseRetryResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
@@ -763,13 +761,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// answer always writes, neither of them omitempty, so `failed` is written false.
 		AnswerTurnOutcome: {roots: typesOf(claim.TurnOutcomeResponse{}), bodies: []any{claim.TurnOutcomeResponse{
 			RefusedRun: 3,
-		}}},
-		// Richer than the golden, which releases one child that started nothing: the record
-		// describes the two lists a release fills and the keys of a held child.
-		AnswerWaveRelease: {roots: typesOf(WaveReleaseResponse{}), bodies: []any{WaveReleaseResponse{
-			Released: []string{"LEGION-209", "LEGION-211"},
-			Started:  []string{"LEGION-209"},
-			Held:     []HeldChild{{Issue: "LEGION-211", BlockedBy: []string{"LEGION-210"}}},
 		}}},
 		// The refusal has four Go shapes: claim.Refusal, one sentence under `error`, which the
 		// claim routes answer; api.Failure, which adds the stable `code` the credential and
@@ -2400,24 +2391,15 @@ type answerField struct {
 // no body of it carries `endedAt` or `endedBy`. Both are realised by the resume's answer, whose
 // pause is ended, and by the refusal's `lastPause`.
 //
-// The last is the `cycle` of a wave release's held child. api.HeldChild is record.BlockedIssue,
-// whose `cycle` blockedCycleAndMergeReadContract added for the state's `admission.blocked`, which
-// realises it, but release_children judges its children's blocked_by links alone
-// (releaseOutcome) and builds each held row from them, so no body of that answer carries one.
-//
 // An exclusion a contract entry needs is a row of that entry's own test file
 // (entryTestRows.exclusions), which the case below reads after these, in the build's order.
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
-	{answer: AnswerWaveRelease, field: declaredField{typ: "record.BlockedIssue", name: "cycle"}}: heldChildNamesNoCycle,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
 }
-
-// heldChildNamesNoCycle is the reason of the wave release's entry.
-const heldChildNamesNoCycle = "release_children builds each held child from its blocked_by links alone (releaseOutcome), so it names no children-first cycle, which only the state's `admission.blocked` and the tick notice carry"
 
 // pauseNeverEnded is the reason the two entries of the pause's answer share.
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"

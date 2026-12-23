@@ -133,40 +133,6 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
-// The owning architect's done on a child whose pull request merged is set back, as a session's
-// write is, and the architect that wrote it is told what the close waits for: such a child closes
-// by its checks. The child has an architect of its own, but the set-back goes to the tree's
-// architect who wrote the done, not to the child.
-func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	childArchitect, err := claim.NewToken("legion", waitChild, claim.RoleArchitect)
-	if err != nil {
-		t.Fatalf("the architect token of %s: %v", waitChild, err)
-	}
-	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', $2, $3, 'architect', 1, 'session-child-architect', '', 'working', 0, 0, 0, 0)`,
-		string(childArchitect), waitRoot, waitChild); err != nil {
-		t.Fatalf("seed the architect claim of %s: %v", waitChild, err)
-	}
-	rig.mergeChild()
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if got := rig.statusWrites(waitChild, "testing"); got != 2 {
-		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
-	}
-	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
-	if len(onChild) != 0 || len(onRoot) != 1 {
-		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
-			waitChild, onChild, waitRoot, onRoot)
-	}
-}
-
 // The owning architect's done on a child with no merged pull request takes the child out of the
 // workflow, as before.
 func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
@@ -182,11 +148,7 @@ func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
 	}
 }
 
-// A child run again keeps the merge snapshot of an earlier generation (record.Issue.Merge), which no
-// clear touches, but its own generation's work has not merged: it is at work, it opened no next
-// change, and its generation holds no merged pull request. Its owning architect's done therefore
-// takes it out of the workflow, as on any unmerged child. Read from the snapshot alone, the rule
-// set that done back and told the architect "Its pull request merged", which was not why.
+// A prior merge snapshot can survive a rerun after the merged pull request row is cleared.
 func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

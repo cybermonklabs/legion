@@ -1087,12 +1087,8 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	}
 }
 
-// An event older than a read the daemon takes as a fact (decision 2 of the plan) leaves that read's
-// resolved priority, whether the event carries another or none: the view of an unrecorded issue
-// (intake's settleObserved), release_children's observed child, and the issue a status write
-// returns (intake.OwnStatusWrite). Each read is at sequence 5 with a P0 from outside; the event at
-// sequence 4 carries a P2 from another issue, or, from an older Dispatch, no resolved priority at
-// all. The pass after it still counts the issue as a P0 holder at a cap a holder below P0 fills.
+// An event older than a Dispatch read must not overwrite the read's resolved priority or cause
+// the next admission pass to stop counting the issue as a P0 holder.
 func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 	t.Parallel()
 	read := resolvedFrom(record.P0)
@@ -1133,7 +1129,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 					HandedOver: true, LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served}))
 				keeps(t, pool, admission, "LEGION-9")
 			})
-			t.Run("release_children's observed child", func(t *testing.T) {
+			t.Run("the view of an unrecorded child", func(t *testing.T) {
 				pool := migratedPool(t)
 				admission := quiet(t, 1)
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -1141,9 +1137,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				parent := "LEGION-500"
 				child := intake.ObservedIssue(dispatch.Issue{Key: "LEGION-501", Title: "LEGION-501", Status: "todo", Parent: &parent, Rank: "B1",
 					LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served})
-				if _, err := applyRankedFact(t, context.Background(), pool, "api", "waves/release", child, admission.engine, admission); err != nil {
-					t.Fatalf("apply the released child: %v", err)
-				}
+				applyFact(t, pool, admission, "child-view", child)
 				keeps(t, pool, admission, "LEGION-501")
 			})
 			t.Run("the issue a status write returns", func(t *testing.T) {

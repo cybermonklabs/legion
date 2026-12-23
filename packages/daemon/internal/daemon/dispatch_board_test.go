@@ -166,8 +166,6 @@ type liveDispatch struct {
 	// results is the answer a test shows for an issue's checks; absent means no Verification.
 	// verify supplies checks and their unapproved document separately in verifications.
 	results map[string]dispatch.IssueResults
-	// replyHolds pauses one actual status response after the board has retained its write.
-	replyHolds map[string]*liveStatusReplyHold
 }
 
 // refuseNextStatusWrite arms the board to refuse the next status write of key (PATCH
@@ -320,7 +318,7 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
-		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
+		results: map[string]dispatch.IssueResults{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
 	t.Cleanup(server.Close)
 	b.url = server.URL

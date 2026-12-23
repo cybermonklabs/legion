@@ -33,7 +33,11 @@ func TestAPlanWaitingAtGenerationZeroKeepsEarlierTaskWork(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), returnEngine()
 			root := stepRoot(t, pool, phase.Implementing)
-			child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
+			child := stepChildRecord("LEGION-209", phase.Admitted, nil)
+			if tc.adopting {
+				child.Tree, child.Status, child.DispatchStatus, child.HandedOver = child.Key, "todo", "todo", true
+			}
+			seedAt(t, pool, child, phase.Admitted)
 			b := planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting}
 			tasks := []planTask{b}
 			if !tc.pullOnly {
@@ -44,27 +48,23 @@ func TestAPlanWaitingAtGenerationZeroKeepsEarlierTaskWork(t *testing.T) {
 			if !tc.pullOnly {
 				seedTaskBranch(t, pool, child.Key, "b", branch)
 			}
-			if !tc.branchOnly && !tc.pullOnly {
+			if !tc.adopting && !tc.branchOnly && !tc.pullOnly {
 				seedRun(t, pool, child.Key, child.Generation, "b", 1, claim.Token(treeRoleToken(t, child.Key, claim.RoleImplementer)), false)
 			}
 			if !tc.branchOnly {
 				seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
 			}
-			execSQL(t, pool, `update issues set issue_state = 'done', phase = 'done', status = 'backlog' where key = $1`, child.Key)
 			var adopting string
 			if tc.adopting {
-				const parked = "LEGION-210"
-				seedIssue(t, pool, record.Issue{Key: parked, Tree: parked, Project: root.Project,
-					Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
-					Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
-				execSQL(t, pool, `update issues set tree = $2 where key = $1`, child.Key, parked)
 				adopting = root.Key
 				giver := root.Key
 				if tc.formerOwner {
-					giver = parked
+					giver = child.Key
 				}
 				execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 					child.Key, string(treeRoleToken(t, giver, claim.RoleArchitect)))
+			} else {
+				execSQL(t, pool, `update issues set issue_state = 'done', phase = 'done', status = 'backlog' where key = $1`, child.Key)
 			}
 
 			apply := applyFacts(t, pool, engine)
@@ -82,7 +82,7 @@ func TestAPlanWaitingAtGenerationZeroKeepsEarlierTaskWork(t *testing.T) {
 			}
 			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 ||
 				result.Refusal.Reasons[0].Task != "b" || !strings.Contains(result.Refusal.Reasons[0].Reason, want) {
-				t.Fatalf("remove b from the parked child's plan: got %+v, want PLAN_REFUSED naming b and %s", result.Refusal, want)
+				t.Fatalf("remove b from %s's plan: got %+v, want PLAN_REFUSED naming b and %s", child.Key, result.Refusal, want)
 			}
 		})
 	}

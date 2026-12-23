@@ -114,6 +114,15 @@ func (a routeAnswer) refused(t *testing.T, what string, status int, code string)
 	return refusedAs(t, what, a.status, a.body, status, code)
 }
 
+func refusedAs(t *testing.T, what string, status int, body []byte, wantStatus int, wantCode string) string {
+	t.Helper()
+	var failure api.Failure
+	if err := json.Unmarshal(body, &failure); err != nil || status != wantStatus || failure.Code != wantCode {
+		t.Fatalf("%s = %d %s, want %d %s", what, status, body, wantStatus, wantCode)
+	}
+	return failure.Error
+}
+
 // sendHeld posts body to the daemon's path, as a plugin does, from a goroutine of its own and
 // answers on the channel it returns once the daemon answers, so the test acts on Dispatch while
 // the route waits at a held call (callHold). The request ends with testwait.Context, and a stop
@@ -617,12 +626,8 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
-// callHold holds one call of the daemon's at a seam of its own until the test, which acts on
-// Dispatch meanwhile, releases it: a register_gate call between its Dispatch reads and its fact
-// (overrides.gateRegistrationRead, through hook, keyed by the issue), or a status write of
-// set_status, release_children or rerun_child between the route's reading and its write
-// (overrides.statusWriteRead, through statusWriteHook, keyed by statusWriteKey). It holds the next
-// call of the key armed, and every other call passes at once.
+// Hold register_gate between its Dispatch reads and its fact so the test can act on Dispatch
+// between the two.
 type callHold struct {
 	mu      sync.Mutex
 	key     string
@@ -660,14 +665,6 @@ func (h *callHold) hook(ctx context.Context, key string) {
 	case <-ctx.Done():
 	}
 }
-
-// statusWriteHook is hook for the status write of route on issue, keyed by statusWriteKey.
-func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
-	h.hook(ctx, statusWriteKey(route, issue))
-}
-
-// statusWriteKey is the key callHold holds the status write of route on issue by.
-func statusWriteKey(route, issue string) string { return route + " " + issue }
 
 // outboxHold defers selected kinds of an issue's outbox rows without keeping a lease.
 // release clears an issue's holds; releaseKind clears only one kind.

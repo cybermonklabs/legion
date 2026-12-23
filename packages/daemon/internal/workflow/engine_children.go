@@ -91,9 +91,8 @@ func recordedResolution(issue record.Issue) Resolution {
 // for that caller too: one re-entry, not two.
 //
 // A todo on a child whose next change runs in that live tree (runsNextChange) asks for the work
-// that change is doing already: the change carries the request that opened it, so a later todo on
-// it only reasserts its status. So such a child is not re-entered: a new generation would no longer
-// be that change, and its request would move to a run that is no change (keepNextChange). A child
+// that change is doing already. Re-entering would move that request to a new generation that
+// is no longer its change. Keep the run and only record what Dispatch showed. A child
 // of a tree that is not live is left to admission's orphan door, a held child is re-entered, and
 // admission re-enters only stranded children at done, whose change no longer runs.
 //
@@ -124,7 +123,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	if runsNextChange(child) {
-		return e.keepNextChange(ctx, tx, child, fact)
+		return e.keepStatus(ctx, tx, child, fact)
 	}
 	next := child.Generation + 1
 	// The worker of the phase the child was taken out of may still finish its old turn, but its
@@ -144,12 +143,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	// The new run is the child's re-admission where a person or the controller moved it back to
-	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
-	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
+	// A re-admission clears the failed-launch count once at the next start. Retained
+	// daemon writes can still identify the old architect retry, which did not clear it.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -169,13 +164,10 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
 // entered for the first time or adopted is none.
 //
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
-// nothing. A child is an issue the admission cap counts now, so what starts its first phase is
-// its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
-// design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
-// starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
-// where the line is read, once for the whole project, rather than here once per child.
+// This records the child but does not start work: a child counts toward the admission cap, so
+// its first phase starts only when it takes a slot.
+// It waits in the admission line behind its root's design gate and unfinished blockers.
+// Admission reads the gate and blockers for the whole line.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once

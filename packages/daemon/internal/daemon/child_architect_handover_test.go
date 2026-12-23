@@ -25,7 +25,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("child-todo", childAt("todo", 2))
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
 	if len(first) != 1 || first[0].Method != "Spawn" {

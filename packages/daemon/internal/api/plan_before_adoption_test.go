@@ -1,0 +1,181 @@
+package api
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const adoptionTree = "LEGION-168"
+
+type adoptionHarness struct {
+	*harness
+	records   record.Store
+	statuses  *statusRecorder
+	architect liveClaim
+}
+
+func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
+	t.Helper()
+	h := newHarness(t)
+	records := record.NewStore()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	steps := config.DesignGateRootIssues.Steps()
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: steps}, log, workflowtest.Core)
+	admission := admit.New(records, engine, cap, testDispatchProject, log)
+	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
+		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
+	}}
+	h.serveWith(Options{
+		Steps:      steps,
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admission}, Dispatch: statuses,
+	})
+	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree,
+		Project: testDispatchProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
+	approved := 1
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: adoptionTree, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved})
+	}); err != nil {
+		t.Fatalf("seed the live tree: %v", err)
+	}
+	h.openTree(t, testDispatchProject, adoptionTree)
+	return &adoptionHarness{harness: h, records: records, statuses: statuses,
+		architect: newLiveClaim(t, h, adoptionTree, claim.RoleArchitect)}
+}
+
+func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bool) {
+	a.statuses.issues[key] = dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: status, Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: seq}
+}
+
+func (a *adoptionHarness) applyTodo(key string) {
+	a.t.Helper()
+	dispatchStatusMove(a.t, a.harness, a.rankHandlers, a.statuses, key, "todo")
+	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
+}
+
+func (a *adoptionHarness) assertJoinedAndPlanning(key string, generation uint64) {
+	a.t.Helper()
+	got := recordedChild(a.t, a.harness, key)
+	if got == nil || got.Tree != adoptionTree || got.Phase != phase.Planning || got.Generation != generation {
+		a.t.Fatalf("%s = %#v, want planning in the tree of %s at generation %d", key, got, adoptionTree, generation)
+	}
+	var starts int
+	if err := a.store.Pool().QueryRow(a.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+		and payload->>'role' = $2 and payload->>'tree' = $3 and (payload->>'generation')::bigint = $4
+		and coalesce(payload->>'task', '') <> ''`, key, string(claim.RolePlanner), adoptionTree, int64(generation)).Scan(&starts); err != nil {
+		a.t.Fatalf("count planner starts for %s: %v", key, err)
+	}
+	if starts != 1 {
+		a.t.Fatalf("%s has %d planner starts in %s at generation %d, want one", key, starts, adoptionTree, generation)
+	}
+	var slotted bool
+	if err := a.store.Pool().QueryRow(a.t.Context(), `select exists(select 1 from slots where issue = $1)`, key).Scan(&slotted); err != nil {
+		a.t.Fatalf("read the slot of %s: %v", key, err)
+	}
+	if !slotted {
+		a.t.Fatalf("%s runs without its own slot", key)
+	}
+}
+
+func (a *adoptionHarness) planAt(key string, generation uint64) *record.StoredPlan {
+	a.t.Helper()
+	var stored *record.StoredPlan
+	if err := store.Transact(a.t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = a.records.Plan(ctx, tx, key, generation)
+		return err
+	}); err != nil {
+		a.t.Fatalf("read the plan of %s at generation %d: %v", key, generation, err)
+	}
+	return stored
+}
+
+func TestAQueuedRootsPlanWaitsForItsDispatchParentChange(t *testing.T) {
+	const key, filler = "LEGION-214", "LEGION-160"
+	a := newAdoptionHarness(t, 1)
+	// Keep admission full while the plan is registered. Otherwise a pass could start the
+	// queued issue in its own tree before Dispatch's parent event arrives.
+	a.recordIssue(record.Issue{Key: filler, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: filler,
+		Project: testDispatchProject, Title: filler, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "0", HandedOver: true, LastDispatchSeq: 1})
+	if err := store.Transact(t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return a.records.PutSlot(ctx, tx, record.Slot{Issue: filler, Index: 9, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatalf("seed the slot of %s: %v", filler, err)
+	}
+	a.openTree(t, testDispatchProject, filler)
+	// The Dispatch read sees the parent change before the event reaches the daemon's record.
+	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+		Project: testDispatchProject, Title: key, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+	a.shows(key, "todo", adoptionTree, 2, true)
+	a.statuses.documents = map[string]string{childDoc: key}
+	a.statuses.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 2}}
+	a.statuses.plans = map[string]dispatch.DocumentVersion{}
+	a.statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
+	a.statuses.givePlan(childDoc, 2, taskBlock("a", "planner implementer reviewer"))
+	if answer := registerPlan(a.harness, a.architect.grant(t), key, childDoc, 2); answer.Code != http.StatusOK {
+		t.Fatalf("give the plan before the parent event = %d %s, want 200", answer.Code, answer.Body)
+	}
+	refused(t, registerPlan(a.harness, a.architect.grant(t), key, childDoc, 1), http.StatusConflict, "PLAN_VERSION_OLD")
+	if waiting := a.planAt(key, 0); waiting == nil || waiting.Version.Version != 2 || waiting.Version.GivenBy != a.architect.token {
+		t.Fatalf("plan waiting at generation 0 = %+v, want the new owner's version 2", waiting)
+	}
+	if before := recordedChild(t, a.harness, key); before == nil || before.Tree != key || before.Phase != phase.Admitted {
+		t.Fatalf("before the parent event %s = %#v, want a queued root of its own", key, before)
+	}
+
+	event := intake.ObservedIssue(a.statuses.issues[key])
+	event.Observed, event.Type, event.PersonActor = false, "issue.updated", "fixture-owner"
+	if applied, err := intake.ApplyFact(t.Context(), a.store.Pool(), "dispatch", "reparent-queued-root", event, a.rankHandlers...); err != nil || applied.Refusal != nil {
+		t.Fatalf("apply the parent change: %+v, %v", applied, err)
+	}
+	if adopted := recordedChild(t, a.harness, key); adopted == nil || adopted.Tree != adoptionTree || adopted.Phase != phase.Admitted {
+		t.Fatalf("after the parent event %s = %#v, want admitted in %s", key, adopted, adoptionTree)
+	}
+	a.statuses.issues[filler] = dispatch.Issue{Key: filler, ResolvedRepo: "acme/widgets", Title: filler, Status: "in_progress", Rank: "0", HandedOver: true, LastSeq: 1}
+	dispatchStatusMove(t, a.harness, a.rankHandlers, a.statuses, filler, "backlog")
+	testrank.Drain(t, a.store.Pool(), a.rankHandlers...)
+
+	a.assertJoinedAndPlanning(key, 2)
+	if running := a.planAt(key, 2); running == nil || running.Version.Version != 2 || running.Version.GivenBy != a.architect.token {
+		t.Fatalf("the plan of the adopted child's first step = %+v, want the new owner's version 2", running)
+	}
+}
+
+func TestPlanRegistrationDoesNotWaitForAdoptionOfARecordedMember(t *testing.T) {
+	a := newAdoptionHarness(t, 2)
+	const other, key = "LEGION-700", "LEGION-701"
+	a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other,
+		Project: testDispatchProject, Title: other, Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog"})
+	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Parent: record.ParentOf(other),
+		Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: 1})
+	a.shows(key, "todo", adoptionTree, 2, false)
+	refused(t, registerPlan(a.harness, a.architect.grant(t), key, childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if waiting := a.planAt(key, 0); waiting != nil {
+		t.Fatalf("a plan for the other tree's member was stored: %+v", waiting.Version)
+	}
+}

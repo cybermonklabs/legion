@@ -31,7 +31,7 @@ func TestDispatchCanParkAChildWithoutADaemonSetback(t *testing.T) {
 				rig.seedChild(waitChild, phase.Implementing, before)
 			}
 			// The authenticated event already says Dispatch accepted the park.
-			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated",
+			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated",
 				Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V",
 				ActorSession: "session-implementer", StatusChanged: true})
 			if got := rig.issue(waitChild).Status; got != "backlog" {
@@ -44,20 +44,19 @@ func TestDispatchCanParkAChildWithoutADaemonSetback(t *testing.T) {
 	}
 }
 
-// A session cannot park or close a merged child while its checks wait. A controller can park it
-// but cannot close it. A later counted pass still closes the issue.
-func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
+func TestDispatchStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, status, session string
-		controller            bool
+		requester             claim.Role
 	}{
 		{name: "the owning architect's backlog", status: "backlog", session: "session-architect"},
 		{name: "the owning architect's icebox", status: "icebox", session: "session-architect"},
 		{name: "the owning architect's triage", status: "triage", session: "session-architect"},
+		{name: "the owning architect's done", status: record.DoneStatus, session: "session-architect"},
 		{name: "a done by a session that holds no claim of the tree", status: record.DoneStatus, session: "session-outside"},
 		{name: "a backlog by a session that holds no claim of the tree", status: "backlog", session: "session-outside"},
-		{name: "the controller's done", status: record.DoneStatus, controller: true},
+		{name: "the controller's done", status: record.DoneStatus, session: "session-controller", requester: claim.RoleController},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,25 +70,19 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 			if tc.status == record.DoneStatus {
 				kind = "issue.closed"
 			}
-			written := intake.DispatchIssue{Key: waitChild, Seq: 2, Type: kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
-				ActorSession: tc.session}
-			writer := tc.session
-			if tc.controller {
-				// The controller's set_status, as its route applies it (intake.OwnStatusWrite).
-				written.DaemonActor, written.Requester, written.StatusMoveSeq = true, claim.RoleController, written.Seq
-				writer = "the controller"
-			}
-			rig.fact(written)
-			if got := rig.issue(waitChild); got.Phase != phase.Verifying {
-				t.Fatalf("%s stands at %s after %s's %s while its close waits for c-child, want verifying: a writer that is no person ended the wait with no judge",
-					waitChild, got.Phase, writer, tc.status)
-			}
-			if got := rig.reassertions(waitChild, "testing"); got != 1 {
-				t.Fatalf("%s's set-backs to testing = %d after %s's %s, want one", waitChild, got, writer, tc.status)
+			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: kind, Status: tc.status, Title: waitChild,
+				Parent: waitRoot, Rank: "V", ActorSession: tc.session, Requester: tc.requester, StatusChanged: true})
+			rig.stands(waitChild, phase.Done, tc.status)
+			if got := statusWrites(t, rig.pool, waitChild); len(got) != 0 {
+				t.Fatalf("%s's queued status writes after Dispatch's %s = %+v, want none", waitChild, tc.status, got)
 			}
 			notClosedByItself(t, rig, waitChild)
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-			closedOnChecks(t, rig, waitChild)
+			rig.stands(waitChild, phase.Done, tc.status)
+			notClosedByItself(t, rig, waitChild)
+			if got := statusWrites(t, rig.pool, waitChild); len(got) != 0 {
+				t.Fatalf("%s's queued status writes after the late passing read = %+v, want none", waitChild, got)
+			}
 		})
 	}
 }
@@ -105,11 +98,8 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			rig.mergeChild()
 			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 			entry := rig.stored(waitChild)
-			write := func(status string, seq int64) {
-				rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: status, Title: waitChild,
-					Parent: waitRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
-			}
-			write(status, 2)
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: status, Title: waitChild,
+				Parent: waitRoot, Rank: "V", ActorSession: "session-controller", Requester: claim.RoleController, StatusChanged: true})
 			rig.stands(waitChild, phase.Verifying, status)
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			rig.stands(waitChild, phase.Verifying, status)
@@ -118,10 +108,14 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			if len(parked.Checks) != 1 || parked.Checks[0].ID != "c-child" || !parked.Entered.Equal(entry.Entered) {
 				t.Fatalf("parked verification = %+v, want its original entry and c-child", parked)
 			}
-			write("todo", 3)
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitChild,
+				Parent: waitRoot, Rank: "V", ActorSession: "session-architect", StatusChanged: true})
 			rig.stands(waitChild, phase.Verifying, "testing")
-			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
-				t.Fatalf("the resumed child has generation %d and change %d, want its original verifying generation", got.Generation, got.NextChange)
+			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 {
+				t.Fatalf("the resumed child = %+v, want its original verifying generation and Dispatch at todo, sequence 3", got)
+			}
+			if got := rig.statusWrites(waitChild, "testing"); got != 0 {
+				t.Fatalf("testing writes after resuming verification = %d, want none", got)
 			}
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)

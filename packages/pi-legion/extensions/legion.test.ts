@@ -4432,17 +4432,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const worker = await bootStalling({});
       await expect(
         worker.legionTool.execute(
-          "call-release",
-          { op: "release_children", issues: ["REPO-44"] },
+          "call-sign-off",
+          { op: "sign_off", issue: "REPO-44" },
           undefined,
           undefined,
           worker.context
         )
       ).resolves.toMatchObject({
         isError: true,
-        content: [
-          { type: "text", text: "release_children is not available to a phase-worker session" },
-        ],
+        content: [{ type: "text", text: "sign_off is not available to a phase-worker session" }],
       });
     });
 
@@ -5879,13 +5877,12 @@ interface LaunchedControllerOptions {
   readonly daemonContract?: number;
 }
 
-/** The session `legion controller start` launches against the daemon: the `LEGION_CONTROLLER`
- * marker, and the controller capability as a 0600 file behind `LEGION_CONTROLLER_SECRET_FILE`
- * (`packages/daemon/cmd/legion/controller.go`). The stub answers the claim registration with
- * the controller's registration (or `register`'s answer, when it gives one), mints grants (or
- * answers `grant`'s refusal), takes an issue-status write, and 404s every other daemon path as
- * the daemon's catch-all does; its Envoy side keeps a role holder and an interest registry, as
- * the listener does, and names no holder while `listener.lost` is set. */
+const CONTROLLER_POD_UPDATE = {
+  round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
+  reasons: "the project's controller asked for the replacement of this pod",
+  opened: true,
+};
+
 async function launchedController(options: LaunchedControllerOptions): Promise<LaunchedController> {
   const project = options.project ?? "omp";
   const token = `legion-${project}-controller`; // fixture-secret: the controller's claim token, the role the daemon and the listener name it by; no client holds it
@@ -5959,7 +5956,9 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
           : { headers: { "Legion-Daemon-Contract": String(options.daemonContract) } }
       );
     }
-    if (url.pathname === "/legion/v1/issues/status") return Response.json({});
+    if (url.pathname === "/legion/v1/issues/pod-update") {
+      return Response.json(CONTROLLER_POD_UPDATE);
+    }
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
@@ -6150,7 +6149,7 @@ const claimRefusedAfterSend = (error: string): CommandNotice => ({
 /** The warning a session change's re-claim gives when the daemon refuses its registration with
  * `403 capability revoked`: the session has no controller grant. */
 const REGISTRATION_REVOKED_WARNING =
-  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the `legion` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.";
+  "legion: re-claiming the controller for this session failed (POST /legion/v1/claims/register failed with 403: capability revoked). This session gets no controller wakes or merge notices, and operations that need a controller grant fail. Run /legion-claim-controller in this session to restore them.";
 
 /** `logger.error` lines while `run` runs, kept off the test's output. */
 async function loggedErrors<T>(
@@ -6467,7 +6466,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // registration replaces the secret the daemon holds for the controller (api/controller.go
   // registerController), so a second claim racing the first leaves the session holding whichever
   // secret its last-finishing claim got: when that is the first registration's, every controller
-  // grant (set_status) is refused 403 until a re-claim. The command awaits a claim already in
+  // grant is refused 403 until a re-claim. The command awaits a claim already in
   // flight and then decides again, so the second run registers nothing and has nothing to do.
   test("/legion-controller-start run again while the start command's claim is in flight registers once and says nothing to do", async () => {
     const held = Promise.withResolvers<void>();
@@ -6687,9 +6686,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
   });
 
-  // The start turn calls the `legion` tool (read_state, set_status) as soon as it runs, which is
-  // before the role claim answers: the session is the controller to the tool from its
-  // registration on. A role claim refused after the send leaves the start turn that registration,
+  // The start turn reads state and requests pod replacement before the role claim answers:
+  // the session is the controller to the tool from its registration on. A role claim refused
+  // after the send leaves the start turn that registration,
   // and the operator is told the start message went out; /legion-claim-controller then claims the
   // role again and sends nothing more, and the start command, run again before that, claims nothing.
   test("a role claim refused after the send leaves the start turn's legion tool minting with the registration's secret, warns that the start message was sent, and /legion-claim-controller claims again and sends nothing more", async () => {
@@ -6723,13 +6722,16 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
     await expect(
       legion.execute(
-        "start-turn-status",
-        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
+        "start-turn-replace-pod",
+        { op: "replace_pod", issue: "REPO-42" },
         undefined,
         undefined,
         context
       )
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
+      details: CONTROLLER_POD_UPDATE,
+    });
     expect(daemonRequests(controller.requests.slice(requestsBeforeTool))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -6737,13 +6739,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_role_refused", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/status",
-        body: {
-          grantId: "controller-grant-1",
-          issue: "REPO-42",
-          status: "todo",
-          expectedSequence: 17,
-        },
+        path: "/legion/v1/issues/pod-update",
+        body: { grantId: "controller-grant-1", issue: "REPO-42" },
       },
     ]);
 
@@ -6890,7 +6887,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       {
         key: "legion-controller-claim",
         lines: [
-          "legion: re-claiming the controller for this session failed (role claims are closed). The session keeps its controller registration, so the `legion` tool's set_status still works, but until a re-claim succeeds controller wakes and merges will not reach this session.",
+          "legion: re-claiming the controller for this session failed (role claims are closed). This session is still registered, so controller tool operations work, but it gets no controller wakes or merge notices. Run /legion-claim-controller in this session to receive them again.",
         ],
       },
     ]);
@@ -6957,7 +6954,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
   // A re-claim refused for a new session shows its widget for that session. A `/resume` back to
   // the session the daemon still holds as the controller needs no claim, and that widget, which
-  // says wakes and set_status fail, is not about the working session: the switch takes it down.
+  // warns that grant-bearing operations will fail, is not about the working session.
   test("a re-claim widget shown for a new session comes down when the operator switches back to the registered session", async () => {
     let refuseRegister = false;
     const registered = "ses_controller_widget_resume";
@@ -8181,7 +8178,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.holder()).toBe("ses_controller_takeover");
   });
 
-  test("set_status fails naming the daemon's refusal when it refuses the controller grant", async () => {
+  test("replace_pod reports the daemon's refusal to mint a controller grant", async () => {
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
       grant: () => Response.json({ error: "Invalid controller capability" }, { status: 403 }),
@@ -8193,7 +8190,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await expect(
       legion?.execute(
         "controller-refused",
-        { op: "set_status", issue: "REPO-42", status: "icebox", sequence: 17 },
+        { op: "replace_pod", issue: "REPO-42" },
         undefined,
         undefined,
         context
@@ -8208,7 +8205,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ],
     });
     expect(controller.requests.map((request) => request.path)).not.toContain(
-      "/legion/v1/issues/status"
+      "/legion/v1/issues/pod-update"
     );
   });
 
@@ -8334,7 +8331,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   }
 
-  test("the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret", async () => {
+  test("the controller reads state without a grant and requests pod replacement with a grant minted from its registration secret", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_tool" });
     const context = controller.context("ses_controller_tool");
     // Nothing is registered before startup; from startup on the tool answers only for a claimed
@@ -8365,39 +8362,33 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
-    // A status write that names no sequence, or one below 1, is refused before the tool mints a
-    // grant: no request reaches the daemon.
-    const requestsBeforeStatus = controller.requests.length;
-    for (const parameters of [
-      { op: "set_status", issue: "REPO-42", status: "todo" },
-      { op: "set_status", issue: "REPO-42", status: "todo", sequence: 0 },
-    ]) {
-      await expect(
-        legion.execute("controller-status-unfenced", parameters, undefined, undefined, context)
-      ).resolves.toEqual({
-        content: [
-          {
-            type: "text",
-            text: "set_status requires sequence, the last_seq of your newest reading of the issue",
-          },
-        ],
-        details: {},
-        isError: true,
-      });
-    }
-    expect(daemonRequests(controller.requests.slice(requestsBeforeStatus))).toEqual([]);
+    const requestsBeforeReplacement = controller.requests.length;
     await expect(
       legion.execute(
-        "controller-status",
-        { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
+        "controller-replace-no-issue",
+        { op: "replace_pod" },
         undefined,
         undefined,
         context
       )
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-    // The state read mints nothing; the status write mints one controller grant (`/grants`'
-    // `{sessionId, secret}` form, the registration's secret) and posts it with the request, which
-    // names the last_seq of the reading the status was decided on as expectedSequence.
+    ).resolves.toEqual({
+      content: [{ type: "text", text: "replace_pod requires issue" }],
+      details: {},
+      isError: true,
+    });
+    expect(daemonRequests(controller.requests.slice(requestsBeforeReplacement))).toEqual([]);
+    await expect(
+      legion.execute(
+        "controller-replace-pod",
+        { op: "replace_pod", issue: "REPO-42" },
+        undefined,
+        undefined,
+        context
+      )
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
+      details: CONTROLLER_POD_UPDATE,
+    });
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
       {
@@ -8405,13 +8396,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_tool", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/status",
-        body: {
-          grantId: "controller-grant-1",
-          issue: "REPO-42",
-          status: "todo",
-          expectedSequence: 17,
-        },
+        path: "/legion/v1/issues/pod-update",
+        body: { grantId: "controller-grant-1", issue: "REPO-42" },
       },
     ]);
     // A claim's operations are not the controller's.

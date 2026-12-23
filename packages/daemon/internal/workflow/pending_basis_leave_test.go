@@ -12,20 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A retro of the ancestor ends a step waiting on its request at once only while the daemon's copy
-// of Dispatch shows the ancestor in retro (endPendingOnLeave). A retro delivered late or replayed,
-// after the copy took a newer reading back in the workflow, ends nothing and leaves the wait to the
-// pending-basis seed, though the daemon's record of the ancestor still holds the retro it took: the
-// record's Dispatch status can be older than the copy's. The seed it queues ends nothing either,
-// since the copy decides the seed's acceptance too (record.SeedAcceptance). A session's retro on
-// the ancestor, which the daemon sets back, ends nothing at once, and the seed takes no status the
-// daemon queued a re-assert over as acceptance (record.ReassertedStatuses); nor does a person's
-// event of the ancestor while that set-back stands, the copy still showing the session's retro.
-// The person's fresh retro, with the copy showing it once the set-back has landed, ends the wait
-// with the act the seed's verdict names. Its facts carry no changed list
-// (intake.DispatchIssue.StatusChanged false), as a listing's do, so they hold the rules for a fact
-// without one; TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent holds
-// the same order with the changed list a decoded event carries.
+// A late retro cannot end the wait against a newer copy of Dispatch. A queued rollback also
+// prevents retro from counting until the rollback finishes.
 func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -60,35 +48,18 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 		t.Fatalf("the seed of the late retro, with the copy at seq 11 showing in_progress and the record still holding retro, left the spec step %#v; want it still waiting", gate)
 	}
 
-	// A session's retro, with the copy showing it, ends nothing at once either. The record has taken
-	// the person's undo at seq 11 by then, as the boot's listing records it, so the session's retro
-	// is a status change the daemon sets back (sessionStatusWrite), not an edit of a status the record
-	// already holds.
-	ancestor = issueRecord(t, pool, basisAncestor)
-	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "in_progress", 11
-	seedIssue(t, pool, *ancestor)
+	ancestorRecorded(t, pool, "in_progress", 11)
 	copyReading(t, pool, basisAncestor, "retro", 12)
+	seedOutboxRow(t, pool, basisAncestor, record.ReassertStatusWrite("in_progress", "retro", 12))
 	apply("session-retro", retro(12, "session-outside"))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting: the daemon may set that write back", gate)
-	}
-	// The daemon set the session's write back, and the seed reads Dispatch before that write lands,
-	// still showing the session's retro.
-	var over map[string]bool
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		over, err = record.ReassertedStatuses(t.Context(), record.NewStore(), tx, basisAncestor)
-		return err
-	})
-	if !over["retro"] {
-		t.Fatalf("the re-asserts queued over %s's statuses after the session's retro = %v, want one over retro: the daemon sets that write back", basisAncestor, over)
+		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting", gate)
 	}
 	apply("session-retro-seed", seedRead(requestOpen(), intake.AncestorRead{Status: "retro", HandedOver: true}))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("the seed after the session's retro, reading Dispatch still showing retro with the daemon's re-assert queued, left the spec step %#v; want it still waiting", gate)
 	}
-	// A person's event of the ancestor while that set-back stands, the copy showing the session's
-	// retro, ends nothing at once either: the daemon writes retro back.
+	// This event has no changed list, so it cannot retire the rollback.
 	copyReading(t, pool, basisAncestor, "retro", 13)
 	apply("person-under-set-back", retro(13, ""))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {

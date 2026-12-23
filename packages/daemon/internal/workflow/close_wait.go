@@ -1798,8 +1798,7 @@ func waitedFor(issue record.Issue) []string {
 
 // personClosedPast is a person's done on issue, which waits in verifying or whose next change is
 // open (D16, door 6): the close stands, as a person's close does. person is the done's person
-// (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
-// move (sessionStatusWrite). Its message names what the close waited for, since a closed issue
+// (intake.DispatchIssue.DispatchUser), empty for a session's done. Its message names what the close waited for, since a closed issue
 // still takes a message and Dispatch refuses close-wait.md's next version. The stored wait says
 // that the issue closed, and each open reason of a next change that the done ends is marked closed
 // by the person (record.Store.CloseDefectsByPerson). A request of a person ends only on that
@@ -1855,11 +1854,11 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 // (closedHistoryMove keeps a person's request first), a done on a child a door kept a request on
 // at done with the status todo (KeepRequest), and a done on an issue the record holds closed while
 // Dispatch showed another status, which dispatchIssue's status fence lets through to the one path
-// of a done, after sessionStatusWrite. It ends each open reason the done may end by the one rule
+// of a done. It ends each open reason the done may end by the one rule
 // personClosedPast follows (record.Store.CloseDefectsByPerson): a request of a person ends only on
 // that person's own done, or any person's where its door named none. person is the done's person
-// (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
-// move. Where the done leaves a request of a person open, one message names each such request and
+// (intake.DispatchIssue.DispatchUser), empty for a session's done.
+// Where the done leaves a request of a person open, one message names each such request and
 // the act that ends it (requestLeftOpen); where it leaves none, it posts nothing. It writes no
 // stored wait, no change and no status: the leave that follows, where one does, writes the issue as
 // for any done.
@@ -1962,9 +1961,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 // the re-assert finds Dispatch at its status. That ordinary write finishes unwritten where Dispatch
 // refuses it ISSUE_CHANGED for an event that moves no status, such as the upload of close-wait.md
 // the move queues, since the done it then reads again is out of the workflow (statusStillWanted);
-// the re-assert's own rule writes over that done (setBackOwed). A moved child takes no set-back at
-// the status of its hold: the outbox would land that todo before the move's testing, and its echo
-// would read as the child set back to todo, which runs it again (ReenterChild).
+// the re-assert's own rule writes over that done (setBackOwed).
 func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1980,18 +1977,12 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 	switch {
 	case held:
 		told, set = writer, fmt.Sprintf("The daemon set your %s on %s back.", fact.Status, issue.Key)
-	case fact.ActorSession == "":
+	case controllerStatusWrite(fact):
 		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
 	}
 	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
 	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
-		owns := false
-		if held {
-			if owns, err = e.architectOwns(ctx, tx, *issue, writer); err != nil {
-				return err
-			}
-		}
-		if !owns {
+		if !held || writer != issue.Key {
 			closes = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
 		} else {
 			moved, stays, err := e.stoppedMergeVerifies(ctx, tx, *issue)
@@ -2013,36 +2004,13 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
 		return err
 	}
-	// The copy in hand of a held child judges nothing (judgeCloseNoting): one the move stood in
-	// verifying queued the read of its checks at its entry (waitEntered).
+	// A root that moved into verifying already queued its check read at entry.
 	return e.judgeClose(ctx, tx, *issue)
 }
 
-// stoppedMergeVerifies stands issue, a child held with its task stopped whose current generation's
-// work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
-// merge is the merged pull request of the task of its plan that merges, the one that task's run
-// names (record.Store.MergeRunPullRequestRow), as the boot's sweep reads it (sweepMerged), and
-// closeMerged's take makes the move (takeMerge) with that task's walk set at its line's merge,
-// wherever its stop left it. So the task is done at its merge, and the child waits in verifying
-// with its stored wait written and a read of its checks queued, as after a merge in merging, a
-// lingering tree's member included. Every other task of its plan must be done, left, or stand as
-// merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
-// its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
-// observes the done Dispatch shows, so it is the done's set-back (setBackAndJudge).
-//
-// A child on a next change (record.OnNextChange) moves the same way once the change merged a pull
-// request of its own, and the take ends the change at it, marking merged the reasons it carries
-// (changeMerged), as a next change's merge in merging does. The clear that started the change
-// deleted every pull request row that was not open (record.Store.ClearChangeGeneration), but the
-// merge the change follows can come back after it (followedMerge): that row, like none, is no merge
-// of the change, so the child stays held.
-//
-// It answers the child's record as the move left it once the child stands in verifying, and
-// otherwise why it stays held: its next change has merged no pull request of its own, the record
-// holds no merged pull request of that task, another task of its plan is neither done nor stands as
-// merged (inputDone), this process's boot has still to take the links of the running issues
-// (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
-// each). All but the last write nothing.
+// stoppedMergeVerifies moves a root held with its task stopped to verifying at the merge
+// of its stopped task. It returns why the root still waits when the merge, its dependencies
+// or the links of the current run do not yet support that move.
 func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 	if err != nil {

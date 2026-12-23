@@ -317,14 +317,8 @@ func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	}
 }
 
-// The door of an architect's done on a child (mergedThisGeneration) counts the child's own merge by
-// the leave's rule: a merged own row merged as its task's own (merged_as_own) before the run began,
-// while the issue's merge snapshot names another merge, an earlier generation's, which the clear of
-// that generation's rows left behind. The leave takes that row (mergesOfRun's MergedAsOwn), so the
-// door does too: the owning architect's done is set back, the architect is told, and the child
-// stays in reviewing. The fault it catches: a door that counts the own merge by madeInRun alone,
-// under which the done stands on a child whose merge the leave takes.
-func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack(t *testing.T) {
+// The closed run's own merge supplies its production check, not an earlier generation's snapshot.
+func TestAnArchitectsDoneChecksTheChildsOwnMergeRatherThanItsEarlierSnapshot(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	r := newRetroRig(t)
@@ -356,16 +350,10 @@ func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsI
 	}
 	r.at(3 * time.Hour)
 	r.owner(t, child, record.DoneStatus)
-	if got := issueAt(t, r.pool, child); got != phase.Reviewing {
-		t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge counts at the door as at the leave",
-			child, got)
+	if got := issueAt(t, r.pool, child); got != phase.Done {
+		t.Fatalf("after the accepted done, %s stands in %s, want done", child, got)
 	}
-	setBack := func(n record.Notice) bool {
-		return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
-	}
-	if told := noticesOf(t, r.pool, "LEGION-208", "close-waits"); !slices.ContainsFunc(told, setBack) {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-	}
+	checkOf43(t, r, "the accepted close with #41 still in the snapshot")
 }
 
 // closedPullMergerReported is closedPullMergeTask with the merger's start delivered and its

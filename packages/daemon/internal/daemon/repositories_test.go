@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1049,24 +1048,11 @@ func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *
 	}
 }
 
-// A recovery's pass counts a repository as recovered, and tells its release waits, only where
-// GitHub answered for it, has not failed for it again, and no issue fell silent for it while the
-// pass ran. It lets a repository GitHub does not answer for go only where no preparation will
-// read GitHub for it again: no issue fell silent for it since the pass began, a todo issue on it
-// that the pass deferred among them, since the deferral notes it silent (deferUnreadIssues). What
-// a release left to that repository's recovery leaves with its marker, for the architects to be
-// told once (tellLetGoWaits), and stays exactly while the marker does. Every listed repository
-// counted as recovered before, and nothing but an answered read ever let one go.
-//
-// Nothing is settled for a repository a preparation marked while the pass ran, a marker held
-// already or not. An issue a person moves to todo after the pass read the listing is prepared,
-// finds GitHub failing and the marker held, and notes its silence only after the pass settles,
-// its apply waiting on the fact lock the pass's reconcile holds: let go, the repository was listed
-// by no later pass and that issue was never recorded.
+// A repository must stay pending when an issue went silent or a newer preparation marked it
+// while recovery was working on an older listing.
 func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 	t.Parallel()
 	const repo = "stranger/tools"
-	waits := map[string]map[string]releaseWait{repo: {"LEGION-2": {tree: "LEGION-1", parent: "LEGION-1"}}}
 	for _, tc := range []struct {
 		name string
 		// unread and recovering are how the repository stands once the pass's listing has
@@ -1075,15 +1061,12 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 		// what a preparation that ran while the pass did found: GitHub failing (leaveUnread), or
 		// GitHub answering (readAnswered), after the pass took its set.
 		unread, recovering, silent, failed, answeredNow bool
-		// answered is whether the pass recovered it, which is when its release waits are told,
-		// kept whether it is still left unread after the pass, and gone whether the pass took
-		// the release wait on it out with its marker, to tell.
-		answered, kept, gone bool
+		answered, kept                                  bool
 	}{
 		{name: "GitHub answered and the pass left nothing silent", recovering: true, answered: true},
 		{name: "GitHub answered after an issue of the pass fell silent", recovering: true, silent: true},
 		{name: "GitHub answered once and fails again for the todo issue the pass deferred", recovering: true, unread: true, silent: true, kept: true},
-		{name: "GitHub does not answer and no todo issue is left on it", unread: true, gone: true},
+		{name: "GitHub does not answer and no todo issue is left on it", unread: true},
 		{name: "GitHub does not answer and an issue fell silent for it: the todo issue the pass deferred, or an event's after the listing", unread: true, silent: true, kept: true},
 		{name: "an issue moved to todo after the listing finds GitHub failing", unread: true, failed: true, kept: true},
 		{name: "GitHub answers an issue of its own while the pass runs", unread: true, answeredNow: true},
@@ -1099,7 +1082,6 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if tc.silent {
 				w.noteUnread("LEGION-3", repo)
 			}
-			w.releaseWaits = map[string]map[string]releaseWait{repo: maps.Clone(waits[repo])}
 			// The pass takes its set, the repository's mark among it, before anything below.
 			marks := map[string]uint64{repo: w.unreadMarks[repo]}
 			if tc.failed {
@@ -1108,111 +1090,25 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if tc.answeredNow {
 				w.readAnswered(ghrepo.MustParse(repo))
 			}
-			answered, told, dropped := w.settleRecovery([]string{repo}, waits, marks)
-			if got := slices.Contains(answered, repo); got != tc.answered || (len(told) != 0) != tc.answered {
-				t.Fatalf("the pass recovered %v and tells %v, want %s recovered: %v, with its release wait told exactly then", answered, told, repo, tc.answered)
+			answered := w.settleRecovery([]string{repo}, marks)
+			if got := slices.Contains(answered, repo); got != tc.answered {
+				t.Fatalf("the pass recovered %v, want %s recovered: %v", answered, repo, tc.answered)
 			}
 			if _, kept := w.unread[repo]; kept != tc.kept {
 				t.Fatalf("%s is left unread after the pass: %v, want %v", repo, kept, tc.kept)
 			}
-			taken := len(waitingLetGo(dropped)) == 1 && len(w.releaseWaits[repo]) == 0
-			if taken != tc.gone {
-				t.Fatalf("the pass took %v out to tell, leaving %d waits on %s; want its release wait taken out with its marker: %v",
-					dropped, len(w.releaseWaits[repo]), repo, tc.gone)
-			}
 		})
 	}
 }
 
-// release_children leaves a child to a repository's recovery only while the daemon holds the
-// repository unread, and is told so: a wait on a repository its recovery has stopped waiting on
-// (let go, or answered) is refused and holds nothing, so the route falls back to the
-// child-release retry. Before, the wait was held all the same, on a repository no pass lists
-// again, where no recovery read it and no architect was told of it.
-func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
-	t.Parallel()
-	const repo = "stranger/tools"
-	for _, tc := range []struct {
-		name string
-		// unread is whether the marker is held; entry is what the entries hold for the
-		// repository: "" nothing, "recorded" a read issues are recorded on, "unanswered" a read
-		// GitHub did not answer.
-		unread bool
-		entry  string
-		held   bool
-	}{
-		{name: "a repository GitHub did not answer an admission's reads for", unread: true, held: true},
-		{name: "a repository a pass has let go"},
-		{name: "a repository whose refresher read did not answer, with no admission waiting on it", entry: "unanswered"},
-		{name: "a repository an entry records issues on, its marker still held", unread: true, entry: "recorded"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := &workflowRuntime{repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
-			switch tc.entry {
-			case "unanswered":
-				w.repositories.keepRead(ghrepo.MustParse(repo), appInstallations{}, "GitHub answered 502")
-			case "recorded":
-				w.repositories.fill(ghrepo.MustParse("Stranger/Tools"))
-			}
-			if tc.unread {
-				w.unread = map[string]string{repo: "GitHub answered 502"}
-			}
-			if got := w.awaitRecovery("Stranger/Tools", "LEGION-1", "LEGION-2", "LEGION-1"); got != tc.held {
-				t.Fatalf("awaitRecovery = %v, want %v", got, tc.held)
-			}
-			if got := len(w.releaseWaits[repo]) == 1; got != tc.held {
-				t.Fatalf("%d waits held on %s, want one exactly when the wait is accepted", len(w.releaseWaits[repo]), repo)
-			}
-		})
-	}
-}
-
-// A release wait in flight while a preparation records the repository GitHub answered for, and
-// its recovery's pass takes its set, is refused and holds nothing, while a wait filed before the
-// answer is in that pass's set and told by it. So every wait the daemon holds is one a pass reads,
-// and every one it refuses goes to the route's child-release retry
-// (TestWaveReleaseRetriesAChildWhoseRepositoryTheDaemonStoppedHoldingUnread, in the api package,
-// shows that retry records the child). Before, the call read the answer before taking the lock:
-// descheduled between the two, it read the repository unread, then filed the wait after the pass
-// had taken its set, or committed, and no pass ever read it or told its architect.
-//
-// The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set. The pause only lets the call reach that lock: with the entries read under it,
-// there is nothing the call does before it, so the answer does not depend on the pause.
-func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
-	t.Parallel()
-	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
-	w := &workflowRuntime{repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
-	w.unread = map[string]string{repo: "the implement App's installation on zeta/tools could not be read: GitHub answered 502; Legion reads it again"}
-	if !w.awaitRecovery(repo, tree, filed, tree) {
-		t.Fatalf("the wait for %s was refused while zeta/tools is unread", filed)
-	}
-
-	w.recoveringMu.Lock()
-	answered := make(chan bool, 1)
-	go func() { answered <- w.awaitRecovery(repo, tree, inFlight, tree) }()
-	time.Sleep(100 * time.Millisecond)
-	// While the call waits: a preparation records zeta/tools on GitHub's answer and moves it to
-	// the repositories to recover (readAnswered, which takes this lock, so it is written here),
-	// and the recovery's pass takes its set and its waits under the same lock
-	// (recoverRepositories).
-	w.repositories.fill(ghrepo.MustParse(repo))
-	delete(w.unread, repo)
-	w.recovering = map[string]bool{repo: true}
-	taken := maps.Clone(w.releaseWaits[repo])
-	w.recoveringMu.Unlock()
-	held := testwait.Receive(t, "the in-flight release wait's answer", answered)
-
-	if _, told := taken[filed]; !told {
-		t.Fatalf("the pass took the waits %v, want %s, filed before the answer, among them to tell", taken, filed)
+func (w *workflowRuntime) repositoryUnread(resolved string) bool {
+	if _, recorded := w.repositories.lookup(resolved); recorded {
+		return false
 	}
 	w.recoveringMu.Lock()
-	_, stranded := w.releaseWaits[repo][inFlight]
-	w.recoveringMu.Unlock()
-	if held || stranded {
-		t.Fatalf("the wait for %s in flight across the answer was held (%v, holding it: %v) though the pass had taken its set %v: no pass will read it, so it must be refused, for the route to retry the child",
-			inFlight, held, stranded, taken)
-	}
+	defer w.recoveringMu.Unlock()
+	_, waiting := w.unread[strings.ToLower(resolved)]
+	return waiting
 }
 
 // An issue the workflow does not record, such as an operator's claim, works the repository Dispatch

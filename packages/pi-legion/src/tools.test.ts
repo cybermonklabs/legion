@@ -136,18 +136,15 @@ function recordingDaemon(options: {
   const calls: Array<readonly [string, object | undefined]> = [];
   const routes = [
     "gateRegister",
-    "waveRelease",
     "phaseBackward",
     "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
     "rootClose",
-    "childRerun",
     "reviewAssign",
     "planRegister",
     "taskStop",
-    "issueStatus",
     "freshSession",
     "compact",
     "stopAgent",
@@ -561,10 +558,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     { grantId: "grant-208", to: "testing", reason: "the proof is thin", issue: "LEGION-209" },
   ]);
   await expect(
-    run(architect, { op: "release_children", issues: ["LEGION-209"] })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
-  await expect(
     run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual([
@@ -585,10 +578,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "close_root", issue: "LEGION-208" })).resolves.toMatchObject({
     isError: true,
   });
-  await expect(run(architect, { op: "rerun_child", issue: "LEGION-209" })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
   // assign_review records the pull request and head the reviewer of an issue of the tree reviews:
   // a pull request that is no whole number, and a head that is no full commit ID, are refused
   // before any grant is minted.
@@ -622,7 +611,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
+  for (const op of ["sign_off", "close_root", "assign_review"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -638,9 +627,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
         },
       ],
     });
-    await expect(
-      run(session, { op: "set_status", issue: "LEGION-208", status: "todo", sequence: 10 })
-    ).resolves.toMatchObject({ isError: true });
     await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
       content: [
@@ -790,13 +776,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls).toHaveLength(before);
 });
 
-// Architects sent a child operation a `reason`, as close_root and request_backward_move take one,
-// and were told only that the field is refused: five refusals over four days of architect
-// sessions, each sent again without it and its why lost. The daemon keeps no why for a rerun, so a
-// refusal of its `reason` names the fields the operation takes and the dispatch comment on the
-// child the why goes in, before any grant is minted. Any other operation's refusal names the
-// fields it takes alone: it may name no single issue (release_children, whose field is `issues`).
-test("rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in", async () => {
+test("architect operations refuse unknown fields before minting a grant and name the fields they take", async () => {
   const { calls, daemon } = recordingDaemon({});
   const tool = createLegionTool({
     pi,
@@ -810,19 +790,9 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
   });
   const refusals = [
     [
-      { op: "rerun_child", issue: "LEGION-209", reason: "The spec changed" },
-      'rerun_child does not accept field "reason"; it takes issue. Say why in a dispatch comment on the child',
-    ],
-    // Every field the operation does not take is named, as a phase op's refusal names them.
-    [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
       'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
     ],
-    [
-      { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
-      'release_children does not accept field "reason"; it takes issues',
-    ],
-    // A field other than `reason` is refused naming what the operation takes, and nothing more.
     [
       { op: "register_gate", issue: "LEGION-208", artifactId: "spec", version: 1, steps: "spec" },
       'register_gate does not accept field "steps"; it takes issue, artifactId, version, step, basis, basisVersion, reason',
@@ -3442,7 +3412,7 @@ async function summaryLinesOf(daemon: () => LegionDaemonClient): Promise<string[
   return (block !== undefined && block.type === "text" ? block.text : "").split("\n");
 }
 
-test("the controller reads the state without a grant and sets an issue's status with its own", async () => {
+test("the controller reads state without a grant and mints one for an agent action", async () => {
   const state = legionState({
     admission: { cap: 2, active: ["LEGION-208"], waiting: [], blocked: [] },
     issues: {
@@ -3483,30 +3453,14 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(calls).toEqual([["state", CONTROLLER_READER]]);
   expect(minted).toEqual([]);
 
-  // The status write names the last_seq of the reading it was decided on, which the request
-  // carries as expectedSequence: the daemon writes the status at that sequence.
-  await expect(
-    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
-  ).resolves.toEqual({
-    content: [{ type: "text", text: "{}" }],
-    details: {},
-  });
-  expect(minted).toEqual(["ses_controller"]);
-  expect(calls.at(-1)).toEqual([
-    "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
-  ]);
-
-  // fresh_session names the claim by its issue and role, and mints the controller's grant as
-  // set_status does: the daemon decides which claims it reaches. Its answer is the daemon's own,
-  // so the controller reads why nothing restarted the claim's phase; nothing else records it.
+  // A fresh session can succeed without restarting its phase; the answer explains why.
   await expect(
     run({ op: "fresh_session", issue: "LEGION-209", role: "implementer" })
   ).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(notRestarted) }],
     details: notRestarted,
   });
-  expect(minted).toEqual(["ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "freshSession",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
@@ -3529,20 +3483,9 @@ test("the controller reads the state without a grant and sets an issue's status 
     "freshSession",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a missing
-  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
-  // operation of a claim.
+  // These refusals send no request and mint no grant.
   const before = calls.length;
-  const noSequence =
-    "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
-    [
-      { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
-      "todo, backlog, icebox",
-    ],
-    [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
-    [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
-    [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
     [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "controller" },
@@ -3583,7 +3526,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     isError: true,
   });
   expect(calls).toHaveLength(before);
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller"]);
 });
 
 // The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
@@ -3818,10 +3761,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   ]);
 });
 
-// The controller's replace_pod names the issue alone, mints the controller's grant as set_status
-// does, and returns the daemon's answer whole: the round over the issue's pod, its reasons, and
-// whether this request opened it. Refused before any mint for a missing issue and for a field it
-// does not take; a refusal of the daemon's is the tool's failure, its code as the daemon gave it.
+// The daemon's answer distinguishes a new round from one that was already open.
 test("the controller asks for the replacement of an issue's pod with its own grant", async () => {
   const minted: string[] = [];
   // What the daemon answers (issue-pod-update.json): the round the request opened.
@@ -4113,6 +4053,18 @@ test("an architect's operation set is the tree's operations and none of the agen
     "discard_give_up",
   ]);
 });
+
+test.each(["set_status", "release_children", "rerun_child"])(
+  "the legion tool does not advertise %s",
+  (operation) => {
+    const tool = toolFor(claimSession("architect"));
+    const { properties } = z.toJSONSchema(tool.parameters as z.ZodType);
+    const op = properties?.op;
+    const advertised = typeof op === "object" ? op.enum : undefined;
+    expect(advertised).toContain("read_record");
+    expect(advertised).not.toContain(operation);
+  }
+);
 
 // An agent action from an architect's session, named whole with its issue and role, is refused by
 // the operation's name as every operation outside its kind's list is, before a grant is minted or

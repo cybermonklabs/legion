@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -50,13 +49,9 @@ import (
 //     architect is writing the design, and once the gate opens it gives the row back, is named
 //     blocked by that issue, and takes the row again and starts its planning when the issue
 //     closes;
-//  4. a child released through release_children is held, the answer naming the issue it waits on,
-//     and starts when that issue closes, the architect above it (here its tree's) told so by a
-//     child-status notice naming the issue it waited on; and a child released out of backlog is
-//     recorded by the release's own todo write, held at admitted and named blocked on that same
-//     issue as the answer says, while an unblocked one released beside it is started by its
-//     release, and the todo events of those writes, when the daemon's consumer delivers them,
-//     change nothing;
+//  4. starting a blocked child in Dispatch records its wait; when the blocker closes the child
+//     starts and the architect hears why. From backlog, the blocked child waits and its unblocked
+//     sibling starts.
 //  5. a waiting root a person moves to backlog and back to todo is still checked, since only a tree
 //     that ran starts again when Legion takes it back, and is admitted when its blocker closes;
 //  6. a root waiting on an issue Legion keeps no record of and nobody handed to it is admitted by
@@ -319,42 +314,17 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("%s holds a row again and the state still lists it blocked by %v\nstate %s", free, waits, body)
 	}
 
-	// 4. The architect of the root behind the blocked one releases a child that waits on an issue
-	// Dispatch has not finished.
+	// 4. A child enters from Dispatch todo and waits on an unfinished issue.
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
 	setDispatchStatus(t, baseURL, child, "todo")
-	_, body = settled(t, d, "record the child "+child+" under "+free, func(s api.State) bool {
-		recorded, ok := s.Issues[child]
-		return ok && recorded.Phase == phase.Admitted
+	_, body = settled(t, d, "record the child's wait on "+blocked, func(s api.State) bool {
+		waits, held := blockedOn(s, child)
+		issue := s.Issues[child]
+		return held && slices.Equal(waits, []string{blocked}) && issue.Phase == phase.Admitted && issue.Slot == nil && issue.Tree == free
 	})
-	t.Logf("the child is recorded and held at %s before the release:\n%s", phase.Admitted, body)
+	t.Logf("the child is recorded and held at %s:\n%s", phase.Admitted, body)
 
-	status, answer := d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: grant(), Issues: []string{child}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d; body %s", child, status, answer)
-	}
-	var released api.WaveReleaseResponse
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the release of %s from %s: %v", child, answer, err)
-	}
-	want := api.WaveReleaseResponse{
-		Released: []string{child}, Started: []string{},
-		Held: []api.HeldChild{{Issue: child, BlockedBy: []string{blocked}}},
-	}
-	if !reflect.DeepEqual(released, want) {
-		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-		t.Fatalf("release_children answered %s; want %s held on %s and nothing started. The daemon's own state names that "+
-			"same wait at the same moment, admission.blocked = %v\nstate %s", answer, child, blocked, state.Admission.Blocked, body)
-	}
-
-	// The same release out of backlog: Dispatch shows these two children in backlog, so the release
-	// writes them todo, and records each from its own write, in the request, at the sequence
-	// Dispatch answered the write with: the blocked child held at admitted and named in
-	// admission.blocked on the issue the answer named, the free one started, as the answer says.
-	// Before, each was recorded only once its write's todo event came back through the daemon's
-	// Dispatch consumer, after the answer, so a consumer running half an hour behind left both
-	// unrecorded, and the free one unstarted, for that half hour.
+	// Starting out of backlog still lets the ready sibling start while the blocked one waits.
 	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
 	ready := createBlockersIssue(t, baseURL, cfg.Project, "Queued logging refactor", free, nil)
 	for _, key := range []string{stalled, ready} {
@@ -383,63 +353,15 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	t.Logf("the daemon mirrors %s and %s in backlog and keeps no record of either before the release:\n%s", stalled, ready, body)
 
-	// On this bench the release's todo events can reach the daemon before its answer, so a record at
-	// the answer alone does not show the release wrote it. The fact path's own ledger of every fact
-	// it applied (processed_events) shows the release applied a fact of its own for each write, under
-	// the own-write id no Dispatch event carries; on main it applies none. Which of that fact and a
-	// todo event that beat it wrote the record the bench cannot tell, and need not: the api tests
-	// (wave_release_blocked_test.go) record the child from its write with no event delivered at all.
-	ownWrites := func() int {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(t.Context(), `select count(*) from processed_events where source = 'api' and event_id like 'api:status/own-write:%'`).
-			Scan(&count); err != nil {
-			t.Fatalf("read the facts the API applied for its own status writes: %v", err)
-		}
-		return count
+	for _, key := range []string{stalled, ready} {
+		setDispatchStatus(t, baseURL, key, "todo")
 	}
-	ownWritesBefore := ownWrites()
-	status, answer = d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: grant(), Issues: []string{stalled, ready}}, false)
-	appliedByRelease := ownWrites() - ownWritesBefore
-	var recordedAtAnswer int
-	if err := pool.QueryRow(t.Context(), `select count(*) from issues where key = any($1)`, []string{stalled, ready}).
-		Scan(&recordedAtAnswer); err != nil {
-		t.Fatalf("read the daemon's records of %s and %s as the release answered: %v", stalled, ready, err)
-	}
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s = %d; body %s", stalled, ready, status, answer)
-	}
-	if appliedByRelease != 2 || recordedAtAnswer != 2 {
-		t.Fatalf("release_children of %s and %s out of backlog applied %d of its own todo writes and the daemon recorded %d of the two "+
-			"as it answered; want both writes applied by the release itself and both children recorded, not left to their todo events "+
-			"coming back through the Dispatch consumer", stalled, ready, appliedByRelease, recordedAtAnswer)
-	}
-	released = api.WaveReleaseResponse{}
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the release of %s and %s from %s: %v", stalled, ready, answer, err)
-	}
-	t.Logf("release_children of %s and %s out of backlog answered %s", stalled, ready, answer)
-	want = api.WaveReleaseResponse{
-		Released: []string{stalled, ready}, Started: []string{},
-		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
-	}
-	// Started reports the snapshot at the end of the request. The rank reader may
-	// finish before that snapshot or after it; the held child must never be started.
-	if slices.Equal(released.Started, []string{ready}) {
-		want.Started = []string{ready}
-	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want both released, %s held on %s, and at most %s started", answer, stalled, blocked, ready)
-	}
-	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
-		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
+	state, body = settled(t, d, "start the ready child and hold the blocked child", func(s api.State) bool {
+		waits, held := blockedOn(s, stalled)
+		issue := s.Issues[stalled]
+		return held && slices.Equal(waits, []string{blocked}) && issue.Phase == phase.Admitted && issue.Slot == nil &&
+			issue.Tree == free && s.Issues[ready].Tree == free && s.Issues[ready].Phase == phase.Planning
 	})
-	t.Logf("the state once the release of %s and %s answered:\n%s", stalled, ready, body)
-	if waits, ok := blockedOn(state, stalled); state.Issues[stalled].Phase != phase.Admitted || !ok || !slices.Equal(waits, []string{blocked}) {
-		t.Fatalf("Legion took %s, answered held on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s, "+
-			"as the answer said\nstate %s", stalled, blocked, state.Issues[stalled].Phase, state.Admission.Blocked, phase.Admitted, blocked, body)
-	}
 	if got := state.Issues[ready].Phase; got != phase.Planning {
 		t.Fatalf("the free child %s is at %s after its release; want its first phase, %s\nstate %s", ready, got, phase.Planning, body)
 	}
@@ -636,26 +558,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	setDispatchStatus(t, baseURL, elsewhere, "in_progress")
 	unlinked := createBlockersIssue(t, baseURL, cfg.Project, "Unlinked sibling task", free, []string{elsewhere})
 	setDispatchStatus(t, baseURL, unlinked, "todo")
-	settled(t, d, "record the child "+unlinked+" under "+free, func(s api.State) bool {
-		recorded, ok := s.Issues[unlinked]
-		return ok && recorded.Phase == phase.Admitted
+	settled(t, d, "record "+unlinked+" held on "+elsewhere, func(s api.State) bool {
+		waits, held := blockedOn(s, unlinked)
+		issue := s.Issues[unlinked]
+		return held && slices.Equal(waits, []string{elsewhere}) && issue.Phase == phase.Admitted && issue.Slot == nil && issue.Tree == free
 	})
-	status, answer = d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: grant(), Issues: []string{unlinked}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s = %d; body %s", unlinked, status, answer)
-	}
-	released = api.WaveReleaseResponse{}
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the release of %s from %s: %v", unlinked, answer, err)
-	}
-	want = api.WaveReleaseResponse{
-		Released: []string{unlinked}, Started: []string{},
-		Held: []api.HeldChild{{Issue: unlinked, BlockedBy: []string{elsewhere}}},
-	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want %s held on %s and nothing started", answer, unlinked, elsewhere)
-	}
 	var unlinking struct {
 		BlockedBy []string `json:"blocked_by"`
 	}

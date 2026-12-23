@@ -658,10 +658,7 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// A new generation that clears its rows tells its first reviewer no commit: the re-admission of
-// the root (Engine.ClearTreeGeneration, whose promotion starts the member it finds mid-phase),
-// the rerun of a child (ReenterChild) and an adoption (moveIntoTree) each clear the reviewer's
-// row with the rest of the generation, so the review of that generation reads the whole change.
+// The first review after a generation clear must read the whole change.
 func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 	t.Parallel()
 	t.Run("the re-admission of the root", func(t *testing.T) {
@@ -696,28 +693,6 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		readsReviewingTask(t, "the rerun's first round", after.Entry.Task, 9)
 		if !endsNamingNoCommit(after.Entry.Task, after.Entry.Entry) {
 			t.Fatalf("the rerun's first review task = %q, want it to end naming no reviewed commit, `none`: the rerun cleared the generation", after.Entry.Task)
-		}
-	})
-	t.Run("an adoption into another tree", func(t *testing.T) {
-		pool, engine, _ := reviewedChild(t)
-		before := reviewerEntry(t, pool)
-		root := liveRootOf(t, pool, "LEGION-300", 1)
-		member := issueRecord(t, pool, "LEGION-208")
-		member.Status = "todo"
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.AdoptMember(ctx, tx, *member, root, intake.AdoptedChild{Issue: "LEGION-208", Parent: "LEGION-300", Status: "todo"})
-		})
-		if got := issueRecord(t, pool, "LEGION-208").Tree; got != "LEGION-300" {
-			t.Fatalf("the adopted issue stands in tree %s, want LEGION-300", got)
-		}
-		testsIntoReviewing(t, pool, engine)
-		after := reviewerEntry(t, pool)
-		if after.Entry.Entry <= before.Entry.Entry {
-			t.Fatalf("the adopted reviewer is on entry %d, want one above %d: its first round started", after.Entry.Entry, before.Entry.Entry)
-		}
-		readsReviewingTask(t, "the adoption's first round", after.Entry.Task, 9)
-		if !endsNamingNoCommit(after.Entry.Task, after.Entry.Entry) {
-			t.Fatalf("the adoption's first review task = %q, want it to end naming no reviewed commit, `none`: the adoption cleared the generation", after.Entry.Task)
 		}
 	})
 }

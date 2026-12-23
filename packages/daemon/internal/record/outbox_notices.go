@@ -620,9 +620,7 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 // no wait of the two ends by itself. A person's act ends it: the link's removal, the child's close,
 // icebox or move to another parent, or the done of the issue above (cycleAncestor). BlockedBy names
 // that issue too, so a reader that knows no cycle still reads the wait. It is empty, and absent
-// from the wire, on every row whose wait is no such cycle, and on every held child of a wave
-// release (api.HeldChild, an alias of this type), which release_children judges from its
-// children's blocked_by links alone (api's releaseOutcome). A release before this field refuses a
+// from the wire on every row whose wait is no such cycle. A release before this field refuses a
 // tick notice row that carries it (DecodeOutboxPayload, DisallowUnknownFields), so a rollback past
 // it first takes the key off each blocked row of every queued controller notice.
 type BlockedIssue struct {

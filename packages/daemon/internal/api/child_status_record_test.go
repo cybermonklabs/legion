@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -32,37 +33,18 @@ const (
 	statusChild = "LEGION-209"
 )
 
-// statusHarness is the architect's and the controller's status routes over the daemon's own handler
-// chain (daemon/workflow.go: the mirror, the engine, admission) and the workflow core's runner over
-// the same engine, which decides a completion (Options.Completions), with no Dispatch event
-// consumer: whatever moves the record moves it inside the route's own request. The tree LEGION-208
-// is live (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch
-// event sequence 4. The server is the daemon of testDispatchProject, and its log is the harness's
-// (serverLog). Each of configure changes the server's options before it is built.
+// statusHarness runs the mirror, workflow and admission over a live tree with one child.
 func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
-	t.Helper()
-	return statusHarnessOver(t, nil, configure...)
-}
-
-// statusHarnessOver is statusHarness whose server takes its Dispatch from over, which is given the
-// fake the harness fills: a Dispatch that answers some of its calls elsewhere, as one whose status
-// write meets a refused connection (refusingStatusWrites) or the real client against a stand-in
-// (wireDispatch). A nil over serves the fake itself.
-func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
 	handlers, engine := statusHandlers(records)
 	statuses := &statusRecorder{}
-	var served dispatch.Client = statuses
-	if over != nil {
-		served = over(statuses)
-	}
 	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: handlers, Completions: workflowCompletions(h, records, engine), Dispatch: served, PrepareRepository: testRepositories.prepare,
+		Handlers: handlers, Completions: workflowCompletions(h, records, engine), Dispatch: statuses, PrepareRepository: testRepositories.prepare,
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}
 	for _, change := range configure {
@@ -102,14 +84,6 @@ func statusHandlers(records record.Store) ([]intake.Handler, *workflow.Engine) {
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}, engine
 }
 
-// statusEcho is the Dispatch event the daemon's own status write of the child makes, as the
-// consumer decodes it (intake's decodeDispatchEvent): it arrives after the route has answered,
-// behind every event queued before it.
-func statusEcho(seq int64, status string) intake.DispatchIssue {
-	return intake.DispatchIssue{Key: statusChild, Seq: seq, Type: "issue.updated", Status: status, Title: "the child", Parent: statusRoot, Rank: "B",
-		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true}
-}
-
 // superviseRows counts the child's queued supervise rows of op for role. A phase worker's start
 // is one row, which carries the task and waits for the issue's admission slot
 // (workflow.StartOrOwe); a start with no task at all is a role admission brings back beside it,
@@ -126,22 +100,41 @@ func superviseRows(t *testing.T, h *harness, op string, role claim.Role) int {
 	return rows
 }
 
-// assertEchoChangesNothing applies the route's own Dispatch event once the route has answered, as
-// the lagging consumer finally delivers it, and holds the child's record and its queued rows to what
-// the route left.
-func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handler, echo intake.DispatchIssue) {
+func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
 	t.Helper()
-	before, rows := recordedChild(t, h, statusChild), outboxRows(t, h, statusChild)
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo", echo, handlers...); err != nil {
-		t.Fatalf("apply the echo of the route's own write: %v", err)
+	var got *record.Issue
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		got, err = record.NewStore().Issue(ctx, tx, key)
+		return err
+	}); err != nil {
+		t.Fatalf("read %s: %v", key, err)
 	}
-	settleOwedPasses(t, h.store.Pool(), handlers...)
-	if after := recordedChild(t, h, statusChild); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the child after its own write's echo = %#v, want it as the route left it, %#v", after, before)
+	return got
+}
+
+func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
+	t.Helper()
+	rows := map[string]int{}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		found, err := tx.Query(ctx, `select kind, count(*) from outbox where issue = $1 group by kind`, issue)
+		if err != nil {
+			return err
+		}
+		defer found.Close()
+		for found.Next() {
+			var kind string
+			var count int
+			if err := found.Scan(&kind, &count); err != nil {
+				return err
+			}
+			rows[kind] = count
+		}
+		return found.Err()
+	}); err != nil {
+		t.Fatalf("read the outbox rows of %s: %v", issue, err)
 	}
-	if after := outboxRows(t, h, statusChild); !reflect.DeepEqual(after, rows) {
-		t.Fatalf("the child's outbox rows after its own write's echo = %v, want the %v the route left", after, rows)
-	}
+	return rows
 }
 
 // An older plugin still offers its agents an operation that called a child route this daemon no
@@ -205,70 +198,68 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
-// The restart of a running child is its owning architect's backlog, then rerun_child
-// (dispatch://INFRA-3178/spec R5). The root architect writes backlog on the child in Dispatch, and
-// the daemon takes that write from its event as it takes a person's move: the child leaves the
-// workflow at the write's own sequence. rerun_child then starts the child's next run in the record
-// within its own request, as the todo move's event would, without waiting for that event: the
-// rerun writes todo to Dispatch, and the child's entry into planning writes in_progress, the
-// status of that phase, over it. The write's echo, once it arrives, changes nothing.
-func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
+func TestOwningArchitectBacklogAndDispatchTodoRestartTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	backlog := intake.DispatchIssue{Key: statusChild, Seq: 5, Type: "issue.updated", Status: "backlog", Title: "the child", Parent: statusRoot, Rank: "B",
-		ResolvedRepo: "acme/widgets", ActorSession: architect.session}
-	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "owner-backlog", backlog, handlers...); err != nil {
-		t.Fatalf("apply the root architect's backlog of the child: %v", err)
-	}
-	shown := statuses.issues[statusChild]
-	shown.Status, shown.LastSeq = "backlog", 5
-	statuses.issues[statusChild] = shown
-	out := recordedChild(t, h, statusChild)
-	if out == nil || out.Phase != phase.Done || out.Status != "backlog" || out.LastDispatchSeq != 5 || out.Generation != 1 {
-		t.Fatalf("the child after its owning architect's backlog = %#v, want it out of the workflow (phase done, status backlog) at the write's sequence 5", out)
-	}
+	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
 	planners := superviseRows(t, h, "start", claim.RolePlanner)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
+	dispatchStatusMove(t, h, handlers, statuses, statusChild, "todo")
+	waiting := recordedChild(t, h, statusChild)
+	if waiting == nil || waiting.Phase != phase.Admitted || waiting.Status != "todo" || waiting.Generation != 2 || waiting.LastDispatchSeq != 6 {
+		t.Fatalf("the child's Dispatch event left %#v, want generation 2 waiting for admission at sequence 6", waiting)
 	}
-	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
-		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
-	}
-	rerun := recordedChild(t, h, statusChild)
-	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", rerun)
+	// This fixture has no Dispatch rank reader to place the child in the admission line.
+	testrank.Drain(t, h.store.Pool(), handlers...)
+	restarted := recordedChild(t, h, statusChild)
+	if restarted == nil || restarted.Phase != phase.Planning || restarted.Status != "in_progress" || restarted.LastDispatchSeq != 6 || restarted.Generation != 2 {
+		t.Fatalf("the child after its todo = %#v, want generation 2 planning at sequence 6", restarted)
 	}
 	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners+1 {
-		t.Fatalf("planner start rows = %d, want the rerun to start the planner once more than the %d before it", got, planners)
+		t.Fatalf("planner start rows = %d, want one more than the %d before the todo", got, planners)
 	}
-
-	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))
+	if len(statuses.writes) != 0 {
+		t.Fatalf("the daemon wrote status synchronously: %#v", statuses.writes)
+	}
 }
 
-// The controller's set_status moves the record within its own request too: the controller parking
-// a running child stops it at once, and the echo changes nothing.
-func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *testing.T) {
-	h, handlers, statuses := statusHarness(t)
-	grant := controllerGrant(t, h)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: statusChild, Status: "backlog", ExpectedSequence: 4}, nil)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("set_status = %d %s, want 200", recorder.Code, recorder.Body)
+func TestVerificationParkKeepsItsWaitForAControllerWrite(t *testing.T) {
+	for _, status := range []string{"backlog", "icebox"} {
+		for _, byController := range []bool{true, false} {
+			actor := "person"
+			if byController {
+				actor = "controller"
+			}
+			t.Run(status+" by "+actor, func(t *testing.T) {
+				h, handlers, statuses := statusHarness(t)
+				setIssue(t, h, statusChild, func(row *record.Issue) {
+					row.Phase, row.Status, row.DispatchStatus = phase.Verifying, "testing", "testing"
+				})
+				if byController {
+					statuses.moved(statusChild, status)
+					event := intake.OwnStatusWrite(statuses.issues[statusChild], claim.RoleController, "")
+					if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "controller-park", event, handlers...); err != nil {
+						t.Fatalf("apply the controller's park: %v", err)
+					}
+					settleOwedPasses(t, h.store.Pool(), handlers...)
+				} else {
+					dispatchStatusMove(t, h, handlers, statuses, statusChild, status)
+				}
+				var setBacks int
+				if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status'
+					and payload->>'kind' = $2 and payload->>'status' = 'testing'`, statusChild, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
+					t.Fatalf("count the set-backs of %s: %v", statusChild, err)
+				}
+				want := phase.Done
+				if byController {
+					want = phase.Verifying
+				}
+				if got := recordedChild(t, h, statusChild); got == nil || got.Phase != want || got.Status != status || got.ClosedOnChecksAt != nil || setBacks != 0 {
+					t.Fatalf("the child after %s's %s = %#v with %d set-backs, want %s without a checks close or set-back", actor, status, got, setBacks, want)
+				}
+			})
+		}
 	}
-	if len(statuses.writes) != 1 || statuses.writes[0] != (statusWrite{issue: statusChild, status: "backlog", seq: 4}) {
-		t.Fatalf("Dispatch writes = %#v, want the child's backlog", statuses.writes)
-	}
-	parked := recordedChild(t, h, statusChild)
-	if parked == nil || parked.Phase != phase.Done || parked.Status != "backlog" || parked.LastDispatchSeq != 5 {
-		t.Fatalf("the child's record once set_status answered = %#v, want it parked at its write's sequence 5", parked)
-	}
-	if got := superviseRows(t, h, "suspend", claim.RolePlanner); got != 1 {
-		t.Fatalf("planner suspend rows = %d, want the move to stop the planner once", got)
-	}
-
-	assertEchoChangesNothing(t, h, handlers, statusEcho(5, "backlog"))
 }
 
 // close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves

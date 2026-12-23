@@ -115,23 +115,7 @@ default, which changed meanwhile). Each ends where its events would have ended h
 answered: a labelled root is admitted, a child of a live tree is recorded under it, parents
 before children, and a person's issue is left as it is, with no one moving anything. A recovery
 whose listing fails is tried again, 30 seconds doubling to 10 minutes; a restart's boot listing is
-that recovery. While the repository is unread, `release_children` never stops a wave on a child it
-cannot record for it: it answers the child released and goes on with the rest of the wave. When
-every unrecorded issue up to the recorded one is `todo`, on any repository, no notice is sent
-then: the recovery records the child, or, when a `todo` parent never gets recorded, names the
-child in its one notice. Otherwise (a parent on that
-chain is not `todo`) the architect gets a
-`child-release-stalled` notice at once naming the parent to release first; a child the wave would
-write `todo` under such a child is not written, and its notice says to release it again once that
-child is recorded. When the repository is recovered, every child the release left to the recovery
-that is still not recorded is named in one more `child-release-stalled` notice, with what to
-release: a notice to the architect that owns the child's parent, or to the tree's architect when
-that parent is not recorded in the tree. That notice waits while the recovery's listing is held
-for the Dispatch consumer, but for five minutes at most from the first held read (the daemon times
-its next recovery for it), however often the hold is released and made again
-meanwhile: a hold that lasts or keeps coming back (an event that fails at every delivery, say) gets
-the notice then, once, and the recovery still runs in full when the hold releases. If that read
-fails, the daemon tries again on its usual backoff.
+that recovery.
 
 Beside the two role Apps, each preparation asks Dispatch whether its GitHub App, the Envoy App
 whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is installed on the
@@ -1251,7 +1235,7 @@ What each part is for:
   the reviewer's login and `implement_credential`: `token_command` for token mode or `private_key_command` for key mode.
   The line contains no command or key.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
-  No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
+  No phase of the tree starts, no child starts and no merger merges until a person has approved the document of every step listed.
   A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.
   The default is `[spec]`, which the word `root-issues` also means; the empty list `[]` skips the approval, which the word `off` also means.
   A list naming one step twice, and any other word, is refused at load.
@@ -1825,7 +1809,7 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake`, `legion issue status <issue> <status> --sequence <last_seq>`,
+  `legion project`, `legion intake`,
   `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
   shell. Make one long random string in a file only you can read:
 
@@ -2780,21 +2764,16 @@ The command does not infer indirect waits or verify production delivery.
 
 ## Take a tree out
 
-From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as
-the controller does through its `legion` tool's `set_status`. Read the issue first, decide on that
-reading, and pass its `last_seq` as `--sequence`:
+Move the root's status in Dispatch.
+If you make the decision on a particular reading, pass its `last_seq` as `--expected-sequence`:
 
 ```sh
 dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
-legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+dispatch issue-update --issue WIDGETS-12 --status backlog --expected-sequence <last_seq>
 ```
 
-The daemon writes the status at that sequence, so it does not write over a change that Dispatch
-recorded after your reading, such as a person's move. `--sequence` is required and at least 1:
-without it the command exits 2 and sends nothing. When the issue changed after your reading, the
-daemon answers `409 ISSUE_CHANGED`, writes nothing, and the command exits 1: read the issue again,
-decide again, and run the command with the new `last_seq`. An issue of another Dispatch project is
-refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
+Dispatch authorizes the move and refuses a conditional write if the issue changed after the reading.
+On `409 ISSUE_CHANGED`, read the issue again and decide whether the move still applies.
 
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
 its issues held go to the next issues in line. `todo` admits a labelled root again: as one next

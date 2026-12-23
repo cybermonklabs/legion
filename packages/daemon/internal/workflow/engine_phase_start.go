@@ -336,12 +336,9 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // half of the old gate-opening behaviour that needs a slot, and it is deliberately the only half
 // here.
 //
-// It is the one place a child's first phase starts the child's architect (a later phase start
-// starts a failed one again, reviveArchitect), because every door into a child's run — an
-// architect's release_children or rerun_child, a person's todo under a live tree, the close of the
-// last issue a child waited on — reaches the child's first phase only here. A start in each door
-// would start an architect for a child that then waits at admitted for a slot, and build a pod
-// for it. The start is the plain one (gateOpened's), with no task: the architect's catch-up at
+// Starting the child architect here, rather than when Dispatch first sets the issue to todo,
+// avoids creating its pod while it still waits for a slot.
+// The start is the plain one (gateOpened's), with no task: the architect's catch-up at
 // its launch's ready tells it the child and every issue under it (claimReady). Starting a claim
 // that already exists resumes its session, so a child that comes back — a rerun, a person's move
 // back to todo — gets the architect that worked it before (in a new session once supervise's

@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -28,6 +29,8 @@ type StatusChange struct {
 	// same event (DispatchIssue.DaemonActor): the actor is the session of the event's issue that
 	// dispatch.DaemonSession names. The set-back's check passes over the daemon's own changes.
 	DaemonActor bool
+	// Requester keeps Dispatch's controller attribution when the event is read from history.
+	Requester claim.Role
 	// WriteID is the UUID of the marked status write that made the event, as the decoder reads it
 	// on the same event (DispatchIssue.WriteID): the issue's `write_id` on an issue.updated or an
 	// issue.closed, empty on every other event and on the event of every other write. The outbox's
@@ -65,8 +68,9 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed []string `json:"changed"`
-		WriteID string   `json:"write_id"`
+		Changed    []string `json:"changed"`
+		WriteID    string   `json:"write_id"`
+		StatusRole string   `json:"status_role"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
@@ -75,7 +79,18 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	change.WriteID = issue.WriteID
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	change.Requester = statusRequester(event, change.Changed, issue.StatusRole)
 	return change, nil
+}
+
+// Dispatch supplies the role on a status change it accepted from the registered controller.
+// A session ID or a project name alone cannot distinguish such a move from another session's.
+func statusRequester(event dispatchEvent, changed bool, role string) claim.Role {
+	if changed && role == string(claim.RoleController) && event.Actor.Kind == "session" &&
+		event.Actor.ID != "" && !event.daemonActor() {
+		return claim.RoleController
+	}
+	return ""
 }
 
 // statusChanged is the one rule of whether a Dispatch event of type typ, whose payload's changed

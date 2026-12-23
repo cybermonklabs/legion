@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -268,33 +267,10 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-// rerunChild is rerun_child on pathsChild (ownTodoOnChild).
-func rerunChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-	t.Helper()
-	ownTodoOnChild(t, pool, admission, "rerun")
-}
-
-// ownTodoOnChild is the daemon's own todo on pathsChild, which rerun_child and release_children
-// make: the route writes todo on the child in Dispatch and applies the event its own write makes
-// in the request (api's recordOwnStatusWrite).
-func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
-	t.Helper()
-	parent := pathsRoot
-	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
-		LastSeq: 3, ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written, "", "")
-	fact := intake.ObservedIssue(written)
-	fact.Delivered = &event
-	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
-		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
-	}
-}
-
-// personsTodo is a person's move of pathsChild to todo in Dispatch, as its live event carries it.
-func personsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+func dispatchChildTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B"}, admission.engine)
+		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: "ses-architect"}, admission.engine)
 }
 
 // assertChildStarted fails unless the tree's architect was told the child runs again and that it
@@ -411,53 +387,31 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 	return carried
 }
 
-// Each path that opens a generation of an issue says what happens to its plan, and each
-// subtest asserts the first step that starts. A rerun of a child (rerun_child), a person's move
-// of a done child to todo and the re-admission of a root that carries no run open a run whose
-// first step takes the newest plan its owner gave, of any generation, from its start: generation
-// 2 starts at implementing, the first step of `implementer reviewer`, with every count 0, and no
-// planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each one's
-// control is the same path for an issue whose last run took the default steps, because its owner
-// gave no plan: generation 2 starts planning on the default steps. A carried orphan, handed over
-// with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
-// at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
-// that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step. The twin: an issue that ran before the release holds no
-// plan its owner gave, and each path goes on as today on the default steps: a new run starts
-// planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
+// A fresh run takes the newest plan from its first step. A carried run keeps its place and counts.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
-	childPaths := []struct {
-		name string
-		open func(*testing.T, *pgxpool.Pool, *Admission)
-	}{
-		{"a rerun of a child", rerunChild},
-		{"a person's move of a done child to todo", personsTodo},
-	}
-	for _, path := range childPaths {
-		t.Run(path.name+" takes its owner's newest plan from its start", func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := liveTreeWithDoneChild(t, pool)
-			old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
+	t.Run("Dispatch todo on a done child takes the owner's newest plan from its start", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := liveTreeWithDoneChild(t, pool)
+		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
-			path.open(t, pool, admission)
+		dispatchChildTodo(t, pool, admission)
 
-			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
-			assertPlanUnchanged(t, pool, pathsChild, 1, old)
-			assertChildStarted(t, pool, phase.Implementing)
-		})
-		t.Run(path.name+", control: a child whose last run took the default steps starts planning on them", func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := liveTreeWithDoneChild(t, pool)
-			seedDefaultPlan(t, pool, pathsChild, 1)
+		assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
+		assertPlanUnchanged(t, pool, pathsChild, 1, old)
+		assertChildStarted(t, pool, phase.Implementing)
+	})
+	t.Run("Dispatch todo on a done child without an owner's plan starts the default steps", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := liveTreeWithDoneChild(t, pool)
+		seedDefaultPlan(t, pool, pathsChild, 1)
 
-			path.open(t, pool, admission)
+		dispatchChildTodo(t, pool, admission)
 
-			assertTakesDefaultSteps(t, pool, pathsChild, 2)
-			assertChildStarted(t, pool, phase.Planning)
-		})
-	}
+		assertTakesDefaultSteps(t, pool, pathsChild, 2)
+		assertChildStarted(t, pool, phase.Planning)
+	})
 
 	t.Run("a re-admission of a root, not carried, takes its owner's newest plan from its start", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -599,20 +553,18 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	})
 
 	t.Run("an issue that ran before the release goes on as today on each path", func(t *testing.T) {
-		for _, path := range childPaths {
-			t.Run(path.name+" starts planning on the default steps", func(t *testing.T) {
-				pool := migratedPool(t)
-				admission := liveTreeWithDoneChild(t, pool)
+		t.Run("Dispatch todo starts the child on the default steps", func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := liveTreeWithDoneChild(t, pool)
 
-				path.open(t, pool, admission)
+			dispatchChildTodo(t, pool, admission)
 
-				assertTakesDefaultSteps(t, pool, pathsChild, 2)
-				assertChildStarted(t, pool, phase.Planning)
-				if got := storedPlanAt(t, pool, pathsChild, 1); got != nil {
-					t.Fatalf("the run before the release holds the plan %+v, want none", got)
-				}
-			})
-		}
+			assertTakesDefaultSteps(t, pool, pathsChild, 2)
+			assertChildStarted(t, pool, phase.Planning)
+			if got := storedPlanAt(t, pool, pathsChild, 1); got != nil {
+				t.Fatalf("the run before the release holds the plan %+v, want none", got)
+			}
+		})
 		t.Run("a re-admission of a root starts planning on the default steps", func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -684,8 +636,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
 			}
 
-			// The architect's release_children writes todo on the issue (api's enterTodoChild).
-			ownTodoOnChild(t, pool, admission, "release")
+			dispatchChildTodo(t, pool, admission)
 
 			if !tc.given {
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)

@@ -7,8 +7,6 @@ import (
 	"flag"
 	"io"
 	"os"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -49,9 +47,8 @@ func treeOf(root *cobra.Command) string {
 	return strings.Join(treeLines(root), "\n") + "\n"
 }
 
-// `legion`'s tree is the golden one: `config check`, `config reference` and `issue status` where
-// they are, `start` without --check-config, and the commands a program runs hidden. Each case
-// after the walk is a full invocation against a test double, with its exit code and effect.
+// The golden records the available commands and flags, including commands a program runs hidden.
+// The invocations below exercise the parser and command effects separately.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestLegionTreeGolden(t *testing.T) {
@@ -104,26 +101,16 @@ func TestLegionTreeGolden(t *testing.T) {
 			t.Fatalf("legion config-reference --json = %d, stdout %q, stderr %q; want 2 naming legion config reference", code, stdout, stderr)
 		}
 	})
-	t.Run("issue status sets the status through the daemon", func(t *testing.T) {
-		daemon := newControllerDaemon(t)
-		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port), "--sequence", "3")
-		if code != 0 {
-			t.Fatalf("legion issue status DEMO-1 todo = %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
-		}
-		if got := daemon.dispatch.writes; !slices.Equal(got, []string{"DEMO-1=todo"}) {
-			t.Fatalf("Dispatch was asked for %v, want one write of DEMO-1=todo", got)
+	t.Run("issue status is not a command", func(t *testing.T) {
+		code, stdout, stderr := legionRun(t, "issue", "status", "DEMO-1", "todo")
+		if want := "legion issue: unknown command \"status\" for \"legion issue\"\nRun 'legion issue --help' for usage.\n"; code != 2 || stdout != "" || stderr != want {
+			t.Fatalf("legion issue status DEMO-1 todo = %d, stdout %q, stderr %q; want 2 and %q", code, stdout, stderr, want)
 		}
 	})
-	t.Run("status <issue> <status> names issue status", func(t *testing.T) {
-		daemon := newControllerDaemon(t)
-		tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-		code, stdout, stderr := legionRun(t, "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--port", strconv.Itoa(daemon.port))
-		if code != 2 || stdout != "" || !strings.Contains(stderr, `"legion issue status DEMO-1 todo --sequence <n>"`) {
-			t.Fatalf("legion status DEMO-1 todo = %d, stdout %q, stderr %q; want 2 naming legion issue status", code, stdout, stderr)
-		}
-		if requests := daemon.requests(); len(requests) != 0 {
-			t.Fatalf("%d requests reached the daemon, want none", len(requests))
+	t.Run("status still takes a team only", func(t *testing.T) {
+		code, stdout, stderr := legionRun(t, "status", "DEMO-1", "todo")
+		if want := "legion status: name one team (got 2 words)\nRun 'legion status --help' for usage.\n"; code != 2 || stdout != "" || stderr != want {
+			t.Fatalf("legion status DEMO-1 todo = %d, stdout %q, stderr %q; want 2 and %q", code, stdout, stderr, want)
 		}
 	})
 	t.Run("a mutant that keeps config-reference at the top fails the walk", func(t *testing.T) {

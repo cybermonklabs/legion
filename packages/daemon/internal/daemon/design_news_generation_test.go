@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -276,12 +277,8 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 // holder took version 7 of a document the new tree has approved only to version 4, and the news of
 // versions 5, 6 and 7 of it would never be owed.
 //
-// No flow of this daemon leaves such a copy standing where an adoption can take the issue: the two
-// routes take a member that never started a phase, or the tree of a root that never ran (workflow's
-// AdoptionRefusal). So the copy is written through the claim store, as a confirmed prompt's is, and
-// the adoption is the real one, an architect's release applied through admission. The rule is held
-// at the read all the same, since nothing else stands between a copy and the row of an issue
-// another tree took.
+// The copy outlives a stored tree and generation change. Exercise both reads of it: while
+// the turn still holds the confirmed copy, and when the turn reports it ran.
 func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member = "LEGION-900", "LEGION-901"
@@ -314,10 +311,14 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
 
-	applyFact(t, r.pool, "api", "release-"+member, intake.ChildAdoption{Tree: pathRoot,
-		Children: []intake.AdoptedChild{{Issue: member, Parent: pathRoot}}}, r.engine, r.admission)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update issues set tree = $1, parent = $1, generation = 2 where key = $2`, pathRoot, member)
+		return err
+	}); err != nil {
+		t.Fatalf("record the new tree and generation of %s: %v", member, err)
+	}
 	if adopted := readIssue(t, r.pool, member); adopted.Tree != pathRoot || adopted.Generation != 2 {
-		t.Fatalf("%s = %+v after the release, want generation 2 in the tree of %s: the adoption this case is about never happened", member, adopted, pathRoot)
+		t.Fatalf("%s = %+v, want generation 2 in the tree of %s", member, adopted, pathRoot)
 	}
 	r.wantUntold("after the adoption, the credit of the tree the issue left standing", member)
 

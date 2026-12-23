@@ -67,22 +67,8 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-// EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
-// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// backlog, icebox or triage on a child as it takes a person's move (workflow's
-// sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
-// operation of the legion tool makes it. Each thing the rule says stops a loss
-// that the move alone does not stop. A fold names its carrier, and the issues that wait on the
-// folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done stops each worker that the close does not keep. The close keeps
-// the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
-// checking worker. The running turn and session of a kept agent continue, and a kept phase
-// turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
-// leaves the merge queue and closes unless its work should land, because the daemon changes no
-// pull request.
-// Backlog and icebox are for a person's request or a restart, and finished work is done. A child
-// already done takes no status, because a move out of done ends its production check. And a read
-// back after each move finds a move that the daemon set back.
+// EndChildRule is the sequence an architect follows so ending a child does not lose its work
+// or release dependents before they name the issue that carries what they need.
 //
 // It lives here because two packages send it, and api does not import workflow: workflow's
 // refusals and notices over children still in the workflow, and api's refusals of close_root on a
@@ -110,11 +96,10 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
 	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
+	"To restart a parked child, write todo in Dispatch. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-	"After each move, read the child back (dispatch read --issue <KEY>). " +
-	"When the daemon set the move back, write it again."
+	"After each move, read the child back (dispatch read --issue <KEY>)."
 
 // StatusNotTakenYet is the sentence that the architect's refusals over children still in the
 // workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
@@ -172,8 +157,7 @@ func RunsAgain(issue Issue) bool {
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
 // nothing there, and while such a merge stands each start of a phase worker names that branch to
 // its role, whose task tells it to start its working copy there (workflow's started). A next
-// change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree adoption
-// rule also refuses it (workflow's closedTreesMember).
+// change takes no earlier generation's plan (workflow's planFirstStep).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -387,9 +371,8 @@ func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 
 // ReassertedStatuses is every status Dispatch may show for key that the daemon has queued a
 // re-assert of its own over and not yet finished (ReassertStatusWrite, still in the outbox), keyed
-// by that status: a session's write the workflow sets back (workflow's sessionStatusWrite), and the
-// status an act writes ahead of its fact, whose set-back the route queues before the write and the
-// fact drops once it is taken (api's queueSetBack, Store.DropSetBacksOver). A set-back that a later
+// by that status. This includes the rollback of an act that writes before its fact is recorded
+// (api's queueSetBack, Store.DropSetBacksOver). A set-back that a later
 // status change supersedes leaves the outbox in that change's own transaction, where its event
 // reaches the workflow (SupersededSetBacks), or when the outbox finishes it without writing, where
 // its event does not, so its status is no longer among these. The rows are read in key's own
@@ -548,25 +531,6 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 		above = append(above, root)
 	}
 	return above
-}
-
-// OwnsUnder says whether the architect of architectIssue, an issue of tree, owns target, an issue
-// of the same tree, for a move of target into or out of the workflow. members is the tree's
-// records (Store.TreeIssues). The tree root's architect owns every issue of its tree. A
-// sub-architect owns only the issues under its own issue through their recorded parents
-// (Ancestors), and not its own issue: an architect above it moves that issue, as one released it.
-// A chain that leaves the tree, or loops back on itself, ends at the root, so only the root's
-// architect owns an issue on such a chain.
-//
-// It is the one statement of that rule, and two readers ask it: the API's operations on a child
-// (api's childOfTree) and the engine's exception for the owning architect's status on a
-// child (workflow's sessionStatusWrite). Written twice, the API could refuse an architect a child
-// whose status the engine takes from that architect, or the other way round.
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
-	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
 // chainOf is the records an admission pass walks its parent chains over (Ancestors): the pass's
@@ -1651,10 +1615,8 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 // for nothing. A root that never ran, whose recorded parent is a live tree's member, is adopted
 // into that tree before admission reads the line (admit's adoptQueuedRoots), so it is not read as
 // waiting there. A root under a parent unrecorded or recorded as a root, whose Dispatch chain
-// (Ancestry) holds any live root but its own key, is held under an unreleased child of that tree
-// (the ancestry hold) and waits for nothing: it is that tree's unreleased work, which its
-// architect's release, or its parent's, brings into the tree, exactly as release_children's own
-// walk of the chain reaches it. A recorded root on the chain that is not live is passed over. A
+// (Ancestry) holds any live root but its own key, waits until its parent is recorded in that
+// tree. A recorded root on the chain that is not live is passed over. A
 // tree is live here as everywhere (LiveRoots), so the tree of a root held under an unreleased
 // child, or of a root waiting on a person, is live too; once no live root is left on its chain
 // (each lingers or leaves the workflow, or a person moves an ancestor out from under it), the
@@ -2173,15 +2135,9 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 // lifecycle stands open under the workflow's own authority, the root does not linger after its
 // close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
 //
-// It is the one statement of "the tree runs", and the three readers that must agree all call it:
-// the claims nothing will wake (workflow.Stranded), the boot's resume of a suspended phase
-// worker (workflow's booted) and the question whether a session's status write lands on a
-// running tree (workflow's sessionStatusWrite). Each of them acts on the tree as it stands
-// now, and a root waiting in the line runs nothing yet: its architect's first task comes with
-// its promotion, so a claim of it is not stranded, a suspended worker of it is not resumed, and
-// a status write on it is a person's move. The last clause is what a re-admission inside a
-// linger needs: readmit clears the linger while the lifecycle of the run that ended still
-// stands open, so the lifecycle alone would call such a root running.
+// A queued root runs nothing yet, so boot cannot resume its workers and no claim of it is
+// stranded. A re-admission inside a linger clears the linger before the old lifecycle closes;
+// using that lifecycle alone would misclassify the queued root as running.
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }
@@ -2250,12 +2206,8 @@ func ReadRunningRoots(ctx context.Context, tx pgx.Tx, store Store, project strin
 	return RunningRoots(issues, LineFacts{Lifecycles: lifecycles, Gates: gates}), nil
 }
 
-// RootFacts is one root's tree lifecycle and design gate, for the single-root readings of the
-// rules above — TreeLive, which the recording of a todo child under a live tree asks, TreeRunning,
-// which workflow's sessionStatusWrite asks of a session's status write, and QueuedRoot and
-// AwaitsPromotion for a reader holding one root (WaitsForSlot, the outbox's startRoot, workflow's
-// generationStarted): a pass that judges many trees reads them in bulk instead (ReadLineFacts).
-// steps are the design-gate steps the deployment gates.
+// RootFacts reads a single root's tree lifecycle and design gate, for the same rules
+// admission applies in bulk in ReadLineFacts.
 func RootFacts(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (treelifecycle.Lifecycle, TreeGate, error) {
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {

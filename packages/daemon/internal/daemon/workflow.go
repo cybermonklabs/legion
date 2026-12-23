@@ -337,30 +337,20 @@ type workflowRuntime struct {
 	// (readAnswered, deferUnreadIssues), under recoveringMu. silenced is, by the same
 	// repository, each issue whose apply said nothing because the repository was unread
 	// (noteUnread), which the repository's recovery takes into its scope whatever the issue
-	// resolves to by then; releaseWaits is, by repository, each child a release_children left
-	// unrecorded on it (awaitRecovery), whose architect the recovery tells of each it did not
-	// record (tellReleaseWaits), and which leave with the repository's own marker where a pass
-	// stops reading GitHub for it (settleRecovery, tellLetGoWaits); recoveryHeldSince is when a
-	// recovery's listing was first found held with waits to tell (zero for none), so a hold past
-	// the read bounds' holdBound (repositoryReadBounds) tells them, and recoveryBoundChecked
-	// whether a run of the recovery has begun with that bound passed (recoverRepositories), after
-	// which the refresher no longer cuts its wait to it.
+	// resolves to by then.
 	// recheckAfter is the refresher's wait before it runs a job of its own (refreshRepositories),
 	// time.After when nil; a test sees each wait through it.
-	repositories         *repositories
-	installs             appauth.Installations
-	followMu             sync.Mutex
-	followRequested      atomic.Uint64
-	followApplied        atomic.Uint64
-	followEvery          bool
-	followOwed           map[string]bool
-	recoveringMu         sync.Mutex
-	recovering           map[string]bool
-	silenced             map[string]map[string]bool
-	releaseWaits         map[string]map[string]releaseWait
-	recoveryHeldSince    time.Time
-	recoveryBoundChecked bool
-	recheckAfter         func(time.Duration) <-chan time.Time
+	repositories    *repositories
+	installs        appauth.Installations
+	followMu        sync.Mutex
+	followRequested atomic.Uint64
+	followApplied   atomic.Uint64
+	followEvery     bool
+	followOwed      map[string]bool
+	recoveringMu    sync.Mutex
+	recovering      map[string]bool
+	silenced        map[string]map[string]bool
+	recheckAfter    func(time.Duration) <-chan time.Time
 	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
 	// its event log for the write of its listed status failed on Dispatch's side
 	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
@@ -1005,10 +995,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// has not applied that change when the fact applies (workflow's statusMoved). It names
 			// that person too (intake.DispatchIssue.PersonActor), as the change's own event would, so
 			// a request it makes keeps who asked, and a done or a backlog it shows is that person's.
-			// A session's change other than the daemon's own names that session
-			// (intake.DispatchIssue.ActorSession), by the rule the decoder names an event's session by,
-			// so the engine sets its lifecycle status back as it sets back that change's own event
-			// (workflow's sessionStatusWrite), rather than taking it as a person's move.
+			// A controller's proven status change carries its Dispatch role and sequence
+			// so a listing and the delivered event keep the same requester.
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the caller that reads it again,
 			// the retry after the boot or the issue reconcile; every other failed read fails the
@@ -1029,6 +1017,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
+					}
+					if change.Requester != "" {
+						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq

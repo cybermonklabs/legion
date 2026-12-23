@@ -28,11 +28,10 @@ const (
 		"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 		"Do this before done, or at once after a done that you wrote first. " +
 		"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-		"A restart is backlog, then rerun_child. " +
+		"To restart a parked child, write todo in Dispatch. " +
 		"Say why in a dispatch comment. " +
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-		"After each move, read the child back (dispatch read --issue <KEY>). " +
-		"When the daemon set the move back, write it again."
+		"After each move, read the child back (dispatch read --issue <KEY>)."
 	endChildWords         = statusNotTakenYet + " " + endChildRule
 	heldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +

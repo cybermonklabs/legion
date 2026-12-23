@@ -10,10 +10,10 @@
  * the tool's `read_build` reads for the contract this stand-in states on it), the phase completion
  * (`handoff/complete`, the tool's `handoff_complete`), and an owner's routes: `signoff`
  * (`sign_off`), `phase/backward` (`request_backward_move`), `tasks/stop` (`stop_task`),
- * `waves/release` (`release_children`), `gates/register` (`register_gate`) and `plans/register`
- * (`register_plan`). Each of the last eight redeems a grant. No credential route and no grant
- * file: a pane's `gh` and `git` read the rig's token from the gh files under its `GH_CONFIG_DIR`,
- * which `daemon-pane.go` writes, and no agent runs `legion` from bash.
+ * `gates/register` (`register_gate`) and `plans/register` (`register_plan`). The completion and
+ * owner routes redeem a grant. There is no credential route or grant file: a pane's `gh` and `git`
+ * read the rig's token from the gh files under its `GH_CONFIG_DIR`, which `daemon-pane.go` writes.
+ * No agent runs `legion` from bash in this rig.
  *
  * Every request and response body is the Go daemon's (`@legion/contracts/legion-api`): each body is
  * parsed with its route's schema, and one that does not parse is answered 400 naming the schema.
@@ -157,7 +157,6 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -878,8 +877,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/waves/release":
-      return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:

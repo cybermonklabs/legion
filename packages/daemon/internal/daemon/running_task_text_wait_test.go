@@ -2,8 +2,8 @@
 // next start waits: on a parent's open children in awaiting_children, on an admission slot, or,
 // for an owner-step, on the outbox's retry of its publish.
 // Each test boots the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go), makes its issue a parent with a real Dispatch child filed under it and
-// released by its architect, and reads what the daemon delivers after the version: the prompt the
+// owner_steps_rig_test.go), moves a child to todo in Dispatch, and reads what the daemon
+// delivers after the version:
 // start sends the role's own connection (takeText), or the owner-step notice the outbox publishes
 // to the owner's role topic. Each ends with the new text in the owner's part and the line the
 // workflow adds after that part, and holds no old text. A parent's held testing start, whose task
@@ -55,17 +55,11 @@ func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 	}
 }
 
-// childHoldsTheRoot files a child of the walk's issue in Dispatch (childInBacklog) and has the
-// issue's architect release it (release_children), and waits for the admission pass to move the
-// issue, which the open child now holds, to awaiting_children. It answers the child's key.
+// Wait for the parent to hold its start on the child before changing the task text.
 func (r *ownerStepsRig) childHoldsTheRoot() string {
 	r.t.Helper()
 	child := r.childInBacklog()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
-	}
+	r.moveChildToTodo(child)
 	r.waitPhase(phase.AwaitingChildren)
 	return child
 }

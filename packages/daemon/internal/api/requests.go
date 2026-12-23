@@ -61,11 +61,8 @@ const childRouteRemovedContract = 205
 
 // RemovedRoutes is every route a recorded contract's plugin sends a body to that this daemon
 // reads no body at any more, with the first contract whose plugin does not call it: the rows of
-// the numbered entries (frozenRemovedRoutes) and then each entry's (contracts.go). The daemon
-// still registers each such route and answers every call with a refusal of its own that says what
-// the caller does instead, so a plugin below that contract is told why its call did nothing, where
-// an unregistered route would answer "no route". The route reads no body, so no body it is sent
-// is refused as an unknown member.
+// the numbered entries (frozenRemovedRoutes) and then each entry's (contracts.go). It records
+// removals whether or not the server keeps a compatibility refusal for the path.
 //
 // The request gate reads it (request_shapes_test.go). A record of a route that no row of
 // pluginRequests reads passes only where this table names the route at a contract above the

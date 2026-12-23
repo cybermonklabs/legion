@@ -387,30 +387,9 @@ func (r *ncwRig) outcome(key string, mark int64) changeMoveOutcome {
 		queued: r.queuedSince(mark)}
 }
 
-// childTodo is a todo event of the child at seq: a person's, or the daemon's own write's where
-// daemon is set, which carries no write id (a route's write goes on PATCH).
-func childTodo(seq int64, daemon bool) intake.DispatchIssue {
-	fact := intake.DispatchIssue{Key: ncwChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: ncwChild, Parent: ncwRoot, Rank: "B1",
-		ResolvedRepo: "acme/widgets", ClaimKnown: true}
-	if daemon {
-		fact.DaemonActor = true
-	} else {
-		fact.PersonActor = "a-person"
-	}
-	return fact
-}
-
-// routeTodo is the fact a route that writes todo on the child at seq applies in its request, for
-// requester (api's recordOwnStatusWrite): Dispatch's answer to its write, carrying the write's own
-// event (intake.OwnStatusWrite), a status move.
-func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
-	parent := ncwRoot
-	written := dispatch.Issue{Key: ncwChild, Project: testProject, Title: ncwChild, Status: "todo", Parent: &parent, Rank: "B1", LastSeq: seq,
-		ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written, requester, "")
-	fact := intake.ObservedIssue(written)
-	fact.Delivered = &event
-	return fact
+func childTodo(seq int64) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: ncwChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: ncwChild, Parent: ncwRoot, Rank: "B1",
+		ResolvedRepo: "acme/widgets", ClaimKnown: true, PersonActor: "a-person"}
 }
 
 // readmittedRoot is what main gives a todo that re-admits key at generation 3 by its event at seq,
@@ -427,15 +406,9 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 		)}
 }
 
-// keptChange is what a todo at seq gives a child whose next change runs in its live tree (the
-// workflow's keepNextChange, in ReenterChild). before is the child's outcome before the todo. The
-// child stands as it stood: at its generation, on its change, in its phase and its tree, with its
-// re-admission. Dispatch's todo at seq is recorded, and the one row queued writes the change's
-// status back over the todo. No re-entry notice, start or new generation is queued.
-func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutcome {
+func keptChange(before changeMoveOutcome, seq int64) changeMoveOutcome {
 	kept := before
 	kept.shown, kept.seq = "todo", seq
-	kept.queued = []string{statusRow(key, record.ReassertStatusWrite(before.status, "todo", seq))}
 	return kept
 }
 
@@ -479,26 +452,7 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 	return rows
 }
 
-// Every other todo of an issue on its next change takes its own path, whether or not the store
-// keeps an open identity of the change's own todo write: none of them carries a write id, so the
-// workflow takes each down the path a todo with no write id takes. Each move runs twice, with no
-// identity and with one, and gives its result by value, which the comments name:
-//
-//   - a person's todo after admission's promotion asks for the work the child's running change does
-//     already, so the child keeps that change (keptChange): its generation, its change, its phase,
-//     its status, its hold, its gates and its phase rows, with one write of its status back over
-//     the todo and no re-entry;
-//   - the controller's set_status todo and an architect's rerun_child, each with the route's own
-//     fact before its event and with its event before the route's fact: whichever comes first keeps
-//     the change as the person's todo does, and the other finds its sequence applied;
-//   - the hand-over of the child of a closed tree (record.HandOverStatusWrite), with its fence,
-//     while the change's own todo row has not finished: the child is re-admitted as a root of its
-//     own at generation 3, as on main;
-//   - a person's hand-over (record.PersonHandoverStatusWrite) of a root whose work merged, which a
-//     person parked on its next change, which dropped the change's todo row after its identity was
-//     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
-//     closed issue whose work merged, so it starts the root's next change 3, its second, carrying
-//     the request, and no new run of its tree (requestedChange).
+// An unidentified todo must not consume the identity reserved for the daemon's own next-change write.
 func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -513,26 +467,13 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 		kept bool
 	}{
 		{name: "person-todo", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, kept: true},
-		{name: "set-status fact then event", key: ncwChild, setup: promotedChild,
+			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4)) }, kept: true},
+		{name: "session-todo-delivered-twice", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleController))
-				r.apply("dispatch", childTodo(4, true))
-			}, kept: true},
-		{name: "set-status event then fact", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleController))
-			}, kept: true},
-		{name: "rerun-child fact then event", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
-				r.apply("dispatch", childTodo(4, true))
-			}, kept: true},
-		{name: "rerun-child event then fact", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
+				fact := childTodo(4)
+				fact.PersonActor, fact.ActorSession = "", "ses-architect"
+				r.apply("dispatch", fact)
+				r.apply("dispatch", fact)
 			}, kept: true},
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()
@@ -566,7 +507,7 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 				mark := tc.setup(r)
 				want, standing, phases := tc.want, r.standing(tc.key), r.phases(tc.key)
 				if tc.kept {
-					want = keptChange(tc.key, r.outcome(tc.key, mark), 4)
+					want = keptChange(r.outcome(tc.key, mark), 4)
 				}
 
 				tc.move(r)
@@ -784,15 +725,7 @@ func childParked(seq int64) changeMoveOutcome {
 		)}
 }
 
-// A boot listing of the promoted child whose newest status change, at or below the listing's
-// sequence, is someone else's, so its preparation names no write on the listed fact although the
-// store keeps an open identity of the change's own todo write: a person's todo, a person's backlog,
-// and Dispatch at the promotion's in_progress because the change's own todo never landed (its
-// fence failed, and the identity stays open until the sweep). Each listing gives its result by
-// value: the person's todo asks for the work the child's running change does already, so the child
-// keeps that change with its phase rows, and one write sets its status back over the todo
-// (keptChange); the backlog takes it out of the workflow, as on main; the in_progress is recorded
-// as what Dispatch shows, and nothing else moves, as on main. The identity stays open.
+// A listing without a write ID must not consume the identity of the daemon's own todo.
 func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -815,7 +748,7 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 			mark := r.lastRow()
 			want, standing, phases := tc.want, r.standing(ncwChild), r.phases(ncwChild)
 			if tc.kept {
-				want = keptChange(ncwChild, r.outcome(ncwChild, mark), 4)
+				want = keptChange(r.outcome(ncwChild, mark), 4)
 			}
 
 			r.reconcile(tc.listed)
@@ -858,7 +791,7 @@ func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
 
 	r.movedNothing(ncwChild, before, 2, 2, mark)
 	mark = r.lastRow()
-	backlog := childTodo(3, false)
+	backlog := childTodo(3)
 	backlog.Status = "backlog"
 	r.apply("dispatch", backlog)
 	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childParked(3)) {

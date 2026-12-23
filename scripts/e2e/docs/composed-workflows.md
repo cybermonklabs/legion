@@ -75,6 +75,8 @@ Keep logs, dumps and installed source archives out of the repository.
 The pinned capture overlays one `_test.go` harness on the producer's archive.
 It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
+Both forms start the child with a person's Dispatch `PATCH` to `todo`.
+The capture waits for that child to plan on its own slot in the parent's tree before saving its state and event log.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 This overlay compiles that release's `PlanDocument` as a test binary.
 The removal controls apply one patch to a disposable copy of the committed head.

@@ -309,7 +309,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // next work, and every clause of it holds of the root the shape is written for.
 // Only the fresh tree is told that nothing else starts it and that no message is coming, and only
 // while no member of its tree runs: it holds no gate row, so no person has a step of it to review,
-// and a child released under its closed gate waits for that gate (api's WaveReleaseResponse). A
+// and a child set to todo in Dispatch still waits for the tree's gate. A
 // fresh tree whose member runs is told instead that its own first phase waits for its gate. A
 // carried root is told whether the daemon starts the worker of the phase it stands in
 // (admit's startMidPhaseMembers for the phase that came with it, the transition that moved it for

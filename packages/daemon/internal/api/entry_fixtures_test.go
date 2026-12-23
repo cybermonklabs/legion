@@ -90,6 +90,7 @@ func rewritingFixtures() bool {
 // declares and no entry before it opened, and holds no value unless the entry adds one too.
 // answers.json and enumerated-fields.json hold the numbered entries' rows alone, so these two
 // lists are where a reader with no Go toolchain finds an entry's rows.
+// A removed route drops from each answer row that named it, dropping a row that loses every route.
 type entryFixture struct {
 	Answers        []answerChange       `json:"answers"`
 	Routes         []routeChange        `json:"routes"`
@@ -214,6 +215,7 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 		if answerRows, err = withAnswerRows(entry, answerRows, refused); err != nil {
 			return nil, err
 		}
+		answerRows = withoutRemovedAnswerRoutes(answerRows, removedAnswerRoute(entry.fixture.Routes))
 		if enumeratedRows, err = withEnumeratedRows(entry, enumeratedRows, refused); err != nil {
 			return nil, err
 		}
@@ -632,7 +634,7 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 			fixture.Routes = append(fixture.Routes, change)
 		}
 	}
-	rows, err := answerRowsOf(before.Answers, at.Answers, at.Contract)
+	rows, err := answerRowsOf(withoutRemovedAnswerRoutes(before.Answers, removedAnswerRoute(fixture.Routes)), at.Answers, at.Contract)
 	if err != nil {
 		return entryFixture{}, err
 	}
@@ -643,6 +645,14 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 	}
 	fixture.EnumeratedRows = fields
 	return fixture, nil
+}
+
+func removedAnswerRoute(routes []routeChange) func(string) bool {
+	return func(route string) bool {
+		return slices.ContainsFunc(routes, func(change routeChange) bool {
+			return change.Change == changeRemove && change.Route == route
+		})
+	}
 }
 
 // keysOfEither is every key of a or b, sorted.
@@ -977,6 +987,38 @@ func TestEntryFixtures(t *testing.T) {
 	requests := requestsOfEntries(t, entries)
 	if err := writeEntryFixtures(t, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStatusRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
+	if rewritingFixtures() {
+		t.Skip("the fixtures are being rewritten")
+	}
+	composed := buildRecords(t)
+	number := entryNumber(retiredStatusRoutesContract)
+	at := slices.IndexFunc(composed, func(record contractRecords) bool { return record.Contract == number })
+	if at < 1 {
+		t.Fatalf("contract %d and its preceding entry are not in the fixture records", number)
+	}
+	before, after := composed[at-1], composed[at]
+	for _, route := range []string{"POST /legion/v1/issues/status", "POST /legion/v1/waves/release", "POST /legion/v1/children/rerun"} {
+		hasRequest := func(request requestShape) bool { return request.Route == route }
+		hasAnswer := func(answer Answer) bool { return slices.Contains(answer.Routes, route) }
+		if !slices.ContainsFunc(before.Requests, hasRequest) || !slices.ContainsFunc(before.Answers, hasAnswer) {
+			t.Errorf("contract %d lost the historical request or answer for %s", before.Contract, route)
+		}
+		if slices.ContainsFunc(after.Requests, hasRequest) || slices.ContainsFunc(after.Answers, hasAnswer) {
+			t.Errorf("contract %d still lists a request or answer for %s", after.Contract, route)
+		}
+	}
+	if slices.ContainsFunc(after.Answers, func(answer Answer) bool { return answer.ID == "wave-release" }) ||
+		slices.ContainsFunc(after.Records, func(shape contractShape) bool { return shape.Answer == "wave-release" }) {
+		t.Error("the removal left an answer for a wave release")
+	}
+	if !slices.ContainsFunc(after.Answers, func(answer Answer) bool {
+		return answer.ID == AnswerEmptyObject && slices.Contains(answer.Routes, "POST /legion/v1/signoff")
+	}) || !slices.ContainsFunc(after.Answers, func(answer Answer) bool { return answer.ID == AnswerRefusal }) {
+		t.Error("the removal dropped a shared answer still in use")
 	}
 }
 

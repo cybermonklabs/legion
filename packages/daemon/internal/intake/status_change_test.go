@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -147,6 +148,44 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 			t.Fatalf("the event reads %+v, want %+v: it changed no status", got, want)
 		}
 	})
+}
+
+func TestControllerStatusAuthorSurvivesLiveAndHistoryReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, changed, role string
+		want                claim.Role
+	}{
+		{"controller status", "status", "controller", claim.RoleController},
+		{"unmarked status", "status", "", ""},
+		{"non-status edit", "title", "controller", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := json.RawMessage(fmt.Sprintf(`{"type":"issue.updated","issue_key":"LEGION-208","seq":2,
+				"actor":{"kind":"session","id":"session-controller"},
+				"payload":{"key":"LEGION-208","status":"backlog","changed":[%q],"status_role":%q}}`, tc.changed, tc.role))
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			var unread []string
+			live, err := decodeDispatchEvent(event, &unread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := live.(DispatchIssue).Requester; got != tc.want {
+				t.Errorf("live requester = %q, want %q", got, tc.want)
+			}
+			if history.Requester != tc.want {
+				t.Errorf("history requester = %q, want %q", history.Requester, tc.want)
+			}
+		})
+	}
 }
 
 // An event the reader cannot decode is an error, so the set-back's check never takes a log it

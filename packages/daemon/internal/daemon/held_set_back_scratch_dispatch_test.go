@@ -1,25 +1,31 @@
 package daemon
 
 import (
+	"context"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldSetBackWorld boots a rig whose outbox holds what held holds and builds one pending run in it:
-// R's spec step registered on P's open approval request, P a live root of its own tree, and none of
-// either issue's Dispatch rows left in the outbox. It then holds P's status lane and has a session
-// that holds no claim in P's tree write retro on P, which the daemon sets back
-// (workflow's sessionStatusWrite): the set-back over retro, observed at that write's sequence,
-// stays queued behind the hold. R's pending-basis seed the session's retro cued reads P in retro
-// while that set-back stands, changes nothing and is left unspent, and R still waits. It answers
-// the session's retro as Dispatch's event log holds it.
+// Model an upgrade with an older daemon's queued reassertion and the observed Dispatch status.
+// The new daemon must not be asked to create that set-back.
 func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHandoverRig, pendingRun, scratchEvent) {
 	t.Helper()
 	r := newPersonHandoverRig(t, 16)
-	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
+	r.tune = func(o *overrides) {
+		o.holdOutbox = held.holds
+		o.dropConsumedEvent = func(fact intake.Fact) bool {
+			move, ok := fact.(intake.DispatchIssue)
+			return ok && move.ActorSession != "" && move.Status == "retro"
+		}
+	}
 	r.boot()
 	// The record of what the daemon writes to the outbox (writtenNotices, which pendingEnded reads)
 	// starts before any issue of the proof exists, and stays on the database across a boot.
@@ -34,9 +40,26 @@ func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHa
 	r.patch(run.parent.Key, asSession, map[string]any{"status": "retro"})
 	retro := r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" && e.Actor.Kind == "session" })
 	r.applied(retro)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set dispatch_status = 'retro', last_dispatch_seq = $2 where key = $1`,
+			run.parent.Key, retro.Seq); err != nil {
+			return err
+		}
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: run.parent.Key, Project: r.cfg.Project, Seq: retro.Seq,
+			Status: record.Carry("retro"), Applied: true}); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(run.parent.Key, record.ReassertStatusWrite("in_progress", "retro", retro.Seq), time.Now())
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("seed the previously queued set-back: %v", err)
+	}
 	if setBacks := r.setBacksAt(run.parent.Key, retro.Seq); len(setBacks) != 1 || setBacks[0].ObservedStatus != "retro" {
-		t.Fatalf("the set-backs of %s observed at the session's retro (seq %d) = %+v, want one over retro: the daemon sets that write back",
-			run.parent.Key, retro.Seq, r.statusRows(run.parent.Key))
+		t.Fatalf("the held set-backs of %s at seq %d = %+v, want the seeded set-back over retro", run.parent.Key, retro.Seq, setBacks)
 	}
 	r.dispatchRowsDone(run.root.Key)
 	r.stillPending(run, "the session's retro of "+run.parent.Key)

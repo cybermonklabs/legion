@@ -97,9 +97,7 @@ func Unfinished(rows map[string]Row, key string) []string {
 }
 
 // UnfinishedOf judges the supplied blockedBy list in its order, as Unfinished judges a mirrored
-// issue's own list. It takes the list from the caller for an issue whose own
-// row may not exist yet: release_children answers for a child it has only just written todo,
-// whose row arrives with that write's event, from the blockers Dispatch just showed it.
+// issue's own list, including a list supplied before the issue has a mirror row.
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {

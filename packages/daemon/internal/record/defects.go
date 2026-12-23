@@ -38,10 +38,8 @@ const (
 	DefectKindUnmergedHead DefectKind = "unmerged_head"
 )
 
-// RequesterPerson is who asked for a request a person made: a Dispatch user's event, an operator's
-// `legion issue status`, the daemon's todo of a person's approval, and a request that names no
-// actor. A request of the controller names claim.RoleController, and one of an architect
-// claim.RoleArchitect.
+// RequesterPerson identifies requests made by a Dispatch user or attributed to a person
+// by default. A default attribution still carries no Dispatch user ID.
 const RequesterPerson claim.Role = "person"
 
 // DefectClosedByPerson is the withdrawal reason of each defect a person's done ended when it
