@@ -211,7 +211,7 @@ export function ActivityTable<T>({
             {table.getRowModel().rows.map((row) => (
               <tr
                 key={row.id}
-                className="border-b border-border last:border-b-0 hover:bg-surface-hover"
+                className="activity-row border-b border-border last:border-b-0 hover:bg-surface-hover"
               >
                 {row.getVisibleCells().map((cell) => (
                   <td

@@ -57,7 +57,7 @@ function CandidateRow({
   pending: boolean;
 }) {
   return (
-    <li className="flex min-w-0 flex-col gap-3 px-4 py-4 sm:flex-row sm:justify-between sm:px-5">
+    <li className="activity-row flex min-w-0 flex-col gap-3 px-4 py-4 sm:flex-row sm:justify-between sm:px-5">
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <h2 className="text-[15px] font-semibold break-words">

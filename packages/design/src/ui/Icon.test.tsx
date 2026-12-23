@@ -3,7 +3,7 @@ import { render } from "@testing-library/react";
 import { Icon } from "./Icon";
 import { ICON_NAMES } from "./icons";
 
-test("the shared icon set includes the external link and copy marks", () => {
+test("the shared icon set has the declared names", () => {
   expect([...ICON_NAMES].sort() as string[]).toEqual(
     [
       "assign",
@@ -15,6 +15,7 @@ test("the shared icon set includes the external link and copy marks", () => {
       "external-link",
       "more",
       "order",
+      "question",
     ].sort()
   );
 });

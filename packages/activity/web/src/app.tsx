@@ -65,12 +65,25 @@ function addressUrl(address: Address) {
   return `/${address.view?.id ?? "timeline"}?${params}`;
 }
 
-function TreePicker({ address, select }: { address: Address; select: (keys: string[]) => void }) {
+function TreePicker({
+  address,
+  select,
+}: {
+  address: Address;
+  select: (keys: string[], scope: Address["discoveryScope"]) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const discovery = address.view?.id === "discovery";
+  const [discoveryScope, setDiscoveryScope] = useState(address.discoveryScope);
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (discovery && discoveryScope === "all") {
+      select([address.rootKey, ...address.related], "all");
+      setOpen(false);
+      return;
+    }
     const keys = [
       ...new Set(
         text
@@ -84,7 +97,7 @@ function TreePicker({ address, select }: { address: Address; select: (keys: stri
       setError("Enter one to eight issue keys, such as VLX-5003.");
       return;
     }
-    select(keys);
+    select(keys, discoveryScope);
     setOpen(false);
   }
   return (
@@ -94,26 +107,48 @@ function TreePicker({ address, select }: { address: Address; select: (keys: stri
         if (next) {
           setText([address.rootKey, ...address.related].join(", "));
           setError("");
+          setDiscoveryScope(address.discoveryScope);
         }
         setOpen(next);
       }}
     >
       <PopoverTrigger
         render={
-          <Button variant="secondary">{`${address.rootKey}${address.related.length ? ` +${address.related.length}` : ""} ▾`}</Button>
+          <Button variant="secondary">
+            {discovery && address.discoveryScope === "all"
+              ? "All projects ▾"
+              : `${address.rootKey}${address.related.length ? ` +${address.related.length}` : ""} ▾`}
+          </Button>
         }
         className="min-h-11"
         aria-label="Choose issue trees"
       />
       <PopoverPopup className="w-72 p-4">
         <form className="grid gap-3" onSubmit={submit}>
-          <Field label="Issue roots" error={error || undefined}>
-            <Input
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              placeholder="VLX-5003, VLX-5011"
-            />
-          </Field>
+          {discovery && (
+            <label className="grid gap-1 text-sm">
+              Discovery scope
+              <select
+                value={discoveryScope}
+                onChange={(event) =>
+                  setDiscoveryScope(event.currentTarget.value === "all" ? "all" : "tree")
+                }
+                className="min-h-11 rounded-md border border-border-strong bg-bg px-2"
+              >
+                <option value="tree">Current tree</option>
+                <option value="all">All projects</option>
+              </select>
+            </label>
+          )}
+          {(!discovery || discoveryScope === "tree") && (
+            <Field label="Issue roots" error={error || undefined}>
+              <Input
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                placeholder="VLX-5003, VLX-5011"
+              />
+            </Field>
+          )}
           <Button type="submit">Apply</Button>
         </form>
       </PopoverPopup>
@@ -206,31 +241,14 @@ export function App() {
             </Menu>
           </nav>
           <div className="ml-auto flex items-center gap-2">
-            {address.view?.id === "discovery" && (
-              <select
-                aria-label="Discovery scope"
-                value={address.discoveryScope}
-                className="min-h-11 rounded-md border border-border-strong bg-bg px-2 text-sm"
-                onChange={(event) =>
-                  navigate({
-                    ...address,
-                    discoveryScope: event.currentTarget.value === "all" ? "all" : "tree",
-                  })
-                }
-              >
-                <option value="tree">Current tree</option>
-                <option value="all">All projects</option>
-              </select>
+            {!standalone && (
+              <TreePicker
+                address={address}
+                select={([rootKey, ...related], discoveryScope) => {
+                  if (rootKey) navigate({ ...address, rootKey, related, discoveryScope });
+                }}
+              />
             )}
-            {!standalone &&
-              (address.view?.id !== "discovery" || address.discoveryScope === "tree") && (
-                <TreePicker
-                  address={address}
-                  select={([rootKey, ...related]) => {
-                    if (rootKey) navigate({ ...address, rootKey, related });
-                  }}
-                />
-              )}
             {(address.view?.standalone === true || address.view?.clock !== false) && (
               <select
                 aria-label="Time window"

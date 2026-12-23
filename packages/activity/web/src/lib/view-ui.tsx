@@ -1,4 +1,4 @@
-import { Count, Icon } from "@legion/design/ui";
+import { Count, Icon, IconButton, Tooltip } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
 export const recordLinkStyle =
@@ -98,9 +98,15 @@ export function AskAbout({ issue, session, pull }: RecordTarget) {
       : (issue ?? "this issue tree");
   params.set("question", `What happened on ${subject}?`);
   return (
-    <a className={`${recordLinkStyle} whitespace-nowrap text-xs`} href={`/ask?${params}`}>
-      Ask about this
-    </a>
+    <span className="activity-ask-action inline-flex">
+      <Tooltip label="Ask about this">
+        <IconButton
+          label={`Ask about ${subject}`}
+          icon="question"
+          onClick={() => globalThis.location.assign(`/ask?${params}`)}
+        />
+      </Tooltip>
+    </span>
   );
 }
 
