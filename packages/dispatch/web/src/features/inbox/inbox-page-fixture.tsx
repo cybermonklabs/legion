@@ -367,12 +367,13 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   };
 }
 
+export const ROW_MARK_SELECTOR =
+  '[data-row-part="selection"] button[role="checkbox"], input[type="checkbox"]:not([aria-hidden="true"])';
+
 /** The mark of the row `id` names, as the list draws it now. */
 export function markOf(id: string): HTMLElement {
-  const mark = document.querySelector<HTMLElement>(
-    `[data-inbox-row="${id}"] input[type="checkbox"]`
-  );
-  if (mark === null) throw new Error(`${id} mark missing`);
+  const mark = shortRow(id).querySelector<HTMLElement>(ROW_MARK_SELECTOR);
+  if (mark === null) throw new Error(`No selection mark on Inbox row ${id}`);
   return mark;
 }
 

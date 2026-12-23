@@ -126,6 +126,7 @@ import {
   mockPeople,
   movableReadingPaneWidth,
   narrowIssueOf,
+  ROW_MARK_SELECTOR,
   RouteProbe,
   renderInbox,
   rowIds,
@@ -4765,16 +4766,6 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
     rect.mockRestore();
     scrolled();
   };
-}
-
-const ROW_MARK_SELECTOR =
-  '[data-row-part="selection"] button[role="checkbox"], input[type="checkbox"]:not([aria-hidden="true"])';
-
-/** The mark of the row `id` names, as the list draws it now. */
-function markOf(id: string): HTMLElement {
-  const mark = shortRow(id).querySelector<HTMLElement>(ROW_MARK_SELECTOR);
-  if (mark === null) throw new Error(`No selection mark on Inbox row ${id}`);
-  return mark;
 }
 
 function markIsChecked(box: HTMLElement): boolean {
