@@ -1,4 +1,4 @@
-/** The readers of the module specifiers a file names, which census groups count imports from.
+/** Module specifiers that source files and embedded commands name.
  *
  *  `parsedImports` reads them from TypeScript's own syntax tree (`ts.createSourceFile`), never
  *  with `ts.preProcessFile`, which returns no specifier for a namespace re-export
@@ -20,7 +20,7 @@ import * as ts from "typescript";
 export interface WrittenImport {
   /** The specifier as written, without its quotes. */
   readonly specifier: string;
-  /** The form that names it, as the census prints it: `import`, `import type`,
+  /** The form that names it, as the check prints it: `import`, `import type`,
    *  `export * as … from`, `import()`, `require()`, `JSDoc @import`, ..., or `in text` for what
    *  the text pass reads. */
   readonly form: string;
