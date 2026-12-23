@@ -31,6 +31,7 @@ private theorem releaseRoute {s t : RuleRunner.State} {p event e}
     · exact actual
     · cases observed <;> contradiction
   case acceptReady => subst e; contradiction
+  case recoverReady => subst e; contradiction
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> simp at seen
     subst e
@@ -138,6 +139,13 @@ private theorem composedEpochGuard {s t : RuleRunner.State} {p e event limits}
     expose_names
     intro a found
     obtain rfl := Option.some.inj (found.symm.trans pending.2.2)
+    exact ⟨current.1.resolve_right (by intro mutant; cases mutant.1),
+      originalEndsOlder (current.2.resolve_left (by intro no; rw [configured] at no; cases no))⟩
+  case recoverReady =>
+    subst e
+    expose_names
+    intro a found
+    obtain rfl := Option.some.inj (found.symm.trans live.1.2.2)
     exact ⟨current.1.resolve_right (by intro mutant; cases mutant.1),
       originalEndsOlder (current.2.resolve_left (by intro no; rw [configured] at no; cases no))⟩
   case gap =>

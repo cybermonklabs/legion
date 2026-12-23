@@ -78,6 +78,19 @@ private theorem modeFleetFrame (s : RuleRunner.State) (i : IssueId) {t p e}
         rfl
       · exact ite_eq_right h
 
+private theorem readyFleetFrame {s : TimedFleet.State} {id : SessionId} {ticket : StartClock} {next : World}
+    (move : Move s.fleet.engine.world .daemon (.receiveRunning id) next) (fact : FleetFact)
+    (other : Part.daemon ≠ fact.owner) :
+    (NativeTiming.acceptReady s id ticket next).read fact = s.read fact := by
+  cases fact
+  case core f =>
+    have owned := everyWriteUsesFactOwner move f other
+    unfold TimedFleet.State.read NativeTiming.acceptReady
+    split
+    · cases f <;> first | exact (other rfl).elim | exact owned
+    · exact owned
+  all_goals first | rfl | exact (other rfl).elim
+
 private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t)
     (fact : FleetFact) (other : p ≠ fact.owner) : t.fleet.read fact = s.fleet.read fact := by
   cases move <;> try rfl
@@ -96,15 +109,8 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨rfl, observed⟩
     · exact writesOnlyOwnedFacts actual fact other
     · exact observationFrame observed fact other
-  case acceptReady =>
-    cases fact
-    case core f =>
-      have owned := everyWriteUsesFactOwner (‹Move _ _ _ _›) f other
-      unfold TimedFleet.State.read NativeTiming.acceptReady
-      split
-      · cases f <;> first | exact (other rfl).elim | exact owned
-      · exact owned
-    all_goals first | rfl | exact (other rfl).elim
+  case acceptReady => exact readyFleetFrame (by assumption) fact other
+  case recoverReady => exact readyFleetFrame (by assumption) fact other
   case applyStop =>
     cases fact <;> first | rfl | exact (other rfl).elim | next f =>
       cases f <;> first | rfl | exact (other rfl).elim
@@ -157,7 +163,8 @@ private def LaneFrames (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event
       (t.request.map RequestTransport.Cursor.timedOut) = (s.request.map RequestTransport.Cursor.timedOut)) ∧
     (p ≠ .dispatch → (t.gap.map GapControls.Cursor.published) = (s.gap.map GapControls.Cursor.published)) ∧
     (∀ c d, s.request = some c → t.request = some d → c.wire ≠ d.wire →
-      (e = .request (.publish c.id) ∧ p = .dispatch ∧ d.wire = (fleet s).workReplies c.id) ∨
+      ((e = .request (.publish c.id) ∨ ∃ reply, e = .request (.replay c.id reply) ∧ d.wire = some reply) ∧
+        p = .dispatch ∧ d.wire = (fleet s).workReplies c.id) ∨
       ((e = .request (.receive c.id) ∨ e = .request (.lose c.id)) ∧
         p = .daemon ∧ d.wire = none ∧ (fleet t).workReplies = (fleet s).workReplies)) ∧
     (t.mode.landed ≠ s.mode.landed → ∃ id, e = .mode (.landAuthorizedMerge id) ∧ p = .agent) ∧

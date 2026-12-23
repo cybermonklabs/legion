@@ -215,6 +215,12 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     have frame := moveDelivery native (by intro i bad; cases bad)
     unfold world NativeTiming.acceptReady
     split <;> exact frame
+  case recoverReady =>
+    have native := ‹Move _ _ _ _›
+    apply unchangedProtected
+    have frame := moveDelivery native (by intro i bad; cases bad)
+    unfold world NativeTiming.acceptReady
+    split <;> exact frame
   case drain =>
     have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
