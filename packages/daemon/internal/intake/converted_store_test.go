@@ -75,6 +75,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, want: "read the cutover marker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			if tc.marker != "" {
 				cutover(t, pool, tc.marker)
