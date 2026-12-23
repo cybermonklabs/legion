@@ -178,3 +178,73 @@ func TestSessionStateObligationUsesTheProjectDaemonAndItsSource(t *testing.T) {
 		t.Fatalf("unexpected session-state obligations: %+v, %v", obligations, err)
 	}
 }
+
+func TestAnAnswerAndItsObligationCommitWithoutStartingTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ mode, status string }{{"a1", "in_progress"}, {"a2", "in_progress"}, {"a2", "backlog"}} {
+		t.Run(row.mode+"/"+row.status, func(t *testing.T) {
+			status := row.status
+			handler, database := newTestHandlerWithStore(t)
+			key := createTestIssue(t, handler, "WORK", "Answer with no architect")
+			ask := createChangeableAsk(t, handler, key)
+			ctx := t.Context()
+			if _, err := database.Pool.Exec(ctx, `update issues set mode = $3, status = $2 where key = $1`, key, status, row.mode); err != nil {
+				t.Fatal(err)
+			}
+			answer := func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+					"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt,
+				}, "alice")
+			}
+			if _, err := database.Pool.Exec(ctx, `alter table work_obligations add constraint reject_ask_credit_control check (kind <> 'ask_answer')`); err != nil {
+				t.Fatal(err)
+			}
+			edge := eventHead(t, database)
+			requireWorkEngineStatus(t, answer(), http.StatusInternalServerError)
+			requireAskState(t, database, "the answer whose obligation could not commit", ask.ID, "open")
+			if _, err := database.Pool.Exec(ctx, `alter table work_obligations drop constraint reject_ask_credit_control`); err != nil {
+				t.Fatal(err)
+			}
+			requireWorkEngineStatus(t, answer(), http.StatusOK)
+			requireAskState(t, database, "the answer with its obligation", ask.ID, "answered")
+			var gotStatus string
+			var id, eventID string
+			var statusEvents int
+			if err := database.Pool.QueryRow(ctx, `
+				select i.status, o.obligation_id::text, e.payload->>'obligation_id',
+				       (select count(*) from events where issue_key = i.key and type = 'issue.status_changed' and id > $3)
+				from issues i
+				join events e on e.issue_key = i.key and e.type = 'ask.answered' and e.payload->>'id' = $2
+				join work_obligations o on o.addressed_issue = i.key and o.kind = 'ask_answer' and o.obligation_id::text = e.payload->>'obligation_id'
+				where i.key = $1
+			`, key, ask.ID, edge).Scan(&gotStatus, &id, &eventID, &statusEvents); err != nil {
+				t.Fatal(err)
+			}
+			if gotStatus != status || id != eventID || statusEvents != 0 {
+				t.Fatalf("status=%s, obligation=%s (answer: %s), status events=%d", gotStatus, id, eventID, statusEvents)
+			}
+		})
+	}
+}
+
+func TestAChangedAnswerReopensWorkAfterTheFirstAnswerWasDecided(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "WORK", " A new decision from the reader")
+	ask := createChangeableAsk(t, handler, issue)
+	if _, err := db.Pool.Exec(t.Context(), `update issues set mode='a2' where key=$1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	first := answerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
+	if _, err := db.Pool.Exec(t.Context(), `update work_obligations set state='decided' where addressed_issue=$1 and kind='ask_answer'`, issue); err != nil {
+		t.Fatal(err)
+	}
+	firstAt := timestampValue(first.Answer.At)
+	answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
+	var open, decided, names int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) filter (where state='open'),count(*) filter (where state='decided'),
+		count(*) filter (where source_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:/#-]*$' and split_part(source_id,'#',1)=$2 and split_part(source_id,'#',2)<>'')
+		from work_obligations where addressed_issue=$1 and kind='ask_answer'`, issue, ask.ID).Scan(&open, &decided, &names); err != nil || open != 1 || decided != 1 || names != 2 {
+		t.Fatalf("changed answer produced %d open and %d decided obligations (%v)", open, decided, err)
+	}
+}

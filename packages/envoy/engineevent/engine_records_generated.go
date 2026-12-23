@@ -96,6 +96,7 @@ type EngineRuntimeHandle struct {
 	IssueKey       IssueKey             `json:"issue_key"`
 	RequestID      UUID                 `json:"request_id"`
 	TaskID         TaskKey              `json:"task_id"`
+	TaskIssueKey   *IssueKey            `json:"task_issue_key,omitempty"`
 	StepID         *StepKey             `json:"step_id"`
 	Role           RoleKey              `json:"role"`
 	RoleDefinition *EnginePlanRole      `json:"role_definition"`
@@ -110,9 +111,11 @@ type EngineRuntimeHandle struct {
 }
 
 type EngineWorkPlan struct {
-	PlanRevision int64                  `json:"plan_revision"`
-	Source       string                 `json:"source"`
-	DocumentRef  *EnginePlanDocumentRef `json:"document_ref"`
+	PlanRevision  int64                      `json:"plan_revision"`
+	Source        string                     `json:"source"`
+	Roles         *[]EnginePlanRole          `json:"roles,omitempty"`
+	SelectedTasks *[]EnginePlanSelectionTask `json:"selected_tasks,omitempty"`
+	DocumentRef   *EnginePlanDocumentRef     `json:"document_ref"`
 }
 
 type EngineWorkTaskState = string
@@ -186,6 +189,7 @@ type EngineWorkDecision struct {
 type EngineWorkSessionRequest struct {
 	RequestID      UUID               `json:"request_id"`
 	TaskID         TaskKey            `json:"task_id"`
+	TaskIssueKey   *IssueKey          `json:"task_issue_key,omitempty"`
 	StepID         *StepKey           `json:"step_id"`
 	Role           RoleKey            `json:"role"`
 	State          EngineRequestState `json:"state"`
@@ -309,6 +313,7 @@ type EngineWorkAskAnswer struct {
 
 type EngineWorkRecord struct {
 	IssueKey        IssueKey                   `json:"issue_key"`
+	ArchitectKind   *string                    `json:"architect_kind,omitempty"`
 	RecordRevision  int64                      `json:"record_revision"`
 	RunEpoch        int64                      `json:"run_epoch"`
 	Mode            EngineMode                 `json:"mode"`

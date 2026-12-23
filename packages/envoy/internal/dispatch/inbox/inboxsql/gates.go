@@ -50,15 +50,10 @@ const gateStoredSteps = `case when p.gated_steps = array['` + RetiredDecisionsSt
 // IssueGateSteps is that list for a root and no steps for a child.
 const IssueGateSteps = `case when ` + gateRoot + ` then ` + gateStoredSteps + ` else '{}'::text[] end`
 
-// GateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
-// issue read's role predicates. All three statements in the batch take the same issue keys:
-// pgx needs their arguments before it reads any result. All three read artifact_retirements
-// through the shared role predicate (AliasedVerificationRole, DocumentRolePredicate); the last
-// statement (GateVersions) adds the version probe, and the retired value it returns
-// beside the latest version number.
-var GateArtifactsTerms = `
+func gateArtifactsTerms(steps string) string {
+	return `
 	with gate_issues as (
-		select i.key, ` + IssueGateSteps + ` as steps
+		select i.key, ` + steps + ` as steps
 		from issues i join projects p on p.key = i.project_key where i.key = any($1::text[])
 	), gate_artifacts as (
 		select i.key, a.id, a.kind, a.is_primary, ` + AliasedVerificationRole + ` as is_verification
@@ -67,12 +62,19 @@ var GateArtifactsTerms = `
 		   or (` + AliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
 	)
 `
+}
+
+// GateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
+// issue read's role predicates. All three statements in the batch take the same issue keys:
+// pgx needs their arguments before it reads any result. All three read artifact_retirements
+// through the shared role predicate (AliasedVerificationRole, DocumentRolePredicate); the last
+// statement (GateVersions) adds the version probe, and the retired value it returns
+// beside the latest version number.
+var GateArtifactsTerms = gateArtifactsTerms(IssueGateSteps)
 
 const gateDocumentTextIDs = `array(select id::text from gate_artifacts where kind = 'doc')`
 
-// GateReviews reads the latest review of each gate document. The lateral stops at the first entry
-// in each document's range of the ReviewOrder index.
-var GateReviews = GateArtifactsTerms + `
+const gateReviewsBody = `
 	select latest.*
 	from gate_artifacts d
 	cross join lateral (
@@ -85,21 +87,40 @@ var GateReviews = GateArtifactsTerms + `
 	where d.kind = 'doc'
 `
 
+// GateReviews reads the latest review of each gate document. The lateral stops at the first entry
+// in each document's range of the ReviewOrder index.
+var GateReviews = GateArtifactsTerms + gateReviewsBody
+
 // GateOpenAsks and GateOpenAsksAtCut read the open approval request of each gate document, at the
 // present and at a cut.
 var GateOpenAsks = GateArtifactsTerms + OpenApprovalAsksFor(gateDocumentTextIDs)
 var GateOpenAsksAtCut = GateArtifactsTerms + OpenApprovalAsksAtCutFor(gateDocumentTextIDs)
 
-// GateVersions reads each selected document's latest version number and whether it is
-// retired, the two facts applyApprovals takes beside the reviews and requests. The retirement is
-// read as docs.ArtifactColumns reads it for an artifact read (model.Artifact.Retired).
-var GateVersions = GateArtifactsTerms + `
+const gateVersionsBody = `
 	select i.key, i.steps, d.id::text, coalesce(d.is_primary, false), coalesce(d.is_verification, false),
 	       case when d.kind = 'doc' then greatest(0,
 	           (select max(v.number) from artifact_versions v where v.artifact_id = d.id)) end,
 	       exists (select 1 from artifact_retirements r where r.artifact_id = d.id)
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
+
+// GateVersions reads each selected document's latest version number and whether it is
+// retired, the two facts applyApprovals takes beside the reviews and requests. The retirement is
+// read as docs.ArtifactColumns reads it for an artifact read (model.Artifact.Retired).
+var GateVersions = GateArtifactsTerms + gateVersionsBody
+
+type ApprovalGateQueries struct {
+	Reviews, OpenAsks, OpenAsksAtCut, Versions string
+}
+
+var WorkSourceApprovalQueries = func() ApprovalGateQueries {
+	terms := gateArtifactsTerms(gateStoredSteps)
+	return ApprovalGateQueries{
+		Reviews: terms + gateReviewsBody, Versions: terms + gateVersionsBody,
+		OpenAsks:      terms + OpenApprovalAsksFor(gateDocumentTextIDs),
+		OpenAsksAtCut: terms + OpenApprovalAsksAtCutFor(gateDocumentTextIDs),
+	}
+}()
 
 // openApprovalAsksSelect is the select list shared by the present and historical request reads,
 // in scanOpenApprovalRequests order.

@@ -90,3 +90,26 @@ func workBindingConflict() (engineevent.EngineHTTPAnswer, error) {
 	answer.Result = result
 	return answer, err
 }
+
+func bindWorkPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest, updateCarrier bool) (bool, error) {
+	slices.SortFunc(bindings, func(a, b engineevent.EngineDeliveryPullRequest) int {
+		if order := cmp.Compare(a.Repo, b.Repo); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Number, b.Number)
+	})
+	for i, binding := range bindings {
+		if i > 0 && bindings[i-1].Repo == binding.Repo && bindings[i-1].Number == binding.Number {
+			return false, nil
+		}
+		tag, err := tx.Exec(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue)
+			values ($1,$2,$3,$4,$5) on conflict (repo, number) do update
+			set carrier_issue = case when $6 then excluded.carrier_issue else work_pr_bindings.carrier_issue end
+			where work_pr_bindings.issue_key = excluded.issue_key and work_pr_bindings.task_id = excluded.task_id`,
+			binding.Repo, binding.Number, issue, binding.TaskID, binding.CarrierIssue, updateCarrier)
+		if err != nil || tag.RowsAffected() == 0 {
+			return false, err
+		}
+	}
+	return true, nil
+}

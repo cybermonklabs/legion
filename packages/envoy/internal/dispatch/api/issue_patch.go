@@ -553,6 +553,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
+	var receivingCustodian *model.Actor
+	if parentChanged && parent != nil && !closing {
+		receivingCustodian, err = takeWorkCustody(ctx, tx, call.writer, before, *parent)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var labelsAfter *[]string
 	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
 		labelsAfter = &labels
@@ -753,6 +760,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if previousClaim != nil {
 		if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if receivingCustodian != nil {
+		if err := writeIssueClaim(ctx, tx, key, receivingCustodian); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -969,6 +981,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, released)
+	}
+	if receivingCustodian != nil {
+		transferred, err := s.queueEvent(ledger, claimEvent("issue.claimed", key, actor, after, before.Claim, "handover", payload.Ancestors))
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, transferred)
 	}
 	if statusChanged && after.Parent != nil {
 		childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)

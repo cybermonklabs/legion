@@ -15,6 +15,7 @@ import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
+import { EngineWorkTasks } from "../steps/EngineWorkTasks";
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
@@ -131,8 +132,12 @@ export function PlanTab({
   artifact,
   children,
   documentHasWords,
+  engine,
   issueKey,
 }: RoleDocumentTabProps): ReactNode {
+  if (artifact === undefined && engine) {
+    return <EngineWorkTasks issueKey={issueKey} />;
+  }
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
@@ -157,7 +162,11 @@ export function PlanTab({
         <ApprovalChip artifact={artifact} />
       </div>
       {children}
-      <Tasks artifact={artifact} markEmpty={documentHasWords === false} />
+      {engine ? (
+        <EngineWorkTasks issueKey={issueKey} />
+      ) : (
+        <Tasks artifact={artifact} markEmpty={documentHasWords === false} />
+      )}
     </section>
   );
 }

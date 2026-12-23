@@ -36,6 +36,10 @@ It refuses an invalid token.
 Dispatch accepts the runtime credential for a work-record read.
 The case prints `SKIP` with a reason if the build does not serve the route.
 
+### `obligations`
+
+A person's answer and its obligation commit together. A failed obligation write leaves the question open. When a person answers on a parked issue, Dispatch records the answer without changing its status.
+
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.
 

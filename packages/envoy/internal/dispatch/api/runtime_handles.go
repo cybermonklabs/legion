@@ -60,11 +60,13 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 	var current bool
 	var requested []string
 	err := tx.QueryRow(ctx, `select w.issue_key, w.request_id::text, w.task_id, w.role, w.model, w.brief, w.checkout, w.inputs,
-		w.run_epoch, w.mode_epoch, w.state, w.run_epoch = i.run_epoch and w.mode_epoch = i.mode_epoch
+		w.run_epoch, w.mode_epoch, w.state, w.run_epoch = i.run_epoch and w.mode_epoch = i.mode_epoch, w.task_issue_key,
+		(select d.definition from work_plans p cross join lateral jsonb_array_elements(p.roles) as d(definition)
+		     where p.issue_key=w.issue_key and d.definition->>'name'=w.role limit 1)
 		from work_session_requests w join issues i on i.key = w.issue_key
 		where w.runtime_handle = $1 and i.project_key = $2`, handle, project).
 		Scan(&result.IssueKey, &result.RequestID, &result.TaskID, &result.Role, &result.Model, &result.Brief, &result.Checkout,
-			&requested, &result.RunEpoch, &result.ModeEpoch, &state, &current)
+			&requested, &result.RunEpoch, &result.ModeEpoch, &state, &current, &result.TaskIssueKey, &result.RoleDefinition)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, errorf(apicode.NotFound, "runtime handle not found")
 	}
@@ -88,10 +90,12 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 	}
 	if reportsReady {
 		err = tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object(
-			'report_id', report_id, 'evidence_link', payload->'evidence'->'link')
-			order by payload->>'recorded_at', report_id), '[]'::jsonb)
-			from work_reports where issue_key = $1 and state = 'credited'
-			and (task_id = $2 or report_id::text = any($3))`, result.IssueKey, result.TaskID, requested).Scan(&result.Inputs)
+			'report_id', r.report_id, 'evidence_link', r.payload->'evidence'->'link')
+			order by r.payload->>'recorded_at', r.report_id), '[]'::jsonb)
+			from work_reports r join work_session_requests original on original.request_id=r.session_request_id
+			where r.state='credited' and ((original.owning_issue = coalesce($4,$1) and r.task_id=$2)
+			      or (r.issue_key=$1 and r.report_id::text=any($3)))`, result.IssueKey, result.TaskID, requested, result.TaskIssueKey).
+			Scan(&result.Inputs)
 		if err != nil {
 			return result, err
 		}
