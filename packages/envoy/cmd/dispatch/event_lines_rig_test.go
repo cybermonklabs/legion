@@ -295,7 +295,7 @@ func (r *eventLinesRig) register(t *testing.T, id string) {
 func (r *eventLinesRig) hold(t *testing.T, role, holder string) {
 	t.Helper()
 	r.register(t, holder)
-	if _, err := r.roles.SetRole(holder, "event-lines", role, false); err != nil {
+	if _, _, err := r.roles.SetRole(holder, "event-lines", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 }

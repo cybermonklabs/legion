@@ -139,7 +139,7 @@ func (r *eventLinesRig) unresponsive(t *testing.T) {
 	if err := past.Put(holder, session.SessionEntry{MachineID: "event-lines", Title: holder, SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s as last seen past the live window: %v", holder, err)
 	}
-	if _, err := r.roles.SetRole(holder, "event-lines", unresponsiveRole, false); err != nil {
+	if _, _, err := r.roles.SetRole(holder, "event-lines", unresponsiveRole, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", unresponsiveRole, holder, err)
 	}
 	_, eventID := r.comment(t, r.issues[unresponsiveRole], "For the unresponsive route.")
