@@ -44,7 +44,7 @@ func newStepFRig(t *testing.T, anchorTTL string) *stepFRig {
 	r.floor = publishTTLRaw(t, r.repairRig, anchor, anchorTTL)
 	r.awaitAckFloor(r.floor)
 	stream := r.stream()
-	p, ok := r.position()
+	p, ok := r.ciRig.position()
 	if !ok || p.epoch != stream.Epoch || p.lastApplied != int64(r.floor) {
 		t.Fatalf("real committed checkpoint: got %+v, want epoch %d seq %d", p, stream.Epoch, r.floor)
 	}
