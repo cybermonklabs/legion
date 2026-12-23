@@ -220,6 +220,75 @@ theorem removedRetentionTimesOutTimelyReady (merge : OpaqueMerge.State) :
   exact ⟨_, skip, tick _ rfl rfl trivial,
     .fleet s (.native timeout) mode rfl trivial (Or.inl rfl) ⟨trivial, rfl, State.noProtectedReady rfl⟩ permits, rfl⟩
 
+private theorem clearDuplicate (s : State) (first : Nat)
+    (recorded : s.native.readyAt 8 = some first) (quiet : s.native.pendingInput = none) :
+    { s with native := { s.native.ingest s.fleet.now (.ready 8) with pendingInput := none } } = s := by
+  have table : put s.native.readyAt 8 (some first) = s.native.readyAt := by
+    funext id
+    by_cases equal : id = 8 <;> simp [put, equal, recorded]
+  have cleared (native : NativeState) (empty : native.pendingInput = none) :
+      { native with pendingInput := none } = native := by
+    cases native
+    simp_all
+  change { s with native := { s.native with
+    pendingInput := none
+    readyAt := put s.native.readyAt 8 ((s.native.readyAt 8).orElse fun _ => some s.fleet.now) } } = s
+  rw [recorded]
+  change { s with native := { s.native with pendingInput := none, readyAt := put s.native.readyAt 8 (some first) } } = s
+  rw [table, cleared s.native quiet]
+
+private def duplicate (merge : OpaqueMerge.State) : State :=
+  let s := later merge
+  { s with native := s.native.ingest s.fleet.now (.ready 8) }
+
+/-- A late duplicate can leave the input buffer without replacing or
+invalidating the original timely frame. Boot still accepts that original. -/
+theorem lateDuplicateKeepsFirstReadyFrame (merge : OpaqueMerge.State) :
+    Step {} (later merge) .daemon (.ingress (.ready 8)) (duplicate merge) ∧
+    Step {} (duplicate merge) .daemon (.discardReady 8) (later merge) ∧
+    (later merge).native.savedReady 8 = some stored ∧
+    Step {} (later merge) .dispatch (.drain (.boot 0)) (booted merge) ∧
+    ∃ t, Step {} (booted merge) .daemon (.recoverReady 8) t ∧ t.fleet.results 8 = some (.running 5) := by
+  have inactive : ¬ ({} : Rules).readyPermitted (duplicate merge) 8 := by
+    rintro ⟨clock, _, pending, _, _, timely, _⟩
+    have same : ticket = clock := Option.some.inj pending.1
+    subst clock
+    exact (by decide : ¬ 5 < 5) timely
+  have notDeferred : ¬ ∃ frame, ({} : Rules).deferReady (duplicate merge) 8 frame := by
+    rintro ⟨_, _, _, absent, _⟩
+    change some stored = none at absent
+    cases absent
+  have clear : Step {} (duplicate merge) .daemon (.discardReady 8) _ :=
+    .discardReady _ _ rfl inactive notDeferred
+  have same := clearDuplicate (later merge) 4 rfl rfl
+  have after : Step {} (duplicate merge) .daemon (.discardReady 8) (later merge) :=
+    same ▸ clear
+  obtain ⟨_, boot, _, t, recovered, running, _⟩ := bootRecoversTimelyReady merge
+  exact ⟨.ingress _ _, after, rfl, boot, t, recovered, running⟩
+
+private def wrongStamp (merge : OpaqueMerge.State) : State :=
+  let s := booted merge
+  { s with native := { s.native with
+    savedReady := put s.native.savedReady 8 (some { stored with stamp := { frame with epoch := 1 } }) } }
+
+/-- Neither a current pending ticket nor a successful boot licenses a
+saved frame with a different execution stamp. -/
+theorem wrongModeStampCannotRecover (merge : OpaqueMerge.State) (out : State) :
+    ¬ Step {} (wrongStamp merge) .daemon (.recoverReady 8) out := by
+  intro edge
+  have bad {actual : SavedReady} (saved : (wrongStamp merge).native.savedReady 8 = some actual)
+      (live : (wrongStamp merge).validReady 8 actual) : False := by
+    have same : { stored with stamp := { frame with epoch := 1 } } = actual := Option.some.inj saved
+    subst actual
+    obtain ⟨_, _, _, _, stamp, _⟩ := live
+    change some frame = some { frame with epoch := 1 } at stamp
+    have mismatch : (0 : Nat) = 1 := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj stamp)
+    cases mismatch
+  cases edge
+  exact bad (by assumption) (by assumption)
+
+#print axioms lateDuplicateKeepsFirstReadyFrame
+#print axioms wrongModeStampCannotRecover
 #print axioms timelyCrashedReadyNotDiscarded
 #print axioms timelyReadyIsDurableAcrossCrash
 #print axioms bootRecoversTimelyReady
