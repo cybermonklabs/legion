@@ -18,10 +18,6 @@ import (
 // versionTextsHeld is the most stored versions a VersionTexts holds the block texts of. A server
 // process holds one VersionTexts, which every request shares (server_questions_state.go). An
 // entry keeps its version's whole rendering alive, about the size of its stored text, since
-// each of its texts is a slice of that one rendering (versionTextsOf). It serves reference
-// reads while the index is owed and result requests that pin a version. 32 entries of the
-// 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks) hold about
-// 27 MB. When another version would exceed the bound, the least recently read entry
 // leaves.
 const versionTextsHeld = 32
 
