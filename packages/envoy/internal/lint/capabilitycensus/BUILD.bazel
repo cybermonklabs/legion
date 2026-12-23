@@ -87,6 +87,7 @@ go_analysis_test(
         "origins_test.go",
         "writes_migrations_dynamic_test.go",
         "writes_migrations_test.go",
+        "writes_migrations_triggers_test.go",
         "writes_sql_test.go",
         "writes_test.go",
     ],
