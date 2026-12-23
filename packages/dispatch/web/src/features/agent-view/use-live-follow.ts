@@ -151,15 +151,13 @@ export function useLiveFollow({
 
   const setScrollFloor = useCallback(
     (extent: number) => {
-      if (scrollFloor.current === extent) return;
+      if (viewport === null || scrollFloor.current === extent) return;
       scrollFloor.current = extent;
       const floor = spacer.current?.style;
-      const write = () => {
+      changeTheBoxRange(viewport, () => {
         if (extent === 0) floor?.removeProperty(LIVE_SCROLL_FLOOR);
         else floor?.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
-      };
-      if (viewport === null) write();
-      else changeTheBoxRange(viewport, write);
+      });
     },
     [spacer, viewport]
   );
