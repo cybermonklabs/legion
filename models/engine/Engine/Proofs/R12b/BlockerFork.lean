@@ -753,6 +753,19 @@ def blockerPrefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 wh
         · exact ⟨rfl, ⟨rfl, arriveBad⟩, Or.inr (Or.inl trivial)⟩
         · exact ⟨rfl, ⟨rfl, receiveBad⟩, Or.inr (Or.inl trivial)⟩
 
+/-- The protected-delivery control preserves creation and the blocker edit. -/
+theorem protectedVerdictBootStep (faulty : Bool) (n : Nat) (early : n < 4) :
+    RuleRunner.Step (if faulty then { admission := .missesProtectedVerdict } else Original)
+      (sample false n) (owner false n) (event false n) (sample false (n + 1)) := by
+  rcases n with _ | _ | _ | _ | later
+  · exact birthStep _ 0 rfl rfl rfl rfl rfl
+  · exact birthStep _ 1 rfl rfl rfl rfl rfl
+  · exact eligibilityStep rfl initialVerdict _ (by cases faulty <;> intro lost <;> cases lost)
+  · exact eligibilityStep rfl openBlocker _ (by cases faulty <;> intro lost <;> cases lost)
+  · omega
+
+#print axioms protectedVerdictBootStep
+
 theorem sharedBeforeBlockerEdit (n : Nat) (before : n ≤ 3) :
     sample false n = sample true n ∧ sender false n = sender true n := by
   rcases n with _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega

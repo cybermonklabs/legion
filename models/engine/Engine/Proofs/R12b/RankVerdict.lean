@@ -265,18 +265,87 @@ private theorem capturesReservation (faulty : Bool) :
 /-- The same native admission handler reserves the actual first eligible
 issue in each arm. The lost publication, not a different ranking, picks
 the newer row in the mutation. -/
-theorem reservesAfterProtectedVerdict (faulty : Bool) :
-    ∃ t, RuleRunner.Step (selectedRules faulty) (selectedCut faulty) .daemon (.fleet reserveLabel) t ∧
-      (fleet t).occupied = [reservation faulty] ∧ (fleet t).grants 3 = some (reservation faulty) := by
+private def reserved (faulty : Bool) : RuleRunner.State :=
   let s := selectedCut faulty
   let f := reservedFleet faulty
-  let t := { s with fleet := f, native := s.native.captureFleet s.fleet reserveLabel f }
+  { s with fleet := f, native := s.native.captureFleet s.fleet reserveLabel f }
+
+private theorem takeReservation (faulty : Bool) :
+    RuleRunner.Step (selectedRules faulty) (selectedCut faulty) .daemon (.fleet reserveLabel)
+      (reserved faulty) := by
+  let s := selectedCut faulty
+  let f := reservedFleet faulty
+  change RuleRunner.Step (selectedRules faulty) s .daemon (.fleet reserveLabel) (reserved faulty)
   have unbound : s.modeIssue = none := by cases faulty <;> rfl
   have noGap : s.gap = none := by cases faulty <;> rfl
   have normal : (selectedRules faulty).permitsNativeFleet s reserveLabel f := by cases faulty <;> exact ⟨trivial, trivial⟩
   have parent : (selectedRules faulty).parent.keeps reserveLabel := by cases faulty <;> exact Or.inl rfl
-  exact ⟨t, .fleet _ (.native (timedReserve faulty)) (RuleRunner.State.keepsModeAtOfKeepsMode (noMode unbound _)) noGap trivial parent normal
-    (capturesReservation faulty), rfl, (by cases faulty <;> rfl)⟩
+  exact .fleet _ (.native (timedReserve faulty))
+    (RuleRunner.State.keepsModeAtOfKeepsMode (noMode unbound _)) noGap trivial parent normal
+    (capturesReservation faulty)
+
+theorem reservesAfterProtectedVerdict (faulty : Bool) :
+    ∃ t, RuleRunner.Step (selectedRules faulty) (selectedCut faulty) .daemon (.fleet reserveLabel) t ∧
+      (fleet t).occupied = [reservation faulty] ∧ (fleet t).grants 3 = some (reservation faulty) :=
+  ⟨reserved faulty, takeReservation faulty, rfl, by cases faulty <;> rfl⟩
+
+private def sample (faulty : Bool) : Nat → RuleRunner.State
+  | 5 => lowerPublished
+  | 6 => stamped
+  | 7 => chosen
+  | 8 => observed
+  | 9 => delivered
+  | 10 => selectedCut faulty
+  | 11 => reserved faulty
+  | n => BlockerTrace.sample false n
+
+private def owner : Nat → Part
+  | 7 => .agent
+  | 10 => .daemon
+  | _ => .dispatch
+
+private def event : Nat → RuleRunner.Event
+  | 4 => .eligibility lower
+  | 5 => .fleet basisLabel
+  | 6 => .trainInput (.select delivery)
+  | 7 => .trainInput (.outcome delivery .landedProtected)
+  | 8 => .duties (.finalized delivery .landedProtected 6)
+  | 9 => .eligibility higher
+  | 10 => .fleet reserveLabel
+  | n => BlockerTrace.event false n
+
+private theorem handlesVerdict (faulty : Bool) :
+    RuleRunner.Step (selectedRules faulty) delivered .dispatch (.eligibility higher)
+      (selectedCut faulty) := by
+  cases faulty
+  · exact eligibilityStep rfl resolvedAtDelivery Original (fun h => by cases h)
+  · exact .eligibility _ _ resolvedAtDelivery (.native (publishMove resolvedAtDelivery))
+      (by simp [publish, put, higher]) (Or.inr ⟨rfl, rfl⟩) (noMode rfl _) (permitVerdict _ _ _ _ rfl)
+
+private theorem actual (faulty : Bool) (n : Nat) (within : n < 11) :
+    RuleRunner.Step (selectedRules faulty) (sample faulty n) (owner n) (event n)
+      (sample faulty (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact BlockerTrace.protectedVerdictBootStep faulty 0 (by decide)
+  · exact BlockerTrace.protectedVerdictBootStep faulty 1 (by decide)
+  · exact BlockerTrace.protectedVerdictBootStep faulty 2 (by decide)
+  · exact BlockerTrace.protectedVerdictBootStep faulty 3 (by decide)
+  · cases faulty <;> first | exact lowerOriginal | exact lowerMutant
+  · exact writesCurrentBasis _
+  · exact choosesDelivery _
+  · exact observesLanding _
+  · exact recordsLanding _
+  · exact handlesVerdict faulty
+  · exact takeReservation faulty
+  · omega
+
+/-- Both variants start at the same configured boot and consume the same
+protected landing. The first difference is the resulting eligibility cache. -/
+def reservationPrefix (faulty : Bool) : FairContinuation.Prefix (selectedRules faulty) 11 :=
+  ⟨sample faulty, fun _ => {}, owner, event, fun _ => none,
+    fun n within => ⟨actual faulty n within, rfl, Or.inr (Or.inl trivial)⟩⟩
+
+#print axioms reservationPrefix
 
 #print axioms reservesAfterProtectedVerdict
 
