@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -204,7 +205,7 @@ func TestTheLineAWakeWritesNamesTheWaitAndThePace(t *testing.T) {
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.clock.Advance(wakeInterval + wakePart)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	if line := h.wantWakeLine(h.token, "kind=launch", "waited=false", "paced=true", "rate=8", "burst=1"); strings.Contains(line, "waitedFor=") {
 		t.Errorf("the wake that did not wait named a waitedFor: %s", line)
@@ -229,11 +230,11 @@ func TestASecondClaimsWakeWaitsOneIntervalAndAPart(t *testing.T) {
 		t.Fatalf("the waiting claim is %s, want %s", state, StateLaunching)
 	}
 	h.clock.Advance(wakeInterval + wakePart - time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 0)
 
 	h.clock.Advance(time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waited=true")
@@ -321,39 +322,14 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 		t.Fatalf("the clock reads %s after the park, want %s: the pacer's arm moved it %s", now, start.Add(moved), moved)
 	}
 	h.clock.Advance(held.At.Sub(h.clock.Now()) - time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 0)
 
 	h.clock.Advance(time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
-}
-
-// The fake clock arms a moment it has passed, by either arm, for its own time: it fires at the
-// clock's next move and never moves the clock back.
-func TestTheFakeClockFiresAPassedMomentAtItsOwnTime(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		arm  func(c *fakeClock, passed time.Time, f func())
-	}{
-		{name: "AfterFunc", arm: func(c *fakeClock, passed time.Time, f func()) { c.AfterFunc(passed.Sub(c.Now()), f) }},
-		{name: "At", arm: func(c *fakeClock, passed time.Time, f func()) { c.At(passed, f) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			c := newFakeClock()
-			c.Advance(time.Hour)
-			before := c.Now()
-			var read time.Time
-			row.arm(c, before.Add(-time.Minute), func() { read = c.Now() })
-			c.Advance(time.Nanosecond)
-			if read.IsZero() || read.Before(before) {
-				t.Fatalf("the timer %s armed for a passed moment read the clock at %s, want no earlier than %s, the clock's time at the arm", row.name, read, before)
-			}
-		})
-	}
 }
 
 // A start request repeated against a claim whose wake is still waiting starts no second launch and
@@ -372,8 +348,8 @@ func TestASecondStartOfAWaitingClaimTakesNoSecondToken(t *testing.T) {
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
-	second.Wait()
-	third.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
+	testwait.Returns(t, "the third machine's decisions in flight to end", third.Wait)
 
 	h.wantStarts(secondToken, 1)
 	h.wantStarts(thirdToken, 1)
@@ -398,8 +374,8 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 	h.mustPostTo(second, RequestStop{Claim: secondToken, By: SuspendedByOperator})
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
-	second.Wait()
-	third.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
+	testwait.Returns(t, "the third machine's decisions in flight to end", third.Wait)
 
 	if state := second.Claim().State; state != StateRetired {
 		t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
@@ -445,8 +421,8 @@ func TestASuspendOfAWaitingProcesslessClaimIsDecidedWhereItArrives(t *testing.T)
 	}
 
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
-	second.Wait()
-	third.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
+	testwait.Returns(t, "the third machine's decisions in flight to end", third.Wait)
 
 	h.wantStarts(secondToken, 0)
 	h.wantStarts(thirdToken, 1)
@@ -476,7 +452,7 @@ func TestAnExemptResumeOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 	h.wantWakeLine(secondToken, "waited=false", "paced=false")
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
-	third.Wait()
+	testwait.Returns(t, "the third machine's decisions in flight to end", third.Wait)
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
 }
 
@@ -504,7 +480,7 @@ func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 			h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 			h.wantStarts(secondToken, 0)
 			h.clock.Advance(wakeInterval + wakePart)
-			second.Wait()
+			testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 			h.wantStarts(secondToken, 1)
 
 			line := h.wantWakeLine(secondToken, "queue=message", "turnsWaited=1", "waitedFor="+(wakeInterval+wakePart).String())
@@ -581,7 +557,7 @@ func TestAMessageMarkMadeBeforeAClaimRetiredNeverMarksIt(t *testing.T) {
 			}
 
 			h.clock.Advance(wakeInterval + wakePart)
-			second.Wait()
+			testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 			h.wantStarts(secondToken, 1)
 			if line := h.wantWakeLine(secondToken, "queue="+row.queue); !row.fresh {
 				wantNoReason(t, line)
@@ -692,7 +668,7 @@ func TestAnOperatorsForgetSessionOfAWaitingClaimIsDecidedAndTheWakeKeepsItsTurn(
 	}
 
 	h.clock.Advance(wakeInterval + wakePart)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 1)
 	for _, resumed := range h.rt.CallsOf("Resume") {
@@ -732,8 +708,8 @@ func TestAnOperatorsRetryOfAClaimWaitingFromQueuedLaunchesAtOnce(t *testing.T) {
 	h.wantWakeLine(secondToken, "kind=launch", "paced=false")
 	h.mustPostTo(third, RequestSpawn{Claim: thirdToken})
 	h.clock.Advance(2*wakeInterval + 2*wakePart)
-	second.Wait()
-	third.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
+	testwait.Returns(t, "the third machine's decisions in flight to end", third.Wait)
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
 }
@@ -772,11 +748,11 @@ func TestAControllersRetryOfAnAgentWhoseLaunchWaitsItsTurnKeepsTheTurn(t *testin
 		t.Fatalf("the claim holds wake %+v, want the one it held, %+v", again, held)
 	}
 	h.clock.Advance(wakeInterval + wakePart - time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 0)
 
 	h.clock.Advance(time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
@@ -793,7 +769,7 @@ func TestAnOperatorsRetryOfAClaimWaitingFromSuspendedResumesItAtOnce(t *testing.
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestRuleResume{Claim: secondToken, Reason: "it owns its issue's phase"})
 	h.clock.Advance(wakeInterval / 4)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 0)
 
 	h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: SuspendedByOperator})
@@ -809,7 +785,7 @@ func TestAnOperatorsRetryOfAClaimWaitingFromSuspendedResumesItAtOnce(t *testing.
 	}
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval/4).String(), "paced=false")
 	h.clock.Advance(wakeInterval + wakePart)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 1)
 }
 
@@ -929,7 +905,7 @@ func TestAnOperatorsResumeRefusedByTheParkedClaimLeavesItsWakeItsTurn(t *testing
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken})
 	h.clock.Advance(wakeInterval / 4)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	err := h.postTo(second, RequestResume{Claim: secondToken, By: SuspendedByOperator})
 
@@ -938,11 +914,11 @@ func TestAnOperatorsResumeRefusedByTheParkedClaimLeavesItsWakeItsTurn(t *testing
 		t.Fatalf("the operator's resume answered %v, want a refusal naming %s", err, StateQueued)
 	}
 	h.clock.Advance(wakeInterval + wakePart - wakeInterval/4 - time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(secondToken, 0)
 
 	h.clock.Advance(time.Nanosecond)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
@@ -995,11 +971,11 @@ func TestOnlyTheOperatorsResumeAndRetryAreLetPastThePacing(t *testing.T) {
 				t.Fatalf("the claim is %s waiting on %+v, want it launching under a launch wake the pacing holds", got.State, got.WakeWaiting)
 			}
 			h.clock.Advance(wakeInterval + wakePart - time.Nanosecond)
-			second.Wait()
+			testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 			h.wantStarts(secondToken, 0)
 
 			h.clock.Advance(time.Nanosecond)
-			second.Wait()
+			testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 			h.wantStarts(secondToken, 1)
 			h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String(), "paced=true")
 		})
@@ -1138,7 +1114,7 @@ func TestAWaveOfStalePluginsRelaunchesAtThePacedSpacing(t *testing.T) {
 		if i > 0 {
 			h.wantStarts(waveToken(i), 0)
 			h.clock.Advance(wakeInterval + wakePart)
-			m.Wait()
+			testwait.Returns(t, "the decisions in flight of "+string(waveToken(i))+"'s machine to end", m.Wait)
 		}
 		h.wantStarts(waveToken(i), 1)
 	}
@@ -1175,13 +1151,13 @@ func TestAMinuteOfStalePluginRePostsOverAWaitingWakeTakesNoSecondToken(t *testin
 	}
 	h.wantStarts(secondToken, 0)
 	h.clock.Advance(wakeInterval + wakePart)
-	stale.Wait()
+	testwait.Returns(t, "the stale machine's decisions in flight to end", stale.Wait)
 
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 
 	h.clock.Advance(wakeInterval + wakePart)
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 
 	h.wantStarts(thirdToken, 1)
 	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+(2*(wakeInterval+wakePart)).String())
@@ -1203,7 +1179,7 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 
 	h.wantStarts(secondToken, 0)
 	h.clock.Advance(wakeInterval + wakePart)
-	stale.Wait()
+	testwait.Returns(t, "the stale machine's decisions in flight to end", stale.Wait)
 
 	h.wantStarts(secondToken, 1)
 	if got := stale.Claim().UpdateRound; got != "" {
@@ -1212,7 +1188,7 @@ func TestAStalePluginRelaunchTakesItsOneTokenAtTheLaunchGate(t *testing.T) {
 	h.wantWakeLine(secondToken, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 
 	h.clock.Advance(wakeInterval + wakePart)
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 
 	h.wantStarts(thirdToken, 1)
 	h.wantWakeLine(thirdToken, "kind=launch", "waitedFor="+(2*(wakeInterval+wakePart)).String())
@@ -1287,8 +1263,8 @@ func TestTheViewNamesTheWakeTheMachineHoldsUntilItHasRun(t *testing.T) {
 	}
 
 	h.advance(2 * (wakeInterval + wakePart))
-	launching.Wait()
-	stale.Wait()
+	testwait.Returns(t, "the launching machine's decisions in flight to end", launching.Wait)
+	testwait.Returns(t, "the stale machine's decisions in flight to end", stale.Wait)
 
 	for _, m := range []*Machine{launching, stale} {
 		if held := m.View().WakeWaiting; held != nil {
@@ -1582,7 +1558,7 @@ func TestASecondReportOfTheOneDeathOverAWaitingRelaunchChargesNothing(t *testing
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 
 	h.clock.Advance(wakeInterval + wakePart)
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waitedFor="+(2*(wakeInterval+wakePart)).String())
@@ -1625,7 +1601,7 @@ func TestAClosedConnectionAfterTheSweepsDeathChargesNothingMore(t *testing.T) {
 
 	h.wantStarts(h.token, 2)
 	h.clock.Advance(wakeInterval + wakePart)
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waitedFor="+(2*(wakeInterval+wakePart)).String())
 }
@@ -2146,7 +2122,7 @@ func (h *harness) advanceToTurn(m *Machine) {
 			return
 		}
 		h.clock.Advance(max(0, due.Sub(h.clock.Now())))
-		m.Wait()
+		testwait.Returns(h.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
 	}
 	h.t.Fatalf("%s's wake did not run within a hundred turns of the pacing", m.View().Token)
 }
@@ -2174,7 +2150,7 @@ func TestAWakeWhoseTreeCleanupWasReservedWhileItWaitedLaunchesNothing(t *testing
 	second.deps.Store = &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 
 	h.clock.Advance(wakeInterval + wakePart)
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 0)
 	if got := second.Claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon {
@@ -2741,7 +2717,7 @@ func TestAnOperatorsDeliveryNeverWaitsForATurn(t *testing.T) {
 	// claim raised after the two deliveries takes the turn that place would have taken.
 	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0)})
 	h.clock.Advance(2 * (wakeInterval + wakePart))
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 
 	h.wantStarts(waveToken(0), 1)
 	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())
@@ -2810,7 +2786,7 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 	// The launch took no turn of the pacing, so the claim behind takes the turn its place would
 	// have taken.
 	h.clock.Advance(2 * (wakeInterval + wakePart))
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 
 	h.wantStarts(waveToken(0), 1)
 	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())

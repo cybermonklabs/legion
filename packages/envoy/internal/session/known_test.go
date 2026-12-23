@@ -58,7 +58,7 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 		Title:        "a known session",
 		Capabilities: []string{"aside"},
 		Topics:       topics,
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	record, ok := known.Get("ses_known")
@@ -89,12 +89,12 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	clock := &knownClock{at: time.Now()}
 	known := openKnown(t, clock.Now)
 	topics := []string{"notifications.team.deploy-squad"}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_touch", Topics: topics}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_touch", Topics: topics}, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first, _ := known.Get("ses_touch")
 	clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-	if err := known.TouchWithin(context.Background(), "ses_touch"); err != nil {
+	if err := known.TouchWithin(context.Background(), "ses_touch", nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
 	moved, ok := known.Get("ses_touch")
@@ -107,7 +107,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	if !slices.Equal(moved.Topics, topics) {
 		t.Errorf("topics = %v, want the record's own %v", moved.Topics, topics)
 	}
-	if err := known.TouchWithin(context.Background(), "ses_unknown"); err != nil {
+	if err := known.TouchWithin(context.Background(), "ses_unknown", nil); err != nil {
 		t.Fatalf("touch of a session with no record: %v", err)
 	}
 	if _, ok := known.Get("ses_unknown"); ok {
@@ -191,14 +191,14 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		Title:        "its topics changed through this build",
 		Capabilities: []string{"aside"},
 		Topics:       []string{"notifications.team.newer"},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	requireKept("RecordWithin")
 
 	storeNewer("written by a newer build once more")
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.TouchWithin(context.Background(), sessionID); err != nil {
+	if err := known.TouchWithin(context.Background(), sessionID, nil); err != nil {
 		t.Fatalf("touch: %v", err)
 	}
 	requireKept("TouchWithin")
@@ -265,7 +265,7 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	if err := known.RecordWithin(context.Background(), KnownSession{
 		SessionID: "ses_old",
 		Topics:    []string{"notifications.team.deploy-squad"},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	testwait.Eventually(t, "the watcher to deliver ses_old's write back to the copy", func() bool {
@@ -315,10 +315,10 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_any"}, nil); err != nil {
 		t.Errorf("RecordWithin on a nil store = %v, want nil", err)
 	}
-	if err := known.TouchWithin(context.Background(), "ses_any"); err != nil {
+	if err := known.TouchWithin(context.Background(), "ses_any", nil); err != nil {
 		t.Errorf("TouchWithin on a nil store = %v, want nil", err)
 	}
 	if err := known.Rewatch(context.Background(), nil); err != nil {
@@ -394,7 +394,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
 	for _, id := range ids {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -554,7 +554,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	awaitKnown(t, 60*time.Second, "the repaired store did not report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: repaired, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{repaired}) {
@@ -734,7 +734,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 		t.Fatalf("open the store that fills the bucket: %v", err)
 	}
 	for _, id := range held {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
+		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -810,7 +810,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{writtenTopic}}, nil); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
@@ -876,7 +876,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, 60*time.Second, "the store did not repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: written, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {
@@ -889,9 +889,10 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 
 // knownSessionMemoryBound is what the records, their revision fence and the subject index of
 // 100,000 sessions may cost in memory. Each session here carries its agent subject, which no other
-// session shares, one of ten team topics, and the principal it registered as, one of ten, which is
-// the shape the store holds in production: one unique pattern per session plus a handful of shared
-// ones, and a few principals that many sessions share. The measurement on this machine
+// session shares, one of ten team topics, and the principal it registered as, one of ten, with the
+// scope that registration recorded (KnownSession.Scope), which is the shape the store holds in
+// production: one unique pattern per session plus a handful of shared ones, and a few principals
+// and token scopes that many sessions share. The measurement on this machine
 // (linux/amd64, go1.27), over the watcher's copy (kvwatch.Copy), was 89,710,800 bytes, 85.6 MiB,
 // 897 bytes a record. The bound is 128 MiB: room for the allocator's own slack and for a Go
 // release that grows a map's header, while still failing a change that makes a record or an index
@@ -902,8 +903,8 @@ const knownSessionMemoryBound = 128 << 20
 // of magnitude a publish count must answer against (~100,000 sessions in 30 days).
 const knownSessionMemoryRecords = 100_000
 
+//nolint:paralleltest // runtime.ReadMemStats reads the heap of the whole process.
 func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
-	// Not parallel: runtime.ReadMemStats reads the heap of the whole process.
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
@@ -912,13 +913,16 @@ func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
 	now := time.Now().UnixMilli()
 	for i := range knownSessionMemoryRecords {
 		sessionID := fmt.Sprintf("ses_%024d", i)
+		principal := fmt.Sprintf("person-%d@example.com", i%10)
 		value, err := json.Marshal(KnownSession{
-			SessionID:    sessionID,
-			Title:        fmt.Sprintf("session %d of the memory measurement", i),
-			Capabilities: []string{"aside"},
-			Topics:       []string{"notifications.agent." + sessionID, fmt.Sprintf("notifications.team.squad-%d", i%10)},
-			LastSeen:     now,
-			Principal:    fmt.Sprintf("person-%d@example.com", i%10),
+			SessionID:         sessionID,
+			Title:             fmt.Sprintf("session %d of the memory measurement", i),
+			Capabilities:      []string{"aside"},
+			Topics:            []string{"notifications.agent." + sessionID, fmt.Sprintf("notifications.team.squad-%d", i%10)},
+			LastSeen:          now,
+			Principal:         principal,
+			PrincipalRecorded: true,
+			Scope:             NewKnownScope(principal, []string{"INFRA"}),
 		})
 		if err != nil {
 			t.Fatalf("encode %s: %v", sessionID, err)

@@ -27,14 +27,14 @@
  *     <source features>, label-features-contracts.ts LabelFeatures) does not run (ownerCasesSet:
  *     a head that holds sub-owners and whose launch composes none runs no set),
  *     `<case>-<arm>-<family> <set>: <reason>`, one a line, and nothing where every set of the
- *     list's cases runs. scored-job.sh leaves those run cases out of its Job.
+ *     list's cases runs: a caller of the rig leaves those run cases out before it starts them.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d, e, r and a, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
- *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
- *     read it, so the arms' facts are written here alone.
+ *     `yes` or `no` for the plan guidance file and for the question. rig.sh reads it, so the arms'
+ *     facts are written here alone.
  *   owner-cases.ts texts
  *     Prints each path of OWNER_TEXTS, one a line, which owner-cases.sh's owner_cases_texts replaces in the
  *     case's checkout with the label's own copy.
@@ -80,7 +80,7 @@ type Family = (typeof FAMILIES)[number];
 /** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
  * is the label commit with no manifest, `ctl-d` and `ctl-e` the trees of the label checkout's
  * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, `ctl-r` the label commit with
- * the one line of its daemon's non-test Go that gives the owner's launch the deployment's roles
+ * the one line of its daemon's non-test Go that tells the owner about the repository roles
  * taken out, roles-line-tree.sh, and `ctl-a` the label commit with each sentence of the owner's
  * prompt parts that the source head's record lists under `attestation.sentences` taken out,
  * attestation-tree.sh), whether the Job gives it the guidance file, whether it is asked QUESTION
@@ -98,7 +98,7 @@ export interface OwnerCasesArmTexts {
 }
 /** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
  * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, R, (H)
- * with the line that gives the owner's launch the deployment's roles taken out, and A, (H) with the
+ * with the line that tells the owner about the repository roles taken out, and A, (H) with the
  * sentences of the owner's prompt parts that name attestation taken out; R and A are not (H) and
  * are asked no question. The twelve take each arm but R and A once on each family; B2 takes H, N
  * and E twice on each family; B3 takes H and R twice on each family; split takes H and A twice on
@@ -268,8 +268,8 @@ interface SetDecision {
 /** Whether the original source head's features call for `set`, and whether it runs: a set is
  * called for by the head's feature even when the entry cannot launch it yet. Where the head holds
  * sub-owners and its label's launch composes no sub-owner's (SUB_OWNERS_NOT_RUN, with the probe's
- * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts,
- * scored-job.sh) and UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
+ * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts) and
+ * UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
  * where it has one, follows. Where that label launches one, each set runs as its own features say,
  * and a run starts each sub-owner its owner's plan names (owner-cases-run.ts). */
 export function ownerCasesSet(features: Features, set: OwnerCasesSet): SetDecision {
@@ -300,9 +300,14 @@ function featureSet(features: Features, set: OwnerCasesSet): SetDecision {
       return {
         required: true,
         outcome: "not run",
-        reason: 'roles present, but launch refuses the field "roles"',
+        reason:
+          "roles present, but the owner's launch tells it no role of its workspace's role files",
       };
-    return { required: true, outcome: "run", reason: "roles present and launchable" };
+    return {
+      required: true,
+      outcome: "run",
+      reason: "roles present, and the owner is told its workspace's role files",
+    };
   }
   if (!features.attestation.present)
     return {
@@ -422,7 +427,7 @@ function formParts(body: string): Map<string, string> | undefined {
  * `precondition`?, `actor` and `file`. Its name and its markdown, or undefined for a body that
  * carries no text (a name alone makes an empty document) or is neither form.
  */
-export function uploadOf(body: string): { name: string; markdown: string } | undefined {
+function uploadOf(body: string): { name: string; markdown: string } | undefined {
   const parts = formParts(body);
   if (parts !== undefined) {
     const name = parts.get("name");
@@ -450,7 +455,7 @@ export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
  * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
- * (familiesOf), the names of the roles the deployment defines beyond Legion's own, which a
+ * (familiesOf), the names of the roles the issues' plans define beyond Legion's own, which a
  * case of B3 alone gives (case.json `roles`), the step roles the original source head takes
  * as attesting an implementation task (its record's `attestation.steps`, case.json
  * `sourceFeatures`, label-features.ts), null where that head holds no attestation, each

@@ -56,7 +56,7 @@ const PROVIDERS: readonly StandinProvider[] = [
 
 /**
  * The pane's overlay, in the shape INFRA's own operator overlay carries
- * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes.md "Operator configuration"):
+ * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes/operator-configuration.md "Operator configuration"):
  * the model fallback on and the chain the case runs under.
  */
 function overlay(chains: readonly string[]): readonly string[] {
@@ -356,9 +356,8 @@ async function fallbackPane(options: {
    * the turns of the whole pane from 1, and `running` is what the case can read of the pane while
    * it runs. */
   readonly answer: (model: string, nth: number, request: Request, running: RunningPane) => Response;
-  /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2, an
-   * issue of the FALL-1 tree, whose pane carries the project token the daemon puts on every pane
-   * (`LEGION_PROJECT`), which its activity report names (`sessionActivityRequest`). */
+  /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2,
+   * an issue of the FALL-1 tree. */
   readonly role?: "architect" | "implementer";
   /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
   readonly chains?: readonly string[];

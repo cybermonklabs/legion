@@ -213,7 +213,7 @@ func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabili
 }
 
 // checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the
-// operator's own (config.Config.OverlayRoles: Legion's, then each role the deployment defines),
+// operator's own (config.RoleConfigRoles, the roles role_config_files can name),
 // as that role's pane will start Oh My Pi: its PI_CONFIG_FILES,
 // runtime.tmux.pi_config_files then the role's own files (role_config_files) and, for a workflow
 // role of a project that declares an arm naming overlays, that arm's files after them
@@ -240,7 +240,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	}
 	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	reads := capabilities.OverlayReads{}
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		own := cfg.RoleConfigFiles[role]
 		ownField := "role_config_files." + string(role)
 		for _, value := range runtime.RoleOverlayValues(role, own, declared) {
@@ -272,8 +272,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // providerEnvDir, when set, is the `--provider-env-dir` beside it. The workflow's App tokens, when
 // the daemon has them, are every tree pane's gh bundle (appauth.GitHubBundles, minted as the App
 // the pane's role acts as on its issue, as the boot's one reader of a claim's App answers it,
-// roleApps: a role the plan in force of the issue defines as the App of its type, and any other
-// role the deployment defines as the App its github_app names, plan.deploymentApps) and the
+// roleApps: a role the plan in force of the issue defines as the App of its type) and the
 // controller pane's own (appauth.ControllerCredential), which its refresh asks by the default
 // owner its launch recorded, both built over the owner accounts each App is installed on, which
 // the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
@@ -295,9 +294,10 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // (resolveTmux), and the pane user whole, nil for a deployment that names none. tmuxOptions
 // hands all of them over in one place.
 func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
-	project, served, live, installed, left, launchGate := p.project, p.repositories.servesRepository, p.repositories.liveRepositories, p.installed, p.left, p.launchGate
+	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		if tokens != nil {
@@ -307,12 +307,10 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 			// every launch's addressing reads the owners its App reaches out of them. A pane
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
-			// record — so the addressing is this runtime's one reader of it. Each memo reads a
-			// role's App over roleApps, the boot's one reader of a claim's App, and the claim's
-			// repositories from the store (claimRepositoriesOf); the controller's bundle names
-			// the project's live repositories.
-			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, claimRepositoriesOf(st, cfg.Project), log), reads.tools["gh"]
-			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, live, log)
+			// record — so the addressing is this runtime's one reader of it. Each memo reads
+			// the role's App over roleApps, the boot's claim-App reader.
+			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
+			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 			opts.ClaimRole = st.ClaimRole
 		}
@@ -380,7 +378,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		Launchers:               launchers,
 		StopGrace:               cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,
-		AdoptTimeout:            cfg.SlowCommandTimeout,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,

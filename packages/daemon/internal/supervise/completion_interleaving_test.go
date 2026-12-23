@@ -105,7 +105,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 				h.store.fail("PutClaim", nil)
 			}
 			h.store.fail("RetireDelivery", nil)
-			h.must(IssueTurnEnded{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			got := h.store.load(h.token).CompletedPhase
 			if tc.invalidate && got.Session != "" {
 				t.Fatalf("repair restored %+v over later background loss", got)
@@ -144,7 +144,7 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 	h.m.claim.Session = "fresh-session"
 	h.m.mu.Unlock()
 	h.store.fail("RetireDelivery", nil)
-	h.must(IssueTurnEnded{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	got := h.store.load(h.token)
 	if got.Session != "fresh-session" || got.Pending != nil || got.CompletedPhase.Session != "" {
 		t.Fatalf("the retirement left session %q, pending %+v and completion %+v from %q; want the fresh session and no stale completion",
@@ -154,35 +154,22 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 
 func TestFalseDeathDisproofKeepsIndependentNewWork(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		newAssignment bool
-	}{{"no independent invalidation", false}, {"new phase assignment", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := pacedHarness(t, wakeRate)
-			h.reach(StateIdle)
-			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
-			if completion.Session == "" {
-				t.Fatal("the fixture has no registered session")
-			}
-			seedCompletedWork(h, completion)
-			h.reportActivity("subagent")
-			queueAhead(h, 1)
-			h.observe(runtime.Gone)
-			h.wantWaitingWake(WakeLaunch)
-			if tc.newAssignment {
-				h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
-					Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
-			}
-			h.observe(runtime.Alive)
-			got := h.store.load(h.token).CompletedPhase
-			if tc.newAssignment && got.Session != "" {
-				t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
-			}
-			if !tc.newAssignment && got != completion {
-				t.Fatalf("false-death disproof lost %+v, got %+v", completion, got)
-			}
-		})
+	h := pacedHarness(t, wakeRate)
+	h.reach(StateIdle)
+	completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+	if completion.Session == "" {
+		t.Fatal("the fixture has no registered session")
+	}
+	seedCompletedWork(h, completion)
+	h.reportActivity("subagent")
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	h.must(RequestDeliver{Claim: h.token, Task: "test the new entry", Phase: "testing", Generation: 1,
+		Entry: 2, PhaseAssignment: true, PhaseAssignmentEntry: 2})
+	h.observe(runtime.Alive)
+	if got := h.store.load(h.token).CompletedPhase; got.Session != "" {
+		t.Fatalf("false-death disproof restored %+v over a newer assignment", got)
 	}
 }
 

@@ -67,8 +67,7 @@ async function plannerAttempts(
     .map(({ attempt, comment_id, state }) => ({ attempt, comment: comment_id, state }));
 }
 
-// @pr: A keyed write: a send whose answer is lost is tried again under its key and delivered once.
-test("a send whose answer is lost is tried again under its key, and delivered once @pr", async ({
+test("a send whose answer is lost is tried again under its key, and delivered once", async ({
   browser,
 }) => {
   await seedAgents();
@@ -213,10 +212,6 @@ test("a send held through a reload is resumed under its key, and delivered once 
 // A broadcast is keyed too, and the same loss of an answer is the same outcome: Dispatch made the
 // broadcast and sent every recipient their copy, and the repeat under that key is answered with it
 // rather than making a second one.
-// This row carries no `@pr` tag, because the pull-request lane is at its row budget, so it runs on
-// the full lane alone. No row of the pull-request lane drives a broadcast whose answer is lost
-// through to the replayed broadcast's page: the lost-answer send above is a session message, and
-// broadcast.e2e.ts's second identical send repeats it from the test after the page has moved on.
 // SLOW(>=2s): the row seeds two live sessions, opens the Agents page, and waits until the server
 // has delivered the replayed broadcast to both of them.
 test("a broadcast whose answer is lost is tried again under its key, and each agent hears it once", async ({
@@ -506,12 +501,16 @@ test("a comment whose @-mention's send is slow is answered before the send, with
     const answer = await answered;
     expect(answer.status()).toBe(201);
     expect(answer.headers()["idempotency-replayed"]).toBeUndefined();
-    const comment: { id: string; deliveries: { session_id?: string; state: string }[] } =
-      await answer.json();
-    // The answer carries the attempt pending: the send is not part of the request.
+    const comment: {
+      id: string;
+      deliveries: { target: string; session_id?: string | null; state: string }[];
+    } = await answer.json();
+    // The answer carries the attempt pending: the send is not part of the request. A pending
+    // attempt names its addressee by its target alone; the relay writes the session it reached
+    // when it sends (the comment create's queueMentionAttempt).
     expect(
       comment.deliveries
-        .filter((delivery) => delivery.session_id === plannerSession.session_id)
+        .filter((delivery) => delivery.target === `session:${plannerSession.session_id}`)
         .map((delivery) => delivery.state)
     ).toEqual(["pending"]);
     await expect(field).toHaveValue("");

@@ -6,7 +6,7 @@
  * beside which no schema declares a tree, is none.
  *
  * Two tests read this one list, and each holds it to the contract as it reads the contract: the
- * recordings' test (`e2e/__tests__/stub-recordings.test.ts`) to the pairs the OpenAPI document
+ * recordings' test (`e2e/stub/recordings-contract.test.ts`) to the pairs the OpenAPI document
  * declares, and the dashboard's (`features/refs/surface-lists.test.ts`) to the pairs the
  * generated contract declares. A commit that adds a tree adds its pair here, and one that takes
  * a tree away takes its pair out.
@@ -23,6 +23,7 @@ export const TREE_PAIRS: readonly string[] = [
   "AskAnswerWithTrees.selected",
   "AskAnswerWithTrees.text",
   "AskEditPreviousWithTrees.question",
+  "AskMentionResponse.question",
   "AskOptionWithTrees.description",
   "AskOptionWithTrees.label",
   "AskResolutionWithTrees.reason",
@@ -50,7 +51,9 @@ export const TREE_PAIRS: readonly string[] = [
   "GraphNodeRead.text",
   "InboxRow.question",
   "IssueAskRow.question",
+  "IssueMessageResponse.body",
   "IssueOpenAsk.question",
+  "ItemBlock.text",
   "LensFinding.text",
   "LensFindingRead.text",
   "LensInvoked.verdict",
@@ -63,16 +66,22 @@ export const TREE_PAIRS: readonly string[] = [
   "MessageWithTrees.body",
   "MyAnswerReply.body",
   "MyAnswerRow.question",
+  "MyReplyReply.first_line",
   "MyReplyRow.subject",
+  "MyReviewRow.reason",
+  "OpenAsk.question",
   "PersonNode.title",
+  "PostHistoryEntry.body",
   "PremortemLens.verdict",
   "PremortemRisk.early_warning",
   "PremortemRisk.heading",
   "PremortemRisk.prevention",
   "Priority.description",
+  "PriorityAct.value",
   "PriorityRow.description",
   "ReferenceLink.name",
   "ReferenceTarget.name",
+  "ReferencedBy.excerpt",
   "ReplyBlockWithTrees.text",
   "RequirementCoverage.text",
   "RiskRead.early_warning",
@@ -82,6 +91,13 @@ export const TREE_PAIRS: readonly string[] = [
   "RiskWritten.heading",
   "RiskWritten.prevention",
   "SearchResult.snippet",
+  "SessionAnswer.selected",
+  "SessionAnswer.text",
+  "SessionAnswerAsk.question",
+  "TextAsk.answer",
+  "TextAsk.selected",
+  "TextWordingWithTrees.body",
+  "WriteSuggestion.snippet",
 ];
 
 /** The pairs whose tree their schema carries for some kinds of member alone, each with those
@@ -112,9 +128,10 @@ export function pairField(pair: string): string {
  * the properties of the contract whose type names a schema of its pair: the dashboard's own
  * words (a tab's, a menu item's or a filter's `label`, a picker row's `description`, the `name`
  * of a document, a project, a job or a group), and a field that schemas with no tree beside it
- * hold too and that the dashboard reads off them (the `title` of an issue, an agent or a
- * session, the `value` of a form or a block attribute, a picker row's `words`, a check result's
- * `verdict` of pass or fail, a reference question's `reference`).
+ * hold too and that the dashboard reads off them (the `answer` an ask's row holds as an object,
+ * the `title` of an issue, an agent or a session, the `value` of a form or a block attribute, a
+ * picker row's `words`, a check result's `verdict` of pass or fail, a reference question's
+ * `reference`).
  *
  * Both tests read syntax or JSON and not the schema a value is, so each matches a read of one of
  * these fields to a schema of its pair through the property that reaches the value: an ask
@@ -124,9 +141,10 @@ export function pairField(pair: string): string {
  * to the holders it reads from the generated contract.
  */
 export const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
+  answer: ["asks", "entries"],
   description: ["options", "priorities"],
   label: ["options"],
-  name: ["linked_from", "links", "targets"],
+  name: ["description_references", "linked_from", "links", "targets"],
   reference: ["constraints", "sources"],
   title: ["rows"],
   value: ["constraints"],

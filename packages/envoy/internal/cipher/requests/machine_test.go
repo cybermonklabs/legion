@@ -162,7 +162,7 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 	m = &Machine{
 		Store:             st,
 		Persons:           &enroll.Service{},
-		Policy:            appCurrent(t, local, apps...),
+		Policy:            appCurrent(t, local, st, apps...),
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
 		Audience:          testAudience,
@@ -177,16 +177,16 @@ func newAppFixture(t testing.TB, apps ...string) (m *Machine, enrollmentID strin
 
 // appCurrent is the live policy of local with fixtureService registered and, for each of apps, a
 // profile of that github-app secret's own name; with none, a deployment with no profiles file.
-func appCurrent(t testing.TB, local *memory.Store, apps ...string) *policy.Current {
+func appCurrent(t testing.TB, local *memory.Store, st *store.Store, apps ...string) *policy.Current {
 	t.Helper()
 	if len(apps) == 0 {
-		return policytest.Current(t, local, fixtureService)
+		return policytest.BoundCurrent(t, local, st, fixtureService)
 	}
 	profiles := make([]string, len(apps))
 	for i, app := range apps {
 		profiles[i] = policytest.AppProfile(app)
 	}
-	return policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...), fixtureService)
+	return policytest.BoundProfiled(t, local, st, policytest.ProfilesFile(profiles...), fixtureService)
 }
 
 // signRequest signs an agent_secret request object over names, ready for Machine.Create.
@@ -590,6 +590,7 @@ func TestMissRereadsAreBoundedPerEnrollment(t *testing.T) {
 	m.MissRereads = &ratelimit.Limit{Every: time.Hour, Burst: 2}
 	count := &secretstoretest.Counting{Store: fixtureStore(m)}
 	loader := policytest.Loader(count, fixtureService) // the fixture's services, as newFixture registers them
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -628,7 +629,7 @@ func TestAMissRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	described := &optionsDescriber{Store: fixtureStore(m)}
-	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described, fixtureService), time.Hour)
+	cur, err := policy.NewCurrent(t.Context(), policytest.Bind(policytest.Loader(described, fixtureService), m.Store), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -680,6 +681,7 @@ func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	loader := policytest.Loader(abandoningDescriber{Store: fixtureStore(m), cancel: cancel}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -719,6 +721,7 @@ func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
+	loader = policytest.Bind(loader, m.Store)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -878,10 +881,10 @@ func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 	if _, err := m.Values(ctx, *granted.GrantID, enrB, ReleaseCall{}); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Values(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.Cancel(ctx, pending.ID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, pending.ID, enrB, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Cancel(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("RevokeGrant(other enrollment) = %v, want ErrNotYours", err)
 	}
 }
@@ -894,7 +897,7 @@ func TestRevokeStopsValues(t *testing.T) {
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	if _, err := m.Values(ctx, *req.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
@@ -999,7 +1002,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 		t.Fatalf("fresh = %+v, want a brand-new request+grant, not the expired one %+v", fresh, granted)
 	}
 
-	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	again, err := m.Create(ctx, enr, signRequest(t, m, key, "need it a third time", "AUTO_TOKEN"), "")
@@ -1260,10 +1263,10 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant (first): %v", err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant (again) = %v, want success", err)
 	}
 	var rows int
@@ -1561,7 +1564,7 @@ func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	var asked [][]string
 	machine.Minters = map[string]Minter{
@@ -1597,7 +1600,7 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	// The account policytest.TypeValue's google-service-account value names.
 	const account = "robot-1@acme-deployment.iam.gserviceaccount.com"
@@ -1627,5 +1630,32 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 	if err != nil || release.Values["GCP_FLEET_BIGQUERY"] != "impersonated-not-a-secret" {
 		t.Fatalf("Values = %v, %v; want GCP_FLEET_BIGQUERY's token, minted under GCP_FLEET's binding", release.Values, err)
+	}
+}
+
+func TestCreateReusesAGrantOnlyForItsRequestingSession(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, approver := newFixture(t)
+	ask := func(session string) Request {
+		t.Helper()
+		r, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, "read the invoice", "DEEL_API_KEY"), session)
+		if err != nil {
+			t.Fatalf("%s: create = %v", session, err)
+		}
+		return r
+	}
+	a := ask("session-a")
+	if a.State != "pending" || a.RecordID == nil {
+		t.Fatalf("session A got %+v, want a pending request with a record", a)
+	}
+	grant, err := m.ApplyDecision(t.Context(), *a.RecordID, true, approver)
+	if err != nil || grant.GrantID == "" {
+		t.Fatalf("approve session A's request: %+v %v", grant, err)
+	}
+	if again := ask("session-a"); again.ID != a.ID || again.GrantID == nil || *again.GrantID != grant.GrantID {
+		t.Fatalf("session A got %+v, want grant %s for its first request", again, grant.GrantID)
+	}
+	if b := ask("session-b"); b.ID == a.ID || b.State != "pending" || b.GrantID != nil || b.RecordID == nil || *b.RecordID == *a.RecordID {
+		t.Fatalf("session B got request %s in state %q, want a separate pending request with its own approval card", b.ID, b.State)
 	}
 }

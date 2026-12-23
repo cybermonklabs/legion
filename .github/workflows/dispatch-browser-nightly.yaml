@@ -21,8 +21,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
 # the same of its own nightly). A change to either runs here only once it is on main; before that,
-# ci.yaml's test-browser legs run the suite's Bazel targets on the pull request and in the merge
-# group.
+# ci.yaml's test-browser legs run the suite's Bazel targets in the merge group or the train run
+# that tests the change.
 #
 # A dispatch of any ref but main runs the re-record job alone: the main-only job holds the full
 # lane to main. A branch that needs the browser suite dispatches the one job of ci.yaml that runs
@@ -128,7 +128,7 @@ jobs:
   # shape - which is the third of four guards, each watching what the others cannot: the
   # generated contract holds client and server to one shape at compile time
   # (dispatch://INFRA-1406), the contract test holds every committed recording's body to that
-  # shape on every pull request (packages/dispatch/e2e/__tests__/stub-recordings.test.ts), this
+  # shape in every merge group (packages/dispatch/e2e/stub/recordings-contract.test.ts), this
   # watches the status of each route, and the rows that stayed on the real stack hold the
   # server's behaviour. `packages/dispatch/e2e/stub/recording.ts#statusDrift` is the whole of
   # the judgement and says why a comparison of values would be red every night on nothing.
@@ -208,7 +208,7 @@ jobs:
       # Built here rather than left to run-server.sh, which would build it inside the harness's
       # own boot wait, as the multiprocess job does for the same reason.
       - name: Build the Dispatch server
-        run: go build -o ./dispatch-e2e ./cmd/dispatch
+        run: go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Build dispatch dashboard
         run: bun run build:web

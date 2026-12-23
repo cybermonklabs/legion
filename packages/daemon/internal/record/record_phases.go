@@ -148,14 +148,11 @@ type PhaseRow struct {
 	// ReviewedHead is the commit the daemon last recorded as read by the reviewer's own deciding
 	// review of the entry that stood: the head the daemon posted a review that approved or
 	// requested changes at, submitted for the claim the daemon starts the reviewer under
-	// (SubmittedReview; workflow's review, byReviewer and reviewersClaim), in the first round as in
-	// every later one. Only the reviewer's row holds it, beside the row of a role of the deployment
-	// or of the plan whose step is of the type review: a deployment role's row holds the commit its
-	// step's newest run read, and a plan role's row holds its agent's newest review whose commit is
-	// spelled as a head (the workflow core's reviewedHead). A person's review does not move it, since
-	// the reviewer did not read that commit; neither does a review-App review the daemon did not
-	// submit for the reviewer's claim, or a review that decides nothing. On a plan run it is the
-	// entering agent's newest head on this task, not another agent's head or a head from another task
+	// (SubmittedReview). A person's review does not move it, since the reviewer did not read
+	// that commit; neither does a review-App review for another claim, or a review that decides
+	// nothing. For a custom review step, the workflow core records the head from its agent's
+	// report. The field holds the entering agent's newest head on this task, not another
+	// agent's head or a head from another task
 	// (enter, stepRunRow): Reviews keeps every agent's record even when another agent enters and
 	// reviews at this same place, and entry resolution copies forward the agent's own record
 	// without changing the entry at which it reviewed. Unlike Decision it outlives its round:
@@ -207,7 +204,7 @@ type PhaseRow struct {
 	// number in the same transaction. The resume writes the text it rendered here all the same,
 	// though this release never sends it for an entry that holds a wait: its one reader is a
 	// rollback to the release before this change's entry, 20261125181104. The rollback block in
-	// docs/kubernetes.md (contract entry 20261125181104) marks each entry that holds a wait
+	// docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md (contract entry 20261125181104) marks each entry that holds a wait
 	// (phases.entry_verbatim), and that release sends a marked entry's task as this field holds
 	// it, as it did before this release. So the write is no dead code: it goes only when that
 	// rollback block goes. Empty on a row no entry has been raised on, and on one a new generation

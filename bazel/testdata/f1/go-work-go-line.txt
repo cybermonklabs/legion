@@ -1,8 +1,10 @@
 # changed: go.work
 # The change: its go line from 1.27.3 to 1.27.4, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
 # Each expect line is a label of bazel query --output=label 'kind("^go_test rule$", //...) + tests(rdeps(//..., //:go.work))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
+# Edit no line below by hand, not even for a rename or a deleted test: this is bazel-diff's answer as it printed it at bd098a32920e767fc507e39391c7cbbc46e91301. Change it only by capturing again with bazel/affected.sh.
 # expect: //.github/scripts:check_go_work_sum
 # expect: //.github/scripts:check_private_names_port_test
+# expect: //.github/scripts:ci_citations_test
 # expect: //.github/scripts:ci_router_carry_test
 # expect: //.github/scripts:ci_router_outputs_test
 # expect: //.github/scripts:go_test_step_expansion_test
@@ -74,7 +76,6 @@
 # expect: //packages/daemon/internal/repocache:repocache_test
 # expect: //packages/daemon/internal/reviewround:reviewround_test
 # expect: //packages/daemon/internal/rolefile:rolefile_test
-# expect: //packages/daemon/internal/runtime/fake:fake_test
 # expect: //packages/daemon/internal/runtime/sandbox:sandbox_test
 # expect: //packages/daemon/internal/runtime/shellprefix:shellprefix_test
 # expect: //packages/daemon/internal/runtime/tmux:tmux_test
@@ -248,7 +249,6 @@
 # expect: //packages/envoy/internal/dispatch/agentstream:agentstream_test
 # expect: //packages/envoy/internal/dispatch/api/apicode:apicode_test
 # expect: //packages/envoy/internal/dispatch/api:api_alone_test
-# expect: //packages/envoy/internal/dispatch/api:api_claim_model_test
 # expect: //packages/envoy/internal/dispatch/api:api_group1_test
 # expect: //packages/envoy/internal/dispatch/api:api_group2_test
 # expect: //packages/envoy/internal/dispatch/api:api_norace_test
@@ -381,7 +381,6 @@
 # expect: //packages/envoy/internal/session:session_test
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test
-# expect: //packages/envoy/internal/stacktest:stacktest_test
 # expect: //packages/envoy/internal/store:store_test
 # expect: //packages/envoy/internal/testcleanup:testcleanup_test
 # expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
@@ -455,10 +454,10 @@
 # expect: //tools/models/internal/selection:selection_test
 # expect: //tools/models/internal/verdict:verdict_test
 # expect: //tools/quality/cmd/quality:quality_test
+# expect: //tools/quality/internal/busy:busy_test
 # expect: //tools/quality/internal/census:census_test
 # expect: //tools/quality/internal/diag:diag_test
 # expect: //tools/quality/internal/gitx:gitx_test
-# expect: //tools/quality/internal/jobstart:jobstart_test
 # expect: //tools/quality/internal/plant:plant_test
 # expect: //tools/quality/internal/replay:replay_test
 # expect: //tools/quality/internal/report:report_test
@@ -471,6 +470,7 @@
 //.github/ci/jobs:lint_release_paths_steps
 //.github/scripts:check_go_work_sum
 //.github/scripts:check_private_names_port_test
+//.github/scripts:ci_citations_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
 //.github/scripts:go_test_step_expansion_test
@@ -621,7 +621,6 @@
 //packages/daemon/internal/rolefile:rolefile
 //packages/daemon/internal/rolefile:rolefile_test
 //packages/daemon/internal/runtime/fake:fake
-//packages/daemon/internal/runtime/fake:fake_test
 //packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig
 //packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig_lib
 //packages/daemon/internal/runtime/sandbox:sandbox
@@ -1031,7 +1030,6 @@
 //packages/envoy/internal/dispatch/api/apitest:apitest
 //packages/envoy/internal/dispatch/api:api
 //packages/envoy/internal/dispatch/api:api_alone_test
-//packages/envoy/internal/dispatch/api:api_claim_model_test
 //packages/envoy/internal/dispatch/api:api_group1_test
 //packages/envoy/internal/dispatch/api:api_group2_test
 //packages/envoy/internal/dispatch/api:api_norace_test
@@ -1312,7 +1310,6 @@
 //packages/envoy/internal/smoke/systemroots:systemroots_lib
 //packages/envoy/internal/smoke:smoke_test
 //packages/envoy/internal/stacktest:stacktest
-//packages/envoy/internal/stacktest:stacktest_test
 //packages/envoy/internal/store:store
 //packages/envoy/internal/store:store_test
 //packages/envoy/internal/testbaseline:testbaseline
@@ -1472,14 +1469,14 @@
 //tools/quality/cmd/quality:quality
 //tools/quality/cmd/quality:quality_lib
 //tools/quality/cmd/quality:quality_test
+//tools/quality/internal/busy:busy
+//tools/quality/internal/busy:busy_test
 //tools/quality/internal/census:census
 //tools/quality/internal/census:census_test
 //tools/quality/internal/diag:diag
 //tools/quality/internal/diag:diag_test
 //tools/quality/internal/gitx:gitx
 //tools/quality/internal/gitx:gitx_test
-//tools/quality/internal/jobstart:jobstart
-//tools/quality/internal/jobstart:jobstart_test
 //tools/quality/internal/plant:plant
 //tools/quality/internal/plant:plant_test
 //tools/quality/internal/replay:replay

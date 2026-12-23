@@ -23,8 +23,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,15 +40,19 @@ const receiverMigration = "20261211035406"
 
 // TestIssueCreateReceiverLive drives real binaries and the repository CLI. The earlier server
 // alone populates agent_tokens through its API; no store helper migrates this database first.
+//
+//nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
-	// Not parallel: the invalid-setting case holds startup to an explicit wall-clock bound.
 	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
 		}
 	}
 	head := openAPILiveBinary(t, "ISSUE_CREATE_DISPATCH_BIN")
-	base := openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
+	var base string
+	if os.Getenv("ISSUE_CREATE_SCOPE_CASE") == "" {
+		base = openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
+	}
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
 	source := testcheckout.Dir(t)
 	root := filepath.Clean(filepath.Join(source, "../../../.."))
@@ -73,22 +79,34 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	cluster := oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "receiver-cluster")
 	const apiAccount = "system:serviceaccount:receiver:dispatch"
-	const registrarAccount = "system:serviceaccount:receiver:controller"
-	const roleAccount = "system:serviceaccount:receiver:issue-pods"
+	// The daemon's own account, which registers each pod's session.
+	const registrarAccount = "system:serviceaccount:receiver:daemon"
+	// The project's one worker account: its controller pod and its issue pods all run as it.
+	const roleAccount = "system:serviceaccount:receiver:worker"
 	const audience = "receiver-enrollment"
 	const exchangeAudience = "receiver-exchange"
-	mint := func(account, aud, pod string) string {
+	// The daemon names project rcvr's controller pod SandboxName(claim.ControllerToken("rcvr")) and
+	// the pod of issue RCVR-1 issueSandboxName("rcvr", "RCVR-1") (packages/daemon's runtime/sandbox).
+	issuePod := receiverPod{name: "legion-rcvr-rcvr-1", uid: "0b6c4f9e-2a7d-4e51-9c3b-7f1e8d2a6c40"}
+	controllerPod := receiverPod{name: "legion-rcvr-controller", uid: "5d2e8a1c-9f4b-4c37-8e60-3a7b1d9c2f85"}
+	mint := func(account, aud string, pod *receiverPod) string {
 		claims := cluster.Claims(account, aud)
-		claims["iat"] = time.Now().Add(-5 * time.Second).Unix()
-		if pod != "" {
-			claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+		issued := time.Now().Add(-5 * time.Second).Unix()
+		claims["iat"] = issued
+		if pod != nil {
+			// A pod's token carries what the API server signs into a token bound to a pod.
+			claims["nbf"] = issued
+			claims["jti"] = uuid.NewString()
+			claims["kubernetes.io"] = receiverPodClaims(account, *pod)
 		}
 		return cluster.Mint(t, clusterKey, claims)
 	}
-	apiToken := mint(apiAccount, audience, "")
-	registrarToken := mint(registrarAccount, audience, "")
-	podEnrollment := mint(roleAccount, audience, "receiver-pod")
-	podSubject := mint(roleAccount, exchangeAudience, "receiver-pod")
+	apiToken := mint(apiAccount, audience, nil)
+	registrarToken := mint(registrarAccount, audience, nil)
+	podEnrollment := mint(roleAccount, audience, &issuePod)
+	podSubject := mint(roleAccount, exchangeAudience, &issuePod)
+	controllerEnrollment := mint(roleAccount, audience, &controllerPod)
+	controllerSubject := mint(roleAccount, exchangeAudience, &controllerPod)
 	file := func(name, content string) string {
 		path := filepath.Join(private, name)
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -98,6 +116,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	apiFile := file("dispatch-account", apiToken)
 	roleFile := file("role-subject", podSubject)
+	controllerFile := file("controller-subject", controllerSubject)
 	memory := file("memory.json", `{"secrets":[]}`)
 	brokerFront := &receiverFront{credentials: map[string]struct{}{}}
 	brokerProxy := httptest.NewServer(brokerFront)
@@ -119,10 +138,12 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + audience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
-		"BROKER_SERVICE_LOGINS=receiver-controller=" + registrarAccount,
+		"BROKER_SERVICE_LOGINS=receiver-daemon=" + registrarAccount,
 		"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + roleAccount,
-		// No scope marker and no fixed session: this is an ordinary issue-pod entry.
+		// One entry for the shared account, with no fixed session, as every pod of it trades.
 		"BROKER_EXCHANGE_ACCOUNTS=" + roleAccount + "=RCVR=" + cookiePerson,
+		// Of that account's pods, only the controller's tokens hold issue-create.
+		"BROKER_EXCHANGE_ISSUE_CREATE_PODS=" + roleAccount + "=" + controllerPod.name,
 		"BROKER_ACCESS_TOKEN_SECONDS=3600",
 	}
 	startBroker := func(t *testing.T, name string) *cmdtest.Process {
@@ -144,9 +165,11 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	config := receiverClientConfig{
 		Root: root, Private: private, Broker: brokerURL, Person: cookiePerson,
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
-		RoleSubjectFile: roleFile, Proxy: proxy.URL,
+		RoleSubjectFile: roleFile, ControllerEnrollment: controllerEnrollment,
+		ControllerSubjectFile: controllerFile, Proxy: proxy.URL,
+		ScopeCase: os.Getenv("ISSUE_CREATE_SCOPE_CASE"),
 	}
-	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, cookieClientSecret}
+	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, controllerEnrollment, controllerSubject, cookieClientSecret}
 	secrets = issueCreateDSNSecrets(secrets, databaseURL, brokerDatabase)
 	// Nothing exports raw process logs, even on failure. Check known credentials and token/key
 	// shapes before copying the startup output into the public artifact directory.
@@ -213,6 +236,15 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 		config.Cookie = cookie.Name + "=" + cookie.Value
 		return p
+	}
+	if config.ScopeCase != "" {
+		startBroker(t, "on")
+		start(t, head, "on", "on")
+		receiverClient(t, &config, "scope-seed")
+		if !t.Failed() {
+			receiverClient(t, &config, "scope-matrix")
+		}
+		return
 	}
 	baseBroker := startBroker(t, "base")
 	old := start(t, base, "unset", "base")
@@ -409,18 +441,37 @@ func receiverEvidence(t *testing.T, directory, name string, value any) {
 }
 
 type receiverClientConfig struct {
-	Root            string `json:"root"`
-	Private         string `json:"private"`
-	Dispatch        string `json:"dispatch"`
-	Proxy           string `json:"proxy"`
-	Broker          string `json:"broker"`
-	Person          string `json:"person"`
-	Cookie          string `json:"cookie"`
-	APIToken        string `json:"apiToken"`
-	RegistrarToken  string `json:"registrarToken"`
-	PodEnrollment   string `json:"podEnrollment"`
-	RoleSubjectFile string `json:"roleSubjectFile"`
-	Setting         string `json:"setting,omitempty"`
+	Root                  string `json:"root"`
+	Private               string `json:"private"`
+	Dispatch              string `json:"dispatch"`
+	Proxy                 string `json:"proxy"`
+	Broker                string `json:"broker"`
+	Person                string `json:"person"`
+	Cookie                string `json:"cookie"`
+	APIToken              string `json:"apiToken"`
+	RegistrarToken        string `json:"registrarToken"`
+	PodEnrollment         string `json:"podEnrollment"`
+	RoleSubjectFile       string `json:"roleSubjectFile"`
+	ControllerEnrollment  string `json:"controllerEnrollment"`
+	ControllerSubjectFile string `json:"controllerSubjectFile"`
+	Setting               string `json:"setting,omitempty"`
+	ScopeCase             string `json:"scopeCase,omitempty"`
+}
+
+// receiverPod is one pod of the shared worker account, by the name and uid its tokens carry.
+type receiverPod struct{ name, uid string }
+
+// receiverPodClaims is the kubernetes.io claim the Kubernetes API server writes into a token bound
+// to pod (pkg/serviceaccount's Claims, with ServiceAccountTokenPodNodeInfo on), so the broker reads
+// the pod's name where it reads a real pod's. account is system:serviceaccount:<namespace>:<name>.
+func receiverPodClaims(account string, pod receiverPod) map[string]any {
+	parts := strings.SplitN(account, ":", 4)
+	return map[string]any{
+		"namespace":      parts[2],
+		"serviceaccount": map[string]any{"name": parts[3], "uid": "3c9a7e52-6b1d-4f08-a2e4-9d5c1b7f6e03"},
+		"pod":            map[string]any{"name": pod.name, "uid": pod.uid},
+		"node":           map[string]any{"name": "receiver-node", "uid": "8e4b2d6f-1a3c-4b59-b7d0-2f6e9a1c5d38"},
+	}
 }
 
 func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {
@@ -436,7 +487,11 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 	if err != nil {
 		t.Fatal("encode private driver input")
 	}
-	cmd := exec.CommandContext(testwait.Context(t), "bun", filepath.Join(root, "scripts/e2e", script), mode)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the real-process proof's client runs under bun: %v", err)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), bun, filepath.Join(root, "scripts/e2e", script), mode)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
 	cmd.Stdin = bytes.NewReader(raw)

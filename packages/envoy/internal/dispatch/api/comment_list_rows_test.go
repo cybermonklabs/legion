@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,9 +15,10 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -138,8 +138,9 @@ func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, 
 	}
 }
 
-// claimCommentDelivery opens a delivery attempt of comment on issue, as the mention sender does
-// for a comment just posted: a write of the comment's side table, which moves its mark.
+// claimCommentDelivery opens a delivery attempt of comment on issue through
+// openCommentDeliveryAttempt, as a comment's write opens one: a write of the comment's side table,
+// which moves its mark.
 func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 	t.Helper()
 	ctx := context.Background()
@@ -148,7 +149,7 @@ func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(ctx, tx, model.Comment{ID: comment, IssueKey: &issue}, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
+	if _, err := openCommentDeliveryAttempt(ctx, tx, model.Comment{ID: comment, IssueKey: &issue}, ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -649,7 +650,7 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 			err := execAs(world.served, role, statement, world.issue)
 			// A guard refuses by raising an exception (SQLSTATE P0001); a statement refused for
 			// anything else would pass this case without a guard.
-			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+			if !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 				t.Errorf("%s, session_replication_role %s: %v, want the guard's refusal", statement, role, err)
 			}
 		}
@@ -779,7 +780,7 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 			requireBrowserListBuilt(t, world, "before the replica-role writes", false)
 			replica := func(what, statement string, args ...any) error {
 				err := execAs(world.served, "replica", statement, args...)
-				if pgErr := (*pgconn.PgError)(nil); err != nil && !(errors.As(err, &pgErr) && pgErr.Code == "P0001") {
+				if err != nil && !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 					t.Fatalf("%s under the replica role: %v", what, err)
 				}
 				return err

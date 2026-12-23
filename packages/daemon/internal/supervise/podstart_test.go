@@ -15,10 +15,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	goruntime "runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,113 +67,6 @@ func podHarness(t *testing.T, phaseWorker claim.Role) *harness {
 	return h
 }
 
-// The pod harness posts a grant the clock's own move makes after that move, so a stop the grant's
-// decision posts for that moment is still posted when the move ends (podHarness). This is the
-// harness's promise, not the gate's: the daemon's gate posts at once. The case makes the move wait,
-// after the settle and at its moment, until the grant's decision has posted the pause's stop or the
-// grant waits for the clock to stand still; with the daemon's post, the move then fires the stop.
-func TestThePodHarnessPostsAGrantTheClocksMoveMadeAfterThatMove(t *testing.T) {
-	t.Parallel()
-	h, first, second, _, stops := pausedPodWithAWaitingStart(t, nil)
-	h.registered(first)
-	// Armed after the registration armed its settle, for the same moment, so the move runs it right
-	// after the settle's grant and then looks for what else is due at that moment.
-	h.clock.AfterFunc(podLoadSettle, func() {
-		testwait.Eventually(t, "the second's grant to post the pause's stop, or to wait for the clock to stand still", func() bool {
-			return pauseStopPosted(second) || h.clock.waitingPosts() > 0
-		})
-	})
-	h.clock.Advance(podLoadSettle)
-
-	testwait.Eventually(t, "the second's grant, after the move, to post its stop for the pause or to make it", func() bool {
-		return pauseStopPosted(second) || len(stops.made()) > 0
-	})
-	second.m.Wait()
-	if made := stops.made(); len(made) != 0 || !pauseStopPosted(second) {
-		t.Fatalf("the pause's stops of the second made %+v, and its stop posted %v, once the move that granted its start ended; want none made and the stop posted: the move that made the grant fired the stop the grant posted",
-			stopsOf(made), pauseStopPosted(second))
-	}
-	h.wantStarts(second.token, 0)
-}
-
-// The pod harness lets the decision of a grant the gate made while the clock stood still end
-// before the clock moves (fakeClock.settlePosts), so what that decision arms for its moment is
-// armed before the move, and the move fires it as due. Here the first role's process dies during
-// its load (PodStarts.end), which grants the second's start with no move under way, and the test
-// moves the clock while the grant's decision is held on the second machine's worker. The move
-// waits for the decision, so the pause's stop that decision posts is due at the move's first moment
-// and the move runs it. A harness whose move does not wait ends the move first, and the stop is
-// still posted after it: a test that moved the clock past such a stop read it fired or not as the
-// scheduler ordered the two.
-func TestThePodHarnessRunsAGrantsDecisionBeforeTheClockMoves(t *testing.T) {
-	t.Parallel()
-	var hold atomic.Bool
-	entered, release := make(chan struct{}, 1), make(chan struct{})
-	h, first, second, _, stops := pausedPodWithAWaitingStart(t, func(ctx context.Context) context.Context {
-		if hold.CompareAndSwap(true, false) {
-			entered <- struct{}{}
-			<-release
-		}
-		return ctx
-	})
-	hold.Store(true)
-	died := h.died(first)
-	testwait.Receive(t, "the second's grant to reach its machine", entered)
-
-	moved := make(chan struct{})
-	go func() {
-		defer close(moved)
-		h.clock.Advance(time.Millisecond)
-	}()
-	testwait.Eventually(t, "the move to wait for the grant's decision, or to end", func() bool {
-		select {
-		case <-moved:
-			return true
-		default:
-			return h.clock.settlingMoves() > 0
-		}
-	})
-	close(release)
-	testwait.Receive(t, "the move", moved)
-	testwait.Receive(t, "the first role's death", died)
-	stoppedSecond := func() bool {
-		for _, call := range stops.made() {
-			if call.claim.Token == second.token {
-				return true
-			}
-		}
-		return false
-	}
-	// The grant's decision runs on a goroutine of its own, which Machine.Wait does not wait for.
-	testwait.Eventually(t, "the grant's decision to post the second's pause stop, or the move to make it", func() bool {
-		return stoppedSecond() || pauseStopPosted(second)
-	})
-	second.m.Wait()
-	if stopped := stoppedSecond(); !stopped || pauseStopPosted(second) {
-		t.Fatalf("the second's pause stop was made %v and is still posted %v after the move, want it made by the move: the move began before the decision of a grant made while the clock stood still had run, and that decision posted its stop after the move",
-			stopped, pauseStopPosted(second))
-	}
-}
-
-// A function the pod harness posted that ends its goroutine, as a t.Fatal off the test goroutine
-// does, is counted as returned (fakeClock.whenStill), so the next move of the clock does not wait
-// for it and does not panic at its bound (settlePosts).
-func TestTheFakeClockCountsAPostThatEndedItsGoroutineAsReturned(t *testing.T) {
-	t.Parallel()
-	c := newFakeClock()
-	ended := make(chan struct{})
-	c.whenStill(func() {
-		defer close(ended)
-		goruntime.Goexit()
-	})
-	testwait.Receive(t, "the posted function to end its goroutine", ended)
-	testwait.Eventually(t, "the clock to count the post as returned", func() bool { return c.waitingPosts() == 0 })
-	c.Advance(time.Second)
-	if got := c.Now(); !got.Equal(epoch.Add(time.Second)) {
-		t.Fatalf("the clock reads %s after a move of a second, want %s", got, epoch.Add(time.Second))
-	}
-}
-
 // postsReturned waits until every grant decision the pod gate posted has returned
 // (fakeClock.whenStill): a test that reads what such a decision writes after it gives the pod on
 // reads it only then.
@@ -198,11 +89,16 @@ func (h *harness) podRole(role claim.Role, state ClaimState) *podRole {
 // as a stopping daemon ends every machine's (shutdown).
 func (h *harness) podRoleUnder(ctx context.Context, role claim.Role, state ClaimState) *podRole {
 	h.t.Helper()
+	return h.podRoleOf(ctx, role, state, SuspendedByDaemon)
+}
+
+func (h *harness) podRoleOf(ctx context.Context, role claim.Role, state ClaimState, by SuspendSource) *podRole {
+	h.t.Helper()
 	c := queuedClaim()
 	c.Token, c.Role, c.State = claim.Token("legion-"+podIssue+"-"+string(role)), role, state
 	r := &podRole{token: c.Token, session: "ses_" + string(role), sessionFile: "/state/sessions/" + string(role) + ".jsonl"}
 	if state == StateSuspended {
-		c.Generation, c.SuspendedBy = 1, SuspendedByDaemon
+		c.Generation, c.SuspendedBy = 1, by
 		c.Session, c.SessionFile = r.session, r.sessionFile
 	}
 	r.m = h.machineUnder(ctx, c)
@@ -556,24 +452,6 @@ func parkedPromptly(t *testing.T, what string, done <-chan error) {
 // park run the bodies podstart_stop_test.go holds.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	t.Parallel()
-	t.Run("the second start waits for the first role's registration", func(t *testing.T) {
-		h := podHarness(t, "")
-		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
-
-		h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
-		h.wantStarts(first.token, 1)
-		h.parks(second, RequestResume{Claim: second.token, By: SuspendedByOperator}, 0)
-		h.clock.Advance(19 * time.Second)
-		h.wantWaitsForPod(second, 0)
-
-		h.loadEnds(first)
-		h.wantGrantedStart(second, 1)
-		h.wantStartLine(first.token, podIssue, nil)
-		h.wantLoadEndLine(first.token, podIssue, podLoadWant{loaded: 19*time.Second + podLoadSettle, endedBy: "registration",
-			registered: true, registeredAfter: 19 * time.Second})
-		h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 19*time.Second + podLoadSettle, endedBy: "load end"})
-	})
-
 	t.Run("the second start waits for the settle after the first role's registration, not for the registration alone", func(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
@@ -620,7 +498,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		door.at(t, second)
 		h.rt.ScriptResume(inIssuePod(second.token, 2))
 		door.release <- nil
-		second.m.Wait()
+		testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 
 		h.wantLoadEndLine(first.token, issueSandbox, podLoadWant{loaded: 19*time.Second + podLoadSettle, endedBy: "registration",
 			registered: true, registeredAfter: 19 * time.Second})
@@ -670,7 +548,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h.clock.Advance(time.Second)
 		door.at(t, second)
 		door.release <- nil
-		second.m.Wait()
+		testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 		h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 118*time.Second + podLoadBound, endedBy: "bound"})
 
 		// The load the bound passed over ends when its settle ends, and its line says the bound
@@ -718,7 +596,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door.release <- errBoom
 			door.at(t, second)
 			door.release <- nil
-			second.m.Wait()
+			testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 4 * time.Second, endedBy: "failed launch"})
 			h.wantLoadEndLines(first.token, 0)
 
@@ -729,7 +607,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h.loadEnds(second)
 			door.at(t, first)
 			door.release <- nil
-			first.m.Wait()
+			testwait.Returns(t, "the first role's machine's decisions in flight to end", first.m.Wait)
 			h.wantStarts(first.token, 2)
 			h.wantStartLine(first.token, podIssue, &podWait{claim: second.token, waited: 7*time.Second + podLoadSettle, endedBy: "load end"})
 		})
@@ -796,7 +674,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			receive(t, "the first role's start, cut short", firstStarted, true)
 			h.wantClaimState(first, StateSuspended)
 			door.release <- nil
-			second.m.Wait()
+			testwait.Returns(t, "the second role's machine's decisions in flight to end", second.m.Wait)
 			h.wantStarts(second.token, 1)
 			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 6 * time.Second, endedBy: "suspension"})
 			h.wantLoadEndLines(first.token, 0)

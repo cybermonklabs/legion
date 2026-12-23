@@ -8,10 +8,7 @@ import (
 // The own-head read rules of the core: a task is finished only on the ancestry read of its own head;
 // a passed task, or a task that merges waiting at the merge's gate, whose own head's read lacks an
 // input returns to its last implementation step; a task whose own pull request merged stands as on
-// main and holds no task. Each case is field for field the Lean theorem of the same name in
-// Cores/Workflow/Witnesses/OwnHeadRead.lean, on Step at a Settle; the cases of row 2 of
-// Main9982.lean, a read answers only for the inputs it compared, are those of
-// Cores/Workflow/Witnesses/Main9982.lean.
+// main and holds no task. A read answers only for the inputs it compared.
 
 var ownHeadReadStep = []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}}
 
@@ -83,13 +80,17 @@ func TestOwnHeadReadTable(t *testing.T) {
 		Needs: []string{"c"}, PassedHead: "head-e", JoinedHead: "head-e",
 		JoinedInputs: []Input{{Key: "c", Head: "head-c"}, {Key: "head:e", Head: "head-e"}},
 		PullState:    PullRequestOpen, PullHead: "head-e", ReadCompared: []Input{{Key: "c", Head: "head-c"}}, ReadComparedKnown: true})
-	// Main9982.lean: a passed again at head-a2, and a's attestation by x, which does not read c, added.
+	// a passed again at head-a2, and a's attestation by x, which does not read c, was added.
 	inputsChanged := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
 	inputsChanged.Tasks[0].PassedHead = "head-a2"
 	attestationAdded := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
+	attestationAdded.Tasks = append(attestationAdded.Tasks, Task{
+		ID: "x", Needs: []string{"a"}, At: 1, State: TaskDone,
+		Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "test-x", Attests: true}},
+	})
 	attestationAdded.Evidence = []Attestation{{Task: "a", Attester: "x", Position: 1, Entry: 1, SourceHead: "head-a",
 		ReadHead: "r1", Verdict: VerdictPass}}
-	// Main9982.lean, row 5: c needs a and b, both done, and the read of head-c, which compared both,
+	// c needs a and b, both done, and the read of head-c, which compared both,
 	// found neither.
 	ownHeadBoth := []Input{{Key: "a", Head: "head-a"}, {Key: "b", Head: "head-b"}}
 	lackingBoth := ownHeadReadPlan(ownHeadLacking, PullRequestOpen)
@@ -135,7 +136,7 @@ func TestOwnHeadReadTable(t *testing.T) {
 		{name: "merge_gate_lacking_returns", start: gateLacking, task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "m", Place: 1, Input: "m", Head: "h", Lacking: ownHeadCarried}},
-		// Row 2 of Main9982.lean: the read of head-c compared a@head-a; a passed again at head-a2. The
+		// The read of head-c compared a@head-a; a passed again at head-a2. The
 		// read stands for nothing c needs now, so c is neither done nor returned, and head-c is read again.
 		{name: "inputs_changed_is_read_again", start: inputsChanged, task: 1,
 			want: ownHeadReadC(ownHeadHolding, PullRequestOpen), whole: true,

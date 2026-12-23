@@ -111,7 +111,8 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 }
 
 // pnLingering is a workflow engine of the test project under a one-hour linger, as the daemon's
-// engine applies a person's or a hand-over's Dispatch event to a tree that lingers.
+// engine applies a person's Dispatch event to a tree that closed, or a hand-over's to a tree whose
+// linger has ended (workflow's lingerExpired writes the hand-over).
 func pnLingering() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }},
@@ -521,7 +522,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 					Reason: "the runner is back"})
 			}},
-		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwHeldFromTesting,
+		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTester,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester})
 			}},
@@ -1198,6 +1199,62 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		})
 	})
 
+	// A pass that brings a parent back judges its line before the fact's settle, where the
+	// workflow core owes the returned start, so that start is not in the line the pass judged; the
+	// return owes exactly one pass, which places it and takes the free slot for it, and the pass
+	// after that owes nothing more.
+	t.Run("a parent a pass brings back owes the pass that gives its returned start a free slot", func(t *testing.T) {
+		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
+		pnChildMerged(t, pool, spChild, spParent, 51)
+		before, _, _ := admission.OwedPasses()
+
+		applyUnsettled(t, pool, "controller", "tick-returns", intake.ControllerTick{}, admission.engine, admission)
+		if back := issue(t, pool, spParent); back.Phase != phase.Testing || back.ChildrenWait != nil || holdsSlot(t, pool, spParent) {
+			t.Fatalf("the parent after the tick = phase %s, held start %+v, holding a slot %t; want testing, holding none yet",
+				back.Phase, back.ChildrenWait, holdsSlot(t, pool, spParent))
+		}
+		if owed, paid, _ := admission.OwedPasses(); owed != before+1 || paid != before {
+			t.Fatalf("after the tick that brought %s back, owed %d and paid %d; want owed %d and paid %d: the tick pays what was owed before it, and its return owes one pass",
+				spParent, owed, paid, before+1, before)
+		}
+
+		settleAdmission(t, pool, admission)
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].claimable ||
+			!holdsSlot(t, pool, spParent) {
+			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by the free slot", spParent, starts, pnSlotted(t, pool))
+		}
+
+		settled, _, _ := admission.OwedPasses()
+		applyUnsettled(t, pool, "controller", "tick-after", intake.ControllerTick{}, admission.engine, admission)
+		if owed, paid, _ := admission.OwedPasses(); owed != settled || paid != settled {
+			t.Fatalf("after the next tick, owed %d and paid %d; want both %d: the parent holds its slot, and nothing new waits for one", owed, paid, settled)
+		}
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || !starts[0].claimable || !holdsSlot(t, pool, spParent) {
+			t.Fatalf("starts of %s after the next tick = %+v, slots %v; want the tester's one start, released, and the slot kept", spParent, starts, pnSlotted(t, pool))
+		}
+	})
+
+	// The start of a step of an issue that holds its slot waits for nothing, so the settle that
+	// writes it owes no pass: the completion that moves it owes its own one pass and no other.
+	t.Run("a slot holder's start the settle writes owes no pass beyond its fact's own", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := pnAdmission(t, pool, 2)
+		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
+		before, paid, _ := admission.OwedPasses()
+
+		applyUnsettled(t, pool, "api", "implemented-holding", implemented, admission.engine, admission)
+		if got := issue(t, pool, spParent); got.Phase != phase.Testing || !holdsSlot(t, pool, spParent) {
+			t.Fatalf("%s after its implementer's completion = phase %s, holding a slot %t; want testing, holding it", spParent, got.Phase, holdsSlot(t, pool, spParent))
+		}
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester {
+			t.Fatalf("starts of %s = %+v, want the tester's one start", spParent, starts)
+		}
+		if owed, nowPaid, _ := admission.OwedPasses(); owed != before+1 || nowPaid != paid {
+			t.Fatalf("after the completion, owed %d and paid %d; want owed %d and paid %d: the completion runs no pass and owes one", owed, nowPaid, before+1, paid)
+		}
+	})
+
 	t.Run("a parent a blocked_by link holds at the return waits on it in the line, behind one whose wait ended earlier, until the link's issue is done", func(t *testing.T) {
 		const (
 			blocker    = "LEGION-900"
@@ -1430,7 +1487,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
-		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
+		// The hand-over row stands only once the root's linger has ended: the linger's expiry writes
+		// it (workflow's lingerExpired).
+		until, waited := fixedNow.Add(-time.Minute), fixedNow.Add(-2*time.Hour)
 		held := record.ChildrenWait{Start: phase.Implementing, Task: task, Reason: reason, Since: waited}
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {

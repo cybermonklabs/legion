@@ -76,9 +76,9 @@ owner_cases_inputs() {
 # commit, starts the owner's session in it (`rig.sh owner-cases-session`), and writes case.json
 # and captured-reads.json once that session ends. It gives owner-cases-run.ts the label's feature
 # record, $P/features.json, as SKILL_SCENARIOS_LABEL_FEATURES, and the original source head's,
-# SKILL_SCENARIOS_SOURCE_FEATURES, which scored-job.sh sets: a control's run without it is refused,
-# and a head run without it takes head's own. A failure prints its own reason, which this leaves the
-# last line that names one (owner-cases-run.ts's header).
+# SKILL_SCENARIOS_SOURCE_FEATURES, the record `rig.sh source-features` writes: a control's run
+# without it is refused, and a head run without it takes head's own. A failure prints its own
+# reason, which this leaves the last line that names one (owner-cases-run.ts's header).
 run_owner_cases() {
   local name=$1 run_case=$2 kase arm family entry guidance bundle status=0 source=${SKILL_SCENARIOS_SOURCE_FEATURES:-}
   require_label_texts "$co" "$3"
@@ -106,7 +106,8 @@ run_owner_cases() {
 # SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT and _SESSION_ID, the file of the
 # case's catch-up record in SKILL_SCENARIOS_REPLAY_CATCH_UP (owner-cases-run.ts catchUpFile), the
 # act its planning part ends at in SKILL_SCENARIOS_REPLAY_PART_END (owner-cases-run.ts PartAct),
-# and for a case of B3 the file of its deployment's roles in SKILL_SCENARIOS_REPLAY_ROLES. Its run
+# and for a case of B3 the directory of its repository's role files in its checkout in
+# SKILL_SCENARIOS_REPLAY_ROLES, which its daemon stand-in gives the label's plan-check. Its run
 # directory is the one the map names NAME. With SKILL_SCENARIOS_REPLAY_SUB_OWNER, the file of a
 # sub-owner (owner-cases-run.ts subOwnerSessions: its issue, its task and the plan the label took),
 # it is that sub-owner's session, after the owner's, in the same replay under a session of its
@@ -145,7 +146,7 @@ cmd_owner_cases_session() {
     on_exit owner_cases_replay_stop
   else
     # The owner's service logs go where cmd_run put them, outside the run's writable tree
-    # (run_logs_dir), which store_scored_run packs and scored-job.sh's rig_error_tails reads.
+    # (run_logs_dir), which store_scored_run packs.
     evidence=$(run_logs_dir "$R")
     on_exit stop_run
   fi
@@ -217,8 +218,9 @@ owner_cases_git() {
 #     the owner's world answer's one notice, which the label's launch publishes on the owner's role
 #     topic and nothing else, the case's checkout as the workspace, its owner's texts the label's
 #     own (owner_cases_texts), the replay's gh, first on the pane's PATH, for an arm given the
-#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile, and for
-#     a case of B3, in each of its arms, the roles of SKILL_SCENARIOS_REPLAY_ROLES as `roles`;
+#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile; a case
+#     of B3's roles are its checkout's role files, which the label's launch reads from the
+#     workspace;
 #   - task.txt, the record of the task as given: that publish as the owner receives it, its
 #     message, a blank line and the catch-up notice's payload (owner_cases_task);
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
@@ -424,7 +426,9 @@ owner_cases_world() {
 # owner_cases_task ANSWER writes $R/task.txt, the record of the owner's task as given: the publish
 # of the catch-up of the owner's world answer ANSWER as the owner receives it, the message of the
 # one publish of the label's launch answer ($R/texts/launch-answer.json) under the outbox key of
-# that notice's row (`legion-outbox:<row>`, as the daemon keys each publish of a notice row), a
+# that notice's row (`legion-outbox:<row>`, as the rig's launch keys each publish of a notice row:
+# it runs no store whose row has a created_at, so its keys are the form of a release before, which
+# the daemon still reads), a
 # blank line, then the notice's payload, compact (`jq -c`), so two runs of one record write the
 # same bytes. A launch answer that holds other than one such publish is a rig error that names it.
 owner_cases_task() {
@@ -441,18 +445,17 @@ owner_cases_task() {
 }
 
 # owner_cases_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes
-# the owner's launch as rig.sh's owner_launch does with the same arguments. For a case of B3, whose
-# roles file SKILL_SCENARIOS_REPLAY_ROLES names (owner-cases-run.ts rolesFile), it adds those roles
-# to launch_request's request as `roles` (scored-runs-contracts.ts OwnerCasesLaunchRequest), and for a
-# sub-owner's session, whose file SKILL_SCENARIOS_REPLAY_SUB_OWNER names, the sub-owner's task to
-# the claim and its plan as `plan` (sub-owner-launch.ts SubOwnerLaunchRequest), before the label's
+# the owner's launch as rig.sh's owner_launch does with the same arguments. For a sub-owner's
+# session, whose file SKILL_SCENARIOS_REPLAY_SUB_OWNER names, it adds the sub-owner's task to the
+# claim and its plan as `plan` (sub-owner-launch.ts SubOwnerLaunchRequest), before the label's
 # composer reads it, the request owner-only as owner_launch keeps it, since it can name the batch's
 # NATS URL; jq reads the request on its stdin, never from argv. A sub-owner's answer names the
 # agent its claim is of (SubOwnerLaunchAnswer `agent`), which it writes to $R/texts/agent, the
 # stand-in's --agent-file (owner_cases_session), and an answer that names none is a rig error, named
-# by the answer's file and its fields.
-# owner_launch takes neither, so its lines from launch_request to the pane's
-# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds them put into its
+# by the answer's file and its fields. A case of B3's roles reach the owner through its checkout's
+# role files, which the label's launch reads from the workspace, so no session adds them here.
+# owner_launch takes no sub-owner, so its lines from launch_request to the pane's
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds it put into its
 # pipe and a sub-owner's read of its agent put after the label's launch, and a change to one body
 # is made in both.
 # RIG_TEXTS_SKIP_PUBLISH tells the label's launch to compose and record the owner's catch-up
@@ -461,18 +464,15 @@ owner_cases_task() {
 # as a head daemon's wake does, rather than kept before the pane. A sub-owner's and a question
 # turn's launch carry no notice, so the flag changes nothing for them.
 owner_cases_launch() {
-  local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-} sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
+  local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
   local -x RIG_TEXTS_SKIP_PUBLISH=1
-  if [ -z "$roles" ] && [ -z "$sub" ]; then
+  if [ -z "$sub" ]; then
     owner_launch "$@"
     return
   fi
-  [ -z "$roles" ] || [ -f "$roles" ] || fail "the roles file $roles of the owner's launch does not exist"
-  [ -z "$sub" ] || [ -f "$sub" ] || fail "the sub-owner's file $sub of its launch does not exist"
+  [ -f "$sub" ] || fail "the sub-owner's file $sub of its launch does not exist"
   launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
-    jq --slurpfile roles "${roles:-/dev/null}" --slurpfile sub "${sub:-/dev/null}" '
-      (if $roles == [] then . else . + {roles: $roles[0]} end)
-      | if $sub == [] then . else .claim += {task: $sub[0].task} | . + {plan: $sub[0].plan} end' |
+    jq --slurpfile sub "$sub" '.claim += {task: $sub[0].task} | . + {plan: $sub[0].plan}' |
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   if [ -n "$sub" ]; then

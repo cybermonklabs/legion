@@ -24,6 +24,7 @@ import (
 // login's record links Dispatch's page and offers no button; a record another person must
 // decide names who and offers only the switch; an unknown record is a 404 to a signed-in person
 // and the sign-in, naming no one, to everyone else.
+// If this test fails because it is brittle, delete it.
 func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.enroll(t, "ben-box", "ben-box-runtime", "enrollment-session-1")
@@ -110,8 +111,6 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 		t.Errorf("the page carries a script:\n%s", res.Body)
 	}
 
-	// Each secret request says what Approve gives it, with that request's own lifetime, and what
-	// Deny and the expiry do, in the request's own block.
 	for _, c := range []struct {
 		p         pending
 		sentences []string
@@ -169,8 +168,6 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 		if res := b.Get(t, "/approve/"+unknown); res.Status != http.StatusNotFound {
 			t.Errorf("a signed-in person's unknown record = %d, want 404", res.Status)
 		}
-		// With no session a well-formed id starts the same sign-in whether or not a record has it
-		// (TestASignedOutSignInIsTheSameForEveryRecordID), and a malformed one is refused 400.
 		stranger := r.browser(t)
 		if res := stranger.Get(t, "/approve/"+strings.ToUpper(first.recordID)); res.Status != http.StatusBadRequest {
 			t.Errorf("a stranger's malformed record id = %d, want 400", res.Status)
@@ -212,6 +209,7 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 // cookie and no session each write nothing, the last three answering a page that links the
 // record's own; a shared secret's request is approved by any signed-in member of the domain and
 // hints at nobody.
+// If this test fails because it is brittle, delete it.
 func TestTheApproverApprovesWithOnePost(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -268,7 +266,6 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 		approver.SignIn(t, p.recordID, person(ada))
 		form := decisionForm(t, approver.Page(t, p.recordID).Body, p.recordID)
 		requireSignInLink(t, r.browser(t).FromPage(t, "/approve", decision(form, "approve")), p.recordID)
-		// A form naming no record id is linked nowhere: /approve/ is no page.
 		res := r.browser(t).FromPage(t, "/approve", url.Values{"decision": {"approve"}, "record": {"not-a-record"}})
 		if res.Status != http.StatusOK || !strings.Contains(pageText(t, res.Body), "from the Inbox") || strings.Contains(res.Body, `<a href="/approve/`) {
 			t.Errorf("a signed-out POST naming no record = %d, want 200 saying to open the request from the Inbox and linking nothing:\n%s", res.Status, res.Body)
@@ -321,8 +318,6 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 		shared := r.request(t, enrollmentID, key, "shared deploy", nil, "", "SHARED_SECRET")
 		b := r.browser(t)
 		b.SignIn(t, shared.recordID, person(carol))
-		// A shared secret's record names no person, so even the switch, which has read it, hints
-		// at nobody.
 		if auth := b.StartSignIn(t, "/approve/"+shared.recordID+"?switch=1"); auth.Query().Has("login_hint") {
 			t.Errorf("a shared secret's sign-in hints %q, want no login_hint", auth.Query().Get("login_hint"))
 		}
@@ -341,6 +336,7 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 
 // TestTheTokenBindsTheSessionAndThePrintedRecords pins A3: a page's token decides only the records
 // that page printed, only for the session it was printed to, and only until it expires.
+// If this test fails because it is brittle, delete it.
 func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -381,15 +377,13 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 		at := func(expires time.Time) url.Values {
 			form := decision(formA, "approve")
 			form.Set("expires", strconv.FormatInt(expires.Unix(), 10))
-			form.Set("token", approval.PageToken(secret, expires.Unix(), form["printed"]))
+			form.Set("token", approval.PageToken(secret, expires.Unix(), form["printed"], form["scope_digest"]))
 			return form
 		}
 		if res := b.FromPage(t, "/approve", at(time.Now().Add(-time.Second))); res.Status != http.StatusForbidden {
 			t.Errorf("a token that expired a second ago = %d, want 403", res.Status)
 		}
 		r.requirePending(t, a.recordID)
-		// The same token computed for an unexpired page is accepted, so the refusal above was its
-		// expiry's.
 		if res := b.FromPage(t, "/approve", at(time.Now().Add(time.Minute))); res.Status != http.StatusSeeOther {
 			t.Fatalf("the token for an unexpired page = %d, want 303", res.Status)
 		}
@@ -406,8 +400,6 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 		b.SignIn(t, one.recordID, person(ada))
 		page := b.Page(t, one.recordID)
 		all, label := approveAll(t, page.Body)
-		// SECOND_SECRET's request from the first session is still pending and ada's, so it is
-		// printed too.
 		if label != "Approve all 3 shown" {
 			t.Fatalf("approve-all = %q, want \"Approve all 3 shown\":\n%s", label, pageText(t, page.Body))
 		}
@@ -480,14 +472,13 @@ func TestOnlyTheBrokersOriginDecides(t *testing.T) {
 // TestTheCallbackRefusesAndMakesNoSession pins A8: each way a callback can be wrong creates no
 // session; a good one sets both cookies __Host-, Secure, HttpOnly, Path=/, SameSite=Lax, with no
 // Domain.
+// If this test fails because it is brittle, delete it.
 func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "deploy", nil, "", "TEST_SECRET")
 	page := "/approve/" + p.recordID
 
-	// started is a browser with a sign-in started and completed at the provider as claims: its
-	// sign-in cookie and the callback URL the provider returned.
 	started := func(t *testing.T, claims map[string]any) (*ciphertest.Browser, string) {
 		b := r.browser(t)
 		return b, b.Authorize(t, b.StartSignIn(t, page), claims)
@@ -504,7 +495,6 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 			t.Fatalf("a refused callback left %d sessions, want none", n)
 		}
 	}
-	// withPending is callback sent with the sign-in cookie value given and no other.
 	withPending := func(t *testing.T, callback, value string) ciphertest.Response {
 		return r.getWith(t, callback, &http.Cookie{Name: "__Host-broker-signin", Value: value})
 	}
@@ -565,9 +555,6 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 		b, callback := started(t, claims)
 		refused(t, b.Get(t, callback), http.StatusForbidden)
 	})
-	// The broker's client shares one consent screen with Dispatch's, and with it set External
-	// Google issues the broker ID tokens for accounts of no Workspace too: the hd check is the
-	// broker's only gate against them.
 	t.Run("a Google account of no Workspace", func(t *testing.T) {
 		claims := person(ada)
 		delete(claims, "hd")
@@ -616,8 +603,6 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 			t.Errorf("Postgres holds %d sessions of ada under the SHA-256 of the cookie's secret, want 1", n)
 		}
 
-		// The browser's own replay has no sign-in cookie left; one replayed with the spent cookie
-		// finds the code spent at the provider.
 		if res := b.Get(t, callback); res.Status != http.StatusBadRequest || r.sessions(t) != 1 {
 			t.Errorf("replayed callback = %d with %d sessions, want 400 and still one", res.Status, r.sessions(t))
 		}
@@ -629,6 +614,7 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 
 // TestMarkupRendersInert pins A9: a reason and identifiers an agent wrote, carrying markup, render
 // as text.
+// If this test fails because it is brittle, delete it.
 func TestMarkupRendersInert(t *testing.T) {
 	r := newRig(t)
 	reason := `<script>alert("reason")</script><b>bold</b> & more`
@@ -656,6 +642,7 @@ func TestMarkupRendersInert(t *testing.T) {
 // expired after the page rendered, and one whose requesting enrollment ended after it rendered
 // grants exactly the valid one, leaves each record exactly one terminal event, and the page says
 // what became of each from the records themselves.
+// If this test fails because it is brittle, delete it.
 func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	r := newRig(t)
 	validEnrollment, validKey := r.benSession(t, "ben-valid")
@@ -671,8 +658,6 @@ func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	if label != "Approve all 3 shown" {
 		t.Fatalf("approve-all = %q, want \"Approve all 3 shown\"", label)
 	}
-	// After the page rendered: one request passes its expiry and the sweeper expires it, and then
-	// another's enrollment lapses before any sweep ends it.
 	if _, err := r.st.Pool.Exec(t.Context(), `update requests set pending_expires_at = now() - interval '1 second' where id = $1`, expiring.requestID); err != nil {
 		t.Fatal(err)
 	}

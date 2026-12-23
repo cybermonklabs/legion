@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
@@ -37,9 +39,9 @@ const (
 
 // roleFileGitHub is GitHub's REST API holding role files of repositories: GET
 // /repos/acme/widgets/git/ref/heads/<branch> answers the head commit heads names for the branch, or
-// 404 for a branch it holds none of; GET /repos/<owner>/<name>/contents/.legion/roles/<role>.md
-// answers files[path@ref] where it holds one, else files[path] at any ref, raw, or 404 for a path
-// it holds none of. refStatus and fileStatus stand in place of either answer while they are not
+// 404 for a branch it holds none of; GET /repos/<owner>/<name>/contents/.legion/roles/<role>.md, and
+// the directory /contents/.legion/roles itself, answers files[path@ref] where it holds one, else
+// files[path] at any ref, raw, or 404 for a path it holds none of. refStatus and fileStatus stand in place of either answer while they are not
 // 200. GET /repos/acme/widgets answers the repository with defaultBranch. GET
 // /repos/acme/widgets/git/trees/<sha> answers trees[sha], or a tree holding nothing for a sha it
 // holds no tree of, and GET /repos/acme/widgets/git/blobs/<sha> answers blobs[sha] raw, or 404;
@@ -63,6 +65,8 @@ type roleFileGitHub struct {
 	treeReads, blobReads  []string
 	duringHeadRead        func()
 	unserved              map[string]int
+	unservedPath          string
+	truncatedPath         string
 }
 
 // roleFileRead is one contents read roleFileGitHub answered: its path, its ref, its Accept and its
@@ -128,7 +132,7 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 				_, _ = io.WriteString(w, blob)
 			}
 			return
-		case r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/contents/.legion/roles/"):
+		case r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/contents/.legion/roles/") && !strings.HasSuffix(r.URL.Path, "/contents/.legion/roles"):
 			githubtest.Unexpected(t, w, r)
 			return
 		}
@@ -139,7 +143,7 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 			_, _ = io.WriteString(w, `{"message":"Server Error"}`)
 			return
 		}
-		if g.unserved[ref] > 0 {
+		if (g.unservedPath == "" || g.unservedPath == r.URL.Path) && g.unserved[ref] > 0 {
 			g.unserved[ref]--
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"No commit found for the ref `+ref+`"}`)
@@ -153,6 +157,9 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 			return
+		}
+		if g.truncatedPath == r.URL.Path {
+			w.Header().Set("Content-Length", fmt.Sprint(len(text)+1))
 		}
 		_, _ = io.WriteString(w, text)
 	}})
@@ -279,7 +286,7 @@ func TestARepositorysRoleFileIsReadAtItsBranchsHeadCommit(t *testing.T) {
 	if len(reads) != 2 {
 		t.Fatalf("GitHub answered %d contents reads, want one per read: %+v", len(reads), reads)
 	}
-	lease, err := roleTokens{}.ReadToken(context.Background(), appauth.Implement, "acme", []string{"legion"})
+	lease, err := roleTokens{}.ReadToken(context.Background(), appauth.Implement, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,6 +457,267 @@ func TestARoleFilesModeIsReadAtLoadAndAnUnknownOneIsRefused(t *testing.T) {
 	role, err := fresh.read(ctx, widgets, "main", claim.RoleTester)
 	if err == nil || !strings.Contains(err.Error(), "acme/widgets") || !strings.Contains(err.Error(), "tester") || !strings.Contains(err.Error(), "merge") {
 		t.Fatalf("read of a file whose mode is merge, with no earlier copy = %+v, %v; want a failure naming the repository, the role and the mode", role, err)
+	}
+}
+
+// A role file for a name none of Legion's defines the role register_plan adds to a plan
+// (repositoryRoles.definitions): every file of one read is read at one commit, the head of the
+// branch given, read once before any file, so a push during the read cannot mix two commits in one
+// plan; and read as the role it defines (prompts.ParseRepositoryRoleDefinition): its type, its
+// model and its prompt. The directory `.legion/roles` is listed once at that commit, and only a
+// name the listing holds is read, so the files a repository holds bound the reads however many
+// names a plan gives: a name the listing lacks defines nothing and costs no read, and a file the
+// listing gives more than prompts.MostRoleFileBytes is refused unread. A file that
+// defines no role — text that is not UTF-8, no type, or a mode — is a refusal keyed by its name,
+// naming the file, the repository, the commit and what is wrong, and no role at all: never a role
+// of its file, never a role of no type, and never a read that fails. A read that fails is the
+// error, naming the file and the repository, whether or not an earlier read of the file is kept:
+// the plan records the role, so a copy GitHub did not answer for this read would pin the plan to a
+// file the repository may have changed since. The control is the mode: a read that judged the file
+// as an overlay of one of Legion's roles (prompts.ParseRepositoryRole) would refuse `mode: merge` as
+// a read that fails, so the second read would answer an error rather than three refusals.
+func TestARoleFileForANameOfItsOwnDefinesARole(t *testing.T) {
+	t.Parallel()
+	const roles = "/repos/acme/widgets/contents/.legion/roles/"
+	huge := "---\ntype: testing\n---\n" + strings.Repeat("p", 70000)
+	github := newRoleFileGitHub(t, map[string]string{
+		strings.TrimSuffix(roles, "/"): `[{"name":"fuzzer.md","type":"file","size":63},{"name":"binary.md","type":"file","size":31},` +
+			`{"name":"untyped.md","type":"file","size":33},{"name":"merged.md","type":"file","size":42},{"name":"huge.md","type":"file","size":70022}]`,
+		roles + "fuzzer.md":  "---\ntype: testing\nmodel: fuzz-model\n---\n\n# Fuzzer\n\nFuzz the parser.\n",
+		roles + "binary.md":  "---\ntype: testing\n---\n# Binary \xff\n",
+		roles + "untyped.md": "---\nmodel: fuzz-model\n---\n# Untyped\n",
+		roles + "merged.md":  "---\nmode: merge\ntype: testing\n---\n# Merged\n",
+		roles + "huge.md":    huge,
+	})
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, nil, &logs)
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+
+	defined, refused, err := files.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer", "absent", "ghost", "huge"})
+	want := []stepplan.PlanRole{{Name: "fuzzer", Type: stepplan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}}
+	if err != nil || len(refused) != 1 || !reflect.DeepEqual(defined, want) {
+		t.Fatalf("definitions of fuzzer, absent, ghost and huge = %+v, %+v, %v; want %+v and huge's refusal", defined, refused, err, want)
+	}
+	if reason := refused["huge"].Reason; !strings.Contains(reason, ".legion/roles/huge.md") || !strings.Contains(reason, "70022") || !strings.Contains(reason, "65536") {
+		t.Errorf("huge's refusal = %q, want it to name the file, its 70022 bytes and the 65536 a role file may hold", reason)
+	}
+	var paths []string
+	for _, read := range github.contentsReads() {
+		paths = append(paths, read.path)
+		if read.ref != releaseHead {
+			t.Errorf("a read asked %+v, want ref %s, the head commit of release/v7.1", read, releaseHead)
+		}
+	}
+	if wantPaths := []string{strings.TrimSuffix(roles, "/"), roles + "fuzzer.md"}; !reflect.DeepEqual(paths, wantPaths) {
+		t.Fatalf("definitions of four names read %v, want the listing and fuzzer's file alone: %v", paths, wantPaths)
+	}
+	if heads := github.branchReads(); len(heads) != 1 {
+		t.Fatalf("definitions of four names read the head of release/v7.1 %d times (%v), want once for all", len(heads), heads)
+	}
+
+	defined, refused, err = files.definitions(ctx, widgets, "release/v7.1", []string{"binary", "untyped", "merged"})
+	if err != nil || len(defined) != 0 || len(refused) != 3 {
+		t.Fatalf("definitions of binary, untyped and merged = %+v, %+v, %v; want three refusals and no role", defined, refused, err)
+	}
+	for name, words := range map[string][]string{
+		"binary":  {".legion/roles/binary.md", "UTF-8"},
+		"untyped": {".legion/roles/untyped.md", "no type"},
+		"merged":  {".legion/roles/merged.md", "mode"},
+	} {
+		reason, ok := refused[name]
+		if !ok || reason.Task != "" || !strings.HasSuffix(reason.Reason, ".") {
+			t.Errorf("refusal of %s = %+v (%t), want a reason of the whole plan that ends its sentence", name, reason, ok)
+		}
+		for _, word := range append(words, "acme/widgets", releaseHead) {
+			if !strings.Contains(reason.Reason, word) {
+				t.Errorf("refusal of %s = %q, want it to name %q", name, reason.Reason, word)
+			}
+		}
+	}
+
+	github.answer(http.StatusBadGateway)
+	for what, roleFiles := range map[string]*repositoryRoles{"with the copy kept": files, "with no copy kept": newTestRoleFiles(github, nil, &logs)} {
+		defined, refused, err := roleFiles.definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"})
+		if err == nil || !strings.Contains(err.Error(), ".legion/roles/fuzzer.md") || !strings.Contains(err.Error(), "acme/widgets") {
+			t.Fatalf("definitions while GitHub refuses, %s = %+v, %+v, %v; want a failure naming the file and the repository", what, defined, refused, err)
+		}
+	}
+}
+
+// The roles an owner's launch is told of its repository (repositoryRoles.definedRoles) are the
+// files `.legion/roles/<name>.md` at the head commit of the branch it is given whose name is none of
+// Legion's, listed from that directory at the commit and read as the roles they define, in name
+// order: a file of one of Legion's names, a file that is no .md, a directory and a file that defines
+// no role are left out. A commit that holds no `.legion/roles` defines none. While GitHub refuses,
+// the listing and the files last read answer; a reader that holds none fails, naming the repository.
+func TestAnOwnerIsToldTheRolesItsRepositorysFilesDefine(t *testing.T) {
+	t.Parallel()
+	const dir = "/repos/acme/widgets/contents/.legion/roles"
+	file := func(name, typ string) string { return `{"name":"` + name + `","type":"` + typ + `"}` }
+	github := newRoleFileGitHub(t, map[string]string{
+		dir + "@" + releaseHead: "[" + strings.Join([]string{file("fuzzer.md", "file"), file("auditor.md", "file"), file("untyped.md", "file"),
+			file("tester.md", "file"), file("notes.txt", "file"), file("drafts.md", "dir")}, ",") + "]",
+		dir + "/fuzzer.md":  "---\ntype: testing\nmodel: fuzz-model\n---\n# Fuzzer\n",
+		dir + "/auditor.md": "---\ntype: review\n---\n# Auditor\n",
+		dir + "/untyped.md": "---\nmodel: fuzz-model\n---\n# Untyped\n",
+		dir + "/tester.md":  "# The tester's own words\n",
+	})
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, nil, &logs)
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	want := []stepplan.PlanRole{
+		{Name: "auditor", Type: stepplan.TypeReview, Prompt: "# Auditor\n"},
+		{Name: "fuzzer", Type: stepplan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n"},
+	}
+
+	got, err := files.definedRoles(ctx, widgets, "release/v7.1")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("definedRoles of release/v7.1 = %+v, %v; want %+v", got, err, want)
+	}
+	if !strings.Contains(logs.String(), ".legion/roles/untyped.md") {
+		t.Errorf("the log = %q, want the file that defines no role named", logs.String())
+	}
+	if got, err := files.definedRoles(ctx, widgets, "main"); err != nil || len(got) != 0 {
+		t.Errorf("definedRoles of main, whose commit holds no .legion/roles = %+v, %v; want none", got, err)
+	}
+
+	github.answer(http.StatusBadGateway)
+	if got, err := files.definedRoles(ctx, widgets, "release/v7.1"); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("definedRoles while GitHub refuses = %+v, %v; want the roles last read, %+v", got, err, want)
+	}
+	if got, err := newTestRoleFiles(github, nil, &logs).definedRoles(ctx, widgets, "release/v7.1"); err == nil || !strings.Contains(err.Error(), "acme/widgets") {
+		t.Errorf("definedRoles of a reader that holds no listing while GitHub refuses = %+v, %v; want a failure naming the repository", got, err)
+	}
+}
+
+// The listing of `.legion/roles` that bounds the role-file reads keeps every file a direct read
+// would find (repositoryRoles.listRoleFilesAt): an entry GitHub lists as a symlink is read as a
+// file, as GitHub's read of the path follows it; a `.legion/roles` that is a file, which GitHub
+// answers as one object rather than a list, lists no role and fails nothing; and where GitHub
+// lists 1,000 entries, the most it lists of a directory, a name the listing lacks is read directly.
+// The owner's list of the repository's roles (definedRoles) reads no file the listing sizes over
+// prompts.MostRoleFileBytes, and logs it.
+func TestTheRoleFileListingKeepsEveryFileADirectReadFinds(t *testing.T) {
+	t.Parallel()
+	const dir = "/repos/acme/widgets/contents/.legion/roles"
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	fuzzer := "---\ntype: testing\n---\n# Fuzzer\n"
+	wantFuzzer := []stepplan.PlanRole{{Name: "fuzzer", Type: stepplan.TypeTesting, Prompt: "# Fuzzer\n"}}
+	t.Run("a symlink is read as a file", func(t *testing.T) {
+		github := newRoleFileGitHub(t, map[string]string{dir: `[{"name":"fuzzer.md","type":"symlink","size":24}]`, dir + "/fuzzer.md": fuzzer})
+		defined, refused, err := newTestRoleFiles(github, nil, &bytes.Buffer{}).definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"})
+		if err != nil || len(refused) != 0 || !reflect.DeepEqual(defined, wantFuzzer) {
+			t.Fatalf("definitions of fuzzer, a listed symlink = %+v, %+v, %v; want %+v", defined, refused, err, wantFuzzer)
+		}
+	})
+	t.Run("a .legion/roles that is a file lists no role", func(t *testing.T) {
+		github := newRoleFileGitHub(t, map[string]string{dir: `{"name":"roles","type":"file","size":7}`})
+		defined, refused, err := newTestRoleFiles(github, nil, &bytes.Buffer{}).definitions(ctx, widgets, "release/v7.1", []string{"fuzzer"})
+		if err != nil || len(refused) != 0 || len(defined) != 0 {
+			t.Fatalf("definitions of fuzzer where .legion/roles is a file = %+v, %+v, %v; want no role and no failure", defined, refused, err)
+		}
+	})
+	t.Run("a name a full listing lacks is read directly", func(t *testing.T) {
+		entries := make([]string, 1000)
+		for i := range entries {
+			entries[i] = fmt.Sprintf(`{"name":"other%04d.md","type":"file","size":30}`, i)
+		}
+		github := newRoleFileGitHub(t, map[string]string{dir: "[" + strings.Join(entries, ",") + "]", dir + "/fuzzer.md": fuzzer})
+		defined, refused, err := newTestRoleFiles(github, nil, &bytes.Buffer{}).definitions(ctx, widgets, "release/v7.1", []string{"fuzzer", "absent"})
+		if err != nil || len(refused) != 0 || !reflect.DeepEqual(defined, wantFuzzer) {
+			t.Fatalf("definitions of fuzzer and absent over a listing of 1,000 others = %+v, %+v, %v; want %+v", defined, refused, err, wantFuzzer)
+		}
+	})
+	t.Run("the owner's list reads no file listed over the bound", func(t *testing.T) {
+		github := newRoleFileGitHub(t, map[string]string{
+			dir:                `[{"name":"fuzzer.md","type":"file","size":32},{"name":"huge.md","type":"file","size":70000}]`,
+			dir + "/fuzzer.md": fuzzer,
+			dir + "/huge.md":   "---\ntype: testing\n---\n" + strings.Repeat("p", 70000),
+		})
+		var logs bytes.Buffer
+		got, err := newTestRoleFiles(github, nil, &logs).definedRoles(ctx, widgets, "release/v7.1")
+		if err != nil || !reflect.DeepEqual(got, wantFuzzer) {
+			t.Fatalf("definedRoles = %+v, %v; want %+v", got, err, wantFuzzer)
+		}
+		for _, read := range github.contentsReads() {
+			if read.path == dir+"/huge.md" {
+				t.Fatalf("definedRoles read %s, which the listing sizes at 70000 bytes", read.path)
+			}
+		}
+		if !strings.Contains(logs.String(), ".legion/roles/huge.md") {
+			t.Errorf("the log = %q, want the file over the bound named", logs.String())
+		}
+	})
+}
+
+func TestCustomRoleFileReadsStopAtTheSizeLimit(t *testing.T) {
+	t.Parallel()
+	const dir = "/repos/acme/widgets/contents/.legion/roles"
+	const front = "---\ntype: testing\n---\n"
+	exactPrompt := strings.Repeat("p", 65536-len(front))
+	oversized := front + exactPrompt + "x"
+	overlay := "---\nmode: overlay\n---\n" + exactPrompt + "This overlay is longer than 64 KiB.\n"
+	symlink := `[{"name":"large.md","type":"symlink","size":8},{"name":"fuzzer.md","type":"file","size":65536}]`
+	entry := `{"name":"ignored","type":"dir","size":0}`
+	full := "[" + strings.Repeat(entry+",", 999) + entry + "]"
+	for _, tc := range []struct {
+		name, listing string
+		owner         bool
+	}{
+		{"symlink target", symlink, true},
+		{"name omitted from a full listing", full, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newRoleFileGitHub(t, map[string]string{
+				dir:                     tc.listing,
+				dir + "/large.md":       oversized,
+				dir + "/fuzzer.md":      front + exactPrompt,
+				dir + "/implementer.md": overlay,
+			})
+			// Reading past the overflow byte encounters a broken response, not EOF.
+			github.mu.Lock()
+			github.truncatedPath = dir + "/large.md"
+			github.mu.Unlock()
+			files, logs, _ := recordingRoleFiles(github)
+			ctx := context.Background()
+			widgets := ghrepo.MustParse("acme/widgets")
+			const reason = "it is at least 65537 bytes, more than the 65536 a role file may hold"
+
+			defined, refused, err := files.definitions(ctx, widgets, "main", []string{"large", "fuzzer"})
+			if err != nil || len(defined) != 1 || defined[0].Name != "fuzzer" || defined[0].Prompt != exactPrompt {
+				t.Fatalf("definitions returned %d roles, %v; want only fuzzer with its full prompt at the size limit", len(defined), err)
+			}
+			if got := refused["large"].Reason; len(refused) != 1 || !strings.Contains(got, ".legion/roles/large.md") || !strings.Contains(got, reason) {
+				t.Fatalf("definitions refusals = %v; want only a size refusal naming large.md", refused)
+			}
+
+			if tc.owner {
+				files.pushed(widgets.String(), "main", earlierHead, mainHead)
+				if _, err := files.definedRoleListing(ctx, widgets, "main"); err != nil {
+					t.Fatalf("owner's first directory read: %v", err)
+				}
+				github.moveBranch("main", movedHead)
+				github.mu.Lock()
+				github.unservedPath = dir + "/large.md"
+				github.mu.Unlock()
+				github.serveLater(mainHead, 2)
+				roles, err := files.definedRoles(ctx, widgets, "main")
+				if err != nil || len(roles) != 1 || roles[0].Name != "fuzzer" || roles[0].Prompt != exactPrompt {
+					t.Fatalf("owner's roles = %d roles, %v; want only fuzzer with its full prompt at the size limit", len(roles), err)
+				}
+				warned := roleLogLines(logs, "WARN")
+				if len(warned) != 1 || !strings.Contains(warned[0], movedHead) || !strings.Contains(warned[0], "/large.md") || !strings.Contains(warned[0], reason) {
+					t.Fatalf("owner's role warning = %q; want the size refusal naming large.md", warned)
+				}
+				builtIn, err := files.read(ctx, widgets, "main", claim.RoleImplementer)
+				if err != nil || builtIn.Mode != prompts.Overlay || builtIn.Text != strings.TrimPrefix(overlay, "---\nmode: overlay\n---\n") {
+					t.Fatalf("built-in overlay returned %d bytes, mode %v, err %v; want all overlay text", len(builtIn.Text), builtIn.Mode, err)
+				}
+			}
+		})
 	}
 }
 

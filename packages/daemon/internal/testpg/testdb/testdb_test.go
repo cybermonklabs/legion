@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
@@ -13,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/testpool"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The cases for DatabaseURL, the rewrite of LEGION_TEST_PG_DSN a test binary of this module
@@ -350,10 +351,7 @@ func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
 // reaches every reader on the server it names: a plain URL carries no pool key, so pgx.Connect
 // connects with it, and a pool URL keeps the size the DSN set.
 func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := ServerDSN(t)
 	sized, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("LEGION_TEST_PG_DSN: net/url refuses it")
@@ -427,7 +425,7 @@ func TestARewriteThatChangesAnyValuePgxReadsIsRefused(t *testing.T) {
 
 // RequireUnderBazel fails a Bazel test (TEST_SRCDIR set) that has no LEGION_TEST_PG_DSN, and lets
 // every other test go on: a Bazel test with a server, and a go test with or without one, which
-// Template and PlainDatabase then skip.
+// Template and PlainDatabase then skip, or fail on GitHub Actions (ServerDSN).
 func TestRequireUnderBazelFailsABazelTestWithNoServerAlone(t *testing.T) {
 	const server = "postgres://legion_test@127.0.0.1:5433/legion_test"
 	for _, tc := range []struct {
@@ -445,13 +443,10 @@ func TestRequireUnderBazelFailsABazelTestWithNoServerAlone(t *testing.T) {
 			// The recorder's Fatalf ends the goroutine that calls it, as t.Fatalf does.
 			recorder := &fatalRecorder{TB: t}
 			returned := false
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
+			testwait.Returns(t, "RequireUnderBazel to return or fail", func() {
 				RequireUnderBazel(recorder)
 				returned = true
-			}()
-			<-done
+			})
 			if tc.fails {
 				if returned || !strings.HasPrefix(recorder.message, "LEGION_TEST_PG_DSN is unset in a Bazel test") {
 					t.Fatalf("RequireUnderBazel returned %t and failed the test with %q, want it to fail the test saying LEGION_TEST_PG_DSN is unset in a Bazel test", returned, recorder.message)

@@ -8,11 +8,11 @@ package metrics
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +50,7 @@ type Registry struct {
 	histograms  []*Histogram
 	gauges      []*Gauge
 	gaugeFuncs  []*GaugeFunc
+	floatFuncs  []*floatGaugeFunc
 	gaugeSets   []*gaugeSet
 	gaugeGroups []*gaugeGroup
 }
@@ -293,15 +294,33 @@ func (r *Registry) NewOptionalGaugeFunc(name, help string, fn func() (int64, boo
 	r.mu.Unlock()
 }
 
+// floatGaugeFunc is a gauge whose float value fn computes at each scrape.
+type floatGaugeFunc struct {
+	name string
+	help string
+	fn   func() float64
+}
+
+// NewFloatGaugeFunc registers a gauge whose value is a float fn computes on each scrape, for a
+// value no int64 holds: a fraction, or a value that is not a number. It writes every value as the
+// text format writes a float (strconv.FormatFloat's shortest form), so not-a-number is `NaN` and
+// the infinities are `+Inf` and `-Inf`: a reader sees a value no number stands for, never a zero.
+// NewGaugeFunc's int64 gauges write their values as integers.
+func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
+	r.mu.Lock()
+	r.floatFuncs = append(r.floatFuncs, &floatGaugeFunc{name: name, help: help, fn: fn})
+	r.mu.Unlock()
+}
+
 // ---------------------------------------------------------------------------
 // Gauge set
 // ---------------------------------------------------------------------------
 
-// GaugeSample is one series of a gauge set: the labels that name it, as Counter.Inc takes them,
-// and the value it reads.
+// GaugeSample is one named gauge series. A nonzero FloatValue overrides Value.
 type GaugeSample struct {
-	Labels [][2]string
-	Value  int64
+	Labels     [][2]string
+	Value      int64
+	FloatValue float64
 }
 
 // gaugeSet is a labelled gauge whose series fn computes on each scrape.
@@ -394,7 +413,7 @@ func (r *Registry) Text(names ...string) []byte {
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
+	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -451,6 +470,14 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		}
 	}
 
+	for _, ff := range floatFuncs {
+		if !keep(ff.name) {
+			continue
+		}
+		writeType(&w, ff.name, ff.help, "gauge")
+		w.WriteString(ff.name + " " + strconv.FormatFloat(ff.fn(), 'g', -1, 64) + "\n")
+	}
+
 	for _, gs := range gaugeSets {
 		if !keep(gs.name) {
 			continue
@@ -483,6 +510,10 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	lines := make([]string, len(samples))
 	for i, s := range samples {
+		if s.FloatValue != 0 {
+			lines[i] = name + labelFormat(s.Labels) + " " + strconv.FormatFloat(s.FloatValue, 'g', -1, 64) + "\n"
+			continue
+		}
 		lines[i] = fmt.Sprintf("%s%s %d\n", name, labelFormat(s.Labels), s.Value)
 	}
 	sort.Strings(lines)
@@ -495,12 +526,12 @@ func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-func writeType(w io.Writer, name, help, typ string) {
+func writeType(w *bytes.Buffer, name, help, typ string) {
 	fmt.Fprintf(w, "# HELP %s %s\n", name, help)
 	fmt.Fprintf(w, "# TYPE %s %s\n", name, typ)
 }
 
-func writeBucket(w io.Writer, name, inner string, le float64, cum int64) {
+func writeBucket(w *bytes.Buffer, name, inner string, le float64, cum int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_bucket{%s,le=\"%g\"} %d\n", name, inner, le, cum)
 	} else {
@@ -508,7 +539,7 @@ func writeBucket(w io.Writer, name, inner string, le float64, cum int64) {
 	}
 }
 
-func writeInfBucket(w io.Writer, name, inner string, total int64) {
+func writeInfBucket(w *bytes.Buffer, name, inner string, total int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_bucket{%s,le=\"+Inf\"} %d\n", name, inner, total)
 	} else {
@@ -516,7 +547,7 @@ func writeInfBucket(w io.Writer, name, inner string, total int64) {
 	}
 }
 
-func writeSumCount(w io.Writer, name, inner string, sum float64, count int64) {
+func writeSumCount(w *bytes.Buffer, name, inner string, sum float64, count int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_sum{%s} %g\n", name, inner, sum)
 		fmt.Fprintf(w, "%s_count{%s} %d\n", name, inner, count)

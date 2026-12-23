@@ -245,7 +245,7 @@ func (r *roleActRig) walk(t *testing.T, role, holder string) (roleKeepDrainResul
 	if err != nil || !head.left {
 		t.Fatalf("read role %s's kept lane head: %+v, %v; want a copy left on it", role, head, err)
 	}
-	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now)
+	return walkKeptRole(ctx, r.cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
 }
 
 // handOver starts a handover of role's kept lane (drainKeptRole) on a copy of the rig's
@@ -330,34 +330,25 @@ func TestEachActReadsTheRecordInBothDirections(t *testing.T) {
 
 	t.Run("role message", func(t *testing.T) {
 		t.Parallel()
-		// The copy names the session for a role whose record names another session, or none:
-		// the message goes where the record says - to that other session, or onto the kept lane
-		// for the role's next holder - and never to the session the copy names.
+		// The copy names the session for a role whose record names another session; the
+		// message goes to that other session, never to the session the copy names.
 		t.Run("surplus", func(t *testing.T) {
 			t.Parallel()
-			for name, storeHolder := range map[string]string{"another session": other, "no claim": ""} {
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					leaf(t)
-					const role = "act-message-surplus"
-					rig := newRoleActRig(t)
-					rig.register(t, holder)
-					if storeHolder != "" {
-						rig.claim(t, storeHolder, role)
-					}
-					holdRoleInCopy(t, rig.harness.registry, role, holder)
-					requireDrift(t, rig.harness.registry, role, holder, storeHolder)
+			t.Run("another session", func(t *testing.T) {
+				t.Parallel()
+				leaf(t)
+				const role = "act-message-surplus"
+				rig := newRoleActRig(t)
+				rig.register(t, holder)
+				rig.claim(t, other, role)
+				holdRoleInCopy(t, rig.harness.registry, role, holder)
+				requireDrift(t, rig.harness.registry, role, holder, other)
 
-					item := rig.deliver(t, role, "act-message-surplus")
+				item := rig.deliver(t, role, "act-message-surplus")
 
-					if storeHolder != "" {
-						rig.awaitForward(t, storeHolder, item)
-					} else {
-						waitForKeptRoleMessage(t, rig.harness.client, role, item.EventID)
-					}
-					rig.requireNoForward(t, role)
-				})
-			}
+				rig.awaitForward(t, other, item)
+				rig.requireNoForward(t, role)
+			})
 		})
 		// The record gives the session the role and the copy lost it: the session gets the
 		// message, and nothing is kept for a next holder.

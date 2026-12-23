@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -174,7 +175,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 			}},
 		{name: "the boot's resume of a suspended claim", second: supervise.StateSuspended, by: supervise.SuspendedByDaemon,
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, twoStepsEngine()); err != nil {
 					t.Fatalf("apply the boot: %v", err)
 				}
 				wantsTheSecondStepsStart(t, pool, numbered, "the boot's resume")
@@ -183,7 +184,7 @@ func TestEachRepairStartsTheStepOfItsOwnClaimAndRow(t *testing.T) {
 			repair: func(t *testing.T, pool *pgxpool.Pool, _, numbered claim.Token) {
 				steppedAt(t, pool, numbered, silent)
 				fact := intake.WorkerSilent{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: numbered, Generation: 1, LastStep: silent, Bound: silenceBound}
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "worker-silent-two-steps", fact, twoStepsEngine()); err != nil {
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-silent-two-steps", fact, twoStepsEngine()); err != nil {
 					t.Fatalf("apply the silence of %s: %v", numbered, err)
 				}
 				wantsTheSecondStepsStart(t, pool, numbered, "the silence repair")
@@ -389,13 +390,13 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 					} else {
 						fact := intake.WorkerSilent{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
 							LastStep: fixedNow.Add(-6 * time.Hour), Bound: silenceBound}
-						result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "mixed-phase-silence", fact, twoStepsEngine())
+						result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "mixed-phase-silence", fact, twoStepsEngine())
 						if err != nil || result.Unspent != (tc.background && !tc.covered) {
 							t.Fatalf("apply the silence: %v, unspent %t; want unspent %t", err, result.Unspent, tc.background && !tc.covered)
 						}
 						background := intake.WorkerBackgroundStalled{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
-							ReportedAt: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
-						if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
+							Since: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
+						if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
 							t.Fatal(err)
 						}
 						for _, kind := range []record.NoticeKind{"worker-silent", record.WorkerBackgroundStalledNotice} {

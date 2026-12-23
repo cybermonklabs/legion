@@ -23,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -54,8 +54,8 @@ const goingStreamGrace = 5 * time.Second
 // Answerer generates one answer from what Dispatch holds. It is declared here, with the one
 // method the server calls, rather than taken as *going.Answerer, so a test injects a fake
 // through Deps without an HTTP service behind it; nil is a deployment with no model configured
-// (cmd/dispatch: DISPATCH_ANSWERER unset), where a run is still recorded and its stream carries
-// the error frame contracts.GoingErrorNoModelConfigured.
+// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_* unset), where a run is still recorded and its stream
+// carries the error frame contracts.GoingErrorNoModelConfigured.
 type Answerer interface {
 	// Run answers the request, handing emit each frame of the stream in order with exactly one
 	// terminal frame last; the error it answers is emit's own.
@@ -69,10 +69,25 @@ type createGoingRequestInput struct {
 	Project string `json:"project"`
 }
 
-// goingCapability is what the capability route answers, and all it answers: whether a model is
-// configured. No endpoint, deployment name or credential has a field here, so none can appear
-// in the answer.
+// goingCapability is what GET /api/v1/going/capability answers, and all it answers: whether a
+// model is configured, and the card's answer apart, with the model the command bar's group asks
+// named so an operator compares deployments. No endpoint or credential has a field here, so none
+// can appear in the answer.
 type goingCapability struct {
+	ModelConfigured bool                  `json:"model_configured"`
+	Answer          goingAnswerCapability `json:"answer"`
+}
+
+// goingAnswerCapability is the card's answer: whether a model answers it, and which.
+type goingAnswerCapability struct {
+	Configured bool   `json:"configured"`
+	Model      string `json:"model"`
+}
+
+// textModelSetting is what GET /api/v2/settings/text-model answers, and all it answers: whether
+// an answering model is configured. No model name, endpoint, deployment name or credential has a
+// field here, so none can appear in the answer.
+type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
@@ -149,7 +164,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	// Counted as search counts its own query, after trimming, so a question this route accepts
 	// is one the answerer can send whole.
-	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
 		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}
@@ -162,21 +177,32 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
 	// (issue_create.go). It runs before the row is written. A credential that names one project
 	// asks of every project that access.CredentialCovers covers, and of all projects at once,
-	// which the empty project names. The one exception is a private project it does not name.
-	// Such a caller is answered 404 PROJECT_NOT_FOUND for that project, and for a project that
-	// does not exist, with one body for both, so it cannot tell the two apart. A credential that
-	// names no project is answered as before: its question of a project no row holds is recorded.
+	// which the empty project names. The exceptions are a private project it does not name, and,
+	// for a restricted member's token, any project it does not name (access.Credential.Restricted,
+	// from the request's one read of what its person sees). Such a caller is answered 404
+	// PROJECT_NOT_FOUND for that project, and for a project that does not exist, with one body for
+	// both, so it cannot tell the two apart. A credential that names no project is answered as
+	// before: its question of a project no row holds is recorded.
 	if covers, scoped := s.callerProject(r); scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}}, project, private) {
+		viewer, err := s.viewerAt(r.Context(), caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
 			s.writeHandlerError(w, r, errProjectNotFound())
 			return
 		}
 	}
+	// The project the question names is held to no viewer here: a question of a project that no
+	// row holds is recorded and answered as one of a project the caller does not see, and the run
+	// itself reads only what the caller sees, since its search resolves that caller's viewer
+	// (goingSearch). A refusal here would answer a hidden project otherwise than a missing one.
 	// Detached from the request, as a broadcast's deliveries are (broadcasts.go): SIGTERM
 	// cancels the server's lifetime before the HTTP drain begins, so a run bound to either the
 	// request or the lifetime would be cut off with frames it had not stored, and a reader would
@@ -266,9 +292,16 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		Words:  request.Words,
 		Search: search,
 		Bodies: s.goingBodies(request.ID),
+		Named:  s.goingNamed(request.Project, caller),
+		OnOutcome: func(outcome going.Outcome) error {
+			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
+			if first := outcome.FirstCall; first.Metered {
+				record.Card.FirstCall = &modelrun.CallTokens{Input: first.Input, CacheRead: first.CacheRead, CacheWrite: first.CacheWrite}
+			}
+			return nil
+		},
 		OnUsage: func(used agentloop.Usage) {
-			record.InputTokens, record.OutputTokens = used.Input, used.Output
-			record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+			record = withUsage(record, used)
 		},
 	}, emit)
 	modelrun.Log(s.log(), record)
@@ -292,21 +325,29 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // of all of them. It searches as the run's author, the credential that asked the question and the
 // only one the stream serves, so the answer is drawn from what that credential may read and no
 // more: author is that credential as the record holds it, which the author rule compares, and
-// caller the credential itself, which each search resolves again (access.Resolve), so the
-// projects it reads are the ones that credential reads when the search runs. Each search is one
+// caller the credential itself, whose grants each transaction of each search reads again in its own
+// snapshot (snapshotViewerOf, in runKeywordSearch and runMeaningSearch), so the projects it reads
+// are the ones that credential reads when the search runs. Each search is one
 // record of the answerer's, for origin, the asking request's caller and client
 // (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
 // a statement its bound ended is the bare errSearchTimedOut here, and the record names it
 // timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		// caller is the asking request's own credential (goingAsker), and the run's context is made
+		// from that request's, so it carries the read of what caller sees that the sight gate made
+		// (withRequestViewer answers it as it stands); a context made apart from a request is given
+		// a carrier of its own, and one that carries another caller's fails every read of it
+		// (errViewerCallerMismatch). That read holds the search to a resolved caller
+		// (requireSearchViewer); no statement binds it.
+		ctx = withRequestViewer(ctx, caller)
+		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}
-		// No display tree: the answerer reads a hit's title and its href, never its markdown, so
-		// reading each hit for display would be work no reader of this answer ever sees, which is
-		// what these parameters leaving trees unset says.
+		// No display tree: the answerer reads a hit's title, its href, its snippet and the block
+		// search matched, never its markdown, so reading each hit for display would be work no
+		// reader of this answer ever sees, which is what these parameters leaving trees unset says.
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
@@ -316,11 +357,25 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 	}
 }
 
-// goingHits is a search answer's hits as the answerer is given them.
+// goingNamed answers going.Request.Named for the run: the issues among keys that the question's
+// project holds and its author may read, the credential resolved again as each search resolves it
+// (goingSearch), so an issue the words name joins the seed only where that credential could open
+// it (goingNamedIssues).
+func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
+	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
+		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		if err != nil {
+			return nil, err
+		}
+		return goingNamedIssues(ctx, s.deps.Store.Pool, keys, project, viewer)
+	}
+}
+
+// goingHits converts a search answer using the same passage and block fields for frozen and live searches.
 func goingHits(found displaymodel.SearchResponse) []going.Hit {
 	hits := make([]going.Hit, 0, len(found.Results))
 	for _, result := range found.Results {
-		hits = append(hits, going.Hit{Kind: result.Kind, ID: result.ID, Title: goingHitTitle(result), Href: result.Href})
+		hits = append(hits, goingHitOf(result))
 	}
 	return hits
 }
@@ -335,13 +390,13 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-// goingBodies is each hit's own stored text, the text search ranked, cut to
-// contracts.GoingHitRuneMax runes a hit and keyed as going.Hit.Key keys it (goingItemText), read
+// goingBodies is each hit's body, the passage search matched, cut to contracts.GoingHitRuneMax
+// runes a hit, and an issue's fields apart, keyed as going.Hit.Key keys it (goingItemText), read
 // for run requestID: the comments and messages among them are recorded as the run's before the
 // texts are handed on (recordGoingPosts), so a delete of one withdraws the run's answer
 // (goingWithdrawal).
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]string, error) {
-	return func(ctx context.Context, hits []going.Hit) (map[string]string, error) {
+func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
 		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
@@ -528,13 +583,26 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }
 
-// getGoingCapability answers whether this deployment has a model configured, and nothing else:
-// GET /api/v1/going/capability and GET /api/v2/settings/text-model. Any caller Dispatch admits may
-// read it, which is why the answer names no endpoint, no deployment and no credential - a reader
-// learns that a question can be asked, never where it is answered.
+// getGoingCapability answers GET /api/v1/going/capability: whether this deployment has a model
+// configured, and the model the card asks. Any caller Dispatch admits may read it, which is why
+// the answer names no endpoint and no credential - a reader learns that a question can be asked
+// and of which model, never where it is answered.
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	WriteJSON(w, http.StatusOK, goingCapability{ModelConfigured: s.deps.Answerer != nil})
+	configured := s.deps.Answerer != nil
+	WriteJSON(w, http.StatusOK, goingCapability{
+		ModelConfigured: configured,
+		Answer:          goingAnswerCapability{Configured: configured, Model: s.deps.AnswerModel},
+	})
+}
+
+// getTextModelSetting answers GET /api/v2/settings/text-model: whether this deployment has a model
+// configured, and nothing else.
+func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }

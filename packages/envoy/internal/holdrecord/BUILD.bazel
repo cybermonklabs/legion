@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "holdrecord_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "barrier_test.go",
         "client_test.go",
@@ -49,14 +49,10 @@ go_test(
         "model_transitions_test.go",
         "table_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = [
-        "//packages/envoy/infra:README.md",  # keep
-    ],
     embed = [":holdrecord"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    tags = ["resources:memory:1400"],  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

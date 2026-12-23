@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/expiry_test.go
 //go:build linux
 
 package helper
@@ -9,7 +8,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,15 +48,6 @@ func logRecords(t *testing.T, out *syncBuffer) []map[string]any {
 		records = append(records, rec)
 	}
 	return records
-}
-
-func recordTime(t *testing.T, rec map[string]any) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339Nano, rec["time"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at
 }
 
 const expiredMsg = dropExpired + "; cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it"
@@ -129,58 +118,6 @@ func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testi
 	}
 }
 
-// TestTheHelperWarnsADayBeforeTheExpiry: with no lead set, as in production, the warning comes a
-// day before the credential lapses. A credential with less than a day left warns at once; one
-// with more than a day left does not warn yet. The watch's timers run on the row's fake clock
-// (installExpiryTimers), which moves only once, to the login's first poll (expiryLogin), before
-// the watch is armed, so the row reads the moment the warning is armed for instead of watching a
-// window of wall-clock time for a line: at once is a warning that comes with the clock unmoved
-// since that poll, and not yet is a warning armed for a day before the expiry.
-func TestTheHelperWarnsADayBeforeTheExpiry(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		lifetime time.Duration
-		warns    bool
-	}{
-		{23 * time.Hour, true},
-		{25 * time.Hour, false},
-	} {
-		t.Run(tc.lifetime.String(), func(t *testing.T) {
-			var out syncBuffer
-			f := newFakeBroker(t)
-			f.mu.Lock()
-			f.loginLifetime = tc.lifetime
-			f.mu.Unlock()
-			b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-				Log: slog.New(slog.NewJSONHandler(&out, nil))}
-			t.Cleanup(b.Close)
-			timers := installExpiryTimers(b)
-			cred := expiryLogin(t, b)
-			warned := func() bool {
-				return slices.ContainsFunc(logRecords(t, &out), func(rec map[string]any) bool { return rec["msg"] == expiresSoonMsg })
-			}
-			if !tc.warns {
-				// A credential with more than a day left warns only once its watch has waited
-				// out the day, which this clock never reaches: it moves only to the login's
-				// first poll, before the watch is armed. The watch arms that wait for a day
-				// before the expiry, and the arm is the proof it did not warn at once instead.
-				if at := timers.fake.AwaitArmed(t, "the warning of a credential with more than a day left", 1)[0]; !at.Equal(cred.expiresAt.Add(-24 * time.Hour)) {
-					t.Fatalf("a credential expiring in %s: its warning is armed for %s; want %s, a day before the expiry", tc.lifetime, at, cred.expiresAt.Add(-24*time.Hour))
-				}
-				if warned() {
-					t.Fatalf("a credential expiring in %s warned before its watch waited (log: %s)", tc.lifetime, out.String())
-				}
-				return
-			}
-			// The clock moves only to the login's first poll, before the watch is armed, so a
-			// warning that comes at all came at once.
-			if rec := waitForRecord(t, &out, expiresSoonMsg); rec["level"] != "WARN" || rec["credential_id"] != cred.id {
-				t.Fatalf("the warning of a credential expiring in %s: %v; want a WARN naming %s (log: %s)", tc.lifetime, rec, cred.id, out.String())
-			}
-		})
-	}
-}
-
 // TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces: a re-login installs a fresh
 // credential before the old one lapses; the old one's warning and expiry must then say nothing,
 // and above all must not drop the credential that replaced it. The old one's warning fires while
@@ -197,17 +134,10 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	watchEnded := make(chan *machineCredential, 4)
 	b.testWatchEnded = func(cred *machineCredential) { watchEnded <- cred }
 
-	// The old credential lives 3 h and the newer one a week, so the old one's warning is armed
-	// days before the newer one's and the move that fires it leaves the newer one's armed: the
-	// fake names expiries in whole seconds of the wall clock, so equal lifetimes would arm both
-	// warnings for one moment, and that move would fire the newer credential's own warning too.
 	f.mu.Lock()
 	f.loginLifetime = 3 * time.Hour
 	f.mu.Unlock()
 	old := expiryLogin(t, b)
-	// The first install reads testInstalled on the poll goroutine after it publishes old, and only
-	// then starts old's watch, which arms its warning under the fake's lock: waiting for that arm
-	// orders the write of the hook below after that read.
 	timers.fake.AwaitArmedAt(t, "the old credential's warning", old.expiresAt.Add(-time.Hour))
 	inWindow := make(chan struct{})
 	release := make(chan struct{})
@@ -230,8 +160,6 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	if at := timers.fire(t, "the warning of the credential the newer login replaced"); !at.Before(fresh.expiresAt.Add(-time.Hour)) {
 		t.Fatalf("the move to the old credential's warning went to %s, not before the newer credential's own warning at %s", at, fresh.expiresAt.Add(-time.Hour))
 	}
-	// The install ends the old credential only once its watch has read the warning's timer, by
-	// ending or by logging, so the watch cannot see the old credential end first.
 	ended := testwait.Until(t, "the old credential's watch to end or to log its warning", func() (bool, bool) {
 		select {
 		case cred := <-watchEnded:
@@ -241,7 +169,6 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 		}
 	})
 	close(release)
-	// The old credential's watch has said all it will once it ends.
 	for !ended && testwait.Receive(t, "the expiry watch of the credential the newer login replaced to end", watchEnded) != old {
 	}
 

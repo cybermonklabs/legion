@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -148,7 +149,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 				// A claim the daemon suspended, recording held as the agent of its session ses-held.
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-				machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 					Role: role, State: supervise.StateQueued}, "")
 				if err != nil {
 					t.Fatalf("create the %s's claim: %v", role, err)
@@ -236,7 +237,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				if err := runner.execute(ctx, start.row); err != nil {
 					t.Fatalf("run the owed-entry start row: %v", err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				if got := machine.Claim().SessionAgent; got != stepAgent {
 					t.Errorf("the %s's claim records the agent %q of its session after the start, want the step's %q", role, got, stepAgent)
 				}

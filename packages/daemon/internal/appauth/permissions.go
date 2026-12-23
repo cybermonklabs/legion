@@ -63,9 +63,9 @@ import (
 // write and the implement App's for read, its roles reading
 // which alerts stand on a head. The write is what a dismissal of an alert whose code is right
 // needs, and the set is keyed by App rather than by workflow role, so the token serves every role
-// the review App mints for — architect, planner, tester, reviewer, acceptance, each role the
-// deployment defines whose github_app is review (its default) and each role of an issue's plan of
-// any type but implementation (AppRoleFor, identity.go) — and each of them can dismiss an alert,
+// the review App mints for — architect, planner, tester, reviewer, acceptance and each role of an
+// issue's plan of any type but implementation (AppRoleFor, identity.go) — and each of them can
+// dismiss an alert,
 // upload SARIF or delete an analysis. A dismissal names the App in its dismissed_by, whichever of
 // those roles made it, so which role acted is readable only where the comment the dismissal
 // carries says so; an upload or a deletion leaves neither.
@@ -250,8 +250,8 @@ type saidShortfall struct {
 //
 // A 422 from the exchange after this cut is a grant that changed between the two calls
 // (ErrNarrowingRefused): it stays the hard refusal it is.
-func (m *Manager) exchangeGranted(ctx context.Context, jwt, installation string, request mintRequest) (Lease, error) {
-	granted, err := m.grantedPermissions(ctx, jwt, installation)
+func (m *Manager) exchangeGranted(ctx context.Context, appID, jwt, installation string, request mintRequest) (Lease, error) {
+	granted, err := m.grantedPermissions(ctx, appID, jwt, installation)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -259,9 +259,9 @@ func (m *Manager) exchangeGranted(ctx context.Context, jwt, installation string,
 	m.sayShortfalls(request.role, request.owner, short)
 	if len(permissions) == 0 {
 		return Lease{}, fmt.Errorf("the %s App's installation on %s is granted none of the permissions its token asks for (%s), and a token request naming no permission holds every permission the installation has: %w",
-			request.role, request.owner, askedFor(request.permissions, request.repositories), errGrantedNone)
+			request.role, request.owner, askedFor(request.permissions), errGrantedNone)
 	}
-	return m.exchange(ctx, jwt, installation, permissions, request.repositories)
+	return m.exchange(ctx, appID, jwt, installation, permissions)
 }
 
 // errGrantedNone is the refusal exchangeGranted makes of an installation granted none of what the
@@ -296,12 +296,11 @@ var errInstallationSuspended = errors.New("the installation is suspended")
 // per scope, so the read costs little, and an account that approves a grant has it asked for at
 // the next mint rather than at the next daemon restart, which a cache no approval invalidates
 // would make it wait for.
-func (m *Manager) grantedPermissions(ctx context.Context, jwt, installation string) (map[string]string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/app/installations/"+url.PathEscape(installation), nil)
+func (m *Manager) grantedPermissions(ctx context.Context, appID, jwt, installation string) (map[string]string, error) {
+	request, err := m.appRequest(ctx, appID, jwt, http.MethodGet, m.baseURL+"/app/installations/"+url.PathEscape(installation), nil)
 	if err != nil {
 		return nil, err
 	}
-	m.appHeaders(request, jwt)
 	response, err := m.client.Do(request)
 	if err != nil {
 		return nil, &TransientError{Err: fmt.Errorf("GitHub App installation permissions read: %w", err)}

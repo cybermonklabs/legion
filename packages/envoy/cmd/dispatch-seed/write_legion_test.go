@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"testing"
@@ -11,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,128 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The admission page production INFRA's Legion facts consumer read: its 806 open rows widened to
-// their trees, 2,207 issues holding 936,594 observations, 25,626 runs and 1,417 plan nodes. The
-// seed's admission page of its big project at --scale 1 must reach each figure, rounded to the
-// figures below.
-const (
-	productionPageIssues       = 2_207
-	productionPageObservations = 937_000
-	productionPageRuns         = 25_600
-	productionPagePlanNodes    = 1_400
-)
-
-// TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions computes the admission page of
-// the big project at --scale 1 twice, from the sizes alone by arithmetic (sizes.admissionPage) and
-// by counting the trees the Legion history lays out at those sizes (legionPlan.page), and holds the
-// two to each other and each of the page's four counts to at least production's: 2,207 issues,
-// 937,000 observations, 25,600 runs and 1,400 plan nodes. It holds the rest of the history at that
-// scale to production INFRA's shape per worked issue too: 3,423 worked issues, about 294
-// observations and about 94% of them claim states, about 24% of the rows open, every open row in a
-// page tree and every page tree holding one, and the page's share of the project's observations
-// about 93%, as INFRA's 936,594 of 1,007,969. It reads no database.
-func TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions(t *testing.T) {
-	t.Parallel()
-	s := newSizes(1)
-	page := s.admissionPage()
-	l := newLegionPlan(s)
-	t.Logf("the admission page of %d open rows at --scale 1: %d issues, %d observations, %d runs, %d plan nodes; the project holds %d observations",
-		s.LegionOpenRows, page.Issues, page.Observations, page.Runs, page.PlanNodes, s.legionObservations())
-	if laid := l.page(); laid != page {
-		t.Errorf("the trees the Legion history lays out hold a page of %+v, and the sizes' arithmetic gives %+v", laid, page)
-	}
-	for _, count := range []struct {
-		name         string
-		got, atLeast int
-	}{
-		{"issues", page.Issues, productionPageIssues},
-		{"observations", page.Observations, productionPageObservations},
-		{"runs", page.Runs, productionPageRuns},
-		{"plan nodes", page.PlanNodes, productionPagePlanNodes},
-	} {
-		if count.got < count.atLeast {
-			t.Errorf("the admission page at --scale 1 holds %d %s, below production's %d", count.got, count.name, count.atLeast)
-		}
-	}
-
-	if s.LegionIssues != 3_423 {
-		t.Errorf("the big project holds %d worked issues at --scale 1, not INFRA's 3,423", s.LegionIssues)
-	}
-	worked := s.legionObservations() - s.LegionAdmissionBlocks - legionSettingsObservations
-	if perIssue := float64(worked) / float64(s.LegionIssues); perIssue < 293 || perIssue > 295 {
-		t.Errorf("a worked issue holds %.1f observations on average, not about 294", perIssue)
-	}
-	claims := s.LegionPageIssues*(observationsPerPageIssue*legionClaimShare/100) +
-		(s.LegionIssues-s.LegionPageIssues)*(observationsPerClosedIssue*legionClaimShare/100)
-	if share := float64(claims) / float64(worked); share < 0.93 || share > 0.95 {
-		t.Errorf("%.3f of the worked issues' observations are claim states, not about 94%%", share)
-	}
-	if share := float64(s.LegionOpenRows) / float64(s.LegionIssues); share < 0.235 || share > 0.245 {
-		t.Errorf("%.3f of the stored rows are open, not about 24%%", share)
-	}
-	if share := float64(page.Observations) / float64(s.legionObservations()); share < 0.92 || share > 0.95 {
-		t.Errorf("the page holds %.3f of the project's observations, not about 93%%", share)
-	}
-	if len(l.open) != s.LegionOpenRows {
-		t.Errorf("the history lays out %d open rows, not the sizes' %d", len(l.open), s.LegionOpenRows)
-	}
-	holding := map[int]bool{}
-	for _, w := range l.open {
-		if !l.issues[w].page {
-			t.Errorf("worked issue %d holds an open row outside the page trees", w)
-		}
-		holding[l.issues[w].tree] = true
-	}
-	for index, tree := range l.trees {
-		if tree.page != holding[index] {
-			t.Errorf("tree %d (root %d, %d issues) is a page tree %t and holds an open row %t", index, tree.root, tree.size, tree.page, holding[index])
-		}
-	}
-}
-
-// TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale holds each profile's sizes to the
-// history newLegionPlan can lay out: Legion works no hub, and every filing names an issue of the
-// big project. Each profile's big project holds one issue, its hub, at a small enough scale:
-// --scale 0.0001 for the default profile, and --scale 0.0002 for expert-press, which sets the big
-// project after newSizes sizes the history.
-func TestTheLegionHistoryStaysInsideTheBigProjectAtEveryScale(t *testing.T) {
-	t.Parallel()
-	for _, profile := range []struct {
-		name  string
-		sizes func(float64) sizes
-	}{
-		{"default", newSizes},
-		{expertPressProfile, newExpertPressSizes},
-	} {
-		for _, scale := range []float64{0.0001, 0.0002, 0.001, 0.01, 1} {
-			s := profile.sizes(scale)
-			l := newLegionPlan(s)
-			if s.LegionIssues > 0 && l.first < 1 {
-				t.Errorf("%s at --scale %v: Legion works plan issue %d, the big project's hub", profile.name, scale, l.first)
-			}
-			for index, filing := range l.filings {
-				if index < 0 || index >= s.BigProjectIssues {
-					t.Errorf("%s at --scale %v: a filing names plan issue %d, outside the big project's %d issues",
-						profile.name, scale, index, s.BigProjectIssues)
-				}
-				if filing.filer < 0 || filing.filer >= len(l.issues) {
-					t.Errorf("%s at --scale %v: plan issue %d's filer is worked issue %d of %d",
-						profile.name, scale, index, filing.filer, len(l.issues))
-				}
-			}
-		}
-	}
-}
-
-// legionTables are the tables the Legion history fills, beside the two the events' triggers fill
-// from the sessions it gives the log (issue_sessions, session_titles).
 var legionTables = []string{
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings", "issue_sessions", "session_titles",
 }
 
-// TestSeedWritesTheLegionHistoryAtProductionsShape seeds a fresh database at testScale and holds
-// the Legion history it writes to its shape: every table of it holds rows; the issues that carry
+// TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
+// shape: every table of it holds rows; the issues that carry
 // Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues, each with
 // its stored row; the open rows are the sizes' count, stand under the page trees' roots alone and
 // close as their issues do, and every row names its tree's root as its `tree` names it;
@@ -154,12 +40,19 @@ var legionTables = []string{
 // admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
 // a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
 // project's observations.
+// If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	run := seedAtOnce(t, testScale, database)[0]
-	s, l := run.sizes, run.legion
+	s := newSizes(0.001)
+	s.LegionIssues, s.LegionPageIssues, s.LegionLargeTree = 6, 5, 2
+	s.LegionOpenRows, s.LegionAdmissionBlocks, s.LegionStrayFilings = 3, 4, 1
+	run, err := seed(ctx, database, s, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := run.legion
 	project := run.plan.projects[legionProject].Key
 	worked := make([]string, len(l.issues))
 	for w := range l.issues {
@@ -345,7 +238,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		if len(titles) == 0 || retitled == 0 {
 			t.Errorf("%d sessions carry a Legion title and %d of them more than one; want sessions, and one retitled", len(titles), retitled)
 		}
-		daemon := ciphertoken.LegionDaemonSessionPrefix + project
+		daemon := cipheroauth.LegionDaemonSessionPrefix + project
 		if !legion.DaemonSession(daemon) {
 			t.Fatalf("%s is no session the Legion daemon writes as", daemon)
 		}

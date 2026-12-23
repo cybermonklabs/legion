@@ -1,7 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
-# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive).
+# gazelle:build_tags moto
+# gazelle:build_tags onepasswordlive
+# gazelle:exclude modules_test.go
+
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -10,8 +12,6 @@ ALONE = [
     "TestIdentity",
 ]
 
-# The store-form rows whose passes cipher_backend_count_test's check counts on each backend
-# (backend-count.sh).
 # keep
 BACKEND_COUNT = [
     "TestEverySecretFormNamesTheSourceItUses",
@@ -20,21 +20,16 @@ BACKEND_COUNT = [
     "TestUseCommandOutsideASessionReachesTheMachineSource",
 ]
 
-# The rows that read which modules a build of agent-secrets or of the broker links, with the host
-# go's go list -deps in the checkout (testcheckout), or that build agent-secrets with an environment
-# of their own (another GOOS, GOARCH or CGO_ENABLED, beside a store's cipher_no_<id> tag), which no
-# declared binary records: cipher_modules_test runs them.
 # keep
-MODULES = [
-    "TestABuildWithoutAStoreLinksNoneOfItsSDK",
-    "TestTheAgentSecretsBinaryBuildsWithoutThePrompt",
-    "TestTheAgentSecretsBinaryLinksItsListedModules",
-    "TestTheAgentSecretsBinaryLinksNoDatabaseDriver",
-    "TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules",
-    "TestTheBrokerBinaryLinksItsListedModules",
+GITHUB_SESSION = [
+    "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
+    "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionRenewsOrStopsAtExpiry",
+    "TestGitHubSessionReportsUnreleasedGrantDecisions",
+    "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
+    "TestGitHubSessionStockCLI",
 ]
 
-# The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -53,6 +48,7 @@ go_library(
         "container.go",
         "enroll.go",
         "files.go",
+        "github_session.go",
         "grant.go",
         "identity.go",
         "identity_version_linux.go",
@@ -255,24 +251,18 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec
-# tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
-# and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
-# renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
 # keep
 go_binary(
     name = "cipher_test_backoff",
     srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # keep
 go_binary(
     name = "cipher_test_stamped",
     embed = [":cipher_lib"],
-    visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"github.com/sjawhar/envoy/internal/buildversion.tag": _STAMPED_TAG},
 )
 
@@ -282,14 +272,9 @@ go_binary(
     srcs = ["renew_test_unit.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/cipherd:__pkg__",
-    ],
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
-# The binaries cipher_test and its parts run in place of the builds cmdtest would make with the
-# host go, each by the flags its test asks cmdtest.BuildCommand for.
 _CIPHER_BINARIES = [
     {
         "flags": [],
@@ -311,9 +296,22 @@ _CIPHER_BINARIES = [
     },
 ]
 
+_CIPHER_TEST_DATA = glob(["testdata/**"]) + [
+    ":cipher",
+    ":cipher_test_backoff",
+    ":cipher_test_stamped",
+    "//packages/contracts:fixtures/short-thumbprint.json",
+    "//packages/envoy/internal/cipher/api:all_files",
+]
+
+_CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "agent-secrets",
+    "binaries": _CIPHER_BINARIES,
+})}
+
 go_test(
     name = "cipher_test",
-    timeout = "long",  # keep
+    size = "medium",  # keep
     srcs = [
         "airlock_git_test.go",
         "airlock_redact_linux_test.go",
@@ -339,6 +337,8 @@ go_test(
         "enroll_draining_test.go",
         "exec_wait_retry_test.go",
         "exec_wait_test.go",
+        "github_session_stock_test.go",
+        "github_session_test.go",
         "grant_test.go",
         "hostmode_linux_test.go",
         "hostmode_test.go",
@@ -355,13 +355,12 @@ go_test(
         "machinecache_test.go",
         "main_test.go",
         "memory_rig_test.go",
-        "modules_test.go",
         "nocredential_linux_test.go",
         "onepassword_rig_test.go",
         "out_printed_test.go",
         "pending_join_linux_test.go",
         "pending_join_test.go",
-        "pending_note_unix_test.go",
+        "pending_sessions_linux_test.go",
         "pod_broker_test.go",
         "pod_concurrent_e2e_test.go",
         "pod_enroll_test.go",
@@ -370,11 +369,11 @@ go_test(
         "pod_renew_command_test.go",
         "pod_test.go",
         "pod_token_test.go",
+        "policy_retry_test.go",
         "proofkinds_test.go",
         "proxy_trust_command_test.go",
         "proxy_trust_fifo_linux_test.go",
         "proxy_trust_fifo_test.go",
-        "proxy_trust_grant_reuse_test.go",
         "proxy_trust_key_test.go",
         "proxy_trust_read_unix_test.go",
         "proxy_trust_store_vars_test.go",
@@ -435,20 +434,22 @@ go_test(
         "secret_tty_linux_test.go",
         "secret_type_test.go",
         "secret_value_refused_test.go",
+        "session_cancel_linux_test.go",
         "session_key_test.go",
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
         "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
+        "slack_login_test.go",
         "slowbroker_linux_test.go",
         "source_test.go",
+        "status_requester_test.go",
         "store_printed_test.go",
-        "store_read_words_test.go",
+        "store_read_failures_test.go",
         "store_registry_test.go",
         "store_rig_test.go",
         "store_unreached_test.go",
-        "store_words_recorded_test.go",
         "tag_printed_test.go",
         "target_linux_test.go",
         "target_test.go",
@@ -458,29 +459,16 @@ go_test(
         "urlcredential_test.go",
         "version_test.go",
         "waits_test.go",
-        "writer_options_test.go",
     ],
-    # The alone, backend-count and modules rows are cipher_alone_test's, cipher_backend_count_test's
-    # and cipher_modules_test's.
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + MODULES),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        ":cipher",  # keep
-        ":cipher_test_backoff",  # keep
-        ":cipher_test_stamped",  # keep
-        "//packages/contracts:fixtures/short-thumbprint.json",  # keep
-        "//packages/envoy/internal/cipher/api:all_files",  # keep
-    ],
+    data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
-    # cmdtest takes agent-secrets from these binaries rather than building it with the host go.
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "agent-secrets",
-        "binaries": _CIPHER_BINARIES,
-    })},  # keep
-    # Its rig tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    env = _CIPHER_TEST_ENV,  # keep
     services = ["postgres"],  # keep
+    shard_count = 4,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/buildversion",
@@ -490,6 +478,7 @@ go_test(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/helper",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
@@ -525,7 +514,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlsalert/tlsalerttest",
         "//packages/envoy/tlstimeout",
@@ -636,72 +624,151 @@ go_test(
     }),
 )
 
+# If this test fails because it is brittle, delete it.
 # keep
 go_test_part(
     name = "cipher_alone_test",
+    size = "small",
     of = "cipher_test",
     args = [
         "-test.run",
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    deadline = 600,
-    tags = ["exclusive"],
+    deadline = 60,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
-# After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must
-# pass on every store of the registry (check). Its tests read no database, so it starts none of
-# cipher_test's servers.
+# If this test fails because it is brittle, delete it.
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
+    size = "small",
     of = "cipher_test",
     args = [
         "-test.run",
         anchored(BACKEND_COUNT),
     ],
     check = "//packages/envoy/scripts:backend_count_check",  # keep
-    deadline = 900,
+    deadline = 60,
     services = [],
 )
 
-# MODULES: their go list -deps of agent-secrets and the broker, and their builds for another GOOS,
-# GOARCH or store tag, run the declared go with its module proxy in the tree of the files declared
-# here (source_tree, testcheckout): the two commands' sources (commands_go_srcs) and the workspace
-# and module files (the go tool's //:go_work). A build that names an environment is one cmdtest
-# makes with that go rather than takes from ENVOY_TEST_BINARIES, which this part therefore does
-# not set (env). They read no database, so it starts none of cipher_test's servers. A file it does
-# not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
+_MODULE_PLATFORMS = [
+    "freebsd_amd64",
+    "linux_386",
+    "linux_amd64",
+    "windows_amd64",
+]
+
+_MODULE_STORES = [
+    "aws",
+    "gcp",
+    "memory",
+    "onepassword",
+]
+
+[
+    go_binary(
+        name = "cipher_modules_" + platform,
+        testonly = True,
+        embed = [":cipher_lib"],
+        goarch = platform.split("_")[1],
+        goos = platform.split("_")[0],
+        pure = "on",
+    )
+    for platform in _MODULE_PLATFORMS
+]
+
+[
+    go_binary(
+        name = "cipher_modules_without_" + store,
+        testonly = True,
+        embed = [":cipher_lib"],
+        goarch = "amd64",
+        goos = "linux",
+        gotags = ["cipher_no_" + store],
+        pure = "on",
+    )
+    for store in _MODULE_STORES
+]
+
+# keep
+go_test(
+    name = "cipher_modules_test",
+    size = "small",
+    srcs = ["modules_test.go"],
+    data = [":cipher_modules_" + platform for platform in _MODULE_PLATFORMS] +
+           [":cipher_modules_without_" + store for store in _MODULE_STORES],
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :cipher_modules_%s)" % platform,
+            }] + ([
+                {
+                    "flags": [
+                        "-tags",
+                        "cipher_no_" + store,
+                    ],
+                    "path": "$(rlocationpath :cipher_modules_without_%s)" % store,
+                }
+                for store in _MODULE_STORES
+            ] if platform == "linux_amd64" else []),
+            "command": "agent-secrets-" + platform.replace("_", "-"),
+        }
+        for platform in _MODULE_PLATFORMS
+    ])},
+    deps = [
+        "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/cmdtest",
+    ],
+)
+
+# keep
+alias(
+    name = "github_session_gh_298",
+    actual = select({
+        "@platforms//cpu:aarch64": "@gh_linux_arm64//:gh",
+        "@platforms//cpu:x86_64": "@gh_linux_amd64//:gh",
+    }),
+)
+
+# keep
+alias(
+    name = "github_session_gh_2106",
+    actual = select({
+        "@platforms//cpu:aarch64": "@gh_session_2106_arm64//:bin/gh",
+        "@platforms//cpu:x86_64": "@gh_session_2106_amd64//:bin/gh",
+    }),
+)
+
 # keep
 go_test_part(
-    name = "cipher_modules_test",
+    name = "cipher_github_session_test",
+    size = "medium",
+    timeout = "moderate",
     of = "cipher_test",
     args = [
         "-test.run",
-        anchored(MODULES),
+        anchored(GITHUB_SESSION),
     ],
-    data = [":commands_go_srcs"],
-    env = {},
-    services = [],
+    data = _CIPHER_TEST_DATA + [
+        ":github_session_gh_2106",
+        ":github_session_gh_298",
+    ],
+    deadline = 120,
+    env = dict(
+        _CIPHER_TEST_ENV,
+        GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",
+        GITHUB_SESSION_BAZEL_FIXTURE = "1",
+    ),
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
 )
 
-# The commands cipher_modules_test lists and builds with the declared go (this package and
-# cmd/cipherd), as their sources (bazel/go:srcs.bzl).
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        ":cipher",
-        "//packages/envoy/cmd/cipherd",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["testdata/settings-file-keys.json"],

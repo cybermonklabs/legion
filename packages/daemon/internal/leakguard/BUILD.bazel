@@ -2,8 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 # The push step's harness, every test of prepush_step_test.go and the files of its kits, rig,
 # census and GitHub rig beside it, which leakguard_prepush_step_test runs and leakguard_test skips:
-# it builds legion with the host go in the checkout. A test the harness adds later under either
-# prefix lands in the part.
+# a test the harness adds later under either prefix lands in the part.
 # keep
 PREPUSH_STEP_HARNESS = "^TestPush(Step|esOutsideTheWrappers)"
 
@@ -20,6 +19,11 @@ go_library(
         "fionread_linux.go",
         "gh.go",
         "gh_argv.go",
+        "gh_private_names.go",
+        "gh_private_names_base64.go",
+        "gh_private_names_graphql.go",
+        "gh_private_names_graphql_proof.go",
+        "gh_private_names_history.go",
         "graphql.go",
         "held.go",
         "install.go",
@@ -30,6 +34,7 @@ go_library(
         "objects.go",
         "parent.go",
         "prefetch.go",
+        "progress.go",
         "push.go",
         "repository.go",
         "rules.go",
@@ -56,6 +61,7 @@ go_library(
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -70,6 +76,7 @@ go_library(
 
 go_test(
     name = "leakguard_test",
+    size = "large",  # keep
     srcs = [
         "bytecode_install_test.go",
         "bytecode_test.go",
@@ -81,6 +88,7 @@ go_test(
         "curl_hook_test.go",
         "errors_test.go",
         "gh_fields_test.go",
+        "gh_private_names_graphql_test.go",
         "gh_test.go",
         "graphql_test.go",
         "held_test.go",
@@ -102,6 +110,9 @@ go_test(
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "progress_foreign_test.go",
+        "progress_test.go",
+        "progress_watch_test.go",
         "promisor_test.go",
         "push_moved_ref_test.go",
         "push_test.go",
@@ -139,6 +150,9 @@ go_test(
     deadline = 900,  # keep
     embed = [":leakguard"],
     tags = ["x86_64"],
+    # git: the blobless-clone and promisor reads run the pinned git; a runner's older host git
+    # lacks the fetch options they read with.
+    tools = ["git"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -152,6 +166,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
@@ -160,23 +175,25 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/tlstimeout",
         "@com_github_zricethezav_gitleaks_v8//config",
         "@com_github_zricethezav_gitleaks_v8//detect",
         "@com_github_zricethezav_gitleaks_v8//regexp",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//packages/envoy/hosttool",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/hosttool",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],
     }),
 )
 
-# The push step's harness, with leakguard_test's data and the legion source it builds
-# (prepush_kit_test.go's buildKit), outside the sandbox with the host go.
+# The push step's harness uses the compiled Legion test binary, running its real entrypoint.
 # keep
 go_test_part(
     name = "leakguard_prepush_step_test",
@@ -187,16 +204,17 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",
-        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion:legion_prepush_fixture",
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_PREPUSH_STRACE"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
+    tags = ["x86_64"],
+    # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
+    # in place of a value the runner's environment had to supply.
+    tools = [
+        "git",
+        "prepush_strace",
     ],
 )

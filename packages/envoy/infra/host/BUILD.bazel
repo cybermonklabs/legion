@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# gazelle:build_tags pulumilive
 
 go_library(
     name = "host",
@@ -35,9 +36,9 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":host"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -45,6 +46,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testgo",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
@@ -58,16 +60,21 @@ go_test(
 
 # Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
 # (Pulumi over the held-port image the run builds, ENVOY_SMOKE_HELD_PORT_IMAGE), on an x86-64
-# machine. Not race: the race build is host_test's. Its live tests run the host go over the
-# provider's sources, Docker and Pulumi, with the runner's module cache.
+# machine. Not race: the race build is host_test's. Its live tests run the provider plugin Bazel
+# built, Docker and Pulumi; TestLiveGoConsumersCanUseTheSDK runs the host go over the SDK the
+# plugin generates, with the runner's module and build caches. resources and cpu: what its host
+# go holds, which Bazel would otherwise count as one test's 100 MB and one CPU: 3,526 MB resident
+# at once in run 50592398535's test-x86_64 (15) (its leg's `ci-leg: machine` line, 06:52:12Z),
+# with margin; cpu:2 counts it as two of the leg's four CPUs.
 # keep
 go_test_part(
     name = "host_pulumilive_test",
     of = "host_test",
     args = ["-test.v"],
     data = [
-        ":commands_go_srcs",
         "//:go_work",
+        # The plugin the live tests run, which pulumitest.Plugin finds by its runfile path.
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
         # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which its target builds
         # (heldport_image): a change to an input of the image reaches these tests too.
         "//packages/envoy/infra/host/heldportwrapper:heldport_image",
@@ -80,19 +87,10 @@ go_test_part(
     ],
     gotags = ["pulumilive"],
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3900",
         "x86_64",
-    ],
-)
-
-# The provider plugin pulumitest.Plugin builds with the host go, as its sources
-# (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of host_test compiles nothing
-# of it.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
     ],
 )

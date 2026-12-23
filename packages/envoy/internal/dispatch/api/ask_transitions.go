@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -57,7 +57,7 @@ type answerRevision struct {
 // Revision is the question revision the human reviewed (the answer route always sends one),
 // ReplacesAnswer the `at` of the current answer a change replaces, WriteBlock writes a block
 // ask's answer into its document, and NamedTargets are the routes of the agents and roles the
-// answer's text names (answerPartiesOf), which the ask.answered event records for the outbox to
+// answer's text names, which the ask.answered event records for the outbox to
 // send it to (model.AskAnsweredEventPayload.NamedTargets). Only recordAnswer sets them, for both
 // routes that answer (answerAsk and putAskStateV2) and for no answer an approve-only token makes:
 // the review route's answer of an approval request records none.
@@ -170,17 +170,13 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, true, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
-	}
-	return &text, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
 }
 
 // parseReplacesAnswer reads expected_answer_at, the `at` of the current answer a change replaces:
@@ -224,11 +220,12 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ask, ok := s.recordAnswer(w, r, actor, input, nil)
+	var people []string
+	ask, ok := s.recordAnswer(w, r, actor, input, nil, &people)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, askMentionResponse{shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people})
 }
 
 // recordAnswer answers the ask the path names as input says, for actor, once the route has read
@@ -237,7 +234,7 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 // (answerAsk) and PUT /api/v2/asks/{id}/state with state answered (putAskStateV2) each answer it
 // in their own shape, the /api/v2 route reading its own on the write's transaction (readBack). It
 // writes a refusal itself and answers false.
-func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack) (model.Ask, bool) {
+func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
 	// An agent in the person's own pod acts for them, and an answer or an approval is the person's
 	// own decision, so it is refused here on both routes that answer (refusePersonPodDecision), as
 	// recordDecline refuses a decline and recordResolution the close of another session's approval
@@ -259,7 +256,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil {
 		lined := pmdoc.LineFeeds(*input.Text)
 		input.Text = &lined
-		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
+		if length := text.Units16(lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -284,14 +281,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	// nobody: Dispatch serves that token no comment and no message (approveList), so its text
 	// reaches whoever asked and the followers alone.
 	approveOnly := approveOnlyRequest(r)
-	var named []string
+	var named commentParties
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(*input.Text, s.deps.Origins)
+		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
-		NamedTargets:   named,
+		NamedTargets:   named.targets,
 		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
 			if ask.BlockID == nil {
 				return nil
@@ -335,7 +332,17 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err := approvalAnswerRefusal(ask, actor); err != nil {
 			return model.Ask{}, err
 		}
-		return applyAnswer(ctx, tx, ledger, ask, held)
+		written, err := applyAnswer(ctx, tx, ledger, ask, held)
+		if err != nil {
+			return model.Ask{}, err
+		}
+		if err := queuePersonMentions(ledger, inbox.MentionWrite{
+			ThreadID: written.ID, Kind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
+			ID: written.ID, At: written.Answer.At, Author: actor,
+		}, named.people, nil, people); err != nil {
+			return model.Ask{}, err
+		}
+		return written, nil
 	}
 	// An approval ask's answer is a review of every document it names, each pinned to the version
 	// its question named: that document's latest settled one, which every version write moves the
@@ -388,19 +395,6 @@ func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 	return nil
 }
 
-// answerPartiesOf is the route of each agent and each role an answer's text names, each once and
-// in the order the text names them, read with the shared reader (text.ExtractAt) by the rules a
-// comment's body is read by (readBodyParties): a reference inside code names nobody and a named
-// person is not told. Unlike a comment, an answer is refused for nothing it names: a reference
-// whose route model.ParseRoute cannot read names nobody, and the routes take no cap, as an ask's
-// followers take none. Nil for a text that names no agent and no role. recordAnswer reads none
-// for an answer an approve-only token makes (approveOnlyRequest).
-func answerPartiesOf(answer string, origins text.Origins) []string {
-	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(answer, origins))
-	return parties.targets
-}
-
 // resolveAskInput is the body of POST /api/v1/asks/{id}/resolve.
 type resolveAskInput struct {
 	Kind   string       `json:"kind" required:"true"`
@@ -424,6 +418,12 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
+		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+		return ask.Author, err
+	}); !ok {
+		return
+	}
 	ask, ok := s.recordResolution(w, r, actor, input.Kind, input.Reason, nil)
 	if !ok {
 		return
@@ -431,12 +431,35 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
-// recordResolution resolves or retracts the ask the path names without an answer, for actor, once
-// the route has read its body: kind is retracted or resolved, and reason is required, held to the
-// event's bound and to no opening of the settlement's own. POST /api/v1/asks/{id}/resolve
-// (resolveAsk) and PUT /api/v2/asks/{id}/state with state resolved or retracted (putAskStateV2)
-// each answer it in their own shape, the /api/v2 route reading its own on the write's transaction
-// (readBack). It writes a refusal itself and answers false.
+// askCloser is who a resolve or a retract of an ask records, by rewordAsk's rule for a reword: a
+// session closing another session's ask with a credential whose act on it is the person's
+// (actsAsPerson) is recorded as that person with the agent beside them, as an answer and a decline
+// are, and a session closing its own ask stays that session, acting for its owner. author reads the
+// ask's author, only for a caller this could make the person; an ask's author never changes, so
+// it is read before the close's transaction opens, as the person is (rewordAsk says why). ok is
+// false once it has written the refusal.
+func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
+	if actor.Kind != "session" || !actsAsPerson(r, s.callerHoldsScope(r, model.ScopePerson)) {
+		return actor, true
+	}
+	asker, err := author()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	if asker.SameAs(actor) {
+		return actor, true
+	}
+	return s.personWithAgent(w, r, supplied)
+}
+
+// recordResolution resolves or retracts the ask the path names without an answer, for actor, the
+// actor its route resolved (askCloser), once the route has read its body: kind is retracted or
+// resolved, and reason is required, held to the event's bound and to no opening of the
+// settlement's own. POST /api/v1/asks/{id}/resolve (resolveAsk) and PUT /api/v2/asks/{id}/state
+// with state resolved or retracted (putAskStateV2) each answer it in their own shape, the /api/v2
+// route reading its own on the write's transaction (readBack). It writes a refusal itself and
+// answers false.
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
 	// The reason is markdown every reader of the resolution is shown as the tree the server reads
@@ -454,7 +477,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// A resolution's reason rides the ask.resolved event, so it takes the event's bound; before
 	// the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(reason); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
@@ -468,27 +491,26 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		return model.Ask{}, false
 	}
 	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
-	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
+	pod := personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			// An approval request waits on its person's review, so closing it without an answer
-			// is the asking session's act or the person's, by editAsk's rule for a reword: another
-			// session, on a credential without the person scope, is refused. It is decided here,
-			// on the row read under the owner's lock and after that read's state checks, so a
-			// closed request answers its state's refusal first, and the rolled-back transaction
-			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
-			// it, a person's credential naming a session as that session.
+			// is the asking session's act or the person's: a credential whose close is the
+			// person's arrives here as the person (askCloser), and another session is refused. It
+			// is decided here, on the row read under the owner's lock and after that read's state
+			// checks, so a closed request answers its state's refusal first, and the rolled-back
+			// transaction writes nothing.
 			//
-			// The person scope lets the person close it; a person's pod's token holds that scope
-			// but is an agent acting for the person, so it may close only an approval request its
-			// own session asked for, and closing another session's is the person's decision,
-			// refused as recordAnswer refuses the pod an approval.
-			if ask.Kind == "approval" && pod && !ask.Author.SameAs(actor) {
-				return model.Ask{}, errorf(apicode.PersonPodToken,
-					"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
-			}
-			if ask.Kind == "approval" && actor.Kind == "session" && !person && !ask.Author.SameAs(actor) {
+			// A person's pod's token holds the person scope but is an agent acting for the person,
+			// so it keeps its session (askCloser) and may close only an approval request its own
+			// session asked for; closing another session's is the person's decision, refused as
+			// recordAnswer refuses the pod an approval.
+			if ask.Kind == "approval" && actor.Kind == "session" && !ask.Author.SameAs(actor) {
+				if pod {
+					return model.Ask{}, errorf(apicode.PersonPodToken,
+						"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+				}
 				return model.Ask{}, errorf(apicode.NotAuthor,
 					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
 			}
@@ -586,7 +608,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(note); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
@@ -739,8 +761,12 @@ const askOwnerForTransitionQuery = `
 		` + askOwnerByID
 
 // loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
-// readTransitionAsk resolves the canonical event id after the caller locks the owner.
+// readTransitionAsk resolves the canonical event id after the caller locks the owner. An ask its
+// request's caller does not read (hidesID) answers pgx.ErrNoRows, as an id no ask has.
 func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, pgx.ErrNoRows
+	}
 	var issueKey, artifactID, missingIdentityOf *string
 	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
 		return owner{}, err
@@ -816,12 +842,11 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // an answer or a resolution of a block ask writes its block, and settles the copies of it its
 // document's owner holds.
 //
-// The batch goes out after requireOpenOwner's has returned, never in it: beside an earlier build
-// in the fleet, store.LockOwnerAndRead drops the answer of the read it guards and runs that read
-// again behind the owner's row, so a read in that batch could run before the row is locked. Its
-// results are read in order up to the first statement that fails, whose error is the one answered
-// rather than the aborted transaction's that every statement after it reports; an ask whose row
-// is gone answers pgx.ErrNoRows, as readAskForTransition does.
+// The batch goes out after requireOpenOwner's has returned, so every read runs under the
+// owner's lock. Its results are read in order up to the first statement that
+// fails, whose error is the one answered rather than the aborted transaction's that every
+// statement after it reports; an ask whose row is gone answers pgx.ErrNoRows, as
+// readAskForTransition does.
 //
 // The opened event and the ledger's reads take the id as the ask's row and its events spell it,
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id

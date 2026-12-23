@@ -1,8 +1,4 @@
-// What results-many-heads.ts judges an answer by (scripts/e2e/docs/results-many-heads.md): the
-// normalization two answers are compared after, and the checks each cell makes of an answer of
-// `GET /api/v1/issues/{key}/results`, of the GitHub requests a read made, and of the credential
-// table. Everything here is pure over its arguments, so the checker's own negative controls (cell
-// 8) hand it planted answers and read what it says.
+import { sortQueryParameters } from "./lib/url-query";
 import type { Manifest } from "./results-many-heads-fixture";
 
 export type JsonValue =
@@ -18,8 +14,6 @@ function isObject(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The narrowing every reader of a parsed answer goes through: an object or an empty one, the
- *  objects of an array, a string or a number as text, and a number or null. */
 export const objectOf = (value: JsonValue | undefined): JsonObject =>
   isObject(value) ? value : {};
 export const objectsOf = (value: JsonValue | undefined): JsonObject[] =>
@@ -29,41 +23,42 @@ export const textOf = (value: JsonValue | undefined): string =>
 export const numberOf = (value: JsonValue | undefined): number | null =>
   typeof value === "number" ? value : null;
 
-/** A value JSON.parse made, which is a JsonValue by construction: the one cast of parsed JSON. */
 export function parsedJson(text: string): JsonValue {
   return JSON.parse(text) as JsonValue;
 }
 
-// --- normalization ---------------------------------------------------------------------------
-
-/** A generated id: a UUID, wherever it stands in a string. */
 const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-/** A time as the server writes one: RFC 3339, with or without fractions. */
 const isoTimePattern = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g;
-/** A time as a client may print one: a date and a clock time, with an optional zone. */
 const printedTimePattern =
   /\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?: ?(?:UTC|Z|[+-]\d\d:?\d\d))?/g;
-/** An age a client may print beside a time: `12 minutes ago`, `3h ago`. */
 const agePattern =
   /\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|d|w|secs?|seconds?|mins?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b/g;
 
-/** One normalized value with what the normalization replaced: each id to the name it took, in the
- *  order the walk met them, and how many times it replaced. */
 export interface Normalized<T> {
   readonly value: T;
   readonly ids: Readonly<Record<string, string>>;
   readonly times: number;
 }
 
-/** Replaces the generated parts of a string: each UUID with `<id:n>`, n its place among the ids
- *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age. */
+export const fakeGithubToken = "<fake-github>";
+
+function replaceOrigins(text: string, origins: readonly string[]): string {
+  let out = text;
+  for (const origin of origins) {
+    const escaped = origin.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    out = out.replace(new RegExp(`${escaped}(?![0-9A-Za-z.\\-])`, "g"), fakeGithubToken);
+  }
+  return out;
+}
+
 function normalizeString(
   text: string,
   ids: Map<string, string>,
   count: { times: number },
-  patterns: readonly RegExp[]
+  patterns: readonly RegExp[],
+  origins: readonly string[]
 ): string {
-  let out = text;
+  let out = replaceOrigins(sortQueryParameters(text), origins);
   for (const pattern of patterns) {
     out = out.replace(pattern, (match) => {
       count.times++;
@@ -78,17 +73,15 @@ function normalizeString(
   });
 }
 
-/** An answer with its generated ids and times replaced and its object keys sorted, so two answers
- *  of one state are equal as JSON text. A string field holding a UUID anywhere (a result's id, a
- *  document's id, a reference that carries one) takes `<id:n>`; one holding a time (`created_at`,
- *  a basis's `learned_at.at`, a retraction's time) takes `<time>`. Nothing else changes: an
- *  answer, a reason, a commit, a pull request's number, an array's order and a count all compare
- *  as they are. */
-export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
+export function normalizeAnswer(
+  answer: JsonValue,
+  origins: readonly string[] = []
+): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
   const walk = (value: JsonValue): JsonValue => {
-    if (typeof value === "string") return normalizeString(value, ids, count, [isoTimePattern]);
+    if (typeof value === "string")
+      return normalizeString(value, ids, count, [isoTimePattern], origins);
     if (Array.isArray(value)) return value.map(walk);
     if (!isObject(value)) return value;
     const sorted: JsonObject = {};
@@ -99,17 +92,19 @@ export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-/** What a client printed, with each UUID, each time and each age replaced as `normalizeAnswer`
- *  replaces them, so the text of two reads of one state compares equal. */
-export function normalizeText(text: string): Normalized<string> {
+export function normalizeText(text: string, origins: readonly string[] = []): Normalized<string> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
-  const value = normalizeString(text, ids, count, [isoTimePattern, printedTimePattern, agePattern]);
+  const value = normalizeString(
+    text,
+    ids,
+    count,
+    [isoTimePattern, printedTimePattern, agePattern],
+    origins
+  );
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-/** The paths where two normalized answers differ, `limit` of them at most, each with both values
- *  shortened: `$.checks[3].pass_stands.answer: "unknown", want "no"`. */
 export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] {
   const out: string[] = [];
   const short = (value: JsonValue | undefined) =>
@@ -135,7 +130,6 @@ export function jsonDiff(got: JsonValue, want: JsonValue, limit = 20): string[] 
   return out;
 }
 
-/** The first lines where two normalized texts differ, `limit` of them at most. */
 export function textDiff(got: string, want: string, limit = 10): string[] {
   const a = got.split("\n");
   const b = want.split("\n");
@@ -150,23 +144,16 @@ export function textDiff(got: string, want: string, limit = 10): string[] {
   return out;
 }
 
-// --- reading an answer -----------------------------------------------------------------------
-
-/** The checks of an answer, in its order. */
 export function checksOfAnswer(answer: JsonValue): JsonObject[] {
   return objectsOf(objectOf(answer).checks);
 }
 
-/** A basis or a subject's basis in one string, so two answers' bases compare: its kind, its
- *  repository where it names one, its pull request, its commit and its branch. */
 function basisKey(basis: JsonObject): string {
   return [basis.kind, basis.repo, basis.pull_request, basis.commit, basis.branch]
     .map(textOf)
     .join("|");
 }
 
-/** Whether a basis is the head `head` of the main issue: a pull request basis at that commit, of
- *  that number, in that repository (the own repository's may leave `repo` out). */
 function isHead(
   basis: JsonObject,
   head: { repo: string; number: number; head: string },
@@ -181,14 +168,12 @@ function isHead(
   );
 }
 
-/** Where a result's commit stands, in one word: the answer, with its reason after a colon. */
 export function standsOf(result: JsonObject): string {
   const stands = objectOf(result.commit_stands);
   const reason = textOf(stands.reason);
   return reason === "" ? textOf(stands.answer) || "unset" : `${textOf(stands.answer)}:${reason}`;
 }
 
-/** Whether a pass of a check stands, in one word: the answer, with its reason after a colon. */
 export function passOf(check: JsonObject): string {
   const pass = objectOf(check.pass_stands);
   const reason = textOf(pass.reason);
@@ -197,13 +182,6 @@ export function passOf(check: JsonObject): string {
 
 const subjectsOf = (check: JsonObject) => objectsOf(objectOf(check.pass_stands).subjects);
 
-// --- what a healthy read must answer ----------------------------------------------------------
-
-/** What a default read of the main issue must answer, by the manifest rather than by another
- *  read: every check in the document's order; each `before_merge` check comparing with the ten
- *  open heads and the 196 merged ones, and naming exactly the ten as its subjects, by repository,
- *  number and commit; each check's pass where the manifest states it; each recorded result under
- *  its check, standing where the manifest says, and the retracted one carrying its retraction. */
 export function defaultAnswerProblems(answer: JsonValue, manifest: Manifest): string[] {
   const problems: string[] = [];
   const checks = checksOfAnswer(answer);
@@ -273,8 +251,6 @@ export function defaultAnswerProblems(answer: JsonValue, manifest: Manifest): st
   return problems;
 }
 
-/** What a read at one commit (`--at`, `?at=`) must answer: every check compares with that commit
- *  alone, and only the results at it stand at a basis. */
 export function atAnswerProblems(answer: JsonValue, commit: string): string[] {
   const problems: string[] = [];
   const checks = checksOfAnswer(answer);
@@ -299,15 +275,10 @@ export function atAnswerProblems(answer: JsonValue, commit: string): string[] {
   return problems;
 }
 
-/** The second issue's one check, or undefined. */
 function mergedOnlyCheck(answer: JsonValue, manifest: Manifest): JsonObject | undefined {
   return checksOfAnswer(answer).find((check) => check.block_id === manifest.merged_only.check);
 }
 
-/** What a healthy default read of the second issue must answer: the open head its discovery
- *  reveals is a subject, with no result there, so no pass stands, and the three merged heads are
- *  bases beside it; the result at the last merge's final head stands at it and the revealing one
- *  at another commit. */
 export function mergedOnlyHealthyProblems(answer: JsonValue, manifest: Manifest): string[] {
   const check = mergedOnlyCheck(answer, manifest);
   if (check === undefined) return [`the answer holds no check ${manifest.merged_only.check}`];
@@ -343,10 +314,6 @@ function mergedBasesProblems(check: JsonObject, manifest: Manifest): string[] {
     .map((merged) => `no basis is the merged #${merged.number} at ${merged.head.slice(0, 12)}`);
 }
 
-/** What the repaired read of the second issue must answer while the discovery that would reveal
- *  its open head fails: the merged bases stay, the last merge's final head stays a subject with
- *  the pass recorded there, and the check's pass is not known for `read_failed`, never a pass of
- *  the merged-only comparison. */
 export function mergedOnlyFaultProblems(answer: JsonValue, manifest: Manifest): string[] {
   const check = mergedOnlyCheck(answer, manifest);
   if (check === undefined) return [`the answer holds no check ${manifest.merged_only.check}`];
@@ -367,40 +334,15 @@ export function mergedOnlyFaultProblems(answer: JsonValue, manifest: Manifest): 
   return problems;
 }
 
-// --- what a failed discovery must answer ------------------------------------------------------
-
-/** How `failedDiscoveryProblems` reads one cell's answer. */
 export interface FailedDiscoveryRule {
-  /** The commits whose discovery failed. */
   readonly commits: ReadonlySet<string>;
-  /** The repositories whose discoveries the cell's faults fail. */
   readonly repos: ReadonlySet<string>;
-  /** The repository the main issue resolves to, which every recorded result that is not of a
-   *  linked repository is of (manifest.own). */
   readonly own: string;
-  /** The repository of each recorded result of a linked repository, by the result's id. */
   readonly linkedResults: ReadonlyMap<string, string>;
-  /** The checks whose subjects the cell's faults may move (a CI-proved check whose runs a held
-   *  installation refused), whose subjects are not held to the oracle's. */
   readonly freeSubjects: readonly string[];
-  /** Whether a check that is no `before_merge` check may read not known too, where the faults
-   *  reach its reads (an installation held for its rate limit). */
   readonly looseBranchChecks: boolean;
 }
 
-/** What the repaired read must answer where a discovery of a result's commit failed, beside the
- *  undelayed baseline's answer `oracle`: each result at such a commit reads `unknown` for
- *  `read_failed`; every other result of a check holding one that the oracle places at no basis
- *  reads the same; a result the oracle places at a basis stays there; each `before_merge` check
- *  reads its pass `unknown` for `read_failed`, whatever it read before, since the failed discovery
- *  could extend the heads it needs; and each subject the read still names keeps the oracle's
- *  answer for it. An `after_merge` or `default_branch` check is held by branchCheckProblems where
- *  the faults reach only discoveries (`rule.looseBranchChecks` false), and else may read its pass
- *  not known or answer as the oracle does. A result that reads `unknown` for `read_failed` names
- *  a repository (`commit_stands.repo`, which a client prints as the repository whose read did not
- *  answer) only where it is of a linked repository whose discovery the cell fails (`rule.repos`),
- *  and then names that repository: a result of a linked repository whose discoveries all
- *  answered, or of the own repository, names none (namingProblems). */
 export function failedDiscoveryProblems(
   answer: JsonValue,
   oracle: JsonValue,
@@ -484,9 +426,6 @@ export function failedDiscoveryProblems(
   return problems;
 }
 
-/** The problem with the repository a result that reads `unknown` for `read_failed` names, if
- *  any: it names its linked repository where that repository's discovery failed (`rule.repos`),
- *  and none where it is of the own repository or of a linked one whose discoveries all answered. */
 function namingProblems(at: string, result: JsonObject, rule: FailedDiscoveryRule): string[] {
   if (standsOf(result) !== "unknown:read_failed") return [];
   const named = textOf(objectOf(result.commit_stands).repo);
@@ -499,23 +438,6 @@ function namingProblems(at: string, result: JsonObject, rule: FailedDiscoveryRul
       ];
 }
 
-/** What an `after_merge` or `default_branch` check must answer where the cell's faults reach only
- *  discoveries of result commits. Every issue of the fixture holds a known merge, so a failed
- *  discovery in a repository can change only that repository's merges: each result of a
- *  repository in `rule.repos` (the linked repository the manifest records it under, else
- *  `rule.own`) reads `unknown` for `read_failed`, naming its repository where it is linked and
- *  none where it is the own one (namingProblems), and every other result stands as the oracle's
- *  result of the same id does. The case of no known merge, where a failed discovery in any
- *  repository leaves every result and the pass unknown while the check keeps its bases, is held by
- *  the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown`, not by this proof.
- *
- *  The pass follows newestResultStands (packages/envoy/internal/dispatch/api/results_pass_stands.go),
- *  which reads the results that count newest first, in the order the answer lists them, and lets
- *  the first that is unknown or at a basis decide. A result counts as standingCommit there has it:
- *  no retraction stands against it, it is counted, and the check's words have not moved since it
- *  was recorded. Walking the answer's results that count, the first of a repository in
- *  `rule.repos` makes the pass `unknown` for `not_placed`, and the first the oracle reads at a
- *  basis or unknown makes it the oracle's pass; with neither, the oracle's pass stands. */
 function branchCheckProblems(
   check: JsonObject,
   before: JsonObject,
@@ -561,9 +483,6 @@ function branchCheckProblems(
   return problems;
 }
 
-/** The checks of a read whose attribution of an open head failed, after the head's row was found:
- *  each `before_merge` check reads its pass not known for `read_failed`, never a pass that leaves
- *  the head out. */
 export function unreadAttributionProblems(answer: JsonValue): string[] {
   return checksOfAnswer(answer)
     .filter((check) => check.when === "before_merge" && passOf(check) !== "unknown:read_failed")
@@ -573,24 +492,15 @@ export function unreadAttributionProblems(answer: JsonValue): string[] {
     );
 }
 
-// --- the words a client prints for a pass not known -------------------------------------------
-
-/** The words the head's client prints for a check with heads whose pass is not known for
- *  `read_failed` (`passStandsText`, check-results.ts): the cause, then the heads Dispatch knows. */
 export const headReadFailedWords =
   /A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; (\d+) of the (\d+) heads Dispatch knows read yes\./;
-/** The words a released client that predates them prints for the same answer: the tally alone. */
 const releasedTallyWords = /A pass stands: not known, as (\d+) of (\d+) heads read yes\./;
-/** The phrases of the head's words that no released client's words hold. */
 const headOnlyPhrases = ["so a head may be missing", "heads Dispatch knows read yes"] as const;
 
-/** The block a check prints in the text of `dispatch results`: its head line, `- <id> (`, and
- *  every line under it up to the blank line before the next check, or "" where none is. */
 export function checkBlockOf(text: string, id: string): string {
   return text.split("\n\n").find((block) => block.startsWith(`- ${id} (`)) ?? "";
 }
 
-/** The line of a check's block that says whether a pass of it stands, or "" where none does. */
 export function passLineOf(text: string, id: string): string {
   return (
     checkBlockOf(text, id)
@@ -600,23 +510,12 @@ export function passLineOf(text: string, id: string): string {
   );
 }
 
-/** How `readFailedWordsProblems` reads one cell's two texts. */
 export interface ReadFailedWordsRule {
-  /** The check that must read unknown for `read_failed` with heads. */
   readonly check: string;
-  /** The heads Dispatch knows of that check, each of which reads yes. */
   readonly heads: number;
-  /** The linked repositories whose discoveries all answered. */
   readonly answered: readonly string[];
 }
 
-/** What the two clients print, in the text of one `dispatch results` read each, for the answer of
- *  a read whose failed discovery leaves each `before_merge` check's pass not known: `answer` is the
- *  head client's read's, and every `before_merge` check in it that reads `unknown` for
- *  `read_failed` with heads is judged. The head's client names the cause first and counts the
- *  heads Dispatch knows; the released client prints its tally alone, with the same counts, and
- *  none of the head's words; `rule.check` reads `rule.heads` of the `rule.heads` heads; and the
- *  head's text names no repository of `rule.answered` as one whose read did not answer. */
 export function readFailedWordsProblems(
   answer: JsonValue,
   headText: string,
@@ -678,16 +577,9 @@ export function readFailedWordsProblems(
   return problems;
 }
 
-// --- GitHub requests --------------------------------------------------------------------------
-
-/** The pages Dispatch reads of a route at most: `maxCommitPages` for a pull request's commits
- *  (delivery/intake.go) and `ciCheckRunPages` for a head's check runs (api/results_ci.go). */
 const pageBounds: Readonly<Record<string, number>> = { check_runs: 100, pull_commits: 5 };
-/** `githubPageAttempts` (delivery/github_pages.go): the tries one page takes at most. */
 const pageAttempts = 3;
 
-/** The keys one read asked GitHub for more than once, and the requests past the page and retry
- *  bounds, from the fake's `routes` counts of that read alone (`KeyCounts` of fake-github.ts). */
 export function oncePerKeyProblems(routes: JsonValue): string[] {
   const problems: string[] = [];
   for (const [route, keys] of Object.entries(objectOf(routes))) {
@@ -712,10 +604,6 @@ export function oncePerKeyProblems(routes: JsonValue): string[] {
   return problems;
 }
 
-// --- credentials ------------------------------------------------------------------------------
-
-/** One row of the credential table: a credential class, the request it made, and what the
- *  server answered; the read-only row also carries the row counts before and after its read. */
 export interface CredentialRow {
   readonly credential: string;
   readonly request: string;
@@ -725,15 +613,12 @@ export interface CredentialRow {
   readonly counts_after?: Readonly<Record<string, number>>;
 }
 
-/** What each credential row must answer, the status and the code where the row names one. */
 export interface CredentialWant {
   readonly credential: string;
   readonly status: number;
   readonly code?: string;
 }
 
-/** The credential differential: each row the head answers as `want` says and as the base answers
- *  the same row, and the read-only token's read changes no row count at the head. */
 export function credentialProblems(
   base: readonly CredentialRow[],
   head: readonly CredentialRow[],

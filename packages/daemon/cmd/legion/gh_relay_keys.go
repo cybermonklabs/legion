@@ -23,6 +23,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
@@ -73,7 +75,7 @@ const ghKeyedCommentsPage = 20
 const ghCommentRuneBound = 65536
 
 // ghKeyedMarkerRunes is how many characters the marker a keyed comment ends with takes.
-const ghKeyedMarkerRunes = len("\n\n<!-- legion-key: ") + 16 + len(" -->")
+var ghKeyedMarkerRunes = utf8.RuneCountInString(ghbranch.CommentMarker(strings.Repeat("0", 16)))
 
 // ghIssueComments is the REST path of an issue's or a pull request's comments, holding its owner.
 var ghIssueComments = regexp.MustCompile(`^/repos/([^/]+)/[^/]+/issues/[0-9]+/comments$`)
@@ -426,7 +428,7 @@ func (k *ghKeyedWrite) end(fields map[string]json.RawMessage, text string) bool 
 
 // marker is the hidden line a keyed comment's body ends with.
 func (k *ghKeyedWrite) marker() string {
-	return "\n\n<!-- legion-key: " + k.attempt.ID + " -->"
+	return ghbranch.CommentMarker(k.attempt.ID)
 }
 
 // begin answers the attempt of the write key to send, whether it was sent before, and the lock the
@@ -694,7 +696,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 				continue
 			}
 			session, ok := strings.CutSuffix(entry.Name(), ".json")
-			if !ok || session == w.session || !sessionIDRule.MatchString(session) {
+			if !ok || session == w.session || !legionclaim.SessionIDRule.MatchString(session) {
 				continue
 			}
 			other, info, err := ghOpenPrivate(w.dir, entry.Name(), w.uid)
@@ -963,8 +965,7 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := r.transport.RoundTrip(request)
-	r.owner.call.observe(r.kind, request, response, err)
+	response, err := r.roundTrip(request)
 	if err != nil {
 		return nil, errGhKeyedRead
 	}

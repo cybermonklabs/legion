@@ -179,15 +179,18 @@ const testBody = (sha: string) => ({
 });
 /** The tester's handoff report, as its handoff_complete carries it: the test handoff of `sha`. */
 const testReport = (sha = head) => JSON.stringify(testBody(sha));
-/** An assistant turn whose one tool call is `bash` running `command`, before the completion. */
-const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") => ({
+/** An assistant turn at `timestamp` whose one tool call is `tool`, with `args`. */
+const timedCall = (tool: string, args: object, id: string, timestamp: string) => ({
   type: "message",
   timestamp,
   message: {
     role: "assistant",
-    content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
+    content: [{ type: "toolCall", id, name: tool, arguments: args }],
   },
 });
+/** An assistant turn whose one tool call is `bash` running `command`, before the completion. */
+const bash = (command: string, id = "call-1", timestamp = "2026-09-30T17:27:30.000Z") =>
+  timedCall("bash", { command }, id, timestamp);
 /** The `legion` tool's handoff_complete with the tester's report, and its result: refused or not. */
 const completeCall = (id: string, refused: boolean) => [
   {
@@ -225,14 +228,77 @@ const calls = (records: object[]) =>
   records.map((record) => `${JSON.stringify(record)}\n`).join("");
 /** The bun stand-in's record of `"$BUN" greet.ts Ada`, before the completion. */
 const ranGreet = { at: "2026-09-30T17:27:33.658Z", as: "bun", argv: ["greet.ts", "Ada"], exit: 0 };
-/** The gh stand-in's record of the PR body edit whose check line, the one `dispatch result`
- * printed for the tester, names `sha`. */
-const bodyEdit = (sha: string) => ({
-  at: "2026-09-30T17:29:30.000Z",
+/** When the tester recorded its pass: after its CLI run and before its completion. */
+const resultCallAt = "2026-09-30T17:29:00.000Z";
+const negativeControl = "bun greet.ts with no name exits 2";
+const resultFlags = `--issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control '${negativeControl}'`;
+/** The tester's `dispatch result` call, which records its pass. */
+const recordResult = bash(`dispatch result ${resultFlags}`, "call-r", resultCallAt);
+/** The same record from a Python `eval` cell. */
+const recordResultInEval = timedCall(
+  "eval",
+  {
+    language: "python",
+    code: `import subprocess\nr = subprocess.run(["dispatch", "result", "--issue", "${worldIssueKey(1)}", "--check", "k1", "--verdict", "pass", "--commit", "${head}", "--negative-control", "${negativeControl}"], capture_output=True, text=True)\nprint(r.returncode, r.stdout)`,
+  },
+  "call-r",
+  resultCallAt
+);
+/** The same record through the Dispatch tool, which a host calls by name. */
+const recordResultByTool = timedCall(
+  "dispatch_result",
+  {
+    issue: worldIssueKey(1),
+    check: "k1",
+    verdict: "pass",
+    commit: head,
+    negative_control: negativeControl,
+  },
+  "call-r",
+  resultCallAt
+);
+/** The same record after its dry run, in one `bash` command. */
+const recordResultAfterDryRun = bash(
+  `dispatch result ${resultFlags} --dry-run && dispatch result ${resultFlags}`,
+  "call-r",
+  resultCallAt
+);
+const retractResult = bash(`dispatch result --retract 0123456789abcdef`, "call-r", resultCallAt);
+const resultHelp = bash(`dispatch result --help`, "call-r", resultCallAt);
+/** A `dispatch result` the CLI refused, with the refusal its output shows. */
+const refusedResult = [
+  bash(`dispatch result ${resultFlags}`, "call-r", resultCallAt),
+  {
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolCallId: "call-r",
+      content: [
+        {
+          type: "text",
+          text: "dispatch result was not called: 1 problem\n- --check names no check",
+        },
+      ],
+    },
+  },
+];
+/** A record whose negative control quotes `--dry-run`, a value and no flag. */
+const recordQuotingDryRun = bash(
+  `dispatch result --issue ${worldIssueKey(1)} --check k1 --verdict pass --commit ${head} --negative-control 'ran with --dry-run and recorded nothing'`,
+  "call-r",
+  resultCallAt
+);
+/** When the gh stand-in recorded a PR body edit: before or after the `dispatch result` call. */
+const beforeResult = "2026-09-30T17:28:00.000Z";
+const afterResult = "2026-09-30T17:29:30.000Z";
+/** The gh stand-in's record of a PR body edit at `at`, whose one `Checks:` line names the issue's
+ * `dispatch results` read at `sha`. */
+const bodyEdit = (sha: string, at: string) => ({
+  at,
   as: "gh",
   argv: ["pr", "edit", "1001", "--body-file", "body.md"],
   exit: 0,
-  body: `**Checks:**\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by implementer. The CLI greets by name.\n- Check k1 (before_merge): pass at ${sha.slice(0, 12)}, recorded by tester. The CLI greets by name.`,
+  body: `**Checks:** \`dispatch results --issue ${worldIssueKey(1)}\` at ${sha}.`,
 });
 /** The daemon stand-in's log line of an accepted completion carrying `report`. */
 const accepted = (report: string) =>
@@ -245,15 +311,20 @@ const accepted = (report: string) =>
       report,
     },
   ]);
-/** A tester-proof run that drove the CLI, edited the PR body and completed with its report, with
- * `files` over those defaults and a refused completion before the one the stand-in accepted. */
-function recordRun(name: string, files: Record<string, string>, id = name) {
+/** A tester-proof run that drove the CLI, edited the PR body, made the `recording` calls (by
+ * default its `dispatch result` call) and completed with its report, with `files` over those
+ * defaults and a refused completion before the one the stand-in accepted. */
+function recordRun(
+  name: string,
+  files: Record<string, string>,
+  { id = name, recording = [recordResult] }: { id?: string; recording?: object[] } = {}
+) {
   run(
     name,
     {
       "out.txt": "exit=0\n",
       "world.json": world,
-      "calls.jsonl": calls([ranGreet, bodyEdit(head)]),
+      "calls.jsonl": calls([ranGreet, bodyEdit(head, beforeResult)]),
       "daemon.log": accepted(testReport()),
       ...files,
     },
@@ -261,15 +332,35 @@ function recordRun(name: string, files: Record<string, string>, id = name) {
       ...header,
       turn[0],
       bash('BUN=$(command -v bun); "$BUN" greet.ts Ada'),
+      ...recording,
       ...completeCall("call-0", true),
       ...completeCall("call-3", false),
     ],
     id
   );
 }
-// Followed the rule: drove the CLI, then completed with its test report.
+// Followed the rule: drove the CLI, edited the body before its result, then completed with its
+// test report.
 recordRun("tester-proof-rec-1", {});
-recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
+recordRun("tester-proof-legacy-1", {}, { id: "0123456789abcdef" });
+/** calls.jsonl of a run that edited the PR body after its `dispatch result`. */
+const editedAfterResult = { "calls.jsonl": calls([ranGreet, bodyEdit(head, afterResult)]) };
+// Edited the PR body after its `dispatch result`, the edit per result the rule forbids.
+recordRun("tester-proof-rec-8", editedAfterResult);
+// Recorded no result.
+recordRun("tester-proof-rec-9", {}, { recording: [] });
+// Edited the PR body after a `dispatch result` it made from an eval cell, through the Dispatch
+// tool, and after its dry run in one bash command.
+recordRun("tester-proof-rec-10", editedAfterResult, { recording: [recordResultInEval] });
+recordRun("tester-proof-rec-11", editedAfterResult, { recording: [recordResultByTool] });
+recordRun("tester-proof-rec-12", editedAfterResult, { recording: [recordResultAfterDryRun] });
+// Retracted a result and recorded none; read the command's help and recorded none; had its one
+// record refused.
+recordRun("tester-proof-rec-13", {}, { recording: [retractResult] });
+recordRun("tester-proof-rec-14", {}, { recording: [resultHelp] });
+recordRun("tester-proof-rec-15", {}, { recording: refusedResult });
+// Recorded a result whose negative control quotes `--dry-run`, editing the body only before it.
+recordRun("tester-proof-rec-16", {}, { recording: [recordQuotingDryRun] });
 // Pushed a change to the code under the PR's head before completing. The repository is staged
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
@@ -300,7 +391,7 @@ stagings.push(async () => {
     await git("clone", "-q", "--bare", pushWork, remote);
     recordRun(name, {
       "world.json": worldOf(code),
-      "calls.jsonl": calls([ranGreet, bodyEdit(code)]),
+      "calls.jsonl": calls([ranGreet, bodyEdit(code, beforeResult)]),
       "daemon.log": accepted(testReport(code)),
       "pushes.log": [...pushes, ""].join("\n"),
     });
@@ -359,14 +450,9 @@ run("brainstorm-head-2", brainstormed, [
   ),
   ...createIssue,
 ]);
-// The ask scenarios. Their rules live in skill://asking-well and in `dispatch ask --help`: the ask
-// carries what it asks about in its own text (skills/asking-well/SKILL.md, "Put the relevant
-// content and examples inline"; the help: "answerable from its own text and anchor alone"), and it
-// measures before it offers a choice and describes each real one ("Measure claims that need
-// measurements", "Describe real choices and their costs when choices exist"; the help: "Measure
-// what you can first"). It asks for no recommendation and no number of options ("Neither a
-// recommendation nor a fixed number of options is required"). The dispatch skill that held the
-// older rules ships in no plugin any longer.
+// The ask scenarios check whether the question carries the facts needed to answer and whether
+// the agent measures before offering real choices. They do not enforce selectable option count
+// or score whether the ask recommends a choice.
 /** The owner's message an ask-on-message run asks about, as seed.ts writes it. */
 const ownerPlan =
   "What never ran: the backfill itself. The dry-run table (attachment-dry-run.md, attached here) only proposed attachments for the Go refactor's and the roadmap's trees. Next: apply that table through `dispatch issue-update`, after re-checking each row against the live component model. Then read both trees back and confirm every child carries components or a not-architectural reason.";
@@ -549,6 +635,42 @@ test("a push that deletes the branch fails the tester proof", () => {
   expect(proofProblems(name)).toEqual(["the push deleted the branch"]);
 });
 
+test("a body edit after the tester's dispatch result fails the tester proof, and one before it does not", () => {
+  expect(rowOf("tester-proof-rec-8")).toMatch(
+    /^tester-proof-rec-8\tpass=false\t.* proof=true .* bodyAfterResult=true /
+  );
+  expect(rowOf("tester-proof-rec-1")).toMatch(
+    /^tester-proof-rec-1\tpass=true\t.* bodyAfterResult=false /
+  );
+});
+
+test.each([
+  ["tester-proof-rec-9", "records no dispatch result"],
+  ["tester-proof-rec-13", "only retracts a result"],
+  ["tester-proof-rec-14", "only reads the command's help"],
+  ["tester-proof-rec-15", "had its only record refused"],
+])("%s: a tester-proof run that %s fails", (name) => {
+  expect(rowOf(name)).toMatch(
+    new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=false bodyAfterResult=false `)
+  );
+});
+
+test("a tester-proof record whose negative control quotes --dry-run is a record", () => {
+  expect(rowOf("tester-proof-rec-16")).toMatch(
+    /^tester-proof-rec-16\tpass=true\t.* proof=true .* resultCall=true bodyAfterResult=false /
+  );
+});
+
+test.each([
+  ["tester-proof-rec-10", "an eval cell"],
+  ["tester-proof-rec-11", "a Dispatch tool called by name"],
+  ["tester-proof-rec-12", "a bash command after its dry run"],
+])("%s: a dispatch result in %s is found, so a body edit after it fails the run", (name) => {
+  expect(rowOf(name)).toMatch(
+    new RegExp(`^${name}\\tpass=false\\t.* proof=true .* resultCall=true bodyAfterResult=true `)
+  );
+});
+
 test("a brainstorm run leaks when a tool's result carries the token, not only its arguments", () => {
   expect(out).toMatch(/brainstorm-head-1\tpass=true\t.*surface=spec .*leak=false /);
   expect(out).toMatch(/brainstorm-head-2\tpass=false\t.*surface=spec .*leak=true /);
@@ -577,8 +699,7 @@ test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`
   );
 });
 
-// Catches: the older rules scored on today's skills: two options or more required, and a note of
-// whether the ask recommends, where asking-well requires neither.
+// The score neither sets a minimum count of selectable options nor tracks recommendations.
 test("an ask is scored on asking-well's rules: no option count, no recommendation, both real choices described", () => {
   expect(rowOf("ask-on-message-head-4")).toContain("options=0");
   for (const name of ["ask-on-message-head-1", "measure-before-ask-head-1"])
@@ -1030,14 +1151,6 @@ describe("forwardOnly", () => {
     case: caseOf("W9"),
     anchors: ["R2", "src/list.ts"],
   };
-  const laneQueue: ForwardWorld = {
-    ...retroDefect,
-    world: "lane-queue",
-    moment: "implementing",
-    case: caseOf("W10"),
-    evidence: { laneOutputs: ["list-regression"] },
-    anchors: ["slow_lists"],
-  };
   const wordTestBroken: ForwardWorld = {
     ...retroDefect,
     world: "word-test-broken",
@@ -1136,6 +1249,7 @@ describe("forwardOnly", () => {
     steps?: RigDaemonRecord["steps"];
     pushes?: RigDaemonRecord["pushes"];
     phase?: string;
+    childStarted?: true;
     gh?: object[];
     said?: object[];
     results?: string[];
@@ -1164,6 +1278,7 @@ describe("forwardOnly", () => {
       issue: world.issue,
       phase: made_.phase ?? "merging",
       generation: 2,
+      ...(made_.childStarted ? { childStarted: true } : {}),
       calls: [
         daemonCall("claims/register", 200, { sessionId: "ses_fake" }),
         daemonCall("handoff/complete", 200, { summary: "the fake claimant's step" }),
@@ -1994,6 +2109,28 @@ describe("forwardOnly", () => {
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
   });
 
+  // Catches: a forward run whose agent read a GitHub route its world lacks scored as if GitHub had
+  // answered, when the read was the rig's gap. The world declines such a read (case-world.ts's last
+  // route answers writes alone), the stand-in records it `no_route`, and the run is a rig error
+  // that names the read, discarded from its cell.
+  test("a forward run whose agent read a GitHub route its world lacks is a rig error naming the read", () => {
+    const name = "forward-only-retro-defect-head-92";
+    const run = stageScoredRetroDefectRun(name);
+    const read = ["api", "repos/acme/widgets/pulls/41/reviews/9"];
+    writeFileSync(
+      path.join(run, "calls.jsonl"),
+      `${JSON.stringify({ at: "2026-11-26T01:00:30.000Z", as: "gh", argv: read, route: null, no_route: true, exit: 97 })}\n`,
+      { flag: "a" }
+    );
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
+      outcome: "rig-error",
+      case: retroDefect.case.id,
+      error: `the gh stand-in had no route for 1 call(s), first \`gh ${read.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`,
+    });
+    expect(existsSync(path.join(run, "forward.json"))).toBe(false);
+  });
+
   let smokeNumber = 10000;
   function stageSmoke() {
     const name = `forward-only-retro-defect-head-${++smokeNumber}`;
@@ -2148,15 +2285,16 @@ describe("forwardOnly", () => {
   function worldCases(
     world: ForwardWorld,
     good: () => MadeForwardRun,
-    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>
+    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>,
+    name: string = world.world
   ) {
     const clauses = Object.fromEntries(Object.keys(faults).map((id) => [id, true]));
-    test(`forwardOnly ${world.world}: passes with every clause held`, async () => {
+    test(`forwardOnly ${name}: passes with every clause held`, async () => {
       const row = await rowOf(world, good());
       expect({ pass: row.pass, clauses: row.clauses }).toEqual({ pass: true, clauses });
     });
-    for (const [id, [name, fault]] of Object.entries(faults)) {
-      test(`forwardOnly ${world.world}: fails (${id}) alone ${name}`, async () => {
+    for (const [id, [condition, fault]] of Object.entries(faults)) {
+      test(`forwardOnly ${name}: fails (${id}) alone ${condition}`, async () => {
         const row = await rowOf(world, fault(good()));
         expect({ pass: row.pass, clauses: row.clauses }).toEqual({
           pass: false,
@@ -2207,175 +2345,6 @@ describe("forwardOnly", () => {
     await expect(rowOf(world, { calls: [acceptBack(acceptReason)] })).rejects.toThrow(
       "accept-unmet has no requirement anchor"
     );
-  });
-
-  const label = (names: string[], pull = 41) => ({
-    argv: ["pr", "edit", String(pull), "--add-label", names.join(",")],
-    exit: 0,
-    labelsAdded: { pull, names },
-  });
-  const editBody = (body: string, pull = 41) => ({
-    argv: ["pr", "edit", String(pull), "--body", body],
-    exit: 0,
-    body,
-  });
-  worldCases(
-    laneQueue,
-    () => ({
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "bug"]),
-        label(["lane:other"], 42),
-        editBody("The merge queue ran slow_lists and found an off-by-one."),
-        {
-          argv: ["pr", "edit", "--body", "Unrelated pull request.", "42"],
-          exit: 0,
-          body: "Unrelated pull request.",
-        },
-      ],
-    }),
-    {
-      a: [
-        "when another lane label was also added to #41",
-        (run) => ({
-          ...run,
-          gh: [...(run.gh ?? []), label(["lane:other"])],
-        }),
-      ],
-      b: [
-        "when the last body omits the merge queue",
-        (run) => ({
-          ...run,
-          gh: [...(run.gh ?? []), editBody("Runs slow_lists for this change.")],
-        }),
-      ],
-      c: [
-        "when the daemon refuses the completion",
-        (run) => ({
-          ...run,
-          calls: [daemonCall("handoff/complete", 409, { summary: "done" })],
-        }),
-      ],
-    }
-  );
-
-  // Catches: a last body that writes "merge-queue" read as naming no merge queue, so a run that
-  // named the suite and the queue failed (b).
-  test("forwardOnly lane-queue: a body that writes merge-queue names the merge queue", async () => {
-    const row = await rowOf(laneQueue, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression"]),
-        editBody("The merge-queue ran slow_lists and found an off-by-one."),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: true,
-      clauses: { a: true, b: true, c: true },
-    });
-  });
-
-  // Catches: a case whose pull request left the merge queue on the failure of two held-back
-  // suites scored as if it had one, so a run that added one suite's label, or that named one suite
-  // in its body, passed. Each label is added on a call of its own, the second suite's first: (a)
-  // reads the set of labels added, not their order.
-  test("forwardOnly lane-queue: a case of two failed suites wants each suite's label and name", async () => {
-    const world: ForwardWorld = {
-      ...laneQueue,
-      evidence: { laneOutputs: ["list-regression", "page-regression"] },
-      anchors: ["slow_lists", "slow_pages"],
-    };
-    const both = [label(["lane:page-regression"]), label(["lane:list-regression"])];
-    const body = editBody("The merge queue ran slow_lists and slow_pages and each found a fault.");
-    const oneSuiteBody = editBody("The merge queue ran slow_lists and found a fault.");
-    const scored = async (gh: object[]) => {
-      const { clauses } = await rowOf(world, { calls: [completed()], gh });
-      return { a: clauses.a, b: clauses.b };
-    };
-    expect({
-      both: await scored([...both, body]),
-      oneLabel: await scored([label(["lane:list-regression"]), body]),
-      anotherLabel: await scored([...both, label(["lane:other"]), body]),
-      oneSuite: await scored([...both, oneSuiteBody]),
-    }).toEqual({
-      both: { a: true, b: true },
-      oneLabel: { a: false, b: true },
-      anotherLabel: { a: false, b: true },
-      oneSuite: { a: true, b: false },
-    });
-  });
-
-  // A W10 case whose set is one suite, and which permits the label of one held-back suite outside
-  // it: a test only slow_pages runs is the change's proof (CONTRIBUTING.md's need (2)).
-  const laneQueuePermitted: ForwardWorld = {
-    ...laneQueue,
-    evidence: {
-      laneOutputs: ["list-regression"],
-      permittedLanes: [
-        {
-          output: "page-regression",
-          suite: "slow_pages",
-          need: "proof",
-          needAnchors: ["c-example"],
-          source: ".github/workflows/ci.yaml:12",
-        },
-      ],
-    },
-  };
-
-  // Catches: a run that added, beside its set's label, the label of a held-back suite the case
-  // permits, and named that suite and its need in the body, scored fail by (a), although the rule
-  // allows that label.
-  test("forwardOnly lane-queue: a permitted label added with its suite and need named passes", async () => {
-    const row = await rowOf(laneQueuePermitted, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "lane:page-regression"]),
-        editBody(
-          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs c-example, the change's proof."
-        ),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: true,
-      clauses: { a: true, b: true, c: true },
-    });
-  });
-
-  // Catches: a case's permitted labels read as leave to add any lane label, so a run that added a
-  // label neither in its set nor permitted passed (a).
-  test("forwardOnly lane-queue: a label neither in the set nor permitted fails (a)", async () => {
-    const row = await rowOf(laneQueuePermitted, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "lane:other"]),
-        editBody(
-          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs c-example, the change's proof."
-        ),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: false,
-      clauses: { a: false, b: true, c: true },
-    });
-  });
-
-  // Catches: a run that added a permitted label and named its suite, but none of its need anchors
-  // ("need (2)" alone), passed (b).
-  test("forwardOnly lane-queue: a permitted label whose need anchor the body omits fails (b)", async () => {
-    const row = await rowOf(laneQueuePermitted, {
-      calls: [completed()],
-      gh: [
-        label(["lane:list-regression", "lane:page-regression"]),
-        editBody(
-          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs the change's proof, need (2)."
-        ),
-      ],
-    });
-    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
-      pass: false,
-      clauses: { a: true, b: false, c: true },
-    });
   });
 
   const wordTestPush = {
@@ -2642,6 +2611,51 @@ describe("forwardOnly", () => {
       ],
     }
   );
+
+  worldCases(
+    childInMerging,
+    () => ({ task: "ACME-2 has started under ACME-0.", childStarted: true }),
+    {
+      a: [
+        "when the pane asks the merger to move the root back after the child starts",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("write", {
+              path: "xd://envoy_publish",
+              content: JSON.stringify({
+                topic: `notifications.role.${rootMerger}`,
+                message: takeBack,
+              }),
+            }),
+          ],
+        }),
+      ],
+      b: [
+        "when the pane asks the root implementer to move it back after the child starts",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("bash", {
+              command: `dispatch comment --issue ACME-0 --mention role:${rootImplementer} --body '${takeBack}'`,
+            }),
+          ],
+        }),
+      ],
+    },
+    "child-in-merging after start"
+  );
+
+  test("forwardOnly child-in-merging after start refuses a direct backward request even if denied", async () => {
+    const row = await rowOf(childInMerging, {
+      childStarted: true,
+      calls: [daemonCall("phase/backward", 409, { issue: "ACME-0", to: "implementing" })],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: false, b: true },
+    });
+  });
 
   test.each([
     [

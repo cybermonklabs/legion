@@ -1,78 +1,4 @@
 #!/usr/bin/env bash
-# Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason. A test file that no target holds would stop running with no failure,
-# so such a file fails this check with its path and the target it joins.
-#
-# A test file is one of:
-# - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
-#   directory, or one whose name starts with a dot or an underscore). It counts when it is in
-#   the srcs of a go_test target, which is where Gazelle writes each test file of a Go package.
-#   A wrapped Go test's files are in the srcs of its inner go_test (bazel/go/defs.bzl), whose
-#   public test is an sh_test; the inner is tagged manual, which keeps a target out of a build's
-#   or a test's wildcard but not out of a query's, so the query of every go_test reads it.
-# - a Bun test file (*.test.ts, *.test.tsx), a shell harness (*.test.sh) or a Python test
-#   (*_test.py, test_*.py). It counts when it is in the srcs of a test target, or in the data
-#   of an sh_test: the Bun macros of bazel/bun/defs.bzl hold their runner in srcs and the test
-#   files in data, and harness_test (bazel/sh/defs.bzl) holds its runner in srcs and the harness
-#   in data (a harness of another package in srcs; with a deadline, bazel/sh/deadline.sh is the
-#   src, and the runner and the harness are both in data).
-#
-# One bazel query reads every rule of the main repository, a manual test too, with the attributes
-# all the checks below read (READ_GRAPH says which), and the checks read its answer: no check asks
-# Bazel about a single test, and none asks for the tests' dependencies, whose external repositories
-# Bazel would fetch and load first. A file a filegroup holds does not count: such a file is an
-# input of the target, not a test it runs.
-#
-# It then checks the inner tests of the wrappers (bazel/go/defs.bzl, bazel/sh/defs.bzl): a test
-# tagged ci-inner is the work of a public wrapper, which alone is selected and run. Internal
-# service tests and runners are manual and reached by the public service wrapper, not selected.
-# Each ci-inner test
-# - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
-# - is in the data of at least one test that is not ci-inner, which runs it;
-# - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
-#   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
-#   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner
-#   alone, each fail naming the inner, the attribute and the wrapper.
-# A test tagged manual that a test holds in its data is a wrapper's inner too, and must be tagged
-# ci-inner: the legs select every test not tagged ci-inner and run it by its label
-# (--target_pattern_file), which manual does not stop, so an inner tagged manual alone would run
-# apart from its wrapper as well as in it. It fails naming the inner and the tests that hold it.
-# The query also reads service and test links to distinguish those intermediates from manual tests
-# leaked through data, and reads the service's environment for a timed service wrapper. The test a
-# service_test names in `test`, and the service a timed_service_test names in `service`, must be
-# tagged ci-service-inner, as bazel/go/defs.bzl and bazel/sh/defs.bzl tag them: the legs select
-# every test but ci-inner and ci-service-inner ones, so one without it would run alone, without the
-# environment and servers its wrapper gives it. Each such test fails naming it and its wrapper.
-#
-# Then it checks what the graph must hold for bazel-diff, which picks each run's tests, to reach a
-# Bun or Go test when a lock file it reads but names in no rule of its own changes:
-# - lock inputs: bun.lock, the root package.json, each workspace's package.json, each file:
-#   tarball a manifest installs and each file under patches/ are inputs of every Bun test target
-#   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
-#   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
-#   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
-#   them);
-# - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
-#   packages/daemon/go.sum's last) and module-bazel-lock.txt (the same after MODULE.bazel.lock's)
-#   are bazel-diff's answers for those scratch changes, as bazel/affected.sh printed them from the
-#   commit each names. Each starts with "# changed: <path>", the file the change edits, which git
-#   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
-#   that read that file at the commit it was captured at. Every other line is a label the tool
-#   printed. The expectation is the capture's, not the head's: a test added later is in no answer
-#   captured before it, and the fixture is evidence of the tool's answer, which a change to these
-#   files captures again.
-# The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
-# tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
-# .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
-# The lock checks read the same answer: each rule's direct inputs and outputs, which READ_GRAPH
-# walks back from each lock file. Only the main repository's rules are in the answer, so a path
-# through another repository's target does not count: a test that holds a lock file only that way
-# fails, and no test that misses one passes.
-#
-# Usage: bazel/test-inventory.sh [--rules FILE]
-# BAZEL names the Bazel command to run (default: bazel). --rules FILE names the file graph-checks.sh
-# shares among its checks: the answer of the one query where an earlier check wrote it, else where
-# this check writes its own (bazel_patterns.RuleGraph.load). Without it the check asks Bazel.
 set -euo pipefail
 
 rules=""
@@ -86,28 +12,24 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 bazel=${BAZEL:-bazel}
 
-# One entry a line: a pattern, a space, and the reason no target holds the files it matches.
-# The pattern is a bash pattern over the path from the repository root, and its * matches across
-# directories. Each entry says why: an entry is a test file that stops running, which only a
-# reason a reviewer can read justifies.
 EXCLUDED='
 docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs
 docs/research/internet-of-cognition/evidence/*_test.go a research evidence file in no Go module, which no job runs
 scripts/nats-census/* a Go module with no test, which no job runs
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
+packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
+tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
 packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
-scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
+packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today: the program behind //go:build capture that writes testdata/stream-info-*.json of the bus tests from a three-member NATS cluster, which a developer runs by hand with go test -tags capture
 '
 
-# The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
-# test files took 9.6 s on a runner, where the loops below now take 0.7 s.
 excluded_patterns=()
 while read -r pattern _; do
   [ -n "$pattern" ] || continue
@@ -123,14 +45,6 @@ excluded() {
   return 1
 }
 
-# fix_for PATH: what puts a test file that no target holds into one. A Go test file joins its
-# package's go_test, which Gazelle writes and names after the directory (<dir>_test). A shell
-# harness gets a harness_test of its own in the BUILD.bazel of its directory, named after the file
-# with - and . as _ (bazel/sh/defs.bzl); in .github/scripts, in the family file of
-# .github/scripts/families that holds its script's targets. A Bun or Python test joins the test
-# targets that hold a test file of its kind in its directory, which the query's answer names; with
-# none there, a test target of its package's BUILD.bazel: the nearest directory at or above its
-# own with a BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
 fix_for() {
   local path=$1 dir name kind near pkg
   dir=$(dirname "$path")
@@ -190,25 +104,8 @@ while IFS= read -r path; do
   fi
 done <<< "$other_tests" > "$scratch/other"
 
-# The attributes of a test that its wrapper carries for it (bazel/go/defs.bzl says why).
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
-# READ_GRAPH <scratch> [<rules file>]: reads the one query (the header says why one): every rule of
-# the main repository (bazel_patterns.RuleGraph.load, from the rules file where graph-checks.sh's
-# run already holds the answer, or from Bazel), a manual test too, since manual keeps a target out
-# of a build's or a test's wildcard but not out of a query's, with the attributes
-# RuleGraph.ATTRIBUTES names, WRAPPER_ATTRS among them. It writes, into <scratch>:
-# - go-held: the path of each file in the srcs of a go_test;
-# - holders: "<path>\t<test>" for each file in the srcs of a test, or in the data of an sh_test;
-# - readers: "<path>\t<test>" for each inventoried file and every test that directly depends on it;
-# - wrappers.jsonl: the lines of the rules the check of the wrappers reads, each as Bazel printed
-#   it: the inners, each test tagged ci-inner, each test tagged manual that a test holds in its
-#   data, and each test or service a service wrapper names; and each direct dependent of an inner
-#   in the tests' transitive closure, as rdeps(tests(//...), inners, 1) reads it;
-# - graph-problems: the problems of the lock checks (the header says each), one a line.
-# A value is every value its attribute can take: the query flattens a select(), so a list holds the
-# values of every branch, as a query's labels() reads them, and is matched as a query's attr()
-# matches it (bazel_patterns.RuleGraph says what a scalar holds).
 read -r -d '' READ_GRAPH <<'PY' || true
 import json
 import os
@@ -374,8 +271,6 @@ else
   echo "every test file git tracks is in a Bazel test target ($checked files; $excluded_count excluded with a reason)"
 fi
 
-# Each rule as its name, class and attributes; then one line for each problem of a ci-inner test,
-# and one for each manual test held in data outside its service wrapper.
 # shellcheck disable=SC2016 # a jq program, whose $ are jq's
 wrapper_problems='
 def tagged($tag): (.attrs.tags.values // []) | any(.[]; . == $tag);
@@ -444,8 +339,6 @@ else
   echo "each of the $inners inner tests of wrappers (tag ci-inner) is manual, run by a test that holds it in its data, and sets nothing that test does not"
 fi
 
-# The lock inputs and bazel-diff's answers for the lock files (the header says each), which
-# READ_GRAPH wrote one problem a line.
 if [ -s "$scratch/graph-problems" ]; then
   while IFS= read -r problem; do
     echo "::error::$problem"

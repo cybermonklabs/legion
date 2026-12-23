@@ -1,111 +1,47 @@
-/** @stack real `sql`-seeded pipeline state the server aggregates */
-import { mintAgentToken } from "./api";
+/** @stack real project pages over a deployment with no telemetry store, and `sql`-seeded pipeline
+ *  state the server aggregates */
+import { createProject, mintAgentToken } from "./api";
 import { PIPELINE_AT, seedPipelineFixture } from "./delivery-seed";
-import { sql } from "./psql";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-test("the Pipeline rail entry opens the page", async ({ browser }) => {
-  await seedPipelineFixture();
+// The Pipeline and Delivery numbers live under each project's page now, read from Dispatch's
+// telemetry views. The e2e stack runs with no telemetry store, so each tab says so where its
+// numbers would be; the tabs' unit tests draw the numbers.
+
+test("the rail offers no Pipeline page, and /pipeline is not found", async ({ browser }) => {
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
-  // From another page, so the sidebar's own Pipeline link is what opens it.
   await page.goto("/");
-  const pipelineLink = page.getByRole("link", { name: /^Pipeline/ });
-  await expect(pipelineLink).toBeVisible();
-  await pipelineLink.click();
+  await expect(page.getByRole("link", { name: /^Delivery/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Pipeline/ })).toHaveCount(0);
 
-  await expect(page).toHaveURL(/\/pipeline$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  await expect(page).toHaveTitle("Pipeline · Dispatch");
-
+  await page.goto("/pipeline");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
   await context.close();
 });
 
-// @pr: Live delivery: the Pipeline page's stage timings and failing jobs, which no other row on the lane reads.
-test("the Pipeline page shows each stage's timing and the failing jobs @pr", async ({
+test("a project's Pipeline and Delivery tabs say telemetry is not configured", async ({
   browser,
-}, testInfo) => {
-  await seedPipelineFixture();
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
 
-  await expect(page.getByText("Last 7 days, Sep 26 to Oct 2 (UTC)")).toBeVisible();
-  // Today's two timed PR-checks runs; the merge_group run is not one of them.
-  await expect(page.locator('[data-metric="pr_ci"]')).toContainText("p90 30m · 2 runs");
-  const e2e = page.locator('[data-metric="staging_e2e"]');
-  await expect(e2e).toContainText("staging-e2e / run");
-  await expect(e2e).toContainText("55m"); // today's median of 40 and 70
-  await expect(e2e).toContainText("50%");
-  await expect(page.locator('[data-metric="staging_apply"]')).toContainText("p90 8.8m · 3 runs");
-  // The feature/x run's successful production job is not counted, so the week has one result.
-  const production = page.locator('[data-metric="production_apply"]');
-  await expect(production).toContainText("100%");
-  await expect(production).toContainText("p90 9.0m · 1 run");
-  await expect(
-    page.locator('[data-metric="merge_to_production"] [data-target-met]')
-  ).toHaveAttribute("data-target-met", "false");
-  await expect(page.locator('[data-metric="opened_to_merge"] [data-target-met]')).toHaveAttribute(
-    "data-target-met",
-    "true"
-  );
+  await page.goto("/projects/CORE/issues");
+  await page.getByRole("tab", { name: "Pipeline" }).click();
+  await expect(page).toHaveURL(/\/projects\/CORE\/pipeline$/);
+  await expect(page.getByRole("tab", { name: "Pipeline", selected: true })).toBeVisible();
+  const pipeline = page.getByRole("tabpanel", { name: "Pipeline" });
+  await expect(pipeline.getByText("telemetry not configured", { exact: true })).toBeVisible();
+  await expect(pipeline.getByRole("table")).toHaveCount(0);
 
-  const slowest = page.locator('[data-section="slowest-jobs"]');
-  await expect(slowest.locator('[data-job="build / unit"]')).toBeVisible();
-  const failing = page.locator('[data-section="failing-jobs"]');
-  const unit = failing.locator('[data-failing-job="build / unit"]');
-  await expect(unit.locator("td").nth(1)).toHaveText("2");
-  await expect(unit.locator("td").nth(2)).toHaveText("3");
-  await expect(unit.getByRole("link")).toHaveAttribute(
-    "href",
-    "https://github.com/acme/widgets/actions/runs/2"
-  );
-  // The roll-up job is left out; a job that only failed before the 24 hours is not listed.
-  await expect(failing.locator('[data-failing-job="checks-complete"]')).toHaveCount(0);
-  await expect(failing.locator('[data-failing-job="typecheck"]')).toHaveCount(0);
-
-  await page.screenshot({ path: testInfo.outputPath("pipeline.png"), fullPage: true });
-  await context.close();
-});
-
-// The narrow-screen half of the row above: the six cards stack in one column on a phone, where
-// the page is narrower than the 46rem the second column needs.
-test("the Pipeline page stacks its cards in one column on a phone @phone @phone-only", async ({
-  browser,
-}, testInfo) => {
-  await seedPipelineFixture();
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-
-  const first = page.locator('[data-metric="pr_ci"]');
-  await expect(first).toBeVisible();
-  const second = page.locator('[data-metric="staging_e2e"]');
-  await expect(second).toBeVisible();
-  // The waits above drew both cards, and a drawn element has a box, so each has one.
-  const firstBox = await first.boundingBox();
-  // The second card was waited for above too, so its box is there as the first one's is.
-  const secondBox = await second.boundingBox();
-  if (firstBox === null || secondBox === null) throw new Error("the metric cards are hidden");
-  expect(secondBox.y).toBeGreaterThanOrEqual(firstBox.y + firstBox.height);
-  expect(Math.abs(secondBox.x - firstBox.x)).toBeLessThan(2);
-
-  await page.screenshot({ path: testInfo.outputPath("pipeline-phone.png"), fullPage: true });
-  await context.close();
-});
-
-test("a pipeline with no staging end-to-end gate omits its card", async ({ browser }) => {
-  await seedPipelineFixture();
-  await sql("UPDATE delivery_settings SET staging_e2e_job_name = null WHERE singleton");
-  const context = await asUser(browser, "alice");
-  const page = await context.newPage();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-
-  await expect(page.locator('[data-metric="pr_ci"]')).toBeVisible();
-  await expect(page.locator('[data-metric="staging_e2e"]')).toHaveCount(0);
-  await expect(page.locator('[data-metric="staging_apply"]')).toBeVisible();
+  await page.getByRole("tab", { name: "Delivery" }).click();
+  await expect(page).toHaveURL(/\/projects\/CORE\/delivery$/);
+  const delivery = page.getByRole("tabpanel", { name: "Delivery" });
+  await expect(delivery.getByText("telemetry not configured", { exact: true })).toBeVisible();
+  await expect(delivery.getByRole("table")).toHaveCount(0);
   await context.close();
 });
 

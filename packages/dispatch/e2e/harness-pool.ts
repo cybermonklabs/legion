@@ -79,8 +79,7 @@ export interface StackPoolOptions {
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
   readonly bus?: boolean;
-  /** Listener table forwarded to `startHarness`, for harness tests that run stand-in listeners
-   *  (`e2e/__tests__/harness-control.test.ts`). */
+  /** Listener table forwarded to `startHarness`, for a caller that runs stand-in listeners. */
   readonly listeners?: readonly HarnessListener[];
 }
 
@@ -184,11 +183,11 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
   // server that is still up. The wait is bounded, so a start that never settles still ends.
   if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
   // Stacks that are up are stopped keeping what a failed run keeps, since nothing here knows how
-  // the run ended: the log directories of a run of more than one stack (a run of one stack, such
-  // as e2e/harness-up.ts's, has none, and `clearRunDir` removes its directory either way). No
-  // container's log is printed for them: a SIGTERM is how e2e/visual-run.sh ends harness-up after
-  // every run, passed or failed, and printing there would put a whole Postgres log in every visual
-  // job's output. A signal that lands while stacks are still starting ends that start: the log of
+  // the run ended: the log directories for multiple stacks, or the one-stack PostgreSQL log
+  // when explicitly requested. No container's log is printed for them: a SIGTERM is how
+  // e2e/visual-run.sh ends harness-up after every run, passed or failed, and printing there
+  // would put a whole Postgres log in every visual job's output. A signal that lands
+  // while stacks are still starting ends that start: the log of
   // each stack's container that had come up is printed as the start stops it, and a container
   // still waiting to answer is removed unread; a start that has not settled within
   // `terminateGraceMs` is left, and the stacks that are up are stopped here, printing nothing.
@@ -390,9 +389,20 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
   };
 }
 
-/** The stack's bucket in the file store the caller started, made here with one request. A bucket
- *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). */
+/** The variable that names the stacks' buckets in the file store the caller started, joined by
+ *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
+ *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
+const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
+
+/** The stack's bucket in the file store the caller started. A bucket is mutable state every stack
+ *  would otherwise share; a run of one stack keeps the caller's own.
+ *
+ *  A bucket `stackBucketsVariable` names is the caller's, and the stack takes it once a HeadBucket
+ *  of it answers 200. It sends that bucket no PutBucket, which SeaweedFS 3.97 answers with
+ *  BucketAlreadyExists for a bucket that exists (weed/s3api/s3api_bucket_handlers.go:111-137 at its
+ *  tag 3.97). Without that variable the stack makes a bucket of its own with one PutBucket, and
+ *  every answer but success is a refusal, an existing bucket's among them: a bucket this run did
+ *  not make can hold another run's objects. */
 async function stackBucket(
   index: number,
   count: number,
@@ -401,6 +411,24 @@ async function stackBucket(
   const endpoint = (env.DISPATCH_E2E_FILE_STORE_ENDPOINT ?? "").trim().replace(/\/$/, "");
   const bucket = (env.DISPATCH_E2E_FILE_STORE_BUCKET ?? "").trim();
   if (count === 1 || endpoint === "" || bucket === "") return undefined;
+  const listed = (env[stackBucketsVariable] ?? "").trim();
+  if (listed !== "") {
+    const buckets = listed.split(",");
+    if (buckets.length < count) {
+      throw new Error(
+        `${stackBucketsVariable} names ${buckets.length} buckets (${listed}) for ${count} stacks`
+      );
+    }
+    const own = buckets[index];
+    const there = await fetch(`${endpoint}/${own}`, { method: "HEAD" });
+    if (there.status !== 200) {
+      throw new Error(
+        `the file store at ${endpoint} answered a HeadBucket of stack ${index}'s bucket ${own}, ` +
+          `which ${stackBucketsVariable} names, with ${there.status}`
+      );
+    }
+    return own;
+  }
   const own = `${bucket}-worker-${index}`;
   const made = await fetch(`${endpoint}/${own}`, { method: "PUT" });
   if (!made.ok) {
@@ -421,7 +449,10 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep = keepLogs && stacks.some((stack) => stack.logDir !== undefined);
+  const keep =
+    keepLogs &&
+    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
+      stacks.some((stack) => stack.logDir !== undefined));
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.
@@ -503,8 +534,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them - the
-      // bus, the bucket the file store makes and the harness - stops it rather than leave it
-      // behind, and stops the bus too once that is up.
+      // bus, the stack's bucket and the harness - stops it rather than leave it behind, and stops
+      // the bus too once that is up.
       let stackOwnBus: StackBus | undefined;
       let harness: Harness | undefined;
       let control: ControlServer | undefined;

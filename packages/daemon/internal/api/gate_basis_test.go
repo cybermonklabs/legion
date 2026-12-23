@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -52,39 +55,38 @@ var (
 	basisBob        = dispatch.Actor{Kind: "user", ID: "bob"}
 )
 
-// requirementBlocks is a document version that marks a requirement block of each id, with a
-// callout and a paragraph beside them, which are no requirement.
-func requirementBlocks(ids ...string) string {
-	var text strings.Builder
-	text.WriteString("# The design\n\nA paragraph that is no requirement.\n\n:::callout{#note}\nA note that is no requirement.\n:::\n\n")
+// requirementBlocks is a document version's typed blocks as Dispatch's block read lists them: a
+// callout, which is no requirement, and a requirement block of each id.
+func requirementBlocks(ids ...string) []dispatch.DocumentBlock {
+	blocks := []dispatch.DocumentBlock{{ID: "note", Type: "callout", Attributes: map[string]string{}, Text: "A note that is no requirement."}}
 	for _, id := range ids {
-		fmt.Fprintf(&text, ":::requirement{#%s}\n**%s.** A requirement.\n:::\n\n", id, id)
+		blocks = append(blocks, requirementOf(id))
 	}
-	return text.String()
+	return blocks
+}
+
+// requirementOf is a requirement block of id.
+func requirementOf(id string) dispatch.DocumentBlock {
+	return dispatch.DocumentBlock{ID: id, Type: dispatch.RequirementBlockType, Attributes: map[string]string{}, Text: "**" + id + ".** A requirement."}
 }
 
 // checkBlockOf is a check of the given id serving each reference, or serving nothing when none is
 // given.
-func checkBlockOf(id string, serves ...string) string {
-	if len(serves) == 0 {
-		return fmt.Sprintf(":::check{#%s surface=\"api\"}\nA check.\n:::\n\n", id)
+func checkBlockOf(id string, serves ...string) dispatch.DocumentBlock {
+	attributes := map[string]string{"surface": "api"}
+	if len(serves) > 0 {
+		attributes["serves"] = strings.Join(serves, " ")
 	}
-	return fmt.Sprintf(":::check{#%s serves=\"%s\" surface=\"api\"}\nA check.\n:::\n\n", id, strings.Join(serves, " "))
+	return dispatch.DocumentBlock{ID: id, Type: record.CheckBlockType, Attributes: attributes, Text: "A check."}
 }
 
 // p2 is the reference R's one check serves in the world every case starts from.
 const p2 = "dispatch://LEGION-150/spec#b-p2"
 
-// pParagraph is a reference to the paragraph of P's primary document (requirementBlocks' "A
-// paragraph that is no requirement.") by the id Dispatch's tree holds for it: Dispatch mints a UUID
-// for every untyped block, and no version's markdown writes it, since GET /text renders no untyped
-// block's id (pmdoc's carry_block_ids.go). The version register_gate reads holds that paragraph
-// with no id, as requirementBlocks writes it.
+// pParagraph is a reference to the paragraph of P's primary document by the id Dispatch's tree
+// holds for it: Dispatch mints a UUID for every untyped block, and its version read with blocks
+// lists no untyped block, so the version register_gate reads lists no paragraph.
 const pParagraph = "dispatch://LEGION-150/spec#b-5d0c2a8e-3f61-4b7a-9e24-7c1d8f0b6a39"
-
-// rViewSpec is R's primary document as a view writes it: no requirement block, and a Delivers:
-// line naming the ancestor's requirement it delivers.
-const rViewSpec = "# R\n\nDelivers: dispatch://LEGION-150/spec#b-p2@v3, the whole of P2.\n"
 
 // basisReason is a reason of exactly n characters, each past the first ASCII ones taking two bytes,
 // so the bound is read in characters and not in bytes.
@@ -97,13 +99,13 @@ func basisReason(n int) string {
 // carries legion and is in progress; its primary document marks requirement blocks p1 to p3 and
 // p:4, whose id a reference percent-encodes, and a person approved its latest version 3; its
 // Verification document holds a person's approval of its latest version 2. R, at version 4 of its
-// primary document, holds no review and no requirement block, lists a diagram file beside its
+// primary document, holds no review and no typed block there, lists a diagram file beside its
 // documents, and its Verification document's one check serves P2. G is above nobody until a case
 // makes it P's parent, and S, R's sibling under P, marks requirement block s1. seq is R's event
 // sequence, which a case sets apart so that each registration that records is its own fact.
 func basisWorld(seq int64) statusRecorder {
 	p := basisP
-	return statusRecorder{
+	world := statusRecorder{
 		issues: map[string]dispatch.Issue{
 			basisR: {Key: basisR, LastSeq: seq, Parent: &p, Status: "in_progress", Labels: []string{"legion"},
 				PrimaryArtifactID: rSpec, VerificationArtifactID: rVerification},
@@ -130,14 +132,6 @@ func basisWorld(seq int64) statusRecorder {
 			pVerification: {{Version: 2, State: "approved", Actor: basisAlice, At: basisApprovedAt}},
 			sSpec:         {{Version: 1, State: "approved", Actor: basisAlice, At: basisApprovedAt}},
 		},
-		versions: map[string]map[int]string{
-			pSpec:         {3: requirementBlocks("p1", "p2", "p3", "p:4")},
-			pVerification: {2: checkBlockOf("pk1", "dispatch://LEGION-150/spec#b-p1")},
-			gSpec:         {5: requirementBlocks("g1", "g2")},
-			sSpec:         {1: requirementBlocks("s1")},
-			rSpec:         {4: rViewSpec},
-			rVerification: {2: checkBlockOf("k1", p2)},
-		},
 		artifacts: map[string][]dispatch.Artifact{
 			basisR: {
 				{ID: rSpec, Slug: "spec", Kind: "doc", Primary: true, LatestVersion: 4},
@@ -146,6 +140,13 @@ func basisWorld(seq int64) statusRecorder {
 			},
 		},
 	}
+	world.withVersion(pSpec, 3, requirementBlocks("p1", "p2", "p3", "p:4")...)
+	world.withVersion(pVerification, 2, checkBlockOf("pk1", "dispatch://LEGION-150/spec#b-p1"))
+	world.withVersion(gSpec, 5, requirementBlocks("g1", "g2")...)
+	world.withVersion(sSpec, 1, requirementBlocks("s1")...)
+	world.withVersion(rSpec, 4)
+	world.withVersion(rVerification, 2, checkBlockOf("k1", p2))
+	return world
 }
 
 // liveTextPastApproval gives P's primary document live text past version 3, the version the
@@ -156,15 +157,7 @@ func basisWorld(seq int64) statusRecorder {
 // would settle into, so a registration judged at the live text rather than at version 3 would
 // read it.
 func liveTextPastApproval(world *statusRecorder) {
-	world.withVersion(pSpec, 4, requirementBlocks("p1", "p3", "p:4", "p5"))
-}
-
-// withVersion gives a document a version's text.
-func (r *statusRecorder) withVersion(document string, version int, markdown string) {
-	if r.versions[document] == nil {
-		r.versions[document] = map[int]string{}
-	}
-	r.versions[document][version] = markdown
+	world.withVersion(pSpec, 4, requirementBlocks("p1", "p3", "p:4", "p5")...)
 }
 
 // withParent sets an issue's Dispatch parent.
@@ -362,27 +355,27 @@ func TestBasisGateRefusals(t *testing.T) {
 			body["basisVersion"] = 4
 		}, status: http.StatusConflict, code: "BASIS_REQUEST_NOT_OPEN", says: []string{"version 4 of LEGION-150's primary document", "changes_requested by user:bob"}},
 		{name: "P's primary document with no requirement block", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(pSpec, 3, requirementBlocks())
+			world.withVersion(pSpec, 3, requirementBlocks()...)
 		}, status: http.StatusConflict, code: "BASIS_NO_REQUIREMENTS", says: []string{"version 3 marks no requirement block"}},
 
 		// The view.
 		{name: "R's primary document holding a requirement block", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rSpec, 4, rViewSpec+"\n:::requirement{#r1}\nR's own.\n:::\n")
+			world.withVersion(rSpec, 4, requirementOf("r1"))
 		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"LEGION-208's primary document spec at version 4 holds requirement block r1"}},
 		{name: "a requirement block in R's Verification document", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rVerification, 2, checkBlockOf("k1", p2)+":::requirement{#rv1}\nR's own.\n:::\n")
+			world.withVersion(rVerification, 2, checkBlockOf("k1", p2), requirementOf("rv1"))
 		}, status: http.StatusConflict, code: "VIEW_HOLDS_REQUIREMENT", says: []string{"Verification document verification-md at version 2 holds requirement block rv1"}},
 		{name: "no Verification document on R", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifacts[basisR] = slices.DeleteFunc(slices.Clone(world.artifacts[basisR]), func(a dispatch.Artifact) bool { return a.ID == rVerification })
 		}, status: http.StatusConflict, code: "VIEW_NO_VERIFICATION", says: []string{"no Verification document of LEGION-208"}},
 		{name: "R's Verification document holding no check", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rVerification, 2, "# Verification\n\nNo check yet.\n")
+			world.withVersion(rVerification, 2)
 		}, status: http.StatusConflict, code: "VIEW_NO_CHECK", says: []string{"verification-md at version 2 holds no check block"}},
 		{name: "a check block in R's primary document that serves P2", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rSpec, 4, rViewSpec+"\n"+checkBlockOf("ks", p2))
+			world.withVersion(rSpec, 4, checkBlockOf("ks", p2))
 		}, status: http.StatusConflict, code: "VIEW_CHECK_OUTSIDE_VERIFICATION", says: []string{"primary document spec at version 4 holds check block ks"}},
 		{name: "a check of R that serves nothing", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rVerification, 2, checkBlockOf("k1", p2)+checkBlockOf("k2"))
+			world.withVersion(rVerification, 2, checkBlockOf("k1", p2), checkBlockOf("k2"))
 		}, status: http.StatusConflict, code: "VIEW_CHECK_SERVES_NOTHING", says: []string{"check k2 of LEGION-208's Verification document"}},
 		{name: "a check of R that serves a requirement block of S", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-160/spec#b-s1"))
@@ -397,7 +390,7 @@ func TestBasisGateRefusals(t *testing.T) {
 			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p9"))
 		}, status: http.StatusConflict, code: "VIEW_SERVES_OUTSIDE_BASIS", says: []string{"serves dispatch://LEGION-150/spec#b-p9"}},
 		{name: "one check serving P2 and another serving only a requirement of S", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rVerification, 2, checkBlockOf("k1", p2)+checkBlockOf("k2", "dispatch://LEGION-160/spec#b-s1"))
+			world.withVersion(rVerification, 2, checkBlockOf("k1", p2), checkBlockOf("k2", "dispatch://LEGION-160/spec#b-s1"))
 		}, status: http.StatusConflict, code: "VIEW_SERVES_OUTSIDE_BASIS", says: []string{"check k2", "serves dispatch://LEGION-160/spec#b-s1"}},
 		{name: "a check that serves a requirement block of another document of P", change: func(world *statusRecorder, _ map[string]any) {
 			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/artifact/notes-md#b-d1"))
@@ -409,8 +402,12 @@ func TestBasisGateRefusals(t *testing.T) {
 			says: []string{"check k1", "serves dispatch://LEGION-150/spec#b-p5", "LEGION-150's primary document at version 3 (it marks p1, p2, p3, p:4)"}},
 
 		// A read Dispatch fails.
-		{name: "a failed read of P's approved version", change: func(world *statusRecorder, _ map[string]any) { delete(world.versions, pSpec) },
-			status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"version 3 of " + pSpec, "retry register_gate"}},
+		{name: "a failed read of P's approved version", change: func(world *statusRecorder, _ map[string]any) {
+			delete(world.plans, planVersion(pSpec, 3))
+		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"version 3 of " + basisP + "'s document " + pSpec, "retry register_gate"}},
+		{name: "P's approved version that Dispatch gives without its blocks", change: func(world *statusRecorder, _ map[string]any) {
+			world.planErr = dispatch.ErrNoBlocks
+		}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: []string{"Dispatch gave version 3 of " + basisP + "'s document " + pSpec + " without its blocks", "Nothing was recorded"}},
 		{name: "a failed read of R's documents", change: func(world *statusRecorder, _ map[string]any) {
 			world.artifactFails = map[string]error{basisR: errors.New("connection reset")}
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"the documents of LEGION-208"}},
@@ -498,7 +495,8 @@ func setStatus(world *statusRecorder, key, status string) {
 // records one registration fact naming the basis it rests on, the requirement references R's
 // checks serve, the reason and the registering session, and the view fact naming the ancestor.
 func TestBasisGateOpenings(t *testing.T) {
-	h, facts, statuses, architect := basisHarness(t, nil)
+	// A deployment that gates no step reads nothing of the root's older reviews (olderReview).
+	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepSpec})
 	served := func(refs ...string) []string { return refs }
 	for index, tc := range []struct {
 		name   string
@@ -528,7 +526,7 @@ func TestBasisGateOpenings(t *testing.T) {
 			return fact
 		}},
 		{name: "a check that serves P1 and P3, and another P3 again", change: func(world *statusRecorder, _ map[string]any) {
-			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p1", "dispatch://LEGION-150/spec#b-p3")+
+			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p1", "dispatch://LEGION-150/spec#b-p3"),
 				checkBlockOf("k2", "dispatch://LEGION-150/spec#b-p3@v3"))
 		}, want: func(seq int64) intake.GateRegistered {
 			fact := basisFact(seq, architect)
@@ -538,14 +536,32 @@ func TestBasisGateOpenings(t *testing.T) {
 		{name: "R holding the person's approval of an older version of its own document", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[rSpec] = dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(2), By: basisAlice, Seq: 5, At: basisApprovedAt}
 			world.reviews[rSpec] = []dispatch.Review{{Version: 2, State: "approved", Actor: basisAlice}}
-		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
+		}, want: func(seq int64) intake.GateRegistered {
+			fact := basisFact(seq, architect)
+			fact.OlderApproval = &record.PersonApproval{Version: 2, Mark: record.EventMark{Seq: 5, At: basisApprovedAt}}
+			return fact
+		}},
 		{name: "a changes request on R's v2 followed by the person's approval of R's v3, with R at v4", change: func(world *statusRecorder, _ map[string]any) {
 			world.approvals[rSpec] = dispatch.Approval{State: "stale", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 6, At: basisApprovedAt}
 			world.reviews[rSpec] = []dispatch.Review{
 				{Version: 3, State: "approved", Actor: basisAlice},
 				{Version: 2, State: "changes_requested", Actor: basisAlice, Reason: "name the rollback path"},
 			}
-		}, want: func(seq int64) intake.GateRegistered { return basisFact(seq, architect) }},
+		}, want: func(seq int64) intake.GateRegistered {
+			fact := basisFact(seq, architect)
+			fact.OlderApproval = &record.PersonApproval{Version: 3, Mark: record.EventMark{Seq: 6, At: basisApprovedAt}}
+			return fact
+		}},
+		{name: "the person's approval of R's v3, with R at v4 and its approval request open", change: func(world *statusRecorder, _ map[string]any) {
+			world.approvals[rSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 6, At: basisApprovedAt,
+				AskID: "ask-r4", WaitingOn: "human"}
+			world.reviews[rSpec] = []dispatch.Review{{Version: 3, State: "approved", Actor: basisAlice}}
+		}, want: func(seq int64) intake.GateRegistered {
+			fact := basisFact(seq, architect)
+			fact.RequestAsk = "ask-r4"
+			fact.OlderApproval = &record.PersonApproval{Version: 3, Mark: record.EventMark{Seq: 6, At: basisApprovedAt}}
+			return fact
+		}},
 		// P's live text past the version the person approved drops p2: the view is judged at the
 		// approved version 3, which marks p2, so R's one check of p2 opens the step on it.
 		{name: "P's live text past its approved version: a check serving P2, which the live text drops", change: func(world *statusRecorder, _ map[string]any) {
@@ -569,7 +585,7 @@ func TestBasisGateOpenings(t *testing.T) {
 		{name: "P's open request of its latest version, waiting on the person", change: func(world *statusRecorder, body map[string]any) {
 			world.approvals[pSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
 				AskID: "ask-p4", WaitingOn: "human"}
-			world.withVersion(pSpec, 4, requirementBlocks("p1", "p2", "p3", "p:4", "p5"))
+			world.withVersion(pSpec, 4, requirementBlocks("p1", "p2", "p3", "p:4", "p5")...)
 			world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p5@v4"))
 			body["basisVersion"] = 4
 		}, want: func(seq int64) intake.GateRegistered {
@@ -662,8 +678,9 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 // Every registration of the spec step records the view fact (R4), with a basis or without: the
 // nearest reviewed ancestor on the root's chain, where it marks requirement blocks at its latest
 // version and the root's documents read as a view on them, and "" otherwise. A read of those
-// documents Dispatch fails refuses the registration with DISPATCH_FAILED and records nothing, so
-// no registration records a view fact it could not read.
+// documents Dispatch fails refuses the registration with DISPATCH_FAILED, and a version Dispatch
+// gives without its blocks with BLOCKS_UNREADABLE; each records nothing, so no registration
+// records a view fact it could not read.
 func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 	h, facts, statuses, architect := basisHarness(t, nil)
 	noBasis := func() map[string]any {
@@ -683,13 +700,13 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			world.approvals[pSpec] = dispatch.Approval{State: "draft", LatestVersion: 3}
 		}, viewOf: basisG},
 		{name: "R holding a requirement of its own", change: func(world *statusRecorder) {
-			world.withVersion(rSpec, 4, rViewSpec+"\n:::requirement{#r1}\nR's own.\n:::\n")
+			world.withVersion(rSpec, 4, requirementOf("r1"))
 		}},
 		{name: "R's check serving a requirement P's nearer review does not mark", change: func(world *statusRecorder) {
 			gUnderP(world)
 		}},
 		{name: "P marking no requirement block", change: func(world *statusRecorder) {
-			world.withVersion(pSpec, 3, requirementBlocks())
+			world.withVersion(pSpec, 3, requirementBlocks()...)
 		}},
 		{name: "no ancestor reviewed", change: func(world *statusRecorder) {
 			world.approvals[pSpec] = dispatch.Approval{State: "draft", LatestVersion: 3}
@@ -740,6 +757,18 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			t.Fatalf("the refused registration applied %#v, want nothing recorded", got[before:])
 		}
 	})
+	t.Run("a version Dispatch gives without its blocks", func(t *testing.T) {
+		*statuses = basisWorld(452)
+		statuses.planErr = dispatch.ErrNoBlocks
+		before := len(facts.recorded())
+		refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", noBasis(), nil), http.StatusBadGateway, "BLOCKS_UNREADABLE")
+		if !strings.Contains(refusal, "version 3 of "+basisP+"'s document "+pSpec) {
+			t.Fatalf("refusal = %q, want it naming the version Dispatch gave without its blocks", refusal)
+		}
+		if got := facts.recorded(); len(got) != before {
+			t.Fatalf("the refused registration applied %#v, want nothing recorded", got[before:])
+		}
+	})
 }
 
 // A registration on a basis and one with none, of one version at one sequence, are two facts: the
@@ -776,7 +805,7 @@ func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {
 func pendingP(world *statusRecorder) {
 	world.approvals[pSpec] = dispatch.Approval{State: "awaiting", LatestVersion: 4, Version: new(3), By: basisAlice, Seq: 21, At: basisApprovedAt,
 		AskID: "ask-p4", WaitingOn: "human"}
-	world.withVersion(pSpec, 4, requirementBlocks("p1", "p2", "p3", "p:4", "p5"))
+	world.withVersion(pSpec, 4, requirementBlocks("p1", "p2", "p3", "p:4", "p5")...)
 	world.withVersion(rVerification, 2, checkBlockOf("k1", "dispatch://LEGION-150/spec#b-p5@v4"))
 }
 
@@ -886,5 +915,195 @@ func TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused(t *testing.T) {
 	}
 	if gate := specGateOf(t, h); gate != nil {
 		t.Fatalf("R's spec step = %#v, want none", gate)
+	}
+}
+
+// versionAnswer is Dispatch's answer to the read of one version of a document: its status and body,
+// and attachment where Dispatch serves the version as a stored file's bytes (Content-Disposition:
+// attachment).
+type versionAnswer struct {
+	status     int
+	body       []byte
+	attachment bool
+}
+
+// servedBlocks is the blocks of version of the document artifactID as the daemon's own Dispatch
+// client reads them (dispatch.HTTPClient.VersionBlocks) from answer, in one request. The stand-in
+// answers the version's path whatever its query, as Dispatch serves the same Markdown with and
+// without ?blocks=true, and fails the test on any other path.
+func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version int) ([]dispatch.DocumentBlock, error) {
+	t.Helper()
+	path := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(version)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != path {
+			t.Errorf("request = %s %s, want the one read GET %s", r.Method, r.URL.RequestURI(), path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if answer.attachment {
+			w.Header().Set("Content-Disposition", `attachment; filename="spec-v`+strconv.Itoa(version)+`.json"`)
+		}
+		w.WriteHeader(answer.status)
+		_, _ = w.Write(answer.body)
+	}))
+	defer server.Close()
+	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).VersionBlocks(t.Context(), artifactID, version)
+}
+
+// The gate basis is read from Dispatch's block read of each version (dispatch.Client.VersionBlocks),
+// never from the version's Markdown. Each version is Dispatch's own answer of a build whose
+// requirements and checks hold any block (TestAVersionReadListsRequirementsAndChecksThatHoldAList in
+// packages/envoy/internal/dispatch/api), read through the daemon's own client: P is ACME-1, whose
+// primary document marks, at version 2, p2 and p:4, each holding a bullet list, and R's
+// Verification document holds, at version 1, k1 serving p2 and k2 serving p:4, each holding a list.
+//
+//   - A registration on P's approved version 2 opens with the basis serving p2 and p:4, pinned to
+//     that version, and one with no basis records the view fact on P.
+//   - R's primary document at the version that marks p2 and p:4: 409 VIEW_HOLDS_REQUIREMENT.
+//   - P's version answered with its markdown holding p2 and its blocks leaving it out: the daemon
+//     counts no p2, so k1 serves no requirement of P, 409 VIEW_SERVES_OUTSIDE_BASIS.
+//   - P's version given without its blocks, with no blocks key or as a build's 409 DOC_SCHEMA or
+//     409 DOC_NEWER_CONTENT: 502 BLOCKS_UNREADABLE naming the version and Dispatch's answer, and
+//     saying that a retry can pass once a roll of Dispatch ends and that otherwise Dispatch needs an
+//     upgrade or the version a fix. P's version served as a stored file's bytes: 409
+//     VERSION_STORED_FILE naming the version and P, and saying that no retry passes and that the
+//     document needs a version written as Markdown. A failed request, a 503, is 502
+//     DISPATCH_FAILED. Each refusal names P's document by its issue. None records anything.
+//
+// The fault is a reader of the version's Markdown with a block reader older than the Dispatch that
+// wrote it: it drops p2, p:4, k1 and k2, so the first registration is refused
+// BASIS_NO_REQUIREMENTS and R's own requirements read as none; and a reader of the Markdown counts
+// the p2 the blocks leave out.
+func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
+	h, facts, statuses, architect := basisHarness(t, nil)
+	const acme = "ACME-1"
+	requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")
+	checks := dispatchtest.VersionBlocksFixture(t, "checks-holding-lists.json")
+	listed := versionAnswer{status: http.StatusOK, body: requirements}
+	// served gives the world document's version the blocks the daemon's client reads from answer,
+	// and the client's failed read as the fake's answer to every version read.
+	served := func(document string, version int, answer versionAnswer) {
+		t.Helper()
+		blocks, err := servedBlocks(t, answer, document, version)
+		if err != nil {
+			statuses.planErr = err
+		}
+		statuses.withVersion(document, version, blocks...)
+	}
+	// listWorld is basisWorld with P as ACME-1, approved by the person at its latest version 2,
+	// answered as p, and R's Verification document at version 1, holding the checks Dispatch served.
+	listWorld := func(seq int64, p versionAnswer) {
+		t.Helper()
+		*statuses = basisWorld(seq)
+		issue := statuses.issues[basisP]
+		delete(statuses.issues, basisP)
+		issue.Key = acme
+		statuses.issues[acme] = issue
+		statuses.withParent(basisR, acme)
+		statuses.documents[pSpec], statuses.documents[pVerification] = acme, acme
+		statuses.approvals[pSpec] = dispatch.Approval{State: "approved", LatestVersion: 2, Version: new(2), By: basisAlice, Seq: 21, At: basisApprovedAt}
+		statuses.reviews[pSpec] = []dispatch.Review{{Version: 2, State: "approved", Actor: basisAlice, At: basisApprovedAt}}
+		for i, artifact := range statuses.artifacts[basisR] {
+			if artifact.ID == rVerification {
+				statuses.artifacts[basisR][i].LatestVersion = 1
+			}
+		}
+		served(rVerification, 1, versionAnswer{status: http.StatusOK, body: checks})
+		served(pSpec, 2, p)
+	}
+	onP := func() map[string]any {
+		body := basisBody(architect.grant(t))
+		body["basisVersion"] = 2
+		return body
+	}
+
+	t.Run("requirements and checks that hold a list", func(t *testing.T) {
+		listWorld(600, listed)
+		before := len(facts.recorded())
+		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", onP(), nil); recorder.Code != http.StatusOK {
+			t.Fatalf("register on P's version 2 = %d: %s", recorder.Code, recorder.Body)
+		}
+		want := basisFact(600, architect)
+		want.Basis.Issue, want.Basis.Version = acme, 2
+		want.Basis.Serves = []string{"dispatch://ACME-1/spec#b-p2@v2", "dispatch://ACME-1/spec#b-p%3A4@v2"}
+		want.ViewOf = acme
+		if got := facts.recorded()[before:]; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+			t.Fatalf("registration facts = %#v, want %#v", got, want)
+		}
+
+		listWorld(601, listed)
+		before = len(facts.recorded())
+		if recorder := h.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+			"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4,
+		}, nil); recorder.Code != http.StatusOK {
+			t.Fatalf("register with no basis = %d: %s", recorder.Code, recorder.Body)
+		}
+		if got := facts.recorded()[before:]; len(got) != 1 || got[0].(intake.GateRegistered).ViewOf != acme {
+			t.Fatalf("registration facts = %#v, want one whose view fact names %s", got, acme)
+		}
+	})
+	t.Run("R's own requirements that hold a list", func(t *testing.T) {
+		listWorld(602, listed)
+		statuses.approvals[rSpec] = dispatch.Approval{State: "draft", LatestVersion: 2}
+		for i, artifact := range statuses.artifacts[basisR] {
+			if artifact.ID == rSpec {
+				statuses.artifacts[basisR][i].LatestVersion = 2
+			}
+		}
+		served(rSpec, 2, listed)
+		body := onP()
+		body["version"] = 2
+		refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), http.StatusConflict, "VIEW_HOLDS_REQUIREMENT")
+		if !strings.Contains(refusal, "spec at version 2 holds requirement block p2") {
+			t.Fatalf("refusal = %q, want R's primary document named holding p2", refusal)
+		}
+	})
+	t.Run("a requirement the markdown holds and the blocks leave out", func(t *testing.T) {
+		listWorld(603, versionAnswer{status: http.StatusOK, body: dispatchtest.LeavingOut(t, requirements, "p2")})
+		refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", onP(), nil), http.StatusConflict, "VIEW_SERVES_OUTSIDE_BASIS")
+		if !strings.Contains(refusal, "check k1") || !strings.Contains(refusal, "(it marks p:4)") {
+			t.Fatalf("refusal = %q, want k1's p2 named outside P's version 2, which marks p:4 alone", refusal)
+		}
+	})
+	// passes is what BLOCKS_UNREADABLE tells the architect: a retry can pass once a roll of Dispatch
+	// ends, and otherwise Dispatch needs an upgrade or the version a fix.
+	passes := func(says ...string) []string {
+		return append(says, "can pass once a roll of Dispatch ends", "Dispatch needs an upgrade", "the version needs a fix")
+	}
+	for index, tc := range []struct {
+		name   string
+		answer versionAnswer
+		status int
+		code   string
+		says   []string
+	}{
+		{name: "a version Dispatch gives with no blocks key", answer: versionAnswer{status: http.StatusOK, body: dispatchtest.WithoutBlocks(t, requirements)},
+			status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE", says: passes("Dispatch gave version 2 of " + acme + "'s document " + pSpec + " without its blocks (Dispatch answered the document version without its blocks")},
+		{name: "a version Dispatch serves as a stored file's bytes", answer: versionAnswer{status: http.StatusOK, body: requirements, attachment: true},
+			status: http.StatusConflict, code: "VERSION_STORED_FILE", says: []string{"Dispatch serves version 2 of " + acme + "'s document " + pSpec + " as a stored file's bytes",
+				"No retry passes: that document needs a version written as Markdown, and the gate can be registered once it has one"}},
+		{name: "a version a build that reads no list in a requirement refuses", answer: versionAnswer{status: http.StatusConflict,
+			body: dispatchtest.VersionBlocksFixture(t, "older-build-list-refusal.json")}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE",
+			says: passes("(409 DOC_SCHEMA: document is outside the Proof schema: ")},
+		{name: "a version holding an element a build does not declare", answer: versionAnswer{status: http.StatusConflict,
+			body: dispatchtest.VersionBlocksFixture(t, "older-build-newer-content.json")}, status: http.StatusBadGateway, code: "BLOCKS_UNREADABLE",
+			says: passes("(409 DOC_NEWER_CONTENT: ")},
+		{name: "a failed request", answer: versionAnswer{status: http.StatusServiceUnavailable,
+			body: []byte(`{"code":"FILE_STORE_UNAVAILABLE","error":"the file store did not answer"}`)}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", says: []string{"Dispatch read of version 2 of " + acme + "'s document " + pSpec + " failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listWorld(int64(604+index), tc.answer)
+			before := len(facts.recorded())
+			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", onP(), nil), tc.status, tc.code)
+			for _, words := range tc.says {
+				if !strings.Contains(refusal, words) {
+					t.Fatalf("refusal = %q, want it naming %q", refusal, words)
+				}
+			}
+			if got := facts.recorded(); len(got) != before {
+				t.Fatalf("the refused registration applied %#v, want nothing recorded", got[before:])
+			}
+		})
 	}
 }

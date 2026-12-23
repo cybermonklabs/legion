@@ -218,22 +218,16 @@ func endAccessTokens(t *testing.T, conn *pgx.Conn, condition string, arg any, at
 // TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt is the live proof of the exchange: the
 // real binary on a fresh schema, a pod's projected token exchanged with a DPoP proof of a key this
 // test generates and no client credential at all, the minted token read back by the listed API
-// account, a second pod of the same account writing under the first's session name once its
-// deployment has registered it too, a lapsed token
-// renewed from the same standing pod token, and the eight refusals that
+// account, a lapsed token renewed from the same standing pod token, and the eight refusals that
 // keep the credential-less path from being a way in for anyone else. It skips when
 // BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	// Two issuers the test controls: the cluster's, which mints every service-account token here,
-	// and GitHub's, which mints none but is what the broker reports its second exchange issuer on.
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 
-	// The key the caller itself holds: every token the exchange mints here is bound to it, and an
-	// introspection answers its thumbprint.
 	key := proofKey(t)
 	jkt, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
@@ -247,8 +241,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 	live := newLiveBroker(addr, key)
 
 	t.Run("the real binary boots on a fresh schema with its token exchange on", func(t *testing.T) {
-		// The binary logs the state of its exchange after the bind line startBroker synchronises
-		// on, so the boot is read once that line has arrived.
 		broker.AwaitRecord(t, "token exchange", nil)
 		boot := broker.Log()
 		t.Logf("the broker's own boot lines:\n%s", boot)
@@ -268,8 +260,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 	standingPodToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, firstPodUID)
-	// The deployment's daemon registers the pod it starts, with the pod's own enrolment-audience
-	// token — the one it already hands POST /v1/enrollments — before that pod exchanges anything.
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, firstPodUID), heldSession, registrarToken)
 	var accessToken string
 
@@ -315,24 +305,7 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		}
 	})
 
-	t.Run("a second pod of the same account writes under the session name the first holds", func(t *testing.T) {
-		// Its deployment registered it as it started it, the one thing the first pod's own
-		// registration does not cover.
-		live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, secondPodUID), heldSession, registrarToken)
-		status, body := live.exchange(t, exchangeForm(mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, secondPodUID), heldSession))
-		second, _ := body["access_token"].(string)
-		if status != http.StatusOK || second == "" {
-			t.Fatalf("the exchange of a second pod of %s naming %s = %d %v, want 200: the session name belongs to the account, so the pod that replaces another in a rolling update, or a session resumed in a relaunched pod, writes under it", podAccount, heldSession, status, body)
-		}
-		status, body = live.introspect(t, second, apiToken)
-		if status != http.StatusOK || body["active"] != true || body["session"] != heldSession || body["person"] != person {
-			t.Fatalf("introspection of the second pod's token = %d %v, want 200, live, under the session %s acting for %s", status, body, heldSession, person)
-		}
-	})
-
 	t.Run("a lapsed token is renewed by the same standing pod token", func(t *testing.T) {
-		// Its own broker run, on a database of its own, whose tokens live renewalAccessSeconds: no
-		// token it mints lapses while the row runs, so the row ends the first one in the database.
 		renewalDB := storetest.URL(t)
 		renewalBroker := startBroker(t, brokerOptions{Env: exchangeEnv(t, renewalDB, cluster, github, renewalAccessSeconds)})
 		renewalBroker.Await(t, "token exchange")
@@ -347,9 +320,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 			t.Fatalf("the renewing role's first exchange = %d %v, want 200 with an access token", status, body)
 		}
 
-		// The first token is the one row this broker stored an access token in, stamped with
-		// the lifetime the broker was started with. No sweep can take that row before this
-		// read, since it lives renewalAccessSeconds.
 		db := connectToBroker(t, renewalDB)
 		var tokens int
 		if err := db.QueryRow(testwait.Context(t), `select count(*) from oauth_access_tokens`).Scan(&tokens); err != nil {
@@ -361,8 +331,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		lifetime := renewalAccessSeconds * time.Second
 		requireStampedLifetime(t, db, first, body, lifetime, answered)
 
-		// The first token ends in the database at the test's clock (endAccessTokens), so its one
-		// introspection answers inactive at once, at any load.
 		_, signature, _ := strings.Cut(first, ".")
 		if rows := endAccessTokens(t, db, "signature = $1", signature, time.Now()); rows != 1 {
 			t.Fatalf("ending the first access token updated %d rows, want one", rows)
@@ -372,9 +340,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 			t.Fatalf("introspection of the expired first token = %d %v, want 200 and inactive", status, body)
 		}
 
-		// The same standing pod token is exchanged again under the renewing role's own session
-		// name, which the same principal may claim again (oauthstore.BindSession), and the new
-		// token is stamped with the same lifetime and introspects live under that session.
 		status, body = renewal.exchange(t, exchangeForm(podToken, renewalSession))
 		answered = time.Now()
 		second, _ := body["access_token"].(string)
@@ -391,13 +356,8 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		}
 	})
 
-	// The pod of the other listed account below is registered for the name it asks for, so what
-	// refuses it is the claim on that name and not a missing registration.
 	live.registered(t, mintPodToken(t, cluster, clusterKey, listedAccount, enrolmentAudience, "pod-uid-other"), heldSession, registrarToken)
 
-	// The negative controls on the exchange, each the request that works but for one thing. The
-	// broker's own refusals name what they refused; the two the library answers are pinned by
-	// their status and OAuth error code alone, which is all the broker decides there.
 	for _, refusal := range []struct {
 		name   string
 		form   url.Values
@@ -460,8 +420,6 @@ func TestTheBinaryExchangesAPodsTokenIntrospectsItAndRenewsIt(t *testing.T) {
 		})
 	}
 
-	// The negative controls on introspection, which no caller reaches without a listed account's
-	// own token: both are refused before the token they ask about is ever read back.
 	for _, refusal := range []struct {
 		name   string
 		bearer string
@@ -509,8 +467,6 @@ func TestAPodWritesOnlyUnderASessionRegisteredForIt(t *testing.T) {
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
-	// Each pod's two tokens: the enrolment-audience one its registration names it by, and the
-	// exchange-audience one it presents itself, both bound to the one pod uid.
 	enrolment := func(uid string) string {
 		return mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid)
 	}
@@ -620,8 +576,6 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	binary := buildBroker(t)
 	key := proofKey(t)
 	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
-	// Each account's one pod, which its deployment's daemon registers for the name before it
-	// trades under it.
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
 	trade := func(broker *liveBroker, account string) (int, map[string]any) {
 		t.Helper()
@@ -705,8 +659,6 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
-	// The cluster's issuer serves the approval page's provider too, as session_carry_test.go's
-	// does, which is what lets a person sign in and press Approve against this broker.
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 	paired := startPairedRegistrar(t, databaseURL, cluster, github, clusterKey, "BROKER_SIGNIN_ISSUER="+cluster.URL())
 	rig := carryRig{t: t, ctx: testwait.Context(t), addr: paired.broker.Addr, base: paired.pods.base, db: paired.db, signIn: cluster}
@@ -814,9 +766,6 @@ func TestTheBinaryExchangesAReadEntrysPodTokenForOneThatOnlyReads(t *testing.T) 
 		if token == "" {
 			t.Fatal("the exchange minted no access token, so there is nothing to read back")
 		}
-		// Read back through the one declaration both ends of the route share, so the answer is
-		// compared whole: a person, a project or a second scope would each be a field the
-		// literal does not carry.
 		answer := live.introspected(t, token, apiToken)
 		want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: readerSession, Service: readerService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
@@ -902,9 +851,7 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 		jobAccount = "system:serviceaccount:example-ns:example-sweeper"
 		jobSession = "example-sweeper"
 		jobPodUID  = "pod-uid-sweeper"
-		// jobIssuer is the cluster's issuer's name in BROKER_K8S_OIDC_ISSUER, which the job
-		// entry names.
-		jobIssuer = "cluster"
+		jobIssuer  = "cluster"
 	)
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -1151,8 +1098,6 @@ func TestAnExactWorkflowTokenCarriesNoCI(t *testing.T) {
 func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	// Three issuers the test controls: the cluster's, GitHub's, and the one standing in for
-	// Google, which BROKER_GOOGLE_OIDC_ISSUER points the broker at.
 	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	github.PublishKey(t, "github-key")
 	clusterKey := cluster.PublishKey(t, "cluster-key")
@@ -1239,9 +1184,6 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	})
 
 	t.Run("a fleet listed with no person is answered a token naming its service", func(t *testing.T) {
-		// No Compute Engine claims at all, which is what a token minted through a workload
-		// identity pool carries and what a pod's metadata server answers on Google Kubernetes
-		// Engine; this fleet's entry pins neither a project nor an instance name, so it is taken.
 		subject := mintMachineToken(t, google, googleKey, poolFleetAccount, machineAudience, true, "", "")
 		status, body := poolLive.exchange(t, machineForm(subject, "example-pool-1"))
 		token, _ := body["access_token"].(string)
@@ -1299,10 +1241,6 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	})
 
 	t.Run("a machine reads no person's secret, though its fleet entry names one", func(t *testing.T) {
-		// The whole point of the shape: this fleet's entry names fleetPerson, and the Dispatch
-		// token the same trade minted says so. Her secrets are still hers: the credential the
-		// exchange minted names no person, so the machine's session acts for its service, and
-		// asking for her secret opens an approval request to her rather than granting it.
 		machine := podBroker{t: t, base: "http://" + broker.Addr}
 		session := machine.enrolMachine(key, fleetCredential, "example-machine-person-check")
 		asked := machine.ask(session, personSecret)
@@ -1329,10 +1267,6 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 		}
 	})
 
-	// The person half of the same shape: secret authority follows the access token, so what the
-	// machine was refused just above is exactly what a person signed in on that machine reaches,
-	// and nothing more. Each sign-in holds a box key of its own, as `agent-secrets login` makes
-	// one: a launcher credential is keyed on the key it holds.
 	graceBoxKey, graceSecondBoxKey := proofKey(t), proofKey(t)
 	graceBox := newLiveBroker(broker.Addr, graceBoxKey)
 	graceSecondBox := newLiveBroker(broker.Addr, graceSecondBoxKey)
@@ -1422,7 +1356,6 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 		}
 	})
 
-	// The negative controls on the machine grant, each the request that works but for one thing.
 	for _, refusal := range []struct {
 		name   string
 		form   url.Values
@@ -1648,12 +1581,6 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 		}
 	})
 	t.Run("the same trade while Dispatch cannot be reached is refused, for the client to trade again", func(t *testing.T) {
-		// The device-code grant of erin's machine login asks the hold gate about her. With Dispatch
-		// down it caches that failed person read for the broker's failure window (50 ms here via
-		// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production), which MemberKind now shares.
-		// An exchange inside that window is correctly refused from the failure but cannot prove an
-		// exchange read Dispatch. Keep Dispatch down and retry until the exchange itself reaches
-		// the stand-in; that attempt proves the outage refusal below.
 		dispatch.SetDown(true)
 		t.Cleanup(func() { dispatch.SetDown(false) })
 		live, access := devBoxSession(t, broker.Addr, apiToken, fullMember, "example-host-erin-1")
@@ -1673,10 +1600,6 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 				fullMember, outage.status, outage.body["error"], description)
 		}
 		dispatch.SetDown(false)
-		// The broker answers a person's member-kind read that failed from that failure for its
-		// failure window (50 ms here via BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL; 2 s in production)
-		// after it came back, so the client's next trade is answered 503 inside that window and
-		// minted once it passes.
 		recovered := testwait.Until(t, "the trade to stop being refused 503 once Dispatch answers", func() (tradeAnswer, bool) {
 			status, body := live.exchange(t, machineTrade(access, "erin-box-1", ""))
 			return tradeAnswer{status, body}, status != http.StatusServiceUnavailable && status != http.StatusTooManyRequests
@@ -1734,9 +1657,6 @@ func exchangeEnv(t *testing.T, databaseURL string, cluster, github *oidctest.Iss
 	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": [`+strings.Join(rows, ",\n")+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The machine-login page is named here because the rows these brokers serve include a
-	// machine login's own device grant (token_revocation_test.go); it is optional, and the
-	// broker main_test.go's productionEnv starts serves none.
 	return []string{
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_DATABASE_URL=" + databaseURL,
@@ -1816,13 +1736,18 @@ func TestAPodsEntryNamingAPrivateProjectIsHeldToItsPerson(t *testing.T) {
 	}
 }
 
-func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *testing.T) {
+// TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions: with
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS naming one pod of an account, the binary grants issue-create
+// to that pod's tokens across the controller's dynamic sessions, drops it on a read-narrowed
+// trade, and grants none to another pod of the same account.
+func TestTheBinaryGrantsIssueCreateToTheNamedPodAcrossDynamicSessions(t *testing.T) {
 	t.Parallel()
 	const (
-		controllerAccount = "system:serviceaccount:example-ns:example-controller"
-		firstSession      = "ses_ctrl_live_1"
-		replacementSess   = "ses_ctrl_live_2"
-		workerSession     = "ses_worker_live_1"
+		controllerPod   = "example-project-controller"
+		issuePod        = "example-project-issue-7"
+		firstSession    = "ses_ctrl_live_1"
+		replacementSess = "ses_ctrl_live_2"
+		workerSession   = "ses_worker_live_1"
 	)
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -1838,25 +1763,26 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 
 	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-		"BROKER_EXCHANGE_ACCOUNTS="+controllerAccount+"="+project+"="+person+" "+podAccount+"="+project+"="+person,
-		"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS="+controllerAccount,
-		"BROKER_POD_REGISTRARS="+registrarAccount+"="+controllerAccount+" "+registrarAccount+"="+podAccount,
+		"BROKER_EXCHANGE_ACCOUNTS="+podAccount+"="+project+"="+person,
+		"BROKER_EXCHANGE_ISSUE_CREATE_PODS="+podAccount+"="+controllerPod,
+		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount,
 	)
 	broker := startBroker(t, brokerOptions{Env: env})
-	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 2})
+	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "accounts": 1})
 	live := newLiveBroker(broker.Addr, key)
 
-	// register records that the pod uid of account may exchange under session, as the registrar
-	// does before it starts that pod. Each subtest registers its own pod and session, so it holds
-	// whichever subtests run before it.
-	register := func(t *testing.T, account, uid, session string) {
+	register := func(t *testing.T, name, uid, session, thumbprint string) {
 		t.Helper()
-		live.registered(t, mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid), session, registrarToken)
+		token := mintNamedPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid, name)
+		status, answer := live.registerPodSession(t, token, session, thumbprint, registrarToken)
+		gotThumbprint, _ := answer["thumbprint"].(string)
+		if status != http.StatusOK || answer["session"] != session || gotThumbprint != thumbprint {
+			t.Fatalf("registering %s answered %d %v, want 200 naming the session and thumbprint %q", session, status, answer, thumbprint)
+		}
 	}
-	// trade is the exchange of the token of account's pod uid for session.
-	trade := func(t *testing.T, account, uid, session string) url.Values {
+	trade := func(t *testing.T, name, uid, session string) url.Values {
 		t.Helper()
-		return exchangeForm(mintPodToken(t, cluster, clusterKey, account, exchangeAudience, uid), session)
+		return exchangeForm(mintNamedPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid, name), session)
 	}
 
 	for _, step := range []struct {
@@ -1867,8 +1793,8 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		{"fresh-session replacement on third pod", "pod-uid-ctrl-3", replacementSess},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			register(t, controllerAccount, step.uid, step.session)
-			answer := live.introspected(t, live.exchanged(t, trade(t, controllerAccount, step.uid, step.session)), apiToken)
+			register(t, controllerPod, step.uid, step.session, jkt)
+			answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, step.uid, step.session)), apiToken)
 			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: step.session, Person: person,
 				ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Scope: oauthwire.ScopeIssueCreate, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 			if !reflect.DeepEqual(answer, want) {
@@ -1878,8 +1804,8 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 	}
 
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
-		register(t, controllerAccount, "pod-uid-ctrl-3", replacementSess)
-		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerAccount, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
+		register(t, controllerPod, "pod-uid-ctrl-3", replacementSess, jkt)
+		answer := live.introspected(t, live.exchanged(t, with(trade(t, controllerPod, "pod-uid-ctrl-3", replacementSess), "scope", oauthwire.ScopeRead)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: replacementSess, Person: person,
 			ProjectScope: oauthwire.ProjectScopeReadNamed, Projects: []string{project}, Scope: oauthwire.ScopeRead, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
@@ -1887,13 +1813,24 @@ func TestTheBinaryGrantsIssueCreateToMarkedControllerAcrossDynamicSessions(t *te
 		}
 	})
 
-	t.Run("unmarked issue-pod account receives no issue-create scope", func(t *testing.T) {
-		register(t, podAccount, "pod-uid-worker-1", workerSession)
-		answer := live.introspected(t, live.exchanged(t, trade(t, podAccount, "pod-uid-worker-1", workerSession)), apiToken)
+	t.Run("another pod of the account receives no issue-create scope", func(t *testing.T) {
+		register(t, issuePod, "pod-uid-worker-1", workerSession, jkt)
+		answer := live.introspected(t, live.exchanged(t, trade(t, issuePod, "pod-uid-worker-1", workerSession)), apiToken)
 		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: workerSession, Person: person,
 			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 		if !reflect.DeepEqual(answer, want) {
-			t.Errorf("unmarked worker introspection answered %+v, want %+v: no scope", answer, want)
+			t.Errorf("issue pod introspection answered %+v, want %+v: no scope", answer, want)
+		}
+	})
+
+	t.Run("named pod with an unbound registration receives no issue-create scope", func(t *testing.T) {
+		const uid, session = "pod-uid-ctrl-unbound", "ses_ctrl_live_unbound"
+		register(t, controllerPod, uid, session, "")
+		answer := live.introspected(t, live.exchanged(t, trade(t, controllerPod, uid, session)), apiToken)
+		want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: jkt, Session: session, Person: person,
+			ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+		if !reflect.DeepEqual(answer, want) {
+			t.Errorf("unbound controller introspection answered %+v, want %+v: no scope", answer, want)
 		}
 	})
 }
@@ -1913,8 +1850,6 @@ func googleExchangeEnv(t *testing.T, databaseURL string, cluster, github, google
 		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
 		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceGlob,
 		"BROKER_VM_EXCHANGE_ACCOUNTS="+pinnedFleetAccount+"="+fleetProject+"="+fleetPerson,
-		// The device-flow client a person signs in on one of those machines through, which is
-		// what turns the person half of the exchange on (person_signin_test.go).
 		"BROKER_SIGNIN_DEVICE_AUDIENCE="+deviceAudience,
 	)
 }
@@ -1957,6 +1892,15 @@ func mintPodToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, acc
 	if uid != "" {
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid}}
 	}
+	return cluster.Mint(t, key, claims)
+}
+
+// mintNamedPodToken is mintPodToken bound to the pod's name as well as its uid, as the kubelet's
+// projected token carries both (kubernetes.io → pod → name and uid).
+func mintNamedPodToken(t *testing.T, cluster *oidctest.Issuer, key *oidctest.Key, account, audience, uid, name string) string {
+	t.Helper()
+	claims := cluster.Claims(account, audience)
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": name}}
 	return cluster.Mint(t, key, claims)
 }
 
@@ -2047,19 +1991,22 @@ func (l *liveBroker) introspected(t *testing.T, token, bearer string) oauthwire.
 	return answer
 }
 
-// registerPodSession records that the pod podToken names may exchange under session, the way a
-// deployment's daemon does: its own ServiceAccount login token on the Authorization header, the
-// pod's enrolment-audience token and the name in a JSON body. An empty bearer sends no header.
-func (l *liveBroker) registerPodSession(t *testing.T, podToken, session, bearer string) (int, map[string]any) {
+// registerPodSession sends the enrolment token, session name, and optional key thumbprint.
+// An empty bearer sends no Authorization header.
+func (l *liveBroker) registerPodSession(t *testing.T, podToken, session, thumbprint, bearer string) (int, map[string]any) {
 	t.Helper()
-	return l.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{"pod_token": podToken, "session": session}, bearer)
+	body := map[string]any{"pod_token": podToken, "session": session}
+	if thumbprint != "" {
+		body["thumbprint"] = thumbprint
+	}
+	return l.postJSON(t, "/v1/oauth/exchange/pod-sessions", body, bearer)
 }
 
 // registered registers the pod for session and fails the test unless the broker took it: a step
 // a test makes on the way to an exchange, not the thing it is proving.
 func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) {
 	t.Helper()
-	if status, body := l.registerPodSession(t, podToken, session, bearer); status != http.StatusOK || body["session"] != session {
+	if status, body := l.registerPodSession(t, podToken, session, "", bearer); status != http.StatusOK || body["session"] != session {
 		t.Fatalf("registering a pod for %s = %d %v, want 200 naming that session", session, status, body)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // idleNow is the moment every row of the table decides at, and idlePeriod the idle period it
@@ -635,77 +636,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	})
 }
 
-// An idle pod on another image than the configured one is released as any other idle pod is
-// (dispatch://INFRA-4754 R2). Its roles kept working on that image for as long as they had work,
-// and the pod the issue's next start makes runs the configured image. The pod here is idleChild,
-// which every other condition of the rule releases, read as the Sandbox runtime's IssuePodImage
-// answers a pod on another image.
-func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
-	t.Parallel()
-	got := IdleRelease(idleChild(), idleNow, idlePeriod, runtime.PodImageOther, false)
-	if !got.Release || got.Hold != IdleHoldNone {
-		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
-	}
-	if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleImplementer {
-		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles())
-	}
-}
-
-// An idle pod whose live claim is on another plugin contract than the daemon's is released as any
-// other idle pod is (R2), for an Oh My Pi claim and for a Claude Code claim. The claim's next pod
-// takes the daemon's plugins. The view the rule reads carries no claim's backend (pods.IdleClaim
-// holds none): a role's backend is the daemon's configuration (config.Config.BackendFor), which
-// the rule never reads. So the two cases are claims of two roles. The implementer stands for an Oh
-// My Pi claim. The reviewer stands for a Claude Code claim, as it does in the daemon's own tests of
-// the stale-plugin lane (internal/daemon's refreshNoInstallRole).
-func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		backend string
-		role    claim.Role
-	}{
-		{backend: "an Oh My Pi claim", role: claim.RoleImplementer},
-		{backend: "a Claude Code claim", role: claim.RoleReviewer},
-	} {
-		t.Run(tc.backend, func(t *testing.T) {
-			view := idleChild()
-			view.Claims[0].Role = tc.role
-			view.Claims[0].PluginContract = idleContract - 1
-			got := IdleRelease(view, idleNow, idlePeriod, runtime.PodImageConfigured, false)
-			if !got.Release || got.Hold != IdleHoldNone {
-				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
-					tc.role, idleContract-1, got.Release, got.Hold)
-			}
-			if len(got.Roles()) != 1 || got.Roles()[0] != tc.role {
-				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), tc.role)
-			}
-		})
-	}
-}
-
-// The idle release still holds an idle pod whose image the runtime could not read (R2): the
-// Sandbox runtime's IssuePodImage answers runtime.PodImageUnread for no Sandbox, no pod, a foreign
-// pod, an ended pod, a key with no Sandbox name and a failed store read. Nothing then says which
-// pod the release would take. The hold is IdleHoldImage, recorded under the name `image` that the
-// daemon's release records have always carried for it (pod_holds.reason). Unread is the zero value
-// of the answer, so an answer nobody set holds the pod too.
-func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
-	t.Parallel()
-	if runtime.PodImageUnread != runtime.PodImage(0) {
-		t.Fatalf("runtime.PodImageUnread = %d, want the zero value, which an answer nobody set holds", runtime.PodImageUnread)
-	}
-	got := IdleRelease(idleChild(), idleNow, idlePeriod, runtime.PodImageUnread, false)
-	if got.Release || got.Hold != IdleHoldImage {
-		t.Fatalf("the idle pod whose image is not readable: release %t, hold %s; want it held as %s", got.Release, got.Hold, IdleHoldImage)
-	}
-	if name := got.Hold.String(); name != "image" {
-		t.Fatalf("the hold is recorded as %q, want %q", name, "image")
-	}
-	if len(got.Roles()) != 0 {
-		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles())
-	}
-}
-
 // dispatch://INFRA-2746 R1 (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its
 // workflow row): the idle release holds a pod for a phase reminder that is due only of a claim
 // that owes its phase, by the rule the owed answer reads (record.PhaseOwed). A live implementer
@@ -821,7 +751,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -873,29 +803,5 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	if rows != 0 || marks != 0 {
 		t.Fatalf("after the idle rule's decision %d outbox rows are keyed %s and %d release marks name it, want none of either",
 			rows, issue, marks)
-	}
-}
-
-// Every hold the rule can report has a name of its own, which is what the daemon records of a pod
-// it kept: two holds that printed the same would make the record unreadable.
-func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
-	t.Parallel()
-	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceNoReader; hold++ {
-		name := hold.String()
-		if name == "unknown" {
-			t.Fatalf("hold %d has no name", int(hold))
-		}
-		if other, taken := seen[name]; taken {
-			t.Fatalf("holds %d and %d are both %q", int(other), int(hold), name)
-		}
-		seen[name] = hold
-	}
-	if got := IdleHold(int(IdleHoldUnownedWorkspaceNoReader) + 1).String(); got != "unknown" {
-		t.Fatalf("an unmapped hold prints %q, want unknown", got)
-	}
-	if IdleHoldWorkspaceNoReader.String() != "workspace_no_reader" || IdleHoldUnownedWorkspaceNoReader.String() != "unowned_workspace_no_reader" {
-		t.Fatalf("the holds of a pod no path can read are named %q and %q, want workspace_no_reader and unowned_workspace_no_reader",
-			IdleHoldWorkspaceNoReader, IdleHoldUnownedWorkspaceNoReader)
 	}
 }

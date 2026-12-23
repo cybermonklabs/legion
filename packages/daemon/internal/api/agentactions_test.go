@@ -32,6 +32,24 @@ func askAgentAction(t *testing.T, h *harness, route, issue string, role claim.Ro
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
 }
 
+func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	readyImplementer(t, h)
+	grant := controllerGrant(t, h)
+	released := 0
+	h.supervisor.mu.Lock()
+	h.supervisor.onRelease = func() { released++ }
+	h.supervisor.mu.Unlock()
+	recorder := h.request(http.MethodPost, "/legion/v1/agents/stop",
+		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop = %d; body %s", recorder.Code, recorder.Body)
+	}
+	if released != 1 {
+		t.Errorf("the agent request released %d pins, want one", released)
+	}
+}
+
 // wantAgentActionAnswer holds a success of the controller's agent actions to its status and
 // its body: the claim's state after the request.
 func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, status int, want AgentActionResponse) {
@@ -88,7 +106,8 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 
 // Each of the four goes through the door fresh_session and compact share: a grant that is not
 // the controller's is refused, the role `controller` names no claim, and a claim the daemon does
-// not supervise is answered 404 (a deployment role with no supervised claim, `checker`, among them).
+// not supervise is answered 404 (a role of an issue's plan with no supervised claim, `checker`,
+// among them).
 //
 // The 404 is also the whole of the refusal of another project's claim. The door builds the token
 // from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
@@ -117,7 +136,7 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 
 			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleController),
 				http.StatusBadRequest, "INVALID_ROLE",
-				"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+				"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 					"the project's controller is none of them, and "+op.invalidRole)
 			refused(t, askAgentAction(t, h, op.route, "LEGION-209", claim.Role("checker")),
 				http.StatusNotFound, "NO_CLAIM")
@@ -188,7 +207,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(token)})
 	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it retired with its session kept", got.State, got.Session)
 	}

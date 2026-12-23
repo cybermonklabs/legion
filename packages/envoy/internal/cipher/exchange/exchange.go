@@ -5,10 +5,15 @@
 // for a sign-in, for a dev box and for a person's pod. A session name belongs to one principal, so
 // a pod's replacement and a workflow's next run keep writing under the name their predecessor
 // held, and a caller of any other principal is refused it unless its account is paired with the
-// holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod
+// holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), it is a registered pod
 // whose session, holder, account and registrar match a declared handover
-// (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession). Neither exception takes a fixed
-// or reserved name.
+// (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession), or it is a person's sign-in
+// whose actor token proves a machine of the account that holds the name, admitted under it at a
+// trade where that machine's own trade under the name would be granted, for a token of at most
+// five minutes (the oauth provider's actingMachine). None of these exceptions reaches a fixed or
+// reserved name. A machine's personless trade proved with the key of the holder's own live
+// session enrollment of the name writes under it and leaves it the holder's
+// (oauthstore.ExchangeClaim.Key).
 // Instance is the second rule beside it, and the only thing that separates two callers of one
 // principal: the pod uid a registration has to name for a pod of a free-session entry to write
 // under a session name.
@@ -214,20 +219,23 @@ type Claims struct {
 	// sets it: a job entry, whose Project is empty, a read entry, a workflow, a machine, a
 	// person's sign-in and a dev box never do, whatever session they carry.
 	LegionStatus bool
-	// IssueCreate is true for the token of an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: a project controller's own Kubernetes service account
-	// naming one project and a person and fixing no session. Such a token is ProjectScopeNamed
-	// with that one project and holds the OAuth scope oauthwire.ScopeIssueCreate when not narrowed
-	// to reading (oauth.writeProjectScope), which Dispatch holds strictly to that one project for
-	// issue creation. Only the kubernetes identity provider sets it, never alongside LegionStatus;
-	// a job entry, a read entry, an entry naming no project or no person, an entry fixing a
-	// session, a workflow, a machine, a person's sign-in and a dev box never set it.
+	// IssueCreate is true for the token of the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for
+	// its account, such as a project's controller pod among the project's issue pods: the token's
+	// signed pod name is that pod's, and the account's entry names one project and a person and
+	// fixes no session. Such a token is ProjectScopeNamed with that one project and holds the
+	// OAuth scope oauthwire.ScopeIssueCreate only when the trade proves the key of its live
+	// registration (oauth.registeredPodSession) and is not narrowed to reading. Dispatch holds
+	// that grant to the one project. Only the kubernetes identity provider sets it, never alongside
+	// LegionStatus; a job entry, a read entry, an entry naming no project or no person, an entry
+	// fixing a session, a workflow, a machine, a person's sign-in and a dev box never set it.
 	IssueCreate bool
 	// Principal is who the session name belongs to, and is not a claim of the minted token: it is
 	// what the broker records as the name's holder, so a caller that may exchange cannot mint a
 	// token naming a session another principal writes under, unless the broker pairs the caller's
 	// account with that principal's (oauthstore.Store.SetSessionPairs), when the claim takes the
-	// name. It is the listed identity of the caller's kind, spelled with that kind first
+	// name, or that principal is the machine account acting for the caller, when the claim is
+	// admitted under the name and that account keeps it. It is the
+	// listed identity of the caller's kind, spelled with that kind first
 	// (account:, workflow:, workflow-results:, google:, person:, and oauthwire.ConsentedPrincipal's
 	// consented: for a Dispatch sign-in) so principals of two kinds never compare equal, and every
 	// caller of one listed identity is one holder (the package doc), but for a Dispatch sign-in:
@@ -485,9 +493,6 @@ func (c *Claims) Grant(identity, service, person, project string, job JobProject
 	} else {
 		c.Person, c.Scope = person, ProjectScopeNamed
 		if person == "" {
-			// Only an account entry names neither a person nor a job list here (CheckGrant), and
-			// it names no project either: the account is the service its token names in
-			// place of a person, and what Dispatch records its writes under.
 			c.Service = service
 		}
 		c.Projects, err = EntryProjects(identity, project, asked)
@@ -595,7 +600,6 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	if err != nil {
 		return Claims{}, err
 	}
-	// A sign-in's names are its own sign-in's, and a machine login's its person's.
 	principal := PersonPrincipal(approver)
 	if consented != nil {
 		principal = oauthwire.ConsentedPrincipal(approver, credential)
@@ -623,21 +627,6 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	}
 	return claims, nil
 }
-
-// The spellings of a principal, each led by its kind so that principals of two kinds never spell
-// the same string. Each identity provider spells its own (internal/cipher/identity/<kind>); the
-// person's is here, because a dev box's machine credential, which no provider verifies, and a
-// person's sign-in both hold their names under it.
-//
-// A broker grant follows a session name under one principal too: enroll.Service.Create writes one
-// of these into enrollments.carry_principal, and the next enrollment of that name under that
-// principal takes what the last one held. The name a session writes its Dispatch tokens under and
-// the name its grant follows are one name, so one holder has to spell the same either way, which
-// it does only while there is one definition of each spelling. A pod's enrollment is the one
-// exception, whose grant follows a pair rather than its account alone (LaunchedBy), while its
-// name is held under the account. A pod of an account the broker pairs with that account
-// (enroll.SessionBinder.PairedWith) takes what the other account's pods of the name hold only
-// under the same login account, the pair LaunchedBy spells from the paired account's principal.
 
 // PersonPrincipal is a person's spelling, by the login that names them.
 func PersonPrincipal(person string) string { return "person:" + person }

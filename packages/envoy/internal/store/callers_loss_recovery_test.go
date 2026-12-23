@@ -79,7 +79,7 @@ func (r *storeLossRig) lose(t *testing.T, subject string, readBack bool, call fu
 // instead read back by SetRoleWithPrevious, and the claimant is answered success.
 func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim", "roleClaimToWrite", "roleClaimToWrite from the leader"} {
+	for _, name := range []string{"ReapRoleClaims", "RoleClaim", "SetRoleWithPrevious", "deleteInterestAt", "markRoleClaimHandedBack", "putInterestAt", "readRoleRecordFromLeader", "releaseReadExpiredRoleClaim", "releaseReadRoleClaim", "renewRoleClaim"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoreLossRig(t)
@@ -107,19 +107,21 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			case "RoleClaim":
 				prefix = "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + prefix
 				call = func() error { _, err := reg.RoleClaim(r.ctx, role); return err }
-			case "roleClaimToWrite":
-				prefix = "$JS.API.DIRECT.GET.KV_" + bus.RoleClaimBucket + "." + prefix
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, false); return err }
-			case "roleClaimToWrite from the leader":
+			case "readRoleRecordFromLeader":
 				prefix = "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
-				call = func() error { _, _, err := reg.roleClaimToWrite(r.ctx, role, true); return err }
+				call = func() error {
+					_, _, _, err := reg.readRoleRecordFromLeader(r.ctx, role)
+					return err
+				}
 			case "SetRoleWithPrevious":
 				call = func() error {
-					_, err := reg.SetRoleWithPrevious(r.ctx, RoleClaimRequest{Role: role, SessionID: holder, MachineID: "test-machine", ClientInstanceID: instance})
+					_, _, err := reg.SetRoleWithPrevious(r.ctx, RoleClaimRequest{Role: role, SessionID: holder, MachineID: "test-machine", ClientInstanceID: instance})
 					return err
 				}
 			case "markRoleClaimHandedBack":
-				call = func() error { return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim) }
+				call = func() error {
+					return reg.markRoleClaimHandedBack(r.ctx, holder, role, claim, roleEpochStatement{})
+				}
 			case "releaseReadExpiredRoleClaim":
 				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0); return err }
 			case "releaseReadRoleClaim":
@@ -128,7 +130,10 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 					return err
 				}
 			case "renewRoleClaim":
-				call = func() error { _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0); return err }
+				call = func() error {
+					_, _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
+					return err
+				}
 			case "deleteInterestAt", "putInterestAt":
 				row = Interest{SessionID: holder, MachineID: "test-machine", Topics: []string{"notifications.caller.loss"}, UpdatedAt: time.Now().UnixMilli()}
 				interestRevision, err = reg.interests().Put(holder, interestFixture(t, holder, row, reg.now))

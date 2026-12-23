@@ -6,7 +6,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
 `e2e/acceptance/README.md` has the acceptance drivers.
 `e2e/stub/README.md` has the stubbed layer.
-`docs/testing.md` at the repository root has the rules a unit test follows, and its sections "A Dispatch browser row" and "What a spec costs the browser lane".
+The repository's `docs/testing/` directory holds the unit test rules; `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md` cover browser tests.
 `ARCHITECTURE.md` holds the app's design: its parts, the one module each request, write, refresh, control, key, timestamp order and agent name goes through, what not to do with the editor, and how it is built and shipped.
 
 ## Code (paths under `web/src/`)
@@ -29,9 +29,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   How to use the app is explained on a help page, not on the controls.
 
 - Lint misses a namespace import (`import * as`) that shows an agent outside `features/refs/AgentName.tsx` (`ARCHITECTURE.md`), so review for it.
-
-- `bun run lint` checks the editor-stack imports described in `ARCHITECTURE.md`.
-  It refuses them under `web/src` except in `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
 
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
 

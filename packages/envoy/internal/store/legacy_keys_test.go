@@ -49,7 +49,7 @@ func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T)
 			t.Fatalf("get the %d-byte session's interest: %v", len(sessionID), err)
 		}
 	}
-	if _, err := registry.Remove(context.Background(), "ses_elsewhere", nil, releasedByItsProcess); err != nil {
+	if _, err := registry.Remove(context.Background(), "ses_elsewhere", nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("remove a session while an unreadable claim is stored: %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 		}
 	})
 	for role, holder := range roles {
-		item, err := registry.SetRole("ses_new", "example-host", role, false)
+		item, _, err := registry.SetRole("ses_new", "example-host", role, false)
 		if err != nil {
 			t.Fatalf("claim %s from a %d-byte session: %v", role, len(holder), err)
 		}
@@ -172,7 +172,7 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	t.Run("removing a session skips a claim it cannot read", func(t *testing.T) {
 		t.Parallel()
 		registry, _, _ := open(t, claim("bad:role", "ses_leaving"), claim("reviewer", "ses_leaving"), interest("ses_leaving"))
-		if _, err := registry.Remove(context.Background(), "ses_leaving", nil, releasedByItsProcess); err != nil {
+		if _, err := registry.Remove(context.Background(), "ses_leaving", nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("remove a session while a claim is stored under bad:role: %v", err)
 		}
 		assertRoleHolder(t, registry, "reviewer", "")

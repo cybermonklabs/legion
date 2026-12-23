@@ -191,8 +191,8 @@ revision:
   - A paused candidate is refused, never corrected. nats-server v2.15.1 sets a consumer's own
     pause back on every create or update of a consumer that exists (server/jetstream_api.go
     :5261-5264, server/jetstream_cluster.go :12678-12680), so only a `CONSUMER.PAUSE` request
-    changes it, and no listener grant holds that request. Its operation stays open, as for any
-    refused candidate, until an operator repairs the key.
+    changes it. Its operation stays open, as for any refused candidate, until an operator repairs
+    the key.
 
   Every setting an update changes is then written back to the family's create (the filters, max
   batch, headers only, ack wait and the others; `bus.CorrectedConfig`), in place, before anything is
@@ -257,7 +257,7 @@ Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exac
   unchanged. A process changes mode only by a restart with a new value. A reconnect never changes
   it, and nothing a store holds selects it. A creator in the fixed mode reads its store's cutover
   marker and refuses to run fixed names over a store the cutover converted. The listener does
-  this per NATS connection; see `packages/envoy/README.md`.
+  this per NATS connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
 - **`fresh`**: the protocol above. Every call is refused (`ErrCutoverNotRun`) until the store's
   sentinel says `cutover = done` (`Admit`).
 - Any other value, a padded one or another case among them, refuses the start, naming the
@@ -287,6 +287,13 @@ update on every `Ensure` and never keep a listed consumer; envoy-infra's `gcp:Cl
 has no such input, and the deployment sets none. A refused paused candidate stays on the server
 once the operator's replay has overwritten its operation, named by no record and holding a slot
 of the stream's consumer limit, until the cutover hold's streams census removes it as an orphan.
+That census keeps every durable the code declares, though no record names it: Dispatch's and the
+daemons' intake durables, `clickhouse-notifications` (`bus.ClickHouseDurable`), each
+listener's, and every retention durable, `keep-to-max-age-g<stream generation>` of any generation
+(`bus.RetentionDurable` is this build's): a start deletes a lower generation's only once its own
+covers it, and leaves one that keeps more on purpose. Under interest retention a deleted durable
+takes with it every message only it still wants, so a census that deleted one would lose those
+messages.
 
 Two limits of where the protocol runs. On nats-server 2.10.29 a consumer created by start
 sequence on a replicated stream can deliver from before its start: every replica that creates
@@ -337,8 +344,6 @@ serving a pull.
 The tests check every fetch's asynchronous batch error before judging its deliveries.
 `TestForcedOrderAHeldConsumerWaitsForItsExactPullSubscription` withholds the incoming routed
 subscription while consumer info still names a leader, then requires delivery after release.
-`TestForcedOrderFetchHelpersReportBatchErrors` makes the server reject each helper's batch and
-requires the failure to identify the error, test and server version.
 Each wait sends a consumer read again when no server answers it: nats-server 2.15.1 answers a
 consumer info from no member while the consumer's new group elects its leader, and nats.go sends
 a request once. `TestForcedOrderAReadinessWaitSendsAgainAConsumerReadNoServerAnswers` drops the

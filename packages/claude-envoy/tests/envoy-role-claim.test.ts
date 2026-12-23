@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import type {
@@ -93,7 +94,6 @@ function registered(): SubscribeResult {
   }
 }
 
-/** The client instance of the channel server under test: one `claude` process's. */
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 test("reasserts a role claimed after channel startup on the next heartbeat", async () => {
@@ -186,15 +186,9 @@ test("the record a remembered role writes names this process, so another one tel
   }
 })
 
-/** A second `claude` process sharing this state directory: the one that resumed a live session's
- *  id in dispatch://INFRA-783. */
 const OTHER_INSTANCE = "f0e1d2c3b4a596876543210fedcba987"
 
 test("a record another process wrote is left where it is while this process holds a role", async () => {
-  // Two processes, one state directory: the second resumed this session id and wrote its own
-  // record over the file, which is keyed by session id alone. This process holds a role of its
-  // own, so the record it finds for its predecessor is not a role to take back — pressing it
-  // would ask the listener for the other process's role and throw this one's away.
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")
   const handoff = sessionHandoffFile(stateDirectory, 786)
@@ -229,8 +223,6 @@ test("a record another process wrote is left where it is while this process hold
     await writePersistedRole(roleStateFile(stateDirectory, "ses_old"), otherRecord)
 
     await writeSessionHandoff(handoff, "ses_new")
-    // Three registrations under the new id: the handoff's own, and two heartbeats after it, each
-    // of which runs the transfer again.
     await waitFor(
       async () => registrations.filter((id) => id === "ses_new").length >= 3,
       "three registrations under the handed-off id",
@@ -244,8 +236,6 @@ test("a record another process wrote is left where it is while this process hold
 })
 
 test("a record another process wrote is pressed while this process holds no role", async () => {
-  // The same record, found by a process with no role to lose: it asks, and the listener decides
-  // between the two processes. Granted, the role and its record are this process's.
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")
   const handoff = sessionHandoffFile(stateDirectory, 787)
@@ -303,8 +293,6 @@ test("every role claim and every release carries that same instance id, not one 
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
   await writeFile(roleFile, JSON.stringify({ session_id: "ses_claude", role: "reviewer" }))
-  /** What each call carried: the instance id optional, as the client's own API has it, so a call
-   * that sent none is caught here rather than typed away. */
   const subscribes: Array<{ readonly clientInstanceID?: string | undefined }> = []
   const claims: Array<{ readonly role: string; readonly clientInstanceID?: string | undefined }> =
     []
@@ -336,16 +324,12 @@ test("every role claim and every release carries that same instance id, not one 
     await session.follow([roleTopic, issueTopic])
     await session.unfollow([roleTopic, issueTopic])
 
-    // Read back from the registration rather than named here: the process mints it once, and
-    // what matters is that the claim and the release say that same process (dispatch://INFRA-783),
-    // since the listener frees a role claim only for the process that made it.
     const instance = subscribes[0]?.clientInstanceID
     expect(instance).toMatch(/^[0-9a-f]{32}$/)
     expect(claims.map(({ role }) => role)).toEqual(["reviewer"])
     expect(claims.filter((claim) => claim.clientInstanceID === instance)).toHaveLength(
       claims.length,
     )
-    // The release leaves the role's topic out: the role claim holds that topic, not the follow.
     expect(releases).toEqual([
       { sessionID: "ses_claude", topics: [issueTopic], clientInstanceID: instance },
     ])
@@ -360,16 +344,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
   await writeFile(roleFile, JSON.stringify({ session_id: "ses_claude", role: "reviewer" }))
-  // Another channel server resumed this session id, registered under its own client instance and
-  // holds the role, so the listener refuses this claim and names that predecessor holder. The
-  // record is keyed by session id in a state directory both processes share: deleting it here
-  // would take the live holder's only way back to the role.
-  //
-  // That holder is this session's own id, which is also what the server this process restarted
-  // left standing: the listener grants the claim the moment nobody has answered for it inside
-  // its live window, so the restore stays pending and every heartbeat asks again. One claim at
-  // boot and no more would cost a `--resume` inside the window its role for the life of the
-  // process (dispatch://INFRA-783).
   const setRoles: unknown[] = []
   let standingClaim = true
   const client = recordingClient([], {
@@ -393,8 +367,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       role: "reviewer",
     })
 
-    // Nobody answers for the standing claim any more: the window has passed, and the listener
-    // grants the claim this process never stopped making.
     standingClaim = false
     await waitFor(
       async () => (await readPersistedRole(roleFile))?.client_instance_id !== undefined,
@@ -425,10 +397,6 @@ test("a refused claim naming a third session holder drops the predecessor's reco
   const roleFile = roleStateFile(stateDirectory, "ses_claude")
   await mkdir(dirname(roleFile), { recursive: true })
   await writeFile(roleFile, JSON.stringify({ session_id: "ses_claude", role: "reviewer" }))
-  // The role has moved on to a session this one never was: the predecessor demonstrably no
-  // longer holds it, and its record is the one thing that would claim otherwise. There is
-  // nothing here to wait for either — that session holds the role, and no window of this one's
-  // passing changes it — so the refusal ends the role rather than queueing a retry.
   const registrations: string[] = []
   const setRoles: unknown[] = []
   const client = recordingClient([], {
@@ -447,8 +415,6 @@ test("a refused claim naming a third session holder drops the predecessor's reco
 
   try {
     expect(await readdir(join(stateDirectory, "roles"))).toEqual([])
-    // The startup registration and two heartbeats after it, each of which would have asked
-    // again had the refusal left a restore pending.
     await waitFor(
       async () => registrations.length >= 3,
       "three registrations: the startup's and two heartbeats",
@@ -464,11 +430,10 @@ test("every registration and both deregistrations carry the one client instance 
   const identity = new SessionIdentity("ses_old", "/tmp")
   const handoff = sessionHandoffFile(stateDirectory, 785)
   await writeSessionHandoff(handoff, "ses_old")
-  /** What each call carried, with the instance id as the client's own API has it: optional, so
-   * a call that sent none shows as one and the assertions below catch it. */
   interface InstanceCall {
     readonly sessionID: string
     readonly clientInstanceID?: string | undefined
+    readonly timeoutMs?: number
   }
   const subscribes: InstanceCall[] = []
   const deregistrations: InstanceCall[] = []
@@ -486,8 +451,6 @@ test("every registration and both deregistrations carry the one client instance 
   )
 
   try {
-    // The id is minted per process and random, so it is read back from the first registration
-    // rather than named here: 128 bits as lower-case hex.
     const instance = subscribes[0]?.clientInstanceID
     expect(instance).toMatch(/^[0-9a-f]{32}$/)
     await writeSessionHandoff(handoff, "ses_new")
@@ -497,11 +460,9 @@ test("every registration and both deregistrations carry the one client instance 
     )
     await session.shutdown()
 
-    // The handoff's deregistration of the old id, then shutdown's of the new one, both this
-    // instance's: the listener keeps an entry another process made under either id.
     expect(deregistrations).toEqual([
       { sessionID: "ses_old", clientInstanceID: instance },
-      { sessionID: "ses_new", clientInstanceID: instance },
+      { sessionID: "ses_new", clientInstanceID: instance, timeoutMs: LISTENER_CALL_TIMEOUT_MS },
     ])
     expect(subscribes.filter((input) => input.clientInstanceID === instance)).toHaveLength(
       subscribes.length,

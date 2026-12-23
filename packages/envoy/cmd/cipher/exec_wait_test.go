@@ -134,7 +134,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 		}
 		b.mu.Lock()
 		if b.grantAt.IsZero() {
-			// afterFirstHold: this read is the first, and its hold has just ended undecided.
 			b.grantAt = b.now().Add(grantAfter)
 		}
 		granted := !b.now().Before(b.grantAt)
@@ -158,9 +157,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, fakeSettings)
 	})
-	// The handlers read publicURL on the server's goroutines, and the request that reaches them
-	// comes from another process, which orders nothing in this one. So the URL is written before
-	// the server starts: the listener is bound unstarted, its address read, and only then served.
 	b.Server = httptest.NewUnstartedServer(mux)
 	publicURL = "http://" + b.Listener.Addr().String()
 	b.Start()
@@ -293,10 +289,18 @@ const backoffVirtualEnv = "AGENT_SECRETS_TEST_BACKOFF_VIRTUAL"
 // other value before it asks anything (backoff_test_hook.go).
 const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
+// peerPatienceEnv raises, in the test build, the budget of each wait on a peer a chain test stands
+// in for inside its own process: the helper probe (identityDeadline), the metadata server's reads
+// (googleidentity.StretchBoundsForTest), each broker call and trade (clientTimeout,
+// cipherclient.StretchTimeoutsForTest) and the settings read that names the store
+// (sourceSettingsTimeout). It takes a Go duration above 0, and the build refuses any other value
+// before it asks anything (backoff_test_hook.go).
+const peerPatienceEnv = "AGENT_SECRETS_TEST_PEER_PATIENCE"
+
 // backoffTag is the build tag of agent-secrets' hooked build, which adds backoff_test_hook.go to
 // its package: that file locks the main goroutine to the process's main thread, takes
-// waitLimitEnv, backoffVirtualEnv and helperPatienceEnv, and records each backoff where
-// backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
+// waitLimitEnv, backoffVirtualEnv, helperPatienceEnv and peerPatienceEnv, and records each
+// backoff where backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
 const backoffTag = "cipher_test_backoff"
 
 // buildRecordingBackoff builds agent-secrets with backoffTag (cmdtest.Build). cmdtest's build key
@@ -357,6 +361,7 @@ func readBackoffs(t *testing.T, log string) []string {
 	return strings.Fields(string(data))
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecLearnsOfTheGrantWithinASecond: against a broker that holds each `wait` read, a request
 // granted 300 ms after its first status read reached the broker is learnt of from a read the
 // broker held across the grant, the read the grant ended, and its value released straight from
@@ -367,8 +372,9 @@ func readBackoffs(t *testing.T, log string) []string {
 // process was held up (requireClientStep), so neither the fake's own wake nor a machine that
 // starved the client fails it. A loop that reads at fixed times with no wait learns of the grant
 // from a read made after it, and that fails the row whatever the timing.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep).
 func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep).
 	const grantAfter = 300 * time.Millisecond
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, false, grantAfter, nil)
@@ -395,6 +401,7 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecLearnsOfAGrantAfterAFullHold: R1's usual case, a person who decides after the first
 // held read has run its whole wait. The build sets the client's wait limit to 1 s (waitLimitEnv),
 // the shortest whole wait the broker takes, so the fake holds the first read for all of the 1 s it
@@ -404,8 +411,9 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 // value is released straight from the answer of the read that answered granted, each step cleared
 // of the time either process was held up (requireClientStep), in 2 status reads. A loop that slept
 // its 2 s backoff after every pending answer, a held one too, asks for that sleep.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep).
 func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep).
 	const limit = 1
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, true, 300*time.Millisecond, nil)
@@ -423,6 +431,7 @@ func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
 	b.requireReleaseFromTheGrantedRead(t)
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTheWaitLimitEndsInsideTheClientsCallTimeout: a held read of the longest wait the broker
 // takes ends before the whole-call timeout of the client every call goes out on (newClient's
 // http.Client) cuts it. A timeout that fell to the limit or under it would cut every undecided
@@ -436,6 +445,7 @@ func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestPollBackoffSleepsWhatItIsAsked: the exec form's real backoff sleeps at least what it was asked; the fake-clock row below does not run time.Sleep.
 func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 	t.Parallel()
@@ -447,6 +457,7 @@ func TestPollBackoffSleepsWhatItIsAsked(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestExecBacksOffAgainstABrokerThatIgnoresWait: a broker from before the parameter answers each
 // read at once, pending until 9 s after the first status read on its injected clock. Each backoff
 // the real CLI requests advances that clock by its requested duration. The broker cannot grant

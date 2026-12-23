@@ -113,8 +113,10 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the four sentences
  * on a refusal cover a phase and a check. A phase's completion is refused
  * `HANDOFF_NOT_CURRENT_PHASE` when the role no longer works that phase
- * (`packages/daemon/internal/api/handoff.go`). The refusal moves nothing, and the daemon sends any
- * next task itself, so the role does nothing more for that work.
+ * (`packages/daemon/internal/api/handoff.go`), and `HANDOFF_NOT_CURRENT_STEP` when it is not of
+ * its task's own current run at the step the task stands at (the workflow core's rule 9a,
+ * `packages/daemon/internal/core/workflow/doc.go`). Neither moves anything, and the daemon sends
+ * any next task itself, so the role does nothing more for that work.
  *
  * A report on a production check is refused `CHECK_NOT_OPEN` with one of two answers, and neither
  * moves anything. The route gives them (`checkReport`, `packages/daemon/internal/api/handoff.go`),
@@ -162,10 +164,13 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  *
  * A completion's key holds the phase entry, the commit and the verdict (`eventID` in
  * `answerCompletion`) and no report, so a completion sent again at the same commit is the same
- * key whatever report it carries: Dispatch keeps the first report under it, another report is
- * refused `HANDOFF_RETRY_CHANGED`, and the intake answers `HANDOFF_ALREADY_RECORDED`. No new
- * report makes a new key, so the reminder's last instruction tells every role to tell its
- * architect. A call that carries no report has a commit in its key too (retro, the merger), a look
+ * key whatever report it carries. Where the daemon took that completion, Dispatch keeps the first
+ * report under the key, another report is refused `HANDOFF_RETRY_CHANGED` and the same report is
+ * answered `HANDOFF_ALREADY_RECORDED`. Where it refused the completion and spent the key, no record
+ * holds the key, so any report is answered `HANDOFF_ALREADY_RECORDED` (daemon API contract entry
+ * `20261220094954`). No new report makes a new key, so the reminder's last instruction tells
+ * every role to tell its architect. A call that carries no report has a commit in its key too
+ * (retro, the merger), a look
  * and its verdict (a check's report, `eventID` in `checkReport`), or the issue and its run (the
  * report of the retro after a close). That instruction rests on the key and on the cases above,
  * not on a kept refusal of a check's report: for a step's completion it follows a kept refusal of
@@ -186,7 +191,7 @@ export function owedReminder(work: string): string {
     "person), call the `legion` tool once with op `declare_wait`, naming what you wait on in " +
     "`waiting_on` and when to look again in `wake_at`: the wait ends at that time or when new " +
     "work comes, and this reminder does not come while it stands. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, do nothing more for that work: the daemon " +
+    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, do nothing more for that work: the daemon " +
     "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
     "answer: when the answer says that the issue has no open production check, do nothing more " +
     "for that report, and when the answer names an open check that opened at another time than " +

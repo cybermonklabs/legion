@@ -511,10 +511,11 @@ func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testin
 
 // forwardStore is the listener as a repeat of a dedupe key meets it: the first publish under a key
 // is the forward it stores for the architect's session, and every later publish under that key is
-// answered from that stored forward, with nothing new sent (forwardRepeat,
-// packages/envoy/cmd/listener/confirmed.go). answers is what each publish is answered, in turn,
-// and nil once they run out, so an answer can be an error for a publish whose forward was stored,
-// as a client timeout or a reset loses the listener's 200. Its role read is fakeRoleListener's.
+// answered from that stored forward, with nothing new sent, as the listener answers one with the
+// first one's bytes (forwardRepeat, packages/envoy/cmd/listener/confirmed.go). answers is what
+// each publish is answered, in turn, and nil once they run out, so an answer can be an error for a
+// publish whose forward was stored, as a client timeout or a reset loses the listener's 200. Its
+// role read is fakeRoleListener's.
 type forwardStore struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -526,7 +527,7 @@ type forwardStore struct {
 func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key string) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	notice := payload.(record.Notice)
+	notice := unmarked(payload).(record.Notice)
 	l.publishes = append(l.publishes, notice)
 	if _, repeat := l.stored[key]; !repeat {
 		if l.stored == nil {
@@ -542,9 +543,9 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	return "", answer
 }
 
-func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	_, err := l.Publish(ctx, topic, message, payload, key)
-	return false, err
+func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	holder, err := l.Publish(ctx, topic, message, payload, key)
+	return false, holder, err
 }
 
 // read is the notice the architect's session holds under key, the forward stored first, and
@@ -564,17 +565,18 @@ func (l *forwardStore) sent() []record.Notice {
 }
 
 // A catch-up whose first publish the listener stored, but whose answer the daemon lost, keeps the
-// kept approval that publish withheld, although the retry the daemon sees answered names it. The
-// catch-up is delivered in a fill window (fillWindow), so its text withholds the approval, and the
-// listener answers that publish with an error after it stored the forward: the row retries, and
-// nothing is told. Before the retry, the digest of version 9 reports the approval not current and
-// the step is told closed, so the retry writes Decided again naming the pair at version 9. The
-// listener answers that repeat of the key from the forward it stored, so the architect's session
-// holds only the first text, which withheld the approval. The delivery marked the key withheld
-// before that first publish (withheldKept), so the settle after the telling forgets the decision
-// and leaves the approval's row standing, claimed and held by nothing, for the next start or ready
-// to name (settleTold). A mark written with the telling would answer for the retry's text, which
-// named the approval, and the settle would forget its row untold.
+// kept approval that publish withheld, and its retry sends that same text. The catch-up is
+// delivered in a fill window (fillWindow), so its text withholds the approval, and the listener
+// answers that publish with an error after it stored the forward: the row retries, and nothing is
+// told. Before the retry, the digest of version 9 reports the approval not current and the step is
+// told closed, which a text composed again would name. The retry does not compose the text again:
+// it sends the bytes of the row's first publish (firstPublish), so the listener names it the
+// message it stored and the architect is not woken a second time. The delivery marked the key
+// withheld before that first publish (withheldKept), so the settle after the telling forgets the
+// decision and leaves the approval's row standing, claimed and held by nothing, for the next start
+// or ready to name (settleTold). A mark written with the telling, by the attempt the daemon saw
+// answered, which did not compose the text again, would mark nothing, and the settle would forget
+// its row untold.
 func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -583,7 +585,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	w.runner.notices = listener
 
 	leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-	_, key := queued.Published(leased.ID)
+	key := queued.PublishKey(leased)
 	lost := w.runner.notice(ctx, leased, queued)
 	if lost == nil {
 		t.Fatal("the delivery whose answer was lost finished, want it to fail so that the row retries")
@@ -611,7 +613,11 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	if len(sent) != 2 {
 		t.Fatalf("the listener was sent %d publishes, want the first and its retry", len(sent))
 	}
-	mustName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(9))
+	if sent[1].CatchUp.Decided != sent[0].CatchUp.Decided {
+		t.Fatalf("the retry named %q, want the first publish's text again, %q: a retry composed again is a second message to the listener",
+			sent[1].CatchUp.Decided, sent[0].CatchUp.Decided)
+	}
+	mustNotName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence)
 	w.keptUnclaimed(t, "the forward the session holds withheld it")
 }
 

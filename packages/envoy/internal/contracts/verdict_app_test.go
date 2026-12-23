@@ -1,6 +1,10 @@
 package contracts
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/checknames"
+)
 
 // The verdict App's id and GitHub Actions' App's, as the text of the numbers GitHub's own JSON
 // carries them as.
@@ -21,12 +25,12 @@ func TestLegionVerdictRunsCountOnlyFromTheVerdictApp(t *testing.T) {
 	}{
 		{name: "tester", appID: verdictApp, verdictAppID: verdictApp, want: VerdictTrusted},
 		{name: "architect", appID: verdictApp, verdictAppID: verdictApp, want: VerdictTrusted},
-		{name: LegionVerdictCheck, appID: verdictApp, verdictAppID: verdictApp, want: VerdictAppsOwnRun},
+		{name: checknames.LegionVerdictCheck, appID: verdictApp, verdictAppID: verdictApp, want: VerdictAppsOwnRun},
 		{name: "tester", appID: actionsApp, verdictAppID: verdictApp, want: VerdictUntrusted},
 		{name: "architect", appID: "", verdictAppID: verdictApp, want: VerdictUntrusted},
-		{name: LegionVerdictCheck, appID: actionsApp, verdictAppID: verdictApp, want: VerdictUntrusted},
+		{name: checknames.LegionVerdictCheck, appID: actionsApp, verdictAppID: verdictApp, want: VerdictUntrusted},
 		{name: "tester", appID: verdictApp, verdictAppID: "", want: VerdictNoVerdictApp},
-		{name: LegionVerdictCheck, appID: verdictApp, verdictAppID: "", want: VerdictNoVerdictApp},
+		{name: checknames.LegionVerdictCheck, appID: verdictApp, verdictAppID: "", want: VerdictNoVerdictApp},
 		{name: "unit-tests", appID: actionsApp, verdictAppID: verdictApp, want: VerdictNotAVerdict},
 		{name: "unit-tests", appID: actionsApp, verdictAppID: "", want: VerdictNotAVerdict},
 	} {
@@ -46,8 +50,8 @@ func TestMergeBotRunIsNoCIProof(t *testing.T) {
 		name string
 		want bool
 	}{
-		{name: MergeBotCheck, want: true},
-		{name: MergeWindowCheck, want: true},
+		{name: checknames.MergeBotCheck, want: true},
+		{name: checknames.MergeWindowCheck, want: true},
 		{name: "ci-ok", want: false},
 		{name: "merge-bot-check", want: false},
 		{name: "", want: false},

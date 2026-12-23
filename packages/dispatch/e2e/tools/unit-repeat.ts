@@ -1,19 +1,17 @@
-/** `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>]
+/** `bun run test:repeat --lane <web|web-cold> [--reruns <k>] [--seed <n>]
  *  [--deadline <s>] --out <dir>`: runs one lane of the Dispatch unit suite with every test run `k`
  *  times, and reports each row that failed.
  *
  *    bun run test:repeat --lane web --out /tmp/repeat-web
  *    bun run test:repeat --lane web-cold --reruns 1 --out /tmp/repeat-web-cold
- *    bun run test:repeat --lane harness --reruns 5 --seed 1234 --out /tmp/repeat-harness
- *    bun run test:repeat --lane harness --deadline 7800 --out /tmp/repeat-harness
  *
  *  The web lane is `bun run test:web web/src`. The web-cold lane is
  *  `bun run test:web:cold web/src`: the web lane with each module the web app loads lazily held
  *  back on each load once a file's rows begin, as web/src/__tests__/hold-lazy-loads.ts lists
  *  them. A rerun of a file keeps the modules its first run loaded, so only the first run of each
- *  file is cold: run that lane with `--reruns 1`. The harness lane is
- *  `bun run test:harness e2e/__tests__`. The tool runs the lane from this package's directory,
- *  whatever directory it starts in. It adds `--seed`, `--rerun-each` and Bun's junit reporter. It
+ *  file is cold: run that lane with `--reruns 1`. The tool runs the lane from this package's
+ *  directory, whatever directory it starts in. It adds `--seed`, `--rerun-each` and Bun's junit
+ *  reporter. It
  *  prints the seed before the run starts, so a run killed midway still names its seed. During the
  *  run it prints only Bun's summary lines. Bun's whole output goes to `<out>/bun.log`.
  *
@@ -117,7 +115,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-export type Lane = "web" | "web-cold" | "harness";
+export type Lane = "web" | "web-cold";
 
 interface LaneScript {
   /** The script of package.json that runs the lane. */
@@ -129,7 +127,6 @@ interface LaneScript {
 const lanes: Readonly<Record<Lane, LaneScript>> = {
   web: { script: "test:web", target: "web/src" },
   "web-cold": { script: "test:web:cold", target: "web/src" },
-  harness: { script: "test:harness", target: "e2e/__tests__" },
 };
 
 const laneNames = Object.keys(lanes);
@@ -190,10 +187,10 @@ const PIPE_GRACE_MS = 2_000;
  *  before it reported, with the message "worker process crashed before reporting results". */
 const WORKER_CRASHED = "(worker crashed)";
 
-/** The value `--lane` takes, as the usage writes it: `<web|web-cold|harness>`. */
+/** The value `--lane` takes, as the usage writes it: `<web|web-cold>`. */
 const laneChoice = `<${laneNames.join("|")}>`;
 
-/** The lanes as a refusal names them: `web, web-cold or harness`. */
+/** The lanes as a refusal names them: `web or web-cold`. */
 const laneList = `${laneNames.slice(0, -1).join(", ")} or ${laneNames.at(-1)}`;
 
 const usage =
@@ -1650,7 +1647,7 @@ export function markdown(report: Report): string {
       ...fenced(row.message, "text"),
       "",
       "To run its file again in the order it failed in, run this from `packages/dispatch`. A",
-      "failure that came from the lane's load can pass there: docs/testing.md (\"A Dispatch unit",
+      "failure that came from the lane's load can pass there: docs/testing/a-dispatch-unit-test-runs-in-random-order.md (\"A Dispatch unit",
       'test runs in random order") says what it needs.',
       "",
       ...fenced(row.reproduce, "sh"),

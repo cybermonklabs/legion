@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "runner",
@@ -39,57 +40,40 @@ go_library(
 
 go_test(
     name = "runner_test",
+    size = "medium",  # keep
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
         "build_test.go",
-        "check_cancel_test.go",
-        "check_concurrency_test.go",
-        "clock_test.go",
         "cpus_test.go",
-        "depths_test.go",
-        "enforce_limit_test.go",
-        "entries_test.go",
-        "explored_test.go",
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
-        "faults_early_test.go",
-        "faults_ready_test.go",
-        "fuzz_serial_test.go",
         "go_limit_test.go",
-        "inputs_test.go",
         "interrupt_report_test.go",
-        "lanes_test.go",
         "lean_test.go",
-        "legs_test.go",
         "limit_test.go",
-        "overlap_test.go",
         "owned_endpoint_test.go",
-        "parallel_test.go",
         "quint_test.go",
         "replacement_chain_test.go",
         "replacements_test.go",
         "runner_test.go",
         "search_test.go",
         "simulate_bound_misses_test.go",
-        "simulate_fault_test.go",
-        "stage_batches_test.go",
         "stages_test.go",
         "temporal_attribution_test.go",
-        "test_backend_test.go",
         "tlc_test.go",
         "workspace_test.go",
     ],
-    # Every test but the nested model command, which runner_nested_command_test runs.
     args = [
         "-test.skip",
         anchored(["TestActualNestedModelCommand"]),
     ],  # keep
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 120,  # keep
     embed = [":runner"],
     deps = [
+        "//packages/envoy/testwait",
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
@@ -100,23 +84,56 @@ go_test(
     ],
 )
 
-# TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
-# (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
-# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
-# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
-# names paths of.
+# keep
+go_srcs(
+    name = "nested_models_go_srcs",
+    deps = ["//tools/models/cmd/models"],
+)
+
+# keep
+go_srcs(
+    name = "nested_replay_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/modelreplay/fixturelock",
+        "//packages/envoy/modelreplay/roleepoch:roleepoch_test",
+    ],
+)
+
 # keep
 go_test_part(
     name = "runner_nested_command_test",
+    size = "small",
+    timeout = "short",
     of = "runner_test",
     args = [
         "-test.run",
         anchored(["TestActualNestedModelCommand"]),
     ],
-    data = ["//:tree"],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = [
+        ":nested_models_go_srcs",
+        ":nested_replay_go_srcs",
+        "//:.github/ci-tools.yaml",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//packages/envoy/cmd/dispatch:merge_state.go",
+        "//packages/envoy/cmd/dispatch:startup_github_loops.go",
+        "//packages/envoy/cmd/listener:merge_state.go",
+        "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
+        "//packages/envoy/internal/dispatch/githubapp:client.go",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/webhook:github.go",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
+        "//packages/envoy/modelreplay/roleepoch:tree",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:nested_manifest_paths",
+    ],
+    deadline = 60,
+    tools = [
+        "go",
+        "source_tree",
     ],
 )

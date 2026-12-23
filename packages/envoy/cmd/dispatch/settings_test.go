@@ -16,17 +16,21 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -473,7 +478,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	}
 	handler, background := routes.New(appCtx)
 	t.Cleanup(func() {
-		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay, mention sender) to end once the test's lifetime ended", background.Wait)
+		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
 	return handler
 }
@@ -488,7 +493,9 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // is testSigningKey and the session store holds every session at generation 0 (currentSessions)
 // unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
 // case that gives no document service (built.Docs) gets one over the router's store, event broker,
-// identity and server URL, which is shut down once t ends.
+// identity and server URL, which is shut down once t ends. The identity and the router share one
+// identity cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
+// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	if built.SigningKey.Empty() {
@@ -500,7 +507,10 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}
 	}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if built.IdentityCache == nil {
+		built.IdentityCache = identity.NewCache(clock.Real())
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -579,15 +589,25 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 }
 
 // signInRouter is the router main serves for boot over people, with the sign-in pool's code flow
-// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), and a store of its own, whose
+// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), which the test arms with its
+// give-up (docs/testing/a-product-bound-a-test-does-not-measure.md), and a store of its own, whose
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
-	flow := signInFlow(boot)
+	return signInRouterOn(t, boot, people, nil)
+}
+
+// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
+// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
+// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
+// dating stands for would do. A nil cache is one on the real clock, as main builds it.
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+	t.Helper()
+	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
@@ -720,9 +740,9 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 
 // TestEverySettingReachesItsReader holds every table row to a behavior test registered by the
 // feature that declares it.
+//
+//nolint:paralleltest // its cases replace the process's default logger (logtest.SetDefault) and set environment variables for the whole process (t.Setenv).
 func TestEverySettingReachesItsReader(t *testing.T) {
-	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
-	// environment variables for the whole process (t.Setenv).
 	cases := maps.Clone(settingReaderCases)
 	runCase := func(name string) {
 		test, ok := cases[name]
@@ -770,26 +790,31 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build,
-// at block schema 19, creates the five elements the raise to 19 writes, with
-// DISPATCH_TEST_CREATE_STAGED=1 or without it: plan_role, check's ci_repo and branches, and
-// plan_task's size and issue, each in a document of its own that holds none before. The shipped
-// manifest stages nothing, so the setting's reader is shown on a store that stages an element: the
-// test moves plan_role's creatable_since in the store to 20, the version after this build's, as an
-// unrelated later raise would leave it, and the process, which installs its schema from the
-// store's nodes, refuses a plan that puts plan_role into a document that holds none unless the
-// setting is given. It is the half of TestEverySettingReachesItsReader's case for that setting
-// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log. The hook on a made-up element is pmdoc's
-// TestATestProcessCreatesAStagedElementOnlyWhenTold. The check carrying ci_repo keeps the rules of
-// a check CI proves (ci_check set, no run, no when but the default before_merge, and a negative
-// control), so the schema alone decides its answer. Each process also takes a document that puts a
-// decision, and a plan that puts merges, into a document that holds none.
+// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
+// creates four of the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or
+// without it: check's ci_repo and branches and plan_task's size and issue, each in a document of
+// its own that holds none before. It creates each element this build stages only with the
+// setting: plan_task's pull_request and workspace, which the shipped manifest reads and does not
+// create, and plan_role, which the test holds back in the store, so that the setting's reader is
+// shown on a staged element whatever the shipped manifest stages: the test moves plan_role's
+// creatable_since in the store to the version after this build's, as an unrelated later raise
+// would leave it, and the process installs its schema from the store's nodes. Without the setting
+// the process refuses a document that puts any of them into a document that holds none, and with
+// it the process stores the document and keeps the element. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process environment and no log. The hook on
+// a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. The check
+// carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run, no when but the
+// default before_merge, and a negative control), so the schema alone decides its answer. Each
+// process also takes a document that puts a decision, and a plan that puts merges, into a document
+// that holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	staged := struct{ element, name, content string }{
-		`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n",
+	staged := []struct{ element, name, content, kept string }{
+		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n", ":::plan_role{#prober"},
+		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n", `workspace="worktree"`},
+		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n", `pull_request="acme/widgets#41"`},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
@@ -822,35 +847,49 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
 			}
 		}
-		body, err := json.Marshal(map[string]string{"name": staged.name, "content": staged.content})
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
-		var refused struct {
-			Error string `json:"error"`
-		}
-		refusal := ""
-		if run.refuses {
-			refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
-		}
-		if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
-			t.Errorf("%v: the post of a document holding %s, which the store stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+		for _, staged := range staged {
+			body, err := json.Marshal(map[string]string{"name": staged.name, "content": staged.content})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+			var written struct {
+				Error    string `json:"error"`
+				Artifact struct {
+					ID string `json:"id"`
+				} `json:"artifact"`
+			}
+			refusal := ""
+			if run.refuses {
+				refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
+			}
+			if err := json.Unmarshal(answer.body, &written); err != nil || answer.status != run.status || !strings.Contains(written.Error, refusal) {
+				t.Errorf("%v: the post of a document holding %s, which this build stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+				continue
+			}
+			if !run.refuses {
+				if text := process.documentText(t, written.Artifact.ID); !strings.Contains(text, staged.kept) {
+					t.Errorf("%v: the document the staged write of %s stored reads %q, want it to keep %q", run.env, staged.element, text, staged.kept)
+				}
+			}
 		}
 	}
 }
 
-// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store from 19 to 20,
-// the version after this build's, as an unrelated later raise would leave it: the node's
-// attributes and a later tuple of the value, both by a writer of the test's own. A process started
-// on the store installs its schema from these nodes, so it reads plan_role and creates none.
+// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store to the version
+// after this build's, as an unrelated later raise would leave it: the node's attributes and a later
+// tuple of the value, both by a writer of the test's own. A process started on the store installs
+// its schema from these nodes, so it reads plan_role and creates none.
 func stageThePlanRoleInTheStore(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', '20') where kind = 'supertag' and id = 'plan_role';
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values ('supertag', 'plan_role', 'creatable_since', 'value', '20', now(), '{"kind":"system","id":"staged-setting-test"}'::jsonb, 0, null, true);
-`); err != nil {
+	ctx := context.Background()
+	later := pmdoc.BuiltSchemaVersion() + 1
+	if _, err := database.Pool.Exec(ctx, `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
+where kind = 'supertag' and id = 'plan_role'`, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+values ('supertag', 'plan_role', 'creatable_since', 'value', $1::text, now(), '{"kind":"system","id":"staged-setting-test"}'::jsonb, 0, null, true)`, strconv.Itoa(later)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -955,6 +994,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		SettleDelay:       11 * time.Second,
 		MarkWait:          12 * time.Second,
 		UnrecordedMarkTTL: 13 * time.Second,
+		RoomQueryDeadline: clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
@@ -968,6 +1008,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"Settle", got.Settle, boot.SettleDelay},
 		{"MarkWait", got.MarkWait, boot.MarkWait},
 		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
+		{"RoomQueryDeadline", got.RoomQueryDeadline, boot.RoomQueryDeadline},
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
@@ -1149,4 +1190,19 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 			}
 		})
 	}
+}
+
+func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+	t.Parallel()
+	requireConfigCheck(t, nil, 0, "OK")
+	for _, value := range []string{"on", "off"} {
+		t.Run(value, func(t *testing.T) {
+			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
+		})
+	}
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	t.Run("invalid", func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	})
 }

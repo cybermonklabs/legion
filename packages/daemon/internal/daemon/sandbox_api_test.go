@@ -18,6 +18,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // sandboxNamespace is the namespace every object of these tests' cluster lives in, the one
@@ -50,7 +52,12 @@ const sandboxNamespace = "legion"
 // in this rig, a real `legion launcher` per role.
 type issueSandboxAPI struct {
 	// url is the server a test served the API on (serve), empty until one did.
-	url     string
+	url string
+	// prefix opens every uid this API stamps and every disk it names, so two of them standing for
+	// two clusters never stamp one uid on two objects: a claim's locator names its pod by uid,
+	// and a pod of one cluster read as a pod of the other would be a restart adopting what it
+	// never ran. An API standing alone leaves it empty.
+	prefix  string
 	mu      sync.Mutex
 	rv      int64
 	objects map[string]map[string]map[string]any
@@ -63,11 +70,16 @@ type issueSandboxAPI struct {
 	// disks are the disks of the Sandboxes' pods, by Sandbox name, while they exist: an issue
 	// pod's disk is its own generic ephemeral volume, whose claim `<pod>-issue` the pod owns, so
 	// a Sandbox's arrival stands for its pod's disk and only the Sandbox's foreground delete,
-	// which garbage collection carries through the pod to the claim, takes it. deletes are the
-	// options each Sandbox delete was asked with, and created every Sandbox a test's daemon made.
-	disks   map[string]bool
-	deletes map[string]metav1.DeleteOptions
-	created []string
+	// which garbage collection carries through the pod to the claim, takes it. diskIDs names each
+	// disk a Sandbox's arrival made by an id no other disk of this API had, so a pod the
+	// controller makes again for the same Sandbox is told from a pod on a new disk; diskCount
+	// numbers them. deletes are the options each Sandbox delete was asked with, and created
+	// every Sandbox a test's daemon made.
+	disks     map[string]bool
+	diskIDs   map[string]string
+	diskCount int
+	deletes   map[string]metav1.DeleteOptions
+	created   []string
 	// onPodReady runs, off the API's lock, for every pod the controller created and reported
 	// Ready, with the pod's own uid and each of its roles' launcher tokens, once its launchers can
 	// be accepted (starting); onPodGone for every pod it deleted. Both are the rig's.
@@ -151,14 +163,15 @@ func kubeResourceOf(name string) (kubeResource, bool) {
 // newIssueSandboxAPI is the API holding sandboxes, each with the disk of the pod it stands for.
 // It serves nothing of itself: a caller mounts it on a server of its own, or calls serve.
 func newIssueSandboxAPI(sandboxes ...map[string]any) *issueSandboxAPI {
-	a := &issueSandboxAPI{objects: map[string]map[string]map[string]any{},
-		watches: map[string][]chan kubeEvent{}, disks: map[string]bool{}, deletes: map[string]metav1.DeleteOptions{}}
+	a := &issueSandboxAPI{objects: map[string]map[string]map[string]any{}, watches: map[string][]chan kubeEvent{},
+		disks: map[string]bool{}, diskIDs: map[string]string{}, deletes: map[string]metav1.DeleteOptions{}}
 	for _, r := range kubeResources {
 		a.objects[r.resource] = map[string]map[string]any{}
 	}
 	for _, object := range sandboxes {
 		name := object["metadata"].(map[string]any)["name"].(string)
-		a.objects["sandboxes"][name], a.disks[name] = object, true
+		a.objects["sandboxes"][name] = object
+		a.newDiskLocked(name)
 	}
 	return a
 }
@@ -245,10 +258,16 @@ func (a *issueSandboxAPI) loop(t *testing.T, pass func()) func() {
 			}
 		}
 	}()
-	stopController := sync.OnceFunc(func() {
+	// Not a sync.OnceFunc: a FailNow inside one panics instead of ending the test.
+	stopped := false
+	stopController := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		close(stop)
-		<-done
-	})
+		testwait.Receive(t, "the controller stand-in to stop", done)
+	}
 	t.Cleanup(stopController)
 	return stopController
 }
@@ -531,7 +550,7 @@ func (a *issueSandboxAPI) createPodLocked(name string, sandbox map[string]any) s
 		}
 	}
 	a.uids++
-	podUID := fmt.Sprintf("uid-pod-%d", a.uids)
+	podUID := fmt.Sprintf("%suid-pod-%d", a.prefix, a.uids)
 	podSpec["nodeName"] = "ip-192-0-2-7"
 	pod := map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
@@ -768,13 +787,6 @@ func (a *issueSandboxAPI) uid(name string) string {
 	return uid
 }
 
-// disk is whether the disk of the Sandbox's pod, the claim that pod owns, still exists.
-func (a *issueSandboxAPI) disk(name string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.disks[name]
-}
-
 // deleted is the options of the Sandbox's delete, and whether one was requested.
 func (a *issueSandboxAPI) deleted(name string) (metav1.DeleteOptions, bool) {
 	a.mu.Lock()
@@ -945,12 +957,13 @@ func (a *issueSandboxAPI) create(w http.ResponseWriter, r *http.Request, kind ku
 		return
 	}
 	a.uids++
-	meta["uid"], meta["generation"] = fmt.Sprintf("uid-%s-%d", kind.resource, a.uids), float64(1)
+	meta["uid"], meta["generation"] = fmt.Sprintf("%suid-%s-%d", a.prefix, kind.resource, a.uids), float64(1)
 	meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	object["apiVersion"], object["kind"] = kind.apiVersion, kind.kind
 	stored := a.putLocked(kind.resource, name, object)
 	if kind.resource == "sandboxes" {
-		a.disks[name], a.created = true, append(a.created, name)
+		a.newDiskLocked(name)
+		a.created = append(a.created, name)
 		// The controller makes the headless Service of a Sandbox that asks for one as soon as the
 		// Sandbox arrives, so a test that runs no controller loop still sees it.
 		if spec, _ := stored["spec"].(map[string]any); spec["service"] == true {
@@ -990,10 +1003,12 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 	_ = json.NewEncoder(w).Encode(stored)
 }
 
-// patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, each with its
-// `test` preconditions) or a JSON merge patch (a role's address record, a suspension naming a
-// displaced pod), as outbox_issue_suspend_test.go's stand-in does.
-// Only a changed Sandbox spec bumps its generation, once per patch.
+// patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, and the
+// gateway-class mark on its pod template, each with its `test` preconditions) or a JSON merge
+// patch (a role's address record, a suspension naming a displaced pod), as
+// outbox_issue_suspend_test.go's stand-in does.
+// Only a changed Sandbox spec bumps its generation, once per patch; the pod template, and so the
+// gateway-class mark on it, is part of that spec.
 func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kubeResource, name string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -1033,9 +1048,36 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 			switch {
 			case op.Op == "test" && op.Path == "/metadata/uid" && op.Value == meta["uid"]:
 			case op.Op == "test" && op.Path == "/metadata/resourceVersion" && op.Value == meta["resourceVersion"]:
+			case op.Op == "test" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				held, key, found := podTemplateMetadataAt(spec, op.Path)
+				if value, ok := held[key]; !found || !ok || value != op.Value {
+					http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
+					return
+				}
 			case op.Op == "test":
 				http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
 				return
+			case op.Op == "add" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				field, token, keyed := strings.Cut(strings.TrimPrefix(op.Path, podTemplateMetadataPath), "/")
+				metadata := podTemplateMetadata(spec)
+				held, _ := metadata[field].(map[string]any)
+				switch {
+				case !keyed:
+					metadata[field] = op.Value
+				case held == nil:
+					metadata[field] = map[string]any{kubePointer(token): op.Value}
+				default:
+					held[kubePointer(token)] = op.Value
+				}
+				specPatched = true
+			case op.Op == "remove" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				held, key, found := podTemplateMetadataAt(spec, op.Path)
+				if _, ok := held[key]; !found || !ok {
+					http.Error(w, "unexpected patch: a remove of "+op.Path+", which the template does not hold", http.StatusConflict)
+					return
+				}
+				delete(held, key)
+				specPatched = true
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/spec/"):
 				spec[kubePointer(strings.TrimPrefix(op.Path, "/spec/"))] = op.Value
 				specPatched = true
@@ -1077,6 +1119,36 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 // kubePointer is one JSON Pointer token with its escapes undone.
 func kubePointer(token string) string {
 	return strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+}
+
+// podTemplateMetadataPath is the JSON pointer under which the runtime's patches of the
+// gateway-class mark name the pod template's labels and annotations, each map whole
+// (`.../labels`) or one key of it (`.../labels/legion.dev~1gateway-class`).
+const podTemplateMetadataPath = "/spec/podTemplate/metadata/"
+
+// podTemplateMetadata is spec's pod template metadata, made where the template has none.
+func podTemplateMetadata(spec map[string]any) map[string]any {
+	template, _ := spec["podTemplate"].(map[string]any)
+	if template == nil {
+		template = map[string]any{}
+		spec["podTemplate"] = template
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	return metadata
+}
+
+// podTemplateMetadataAt is the map of spec's pod template metadata that path, under
+// podTemplateMetadataPath, names one key of (its labels or annotations), and that key with its
+// escapes undone; found is false where path names a whole map, or a key of a map the template
+// does not hold.
+func podTemplateMetadataAt(spec map[string]any, path string) (held map[string]any, key string, found bool) {
+	field, token, keyed := strings.Cut(strings.TrimPrefix(path, podTemplateMetadataPath), "/")
+	held, _ = podTemplateMetadata(spec)[field].(map[string]any)
+	return held, kubePointer(token), keyed && held != nil
 }
 
 func kubeGeneration(meta map[string]any) float64 {
@@ -1131,6 +1203,7 @@ func (a *issueSandboxAPI) remove(w http.ResponseWriter, r *http.Request, kind ku
 		a.deletes[name] = options
 		if options.PropagationPolicy != nil && *options.PropagationPolicy == metav1.DeletePropagationForeground {
 			delete(a.disks, name)
+			delete(a.diskIDs, name)
 		}
 	}
 	a.mu.Unlock()

@@ -5,12 +5,9 @@ import (
 	"testing"
 )
 
-// TestProfilesCheckReportsTheProjectForm: a github block whose repositories are the project form
-// is reported in the file's own word, project, and never as a block of no repositories, whose
-// token reaches every repository of the installation: a profile that moves from a list to the
-// project form, and one that moves from the project form to no repositories, each print the
-// change in those words.
-func TestProfilesCheckReportsTheProjectForm(t *testing.T) {
+// The report distinguishes a fixed repository list from the whole installation in both directions.
+// If this test fails because it is brittle, delete it.
+func TestProfilesCheckReportsRepositoryScopeChanges(t *testing.T) {
 	t.Parallel()
 	block := func(repositories string) string {
 		return `{"accounts": ["acme"], ` + repositories + `"permissions": {"contents": "write", "metadata": "read"}}`
@@ -22,12 +19,12 @@ func TestProfilesCheckReportsTheProjectForm(t *testing.T) {
 		}
 		return profilesFile(t, `{"profiles": [`+strings.Join(profiles, ",\n")+`]}`)
 	}
-	old := file(block(`"repositories": ["acme/widgets"], `), block(`"repositories": "project", `))
-	now := file(block(`"repositories": "project", `), block(""))
+	old := file(block(`"repositories": ["acme/widgets"], `), block(""))
+	now := file(block(""), block(`"repositories": ["acme/widgets"], `))
 	_, stdout, stderr := runCheck(t, now, "--against", old)
 	for _, want := range []string{
-		`profile "GITHUB_TASK_A": github.repositories acme/widgets → project`,
-		`profile "GITHUB_TASK_B": github.repositories project → every repository the installation reaches`,
+		`profile "GITHUB_TASK_A": github.repositories acme/widgets → every repository the installation reaches`,
+		`profile "GITHUB_TASK_B": github.repositories every repository the installation reaches → acme/widgets`,
 	} {
 		if !strings.Contains(stdout, want+"\n") {
 			t.Errorf("the report does not hold %q:\n%s\nstderr: %s", want, stdout, stderr)

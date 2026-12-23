@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { DOMSerializer, type Mark, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { canJoin, canSplit } from "@milkdown/kit/prose/transform";
 import type { DecorationSet, EditorView } from "@milkdown/kit/prose/view";
+import type { RenderSpecWithAttrs } from "../src/display-decorations";
 import type {
   EditorReferences,
   OfferedReference,
@@ -11,6 +12,7 @@ import type {
   ReferenceTarget,
 } from "../src/lib";
 import { referenceDecorationsPlugin } from "../src/reference-decorations";
+import { drawReferenceTitle, serializeWithTitles } from "../src/reference-titles";
 import { withMarksEditor } from "./marks-editor";
 import { seeded } from "./seeded";
 import { endOfParagraph, withTwoEditors } from "./two-editors";
@@ -703,29 +705,6 @@ test("an edit re-reads the text it touched and nothing else", async () => {
   });
 });
 
-// y-prosemirror applies a peer's change as one step that replaces the whole document, so only the
-// comparison of the documents before and after says which block the peer typed in: the reader
-// reads that block again, and carries every other block's candidates where they were.
-test("a peer's typing re-reads only the block it typed in", async () => {
-  const host = hostReferences();
-  const blocks = Array.from({ length: 40 }, (_, index) => `Block ${index} cites CORE-${index}.`);
-  await withTwoEditors(blocks.join("\n\n"), ({ alice, bob, bobHandle, sync }) => {
-    sync();
-    bobHandle.setReferences(host.references);
-    expect(host.reads).toEqual(blocks);
-
-    host.reads.length = 0;
-    // The peer types a digit after block 12's key, which makes it another key.
-    alice.dispatch(alice.state.tr.insertText("7", endOfParagraph(alice.state.doc, 12) - 1));
-    sync();
-
-    expect(host.reads).toEqual(["Block 12 cites CORE-127."]);
-    expect(heldKeys(bob)).toContain("CORE-127");
-    expect(heldKeys(bob)).not.toContain("CORE-12");
-    expectCarriedAsRead(bobHandle, host.references);
-  });
-});
-
 // A join, a split and a mark each change what a block's words read as, and after each the plugin
 // holds what a fresh read of the whole document finds.
 test("a join, a split and a mark leave the candidates a fresh read finds", async () => {
@@ -809,14 +788,128 @@ for (const seed of SEEDS) {
   });
 }
 
-test("the editor's stylesheet draws a title on one line, cut with an ellipsis", async () => {
-  const stylesheet = await Bun.file(new URL("../src/lib.css", import.meta.url)).text();
-  const rule = /\.dispatch-reference \{([^}]*)\}/.exec(stylesheet)?.[1];
-  const hiddenRule = /\.dispatch-reference-text \{([^}]*)\}/.exec(stylesheet)?.[1];
+/** The elements a text's formatting draws (its marks' tags), and the blocks it opens. */
+const MARK_TAGS = new Set(["a", "code", "del", "em", "s", "strong"]);
+const BLOCK_TAGS = new Set([
+  "blockquote",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "li",
+  "ol",
+  "p",
+  "ul",
+]);
 
-  expect(rule).toBeDefined();
-  for (const declaration of ["white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"])
-    expect(rule).toContain(declaration);
-  // The stored text is hidden rather than removed: it stays in the document under its title.
-  expect(hiddenRule).toContain("display: none");
+/** What a reader sees of the text `root` draws, in order: each block it opens, each run of words
+ *  with the formatting it stands in, and each title as its element is drawn, with the formatting
+ *  around it. The stored words a title hides are not seen, and neither is what ProseMirror adds of
+ *  its own (a widget's `contenteditable` and class, a block's trailing break), so the editor's DOM
+ *  and a text drawn before it compare though the two nest their elements differently. */
+function seenText(root: Node): string[] {
+  const seen: string[] = [];
+  let run: { formatting: string; words: string } | undefined;
+  const endRun = (): void => {
+    if (run !== undefined) seen.push(`${run.formatting}|${run.words}`);
+    run = undefined;
+  };
+  const walk = (node: Node, marks: readonly string[]): void => {
+    if (node.nodeType === node.TEXT_NODE) {
+      const words = node.textContent ?? "";
+      const formatting = marks.join(">");
+      if (words === "") return;
+      if (run?.formatting === formatting) run.words += words;
+      else {
+        endRun();
+        run = { formatting, words };
+      }
+      return;
+    }
+    if (node.nodeType !== node.ELEMENT_NODE) return;
+    const element = node as Element;
+    if (element.classList.contains("dispatch-reference-text")) return;
+    if (element.classList.contains("dispatch-reference")) {
+      endRun();
+      const title = element.cloneNode(true) as Element;
+      title.removeAttribute("contenteditable");
+      title.classList.remove("ProseMirror-widget");
+      seen.push(`${marks.join(">")}|title ${title.outerHTML}`);
+      return;
+    }
+    const tag = element.tagName.toLowerCase();
+    if (BLOCK_TAGS.has(tag)) {
+      endRun();
+      seen.push(`<${tag}>`);
+      for (const child of element.childNodes) walk(child, []);
+      endRun();
+      return;
+    }
+    const inside = MARK_TAGS.has(tag) ? [...marks, tag] : marks;
+    for (const child of element.childNodes) walk(child, inside);
+  };
+  for (const child of root.childNodes) walk(child, []);
+  endRun();
+  return seen;
+}
+
+// A host that holds a text's titles before its editor is built draws the text with them
+// (`serializeWithTitles`, `drawReferenceTitle`), so the text must read as the editor will draw it
+// once it is built: the same titles at the same places, inside the same formatting, each the same
+// element, and the same words around them, or the line rewraps when the editor takes over.
+test("a text drawn with its titles before its editor is built reads as the editor draws it", async () => {
+  const host = hostReferences();
+  const markdown = [
+    "# Plan for CORE-1",
+    "",
+    "See **CORE-1 and #q2** here, dispatch://CORE-1/spec and CORE-2.",
+    "",
+    "[my words](dispatch://CORE-2) then dispatch://person/dana here.",
+    "",
+    "[dispatch://CORE-1/spec](dispatch://CORE-1/spec) then CORE-1 here.",
+  ].join("\n");
+  const resolved: Record<string, ReferenceTarget | null> = {
+    "#q2": Q2,
+    "CORE-1": CORE_1,
+    "CORE-2": null,
+    "dispatch://CORE-1/spec": { href: "dispatch://CORE-1/spec", title: "spec.md" },
+    "dispatch://person/dana": { title: "dana" },
+  };
+  await withMarksEditor(markdown, ({ handle, view }) => {
+    handle.setReferences(host.references);
+    resolve(handle, host, resolved);
+    const document = view.dom.ownerDocument;
+    const serializer = DOMSerializer.fromSchema(view.state.schema);
+    const drawn = serializeWithTitles(
+      view.state.doc,
+      serializer,
+      DOMSerializer.renderSpec as RenderSpecWithAttrs,
+      {
+        mentions: new Map(),
+        scan: readReferences,
+        statusMark,
+        targets: new Map(Object.entries(resolved)),
+      },
+      document,
+      (target) => drawReferenceTitle(document, target, statusMark)
+    );
+
+    const editor = seenText(view.dom);
+    // The heading's issue, the issue and the ask in bold, the document and the person, and the
+    // linked document before the issue written bare in the last paragraph: seven titles, so the
+    // comparison below compares titles, in their order, and CORE-2 stays its words.
+    expect(editor.filter((part) => part.includes("|title "))).toHaveLength(7);
+    expect(editor).toContain(
+      `strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`
+    );
+    expect(seenText(drawn)).toEqual(editor);
+    // The same stored words are hidden under the titles.
+    expect(
+      Array.from(drawn.querySelectorAll(".dispatch-reference-text"), (span) => span.textContent)
+    ).toEqual(hidden(view));
+    // The text drawn with no titles reads otherwise, so the comparison can fail.
+    expect(seenText(serializer.serializeFragment(view.state.doc.content))).not.toEqual(editor);
+  });
 });

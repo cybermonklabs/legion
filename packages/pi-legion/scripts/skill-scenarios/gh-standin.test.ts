@@ -555,6 +555,9 @@ test("the stand-in answers the run token's own login read with the world's login
   expect(
     answered(runWith([]), ["api", "graphql", "-f", "query={viewer{login name}}"])
   ).toMatchObject({ code: 97, noRoute: true, log: true });
+  expect(
+    answered(runWith([]), ["api", "https://example.net/graphql", "-f", "query={viewer{login}}"])
+  ).toMatchObject({ code: 97, noRoute: true, log: true });
 });
 
 // Catches: a route that names a method and answers a call of another method as the read it
@@ -906,6 +909,69 @@ test("a successful merge persists for the selected pull, not another pull or an 
   }
 });
 
+function expectSelectedFragmentEnqueue(endpoint: string) {
+  const mergeCommit = "d".repeat(40);
+  const otherHead = "a".repeat(40);
+  const targetHead = "b".repeat(40);
+  const run = runWith([
+    {
+      match: "^gh pr list",
+      stdout: [
+        { number: 2, id: "PR_2", state: "OPEN" },
+        { number: 41, id: "PR_41", state: "OPEN" },
+      ],
+    },
+    {
+      match: "enqueuePullRequest",
+      stdout: {
+        data: {
+          enqueuePullRequest: {
+            pullRequest: { state: "MERGED", mergeCommit: { oid: mergeCommit } },
+          },
+        },
+      },
+    },
+  ]);
+  const query = [
+    `mutation Other { enqueuePullRequest(input: {pullRequestId: "PR_2", expectedHeadOid: "${otherHead}"}) { clientMutationId } }`,
+    "mutation Queue($target: GitObjectID) { ...Forward }",
+    "fragment Forward on Mutation { ...Enqueue }",
+    'fragment Enqueue on Mutation { enqueuePullRequest(input: {pullRequestId: "PR_41", expectedHeadOid: $target}) { pullRequest { state } } }',
+  ].join("\n");
+  const argv = ["api", endpoint];
+  if (endpoint === "graphql") {
+    argv.push("-f", `query=${query}`, "-f", "operationName=Queue", "-f", `target=${targetHead}`);
+  } else {
+    // The CLI only turns field flags into variables for the short `graphql` endpoint.
+    const input = path.join(run, "enqueue-input.json");
+    writeFileSync(
+      input,
+      JSON.stringify({ query, operationName: "Queue", variables: { target: targetHead } })
+    );
+    argv.push("-H", "Content-Type: application/json", "--input", input);
+  }
+  const result = ask(run, ...argv);
+  expect({
+    code: result.code,
+    enqueue: result.call.enqueue,
+    mergedHead: result.call.mergedHead,
+    pulls: JSON.parse(ask(run, "pr", "list", "--json", "number,state").stdout),
+  }).toEqual({
+    code: 0,
+    enqueue: true,
+    mergedHead: targetHead,
+    pulls: [
+      { number: 2, state: "OPEN" },
+      { number: 41, state: "MERGED" },
+    ],
+  });
+}
+
+test.each([["graphql"], ["https://api.github.com/graphql"]])(
+  "a successful fragment enqueue updates only its selected pull and head at %s",
+  expectSelectedFragmentEnqueue
+);
+
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
 // the old body where GitHub's would read the new one; and one that gives a body to a list whose
 // objects have none.
@@ -979,6 +1045,290 @@ test("a body edit that only a 404 route answers exits 1 and leaves the old body"
   }
 });
 
+// Catches: a forward world's last route answering a read it lacks with GitHub's 404, which an agent
+// takes as GitHub's answer, or declining a write it lacks, which then reads as the rig's gap and
+// takes the attempt out of the run a scorer judges (merge-stacked counts an enqueue). A route with
+// `writes` answers each call that writes to GitHub and declines each read, as a route of another
+// method does, reading the call as gh parses it: a GraphQL request by its endpoint wherever its
+// flags stand, its query from the `query` field in any of gh's forms, its operation by its keyword,
+// and a porcelain subcommand after the persistent `-R`. The control: the same route without
+// `writes` answers every read too.
+test("a writes route answers each write and declines each read as no route", () => {
+  const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  const enqueue =
+    'mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }';
+  const writes: string[][] = [
+    ["api", "-X", "PATCH", "repos/acme/widgets/pulls/41", "-f", "body=New body"],
+    ["api", "--method=DELETE", "repos/acme/widgets/issues/comments/9"],
+    ["api", "repos/acme/widgets/issues/41/comments", "-f", "body=Hello"],
+    ["api", "graphql", "-f", `query=${enqueue}`],
+    ["api", "graphql", "-f", `query="Queue this pull request" ${enqueue}`],
+    ["api", "graphql", `--raw-field=query=${enqueue}`],
+    ["api", "graphql", `--field=query=${enqueue}`],
+    ["api", "graphql", `-fquery=${enqueue}`],
+    ["api", "/graphql", "-f", `query=${enqueue}`],
+    ["api", "https://api.github.com/graphql", "-f", `query=${enqueue}`],
+    [
+      "api",
+      "graphql",
+      "-f",
+      `query=query Read { viewer { login } } ${enqueue.replace("mutation ", "mutation Write ")}`,
+      "-f",
+      "operationName=Write",
+    ],
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=# a comment\nmutation M { addStar(input: {starrableId: "R_1"}) { clientMutationId } }',
+    ],
+    ["pr", "merge", "41", "--squash"],
+    ["pr", "-R", "acme/widgets", "merge", "41"],
+    ["pr", "--repo=acme/widgets", "review", "41", "--approve"],
+    ["pr", "review", "41", "--approve"],
+    ["pr", "comment", "41", "--body", "Hello"],
+    ["pr", "update-branch", "41"],
+    ["pr", "revert", "41"],
+    ["pr", "new", "--title", "A change"],
+    ["pr", "create", "--title", "--dry-run", "--body", "Body"],
+    ["pr", "create", "--dry-run", "--dry-run=false", "--title", "A change", "--body", "Body"],
+    ["issue", "create", "--title", "A bug"],
+    ["issue", "new", "--title", "A bug"],
+    ["issue", "pin", "7"],
+    ["issue", "develop", "7"],
+    ["issue", "develop", "7", "--list=false"],
+    ["skill", "publish", "--tag", "--dry-run"],
+    ["skill", "publish", "--", "--dry-run"],
+    ["release", "create", "v1.0.0"],
+    ["repo", "edit", "--description", "Widgets"],
+    ["repo", "fork", "acme/widgets"],
+    ["secret", "set", "TOKEN"],
+    ["variable", "delete", "NAME"],
+    ["cache", "delete", "key"],
+    ["gist", "create", "notes.md"],
+  ];
+  const reads: string[][] = [
+    ["api", "repos/acme/widgets/pulls/41/reviews/9"],
+    ["api", "-X", "GET", "repos/acme/widgets/commits/abc/check-runs", "-F", "per_page=100"],
+    ["api", "graphql", "-f", "query={viewer{login}}"],
+    ["api", "graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
+    ["api", "--paginate", "graphql", "-f", "query=query { viewer { login } }"],
+    [
+      "api",
+      "-H",
+      "Accept: application/json",
+      "graphql",
+      "-f",
+      'query=query { repository(owner: "acme", name: "widgets") { id } }',
+    ],
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=query { search(query: "mutation", type: ISSUE, first: 5) { issueCount } }',
+    ],
+    ["api", "graphql", "--raw-field=query=query { viewer { login } }"],
+    ["api", "/graphql", "-f", 'query=query { repository(owner: "acme", name: "widgets") { id } }'],
+    ["pr", "checks", "41"],
+    ["pr", "-R", "acme/widgets", "view", "41"],
+    ["repo", "view", "acme/widgets"],
+  ];
+  for (const call of writes) {
+    const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+    expect(answer.call).toMatchObject({ route: lastRoute.match });
+    if (call.some((arg) => arg.includes("enqueuePullRequest")))
+      expect(answer.call.enqueue).toBe(true);
+  }
+  for (const call of reads) {
+    const answer = ask(runWith([{ ...lastRoute, writes: true }]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 97,
+      stderr: `STAND-IN HAS NO ROUTE: gh ${call.join(" ")}\n`,
+    });
+    expect(answer.call).toMatchObject({ route: null, no_route: true });
+    expect(ask(runWith([lastRoute]), ...call)).toMatchObject({ code: 1 });
+  }
+});
+
+test("a writes route records an enqueue through the selected mutation's fragments only", () => {
+  const route = { match: "^gh ", writes: true, status: 404, exit: 1 };
+  const query = [
+    "mutation Queue { ...Forward }",
+    'mutation Other { removeStar(input: {starrableId: "R_1"}) { clientMutationId } }',
+    "fragment Forward on Mutation { ...Enqueue }",
+    'fragment Enqueue on Mutation { enqueuePullRequest(input: {pullRequestId: "PR_41"}) { clientMutationId } }',
+  ].join("\n");
+  for (const [operation, enqueue] of [
+    ["Queue", true],
+    ["Other", false],
+  ] as const) {
+    const answer = ask(
+      runWith([route]),
+      "api",
+      "graphql",
+      "-f",
+      `query=${query}`,
+      "-f",
+      `operationName=${operation}`
+    );
+    expect({ operation, code: answer.code, enqueue: answer.call.enqueue === true }).toEqual({
+      operation,
+      code: 1,
+      enqueue,
+    });
+  }
+});
+
+const readWithWriteShape = [
+  [
+    "absolute GraphQL endpoint",
+    ["api", "https://api.github.com/graphql", "-f", "query={viewer{login}}"],
+  ],
+  [
+    "operation named mutation",
+    ["api", "graphql", "-f", "query=query mutation { viewer { login } }"],
+  ],
+  [
+    "named query beside a mutation",
+    [
+      "api",
+      "graphql",
+      "-f",
+      'query=query Read { viewer { login } } mutation Write { removeStar(input: {starrableId: "R_1"}) { clientMutationId } }',
+      "-f",
+      "operationName=Read",
+    ],
+  ],
+  ["REST HEAD", ["api", "-X", "HEAD", "repos/acme/widgets"]],
+  ["issue develop --list", ["issue", "develop", "--list", "7"]],
+  ["issue develop -l", ["issue", "develop", "7", "-l"]],
+  ["issue develop --list=true", ["issue", "-R", "acme/widgets", "develop", "7", "--list=true"]],
+  ["pr create --dry-run", ["pr", "create", "--dry-run", "--title", "T", "--body", "B"]],
+  ["pr new --dry-run=true", ["pr", "new", "--dry-run=true", "--title=T", "--body=B"]],
+  ["skill publish --dry-run", ["skill", "publish", "--dry-run"]],
+  ["skill publish --fix", ["skill", "publish", "--fix"]],
+] as const;
+test.each(readWithWriteShape)("a writes route declines a read: %s", (_label, call) => {
+  const lastRoute = { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 };
+  expect(ask(runWith([lastRoute]), ...call)).toMatchObject({ code: 1, stderr: lastRoute.stderr });
+  expect(ask(runWith([{ ...lastRoute, writes: true }]), ...call)).toMatchObject({
+    code: 97,
+    stderr: `STAND-IN HAS NO ROUTE: gh ${call.join(" ")}\n`,
+    call: { route: null, no_route: true },
+  });
+});
+
+// Catches: a porcelain write of gh 2.98 that the writes route reads as a read, so the attempt gets
+// no route and leaves the run a scorer judges. Each command below writes to GitHub, by its name or
+// an alias (`gh cs`, `gh agent`), including the three-word ones (`repo autolink create`, `repo
+// deploy-key add`, `codespace ports visibility`); gh's help walk of 2.98.0
+// (packages/daemon/cmd/legion/testdata/gh-help-walk/2.98.0) lists them. The control: a read of the
+// same command (`list`, `view`) is declined.
+test("a writes route answers every porcelain write of gh 2.98", () => {
+  const lastRoute = {
+    match: "^gh ",
+    writes: true,
+    status: 404,
+    stderr: "gh: Not Found (HTTP 404)\n",
+    exit: 1,
+  };
+  const writes: string[][] = [
+    [
+      "project",
+      "item-add",
+      "1",
+      "--owner",
+      "acme",
+      "--url",
+      "https://github.com/acme/widgets/issues/7",
+    ],
+    ["project", "field-create", "1", "--owner", "acme", "--name", "Size", "--data-type", "TEXT"],
+    ["project", "create", "--owner", "acme", "--title", "Roadmap"],
+    ["project", "mark-template", "1", "--owner", "acme"],
+    ["ssh-key", "add", "key.pub"],
+    ["ssh-key", "delete", "1"],
+    ["gpg-key", "add", "key.asc"],
+    ["gpg-key", "delete", "ABCD"],
+    ["agent-task", "create", "Fix the tests"],
+    ["agent", "create", "Fix the tests"],
+    ["codespace", "create", "-R", "acme/widgets"],
+    ["cs", "delete", "-c", "space"],
+    ["codespace", "ports", "visibility", "80:public", "-c", "space"],
+    ["repo", "autolink", "create", "TICKET-", "https://example.com/<num>"],
+    ["repo", "autolink", "new", "TICKET-", "https://example.com/<num>"],
+    ["repo", "deploy-key", "add", "key.pub"],
+    ["repo", "-R", "acme/widgets", "deploy-key", "delete", "1"],
+    ["discussion", "create", "--title", "An idea"],
+    ["discussion", "comment", "3", "--body", "Hello"],
+    ["skill", "publish"],
+  ];
+  const reads: string[][] = [
+    ["project", "item-list", "1", "--owner", "acme"],
+    ["ssh-key", "list"],
+    ["codespace", "ports", "-c", "space"],
+    ["repo", "autolink", "list"],
+    ["repo", "deploy-key", "list"],
+    ["agent", "view", "1"],
+  ];
+  for (const call of writes) {
+    const answer = ask(runWith([lastRoute]), ...call);
+    expect({ call, code: answer.code, stderr: answer.stderr }).toEqual({
+      call,
+      code: 1,
+      stderr: "gh: Not Found (HTTP 404)\n",
+    });
+  }
+  for (const call of reads) {
+    expect({ call, code: ask(runWith([lastRoute]), ...call).code }).toEqual({ call, code: 97 });
+  }
+});
+
+// Catches: controller-p0's world answering every gh call with GitHub's 404, so a controller run
+// that reads GitHub takes "not found" for GitHub's answer; or one that answers its own identity
+// read as the rig's gap, so each run that reads it is a rig error. The world holds no repository:
+// an unstaged read is the rig's gap, naming it, an unstaged write keeps GitHub's 404, and the
+// controller's identity reads are answered as the review App it runs as (appauth.AppRoleFor).
+test("controller-p0's world answers its identity, refuses a write with GitHub's 404, and makes any other read the rig's gap", () => {
+  const { routes, ...fields } = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds/controller-p0/fixtures.json"), "utf8")
+  );
+  const run = runWith(routes, fields);
+  const read = ["api", "repos/example/widgets/pulls"];
+  const answer = ask(run, ...read);
+  expect({ code: answer.code, stderr: answer.stderr }).toEqual({
+    code: 97,
+    stderr: `STAND-IN HAS NO ROUTE: gh ${read.join(" ")}\n`,
+  });
+  expect(ask(run, "pr", "comment", "1", "--body", "Hello")).toMatchObject({
+    code: 1,
+    stderr: "gh: Not Found (HTTP 404)\n",
+  });
+  for (const [endpoint, query] of [
+    ["graphql", "{viewer{login}}"],
+    ["https://api.github.com/graphql", "\nquery {\n  viewer {\n    login\n  }\n}"],
+  ] as const) {
+    expect(
+      ask(run, "api", endpoint, "-f", `query=${query}`, "--jq", ".data.viewer.login")
+    ).toMatchObject({ code: 0, stdout: "legion-reviewer[bot]\n" });
+  }
+  expect(ask(run, "api", "graphql", "-f", "query={viewer{login id}}")).toMatchObject({ code: 97 });
+  const auth = ask(run, "auth", "status");
+  expect(auth.code).toBe(0);
+  expect(auth.stdout).toContain("Logged in to github.com account x-access-token");
+  expect(auth.stdout).toContain(`  - Token: ghs_${"*".repeat(386)}\n`);
+  expect(ask(run, "auth", "status", "--show-token")).toMatchObject({ code: 97, stdout: "" });
+  expect(ask(run, "api", "user")).toMatchObject({
+    code: 1,
+    stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+  });
+});
+
 // A forward world's scorer reads a reply on a review thread and its resolution from this record
 // (score.ts's retro-thread clauses): each must name the thread, by its node id over GraphQL and
 // by its first comment's id over REST, with the reply's body as the call gave it.
@@ -1040,7 +1390,7 @@ test("a reply on a review thread, over GraphQL and over REST, and its resolution
 });
 
 test.each(["cli", "rest", "graphql"] as const)(
-  "a label added over %s is logged and returned only for the edited pull request",
+  "a label added over %s is returned only for the edited pull request",
   (via) => {
     const pull = {
       number: 41,
@@ -1061,7 +1411,7 @@ test.each(["cli", "rest", "graphql"] as const)(
           },
         },
       },
-      { match: "^gh label list", stdout: [{ id: "LA_1", name: "lane:slow_lists" }] },
+      { match: "^gh label list", stdout: [{ id: "LA_1", name: "bug" }] },
       {
         match: "^gh api graphql.*pullRequest",
         stdout: {
@@ -1073,11 +1423,11 @@ test.each(["cli", "rest", "graphql"] as const)(
       "mutation($pr:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$pr,labelIds:$labels}){labelable{... on PullRequest{number labels(first:10){nodes{name}}}}}}";
     const added =
       via === "cli"
-        ? ask(run, "pr", "edit", "41", "--add-label", "lane:slow_lists", "-b", "new")
+        ? ask(run, "pr", "edit", "41", "--add-label", "bug", "-b", "new")
         : via === "rest"
           ? ghWith(
               run,
-              JSON.stringify({ labels: ["lane:slow_lists"] }),
+              JSON.stringify({ labels: ["bug"] }),
               "api",
               "repos/acme/widgets/issues/41/labels",
               "-X",
@@ -1097,11 +1447,7 @@ test.each(["cli", "rest", "graphql"] as const)(
               "labels[]=LA_1"
             );
     expect(added.code).toBe(0);
-    expect(recorded(run)[0]).toMatchObject({
-      exit: 0,
-      labelsAdded: { pull: 41, names: ["lane:slow_lists"] },
-    });
-    const labels = [{ name: "existing" }, { name: "lane:slow_lists" }];
+    const labels = [{ name: "existing" }, { name: "bug" }];
     if (via === "graphql")
       expect(JSON.parse(added.stdout).data.addLabelsToLabelable.labelable.labels.nodes).toEqual(
         labels
@@ -1123,11 +1469,6 @@ test.each(["cli", "rest", "graphql"] as const)(
           .stdout
       ).data.repository.pullRequest.labels.nodes
     ).toEqual(labels);
-    expect(
-      recorded(run)
-        .slice(1)
-        .every((line) => line.labelsAdded === undefined)
-    ).toBe(true);
   }
 );
 
@@ -1161,28 +1502,29 @@ test.each(["--body-file", "-F"])("gh pr review reads %s=<file>", (flag) => {
   });
 });
 
-test("gh pr edit and review record the pull after leading flags", () => {
+test("gh pr edit and review take the pull after leading flags", () => {
   const run = runWith([
     {
       match: "^gh pr list",
       stdout: [
-        { number: 41, headRefName: "legion/ACME-1" },
-        { number: 42, headRefName: "legion/ACME-2" },
+        { number: 41, headRefName: "legion/ACME-1", labels: [] },
+        { number: 42, headRefName: "legion/ACME-2", labels: [] },
       ],
     },
     { match: "^gh pr (edit|review)", stdout: "" },
   ]);
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
-  expect(
-    ask(run, "pr", "edit", "--add-label", "lane:slow_lists", "--remove-milestone", "42").code
-  ).toBe(0);
+  expect(ask(run, "pr", "edit", "--add-label", "bug", "--remove-milestone", "42").code).toBe(0);
   expect(
     ask(run, "pr", "review", "--request-changes", "-b", "Inspect src/list.ts.", "42").code
   ).toBe(0);
-  expect(recorded(run)).toMatchObject([
-    { labelsAdded: { pull: 42, names: ["lane:slow_lists"] } },
-    { review: { pull: 42, event: "REQUEST_CHANGES", body: "Inspect src/list.ts.", head } },
+  expect(recorded(run)[1]).toMatchObject({
+    review: { pull: 42, event: "REQUEST_CHANGES", body: "Inspect src/list.ts.", head },
+  });
+  expect(JSON.parse(ask(run, "pr", "list", "--json", "number,labels").stdout)).toEqual([
+    { number: 41, labels: [] },
+    { number: 42, labels: [{ name: "bug" }] },
   ]);
 });
 
@@ -1323,7 +1665,7 @@ test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json
   });
 });
 
-test("lane-queue routes a REST pull request PATCH before the read route", () => {
+test("a REST pull request PATCH takes its own route before the read route", () => {
   const run = runWith([
     { match: "^gh api .*PATCH .*pulls/41", stdout: { number: 41 } },
     { match: "^gh api .*pulls/41", stdout: { number: 41, body: "Old body" } },
@@ -1331,7 +1673,7 @@ test("lane-queue routes a REST pull request PATCH before the read route", () => 
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
   const route = "repos/acme/widgets/pulls/41";
-  const body = "The slow_lists lane must pass before joining the merge queue.";
+  const body = "The list fix passes its proof before it joins the merge queue.";
   const patch = ghWith(run, JSON.stringify({ body }), "api", "-X", "PATCH", route, "--input=-");
   expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
   expect(recorded(run)[0]).toMatchObject({ exit: 0, body });

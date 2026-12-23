@@ -20,12 +20,13 @@ go_test(
     srcs = ["omprpc_test.go"],
     embed = [":omprpc"],
     # The pinned Oh My Pi its real-binary test runs (testbin.OMP): the path names the bytes, and its
-    # release ships linux-x64 alone (x86_64).
+    # release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
         "@org_golang_x_sys//unix",
     ],
 )

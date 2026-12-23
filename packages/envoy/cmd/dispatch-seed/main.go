@@ -15,16 +15,17 @@
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
-// ask_followers row names its ask's node, and no issue holds an ask api.RepairIssueAsks would
-// withdraw or restore, so a server's boot runs neither the decisions step's first phase
-// (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
+// ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
+// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
+// (graphcensus.BackfillAsks) nor that repair acts on a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
 // creates each project's partition after creating its projects and before writing vectors, so the
-// server's first partition pass has no seeded vectors to move or owners to repair. A server's
-// first boot still runs the passes the seed does not settle - among them the session_titles fill,
-// the embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill - and none of them writes a document_search or search table row.
+// server's first partition pass has no seeded vectors to move or owners to repair. The release
+// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// passes the seed does not settle, among them the session_titles fill. A serving process runs the
+// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
+// fill. None of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
@@ -37,26 +38,29 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
+//
+// --plan prints the counts of searchable items as JSON without reading or writing a database.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
 func main() {
@@ -65,62 +69,47 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
-// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
-// where each profile seeds two issues, neither of them with a parent. At 0.000075 and below the
-// default profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the
-// nearest row and holds the count at one (scaled), and the hub's first blocked_by link that
-// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
-// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
-// the projects, their architecture and that one issue. run refuses a scale outside the two
-// before Seed connects, so such a run writes no row.
 const (
 	minScale float64 = 0.0001
 	maxScale float64 = 1000
 )
 
-// run parses the command's arguments, seeds the database they name and reports what it wrote on
-// stdout. Every refusal is written to stderr and answers a non-zero status, so a caller script
-// reads the status and a person reads the reason.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	// Go's flag package quotes the argument it refuses (`invalid value "--database-url=<dsn>" for
-	// flag -scale`, `bad flag syntax: ---database-url=<dsn>`), so its own output is discarded and
-	// the refusal names the flag alone (flagRefusal).
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
+	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
+	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
+			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
 		}
 		flags.SetOutput(stderr)
 		flags.PrintDefaults()
 		return 2
 	}
 	if flags.NArg() > 0 {
-		// Never quoted: a DSN given without its flag is the likeliest argument, password and all.
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
-	if strings.TrimSpace(*databaseURL) == "" {
-		fmt.Fprintln(stderr, "dispatch-seed: --database-url is required")
-		return 2
-	}
-	// Before the store reads it: the store's refusal and its parse error name DATABASE_URL, the
-	// server's setting, so a value given here is refused, or named as one the pool cannot parse
-	// (pgx's own settings and the pool_* ones the store's pool reads), by the flag that holds it.
-	if err := pgdsn.Refusal("--database-url", *databaseURL); err != nil {
+	if *plan {
+		forbidden := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "database-url" || f.Name == "no-migrate" {
+				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
+				forbidden = true
+			}
+		})
+		if forbidden {
+			return 2
+		}
+	} else if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 2
 	}
-	if _, err := pgxpool.ParseConfig(*databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
-		return 2
-	}
-	// The negated comparison also refuses NaN, for which every comparison is false.
 	if !(*scale >= minScale) || *scale > maxScale {
 		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g, not %v\n", minScale, maxScale, *scale)
 		return 2
@@ -129,54 +118,31 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	login := strings.TrimSpace(*inboxReader)
+	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
+		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
+		return 2
+	}
+	if *plan {
+		sizes := seedSizes(*profile, *scale)
+		sizes.inboxReader = model.CanonicalLogin(login)
+		counts, err := planSearch(ctx, sizes)
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(counts)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
+		InboxReader: login, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
 	return 0
 }
-
-// flagRefusal is err, a parse error of Go's flag package, in words that name the flag and never
-// the argument it refused, which can be a database URL given to the wrong flag
-// (`--scale --database-url=<dsn>` gives -scale that URL as its value) or misspelt
-// (`---database-url=<dsn>`). A name is printed only in a flag name's shape (flagNameShape): a
-// misspelt flag can be the URL itself (`-postgres://<user>:<password>@…`).
-func flagRefusal(err error) string {
-	text := err.Error()
-	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {
-		// `invalid value "<value>" for flag -<name>: <why>`, `invalid boolean value "<value>" for -<name>: <why>`
-		at := strings.LastIndex(text, " for flag -")
-		skip := len(" for flag -")
-		if at < 0 {
-			at, skip = strings.LastIndex(text, " for -"), len(" for -")
-		}
-		if at >= 0 {
-			name, _, _ := strings.Cut(text[at+skip:], ":")
-			if flagNameShape.MatchString(name) {
-				return "-" + name + " was given a value it cannot read"
-			}
-		}
-		return "a flag was given a value it cannot read"
-	}
-	for prefix, why := range map[string]string{
-		"flag needs an argument: ":        "needs a value, and none follows it",
-		"flag provided but not defined: ": "is no flag dispatch-seed takes",
-		"bad flag syntax: ":               "has no flag's syntax",
-	} {
-		if word, ok := strings.CutPrefix(text, prefix); ok {
-			dashes := word[:len(word)-len(strings.TrimLeft(word, "-"))]
-			name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "=")
-			if flagNameShape.MatchString(name) {
-				return fmt.Sprintf("%q %s", dashes+name, why)
-			}
-			return "an argument beginning with \"-\" " + why
-		}
-	}
-	return "an argument cannot be read as a flag"
-}
-
-// flagNameShape is the shape of a flag's name: a letter, then letters, digits and "-".
-var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
 // (Scale), whether it brings the database to the current schema itself, and where it reports.
@@ -186,6 +152,7 @@ type Options struct {
 	Scale       float64
 	Migrate     bool
 	Out         io.Writer
+	InboxReader string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -205,11 +172,9 @@ func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
 	}
-	var s sizes
-	if options.Profile == expertPressProfile {
-		s = newExpertPressSizes(options.Scale)
-	} else {
-		s = newSizes(options.Scale)
+	s := seedSizes(options.Profile, options.Scale)
+	if s.expertPress {
+		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
 	out := options.Out
 	if out == nil {
@@ -227,18 +192,9 @@ func Seed(ctx context.Context, options Options) error {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
 		}
-		// The search indexes, as a server's boot builds them after its migrations on a table
-		// this small (store.BuildSearchIndexes): the database is empty (refuseFilledDatabase), so
-		// the builds take about a second, and the seed's rows of search_items go into them as a
-		// server's own writes do. A server started on the seeded database then finds them built
-		// and serves a search of the present from its first request, where on the seeded table it
-		// would build them in the background first, for minutes.
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes: %w", err)
 		}
-		// The indexes this release retires (store.RetireIndexes), as a server drops them once it
-		// serves: migration 0072 builds the all-kind graph on an empty database too, and the seed's
-		// vectors would otherwise go into a graph no statement of this release reads.
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
@@ -247,9 +203,13 @@ func Seed(ctx context.Context, options Options) error {
 	return err
 }
 
-// seed fills an open, migrated, empty database and answers the run, which holds the subjects the
-// report printed. The tests seed the database storetest gave them through it, which is the same
-// path Seed takes once it has opened and migrated one.
+func seedSizes(profile string, scale float64) sizes {
+	if profile == expertPressProfile {
+		return newExpertPressSizes(scale)
+	}
+	return newSizes(scale)
+}
+
 func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
 	if sizes.expertPress {
 		fmt.Fprintln(out, "dispatch-seed: profile", expertPressProfile)
@@ -263,20 +223,8 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 	return run, nil
 }
 
-// seedTables are the tables the refusal reads: the two every other row of the data set hangs off,
-// and the two the seed writes first, so both a database somebody else is using and a half-written
-// run of this command hold rows in one of them.
 var seedTables = []string{"projects", "issues"}
 
-// refuseFilledDatabase refuses a database that already holds Dispatch data. The seed writes fixed
-// keys, so a second run would fail halfway through on a duplicate key and leave a half-written
-// data set; and a database somebody else filled is not the data set a measurement compares
-// against. It names what it found, so the caller knows which database it pointed at.
-//
-// It runs before this command writes anything, the migration included, so the database it reads
-// may carry no Dispatch schema at all: a table that is not there holds no row, and an empty
-// database and one carrying an empty schema both pass it. Each table's presence is asked of the
-// catalogue first (schemaCarriesTable).
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))
 	for _, table := range seedTables {
@@ -303,10 +251,6 @@ func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 		"); dispatch-seed fills an empty database, so drop it and create it again")
 }
 
-// schemaCarriesTable answers whether the database's schema carries table, read from the catalogue
-// (to_regclass). Every statement of the seed that names a table a schema may not carry asks here
-// first, since a statement naming a table that does not exist fails whole when Postgres parses it,
-// before any case or coalesce around it decides anything.
 func schemaCarriesTable(ctx context.Context, database *store.Store, table string) (bool, error) {
 	var present bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&present); err != nil {

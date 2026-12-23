@@ -51,9 +51,8 @@
  * record route name no such issue after it either. Then 404 `ARTIFACT_NOT_ON_ISSUE` for a document
  * Dispatch does not hold, holds on no issue, or holds on another issue than the request's. None of
  * these runs the entry. An entry that exits non-zero is answered 500, naming its exit and one line
- * of its stderr: the first line that names the plan request's field `roles` as unknown (`unknown
- * field "roles"`, a label whose plan-check takes no deployment roles), else its last line, else
- * that it printed nothing. So is an entry that leaves no answer, an answer whose status no response
+ * of its stderr: the first that names `rolesDir` as unknown, else its last line, else that it
+ * printed nothing. So is an entry that leaves no answer, an answer whose status no response
  * carries (below 200, or a body on a status that has none), and a stand-in started without
  * `--label` or `--dispatch`: it never answers a plan on its own. A read of the run's Dispatch that
  * fails, and a version whose blocks cannot be read, are answered 502. A version Dispatch answers
@@ -74,7 +73,7 @@
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>]
  * [--generation <n> [<issue>]]
- * [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]
+ * [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>]
  * [--dispatch-writes <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
@@ -113,10 +112,11 @@
  * - `--label` is the run's label checkout: the `Legion-Daemon-Contract` header states the contract
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
- * - `--roles` is the file of the case's deployment roles, the JSON list of `{name, type,
- *   promptFile}` that an owner's launch request takes as `roles` (deployment-roles.ts
- *   LaunchRoles), which owner-cases-run.ts writes for a case of B3. `register_plan` sends them in
- *   each plan request. Without it a plan request names no role but Legion's.
+ * - `--roles` is the directory of the case's repository's role files in its checkout
+ *   (deployment-roles.ts ROLES_DIR), which owner-cases-run.ts writes for a case of B3, by an
+ *   absolute path. `register_plan` sends it in each plan request as `rolesDir`, which the label
+ *   reads a role a plan names and does not define from. Without it a plan request names no role
+ *   but Legion's and the plan's own.
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
  *   reads the plan from, and each issue the stand-in records nothing of. With no token file it
  *   reads with no bearer: an owner-cases run's Dispatch is its case's replay stand-in (rebuild.ts),
@@ -126,7 +126,7 @@
  *   on the next poll or the precision of timestamps from two processes.
  *
  * A command line it cannot serve exits 2, naming what is wrong: a file of it (the boot token file,
- * `--issues`, `--label`'s plugin manifest, `--roles`, `--dispatch`'s token file) that it cannot
+ * `--issues`, `--label`'s plugin manifest, `--dispatch`'s token file) that it cannot
  * read or decode among them, with the option and the file. `--agent-file` is read at each
  * `claims/register`, after the launch writes it, so it is answered 500 there, as above. Prints
  * `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's pick).
@@ -163,7 +163,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
-import { type LaunchRole, LaunchRoles } from "./deployment-roles";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
@@ -178,7 +177,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
@@ -344,16 +343,12 @@ function labelContract(checkout: string): number {
 
 /** The label checkout whose entry answers `register_plan`. */
 const LABEL = options.label;
-/** The same role context the case gives its owner and sub-owner launches. */
-const DEPLOYMENT_ROLES = options.roles === undefined ? undefined : deploymentRoles(options.roles);
-
-function deploymentRoles(file: string): LaunchRole[] {
-  try {
-    return LaunchRoles.parse(JSON.parse(readFileSync(file, "utf8")));
-  } catch (error) {
-    refuse(`--roles ${file}: ${error}`);
-  }
-}
+/** The directory of the case's role files the label's plan-check reads, by its absolute path. */
+const ROLES_DIR = options.roles;
+if (ROLES_DIR !== undefined && !path.isAbsolute(ROLES_DIR))
+  refuse(
+    `--roles ${ROLES_DIR}: the directory of the case's role files is named by an absolute path`
+  );
 
 /** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
 interface StandinDispatch {
@@ -794,16 +789,13 @@ async function planCheck(request: {
       version: request.version,
       latestVersion,
       blocks,
-      ...(DEPLOYMENT_ROLES === undefined ? {} : { roles: DEPLOYMENT_ROLES }),
+      ...(ROLES_DIR === undefined ? {} : { rolesDir: ROLES_DIR }),
     })
   );
 }
 
-/** The entry's answer to one plan request: its status and its body, or the 500 naming its exit and
- * one line of its stderr, the first that names the plan request's field `roles` as unknown, where a
- * line does (a label whose plan-check takes no deployment roles, which a later line of the test's
- * output would hide), else its last line. Its output goes to this process's stderr, the rig's log
- * of it. */
+/** A label that cannot read the role files fails before judging the plan. Keep its unknown-field
+ * diagnostic even when the test runner writes a later line. */
 async function runEntry(label: string, request: PlanRequest): Promise<Response> {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-standin-plan-"));
   try {
@@ -818,7 +810,7 @@ async function runEntry(label: string, request: PlanRequest): Promise<Response> 
     process.stderr.write(stderr);
     if (exit !== 0) {
       const last =
-        stderr.split("\n").find((line) => line.includes('unknown field "roles"')) ||
+        stderr.split("\n").find((line) => line.includes('unknown field "rolesDir"')) ||
         stderr.trimEnd().split("\n").at(-1)?.trim() ||
         "nothing on stderr";
       const reason = `label-texts.sh plan-check exited ${exit}: ${last}`;
@@ -957,26 +949,34 @@ function noPostRoute(route: string): Answer {
   return { response: json(404, { error: `no route for ${route}` }) };
 }
 
-/** The greatest row id an outbox key names: Go's math.MaxInt64, the bound of the int64 the daemon
- *  parses the id into. */
-const OUTBOX_ID_MOST = 9_223_372_036_854_775_807n;
+/** The greatest number an outbox key names: Go's math.MaxInt64, the bound of the int64 the daemon
+ *  parses the row's id and its created_at into. */
+const OUTBOX_NUMBER_MOST = 9_223_372_036_854_775_807n;
 
 /**
- * Whether `key` is an outbox key as the daemon reads one (record.ParseOutboxKey): `legion-outbox:`
- * and a positive int64 written as `strconv.FormatInt` writes it, with no sign and no leading zero.
- * An id past the int64 range is no key, as the daemon's parse of it fails.
+ * The row an outbox key names as the daemon reads one (record.ParseOutboxKey): `legion-outbox:`,
+ * the row's id, and after it `:` and the row's created_at in microseconds since the epoch, or no
+ * time at all, the form of a release before; each number a positive int64 written as
+ * `strconv.FormatInt` writes it, with no sign and no leading zero. A number past the int64 range is
+ * no key, as the daemon's parse of it fails.
  */
-function isOutboxKey(key: string): boolean {
-  const digits = /^legion-outbox:([1-9][0-9]*)$/.exec(key)?.[1];
-  return digits !== undefined && BigInt(digits) <= OUTBOX_ID_MOST;
+function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
+  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*))?$/.exec(key);
+  if (parts?.[1] === undefined) return undefined;
+  const id = BigInt(parts[1]);
+  if (id > OUTBOX_NUMBER_MOST) return undefined;
+  if (parts[2] !== undefined && BigInt(parts[2]) > OUTBOX_NUMBER_MOST) return undefined;
+  return { id, timed: parts[2] !== undefined };
 }
 
 /**
  * `POST /legion/v1/controller/notice`, in the daemon's order (`api/controller_notice.go`): the body
  * (a 400 naming its schema), an outbox key (`400 INVALID_KEY`), a live grant (the 403 every grant
  * route gives), then the notice the label's launch published under the key, read from `--notices`
- * now, `{issue, notice}`, or `404 NOTICE_NOT_FOUND`. A launch answer that cannot be read is the
- * daemon's failed read of its store, `500 NOTICE_READ_FAILED`.
+ * now, `{issue, notice}`, or `404 NOTICE_NOT_FOUND`. A key that names the row's created_at reads
+ * the notice published under that very key; one of a release before, the row's id alone, reads the
+ * notice of that row whatever its key (store.PublishedControllerNotice). A launch answer that
+ * cannot be read is the daemon's failed read of its store, `500 NOTICE_READ_FAILED`.
  */
 async function controllerNotice(body: unknown): Promise<Response> {
   const parsed = parseBody(
@@ -985,8 +985,13 @@ async function controllerNotice(body: unknown): Promise<Response> {
   );
   if ("refusal" in parsed) return parsed.refusal;
   const { grantId, key } = parsed.data;
-  if (!isOutboxKey(key)) {
-    return failure(400, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>");
+  const asked = outboxKeyRow(key);
+  if (asked === undefined) {
+    return failure(
+      400,
+      "INVALID_KEY",
+      "key must be an outbox key, legion-outbox:<id>:<created_at>"
+    );
   }
   const refused = resolveGrant(grantId);
   if (refused) return refused;
@@ -1002,7 +1007,9 @@ async function controllerNotice(body: unknown): Promise<Response> {
       );
     }
   }
-  const kept = published.find((each) => each.key === key);
+  const kept = published.find((each) =>
+    asked.timed ? each.key === key : outboxKeyRow(each.key)?.id === asked.id
+  );
   if (kept?.issue === undefined || kept.notice === undefined) {
     return failure(
       404,

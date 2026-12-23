@@ -3,6 +3,8 @@ package mergewindow
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // R6, the approval source by repository: until the repository's rules require the deployment's
@@ -18,8 +20,8 @@ func TestReadinessApprovalSource(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
 	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-	beforeCutover := []string{"ci-ok", CheckRunName}
-	afterCutover := []string{"ci-ok", CheckRunName, approval.Name}
+	beforeCutover := []string{"ci-ok", checknames.MergeWindowCheck}
+	afterCutover := []string{"ci-ok", checknames.MergeWindowCheck, approval.Name}
 	reviewedAt, completedAt := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	// reviewed is a standing approving review of commit.
 	reviewed := func(commit string) []Approval {
@@ -97,5 +99,22 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 				t.Fatalf("Ready = %+v, want %+v", got, row.want)
 			}
 		})
+	}
+}
+
+func TestApprovalCheckStillRequiresOtherPinnedApps(t *testing.T) {
+	t.Parallel()
+	const head = "abcdef0123456789"
+	approval := ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+	required := []string{approval.Name}
+	apps := map[string][]int64{approval.Name: {7, 99}}
+	p := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head,
+		ApprovalCheck: &ApprovalCheckRun{Head: head, AppID: 7, ID: 41, Conclusion: "success"}}
+	if got := ReadyWithChecks(p, required, required, apps, approval); got.Ready || got.Failed != approval.Name {
+		t.Errorf("only the configured App passed: got %+v, want the other App required", got)
+	}
+	p.CheckRuns = []CheckRun{{Name: approval.Name, App: 99, Conclusion: "neutral"}}
+	if got := ReadyWithChecks(p, required, required, apps, approval); !got.Ready {
+		t.Errorf("the configured App passed and the other App was neutral: got %+v, want ready", got)
 	}
 }

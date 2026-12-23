@@ -15,7 +15,7 @@ import (
 var updateContract = flag.Bool("update", false, "rewrite testdata/proxy-contract.json from the proxy's declarations")
 
 // contractPath is the proxy's contract, which the dashboard's recording test reads
-// (packages/dispatch/e2e/__tests__/stub-recordings.test.ts) to hold every committed GitHub answer
+// (packages/dispatch/e2e/stub/recordings-contract.test.ts) to hold every committed GitHub answer
 // to what this proxy forwards and what it trims, rather than a copy of this file it would keep by hand.
 const contractPath = "testdata/proxy-contract.json"
 
@@ -28,6 +28,8 @@ var contractQueries = []string{
 	"head_sha=" + strings.Repeat("a", 40) + "&head_sha=" + strings.Repeat("b", 40),
 	"head_sha=" + strings.Repeat("a", 40) + "&branch=main",
 	"head_sha=" + strings.Repeat("a", 39),
+	"head_sha=" + strings.Repeat("a", 64),
+	"head_sha=" + strings.Repeat("a", 63),
 	"",
 }
 

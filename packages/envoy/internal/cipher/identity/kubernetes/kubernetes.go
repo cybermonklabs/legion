@@ -91,6 +91,10 @@ type Config struct {
 	// exchange's subject token (TokenTypes) is not judged on it: the RFC 8693 exchange judges that
 	// token's lifetime itself. It is no setting.
 	Clock clock.Clock
+	// WaitArm is the wait arm of the provider's oidc.IssuerSet, which reads its issuers
+	// (oidc.WithWaitArm); identity/boot's Settings.WithWaitArm sets it through WithWaitArm. It is
+	// no setting.
+	WaitArm oidc.WaitArm
 	// BROKER_EXCHANGE_K8S_AUDIENCE: the audience a pod's projected service-account token must carry
 	// to be exchanged (RFC 8693) for a Dispatch access token. Its issuers are those of
 	// BROKER_K8S_OIDC_ISSUER's issuers that BROKER_EXCHANGE_K8S_ISSUER names, so this needs
@@ -246,11 +250,7 @@ func New(c Config) (*Provider, error) {
 		reads:    make(map[string]ReadEntry, len(c.Reads)),
 	}
 	if len(c.Issuers) > 0 {
-		// A key set whose read failed is read again at most once in DefaultKeysFailureSpacing.
-		// The token login gives a token answered 503 its address's request back, so while an
-		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
-		// of the issuer's tokens to one read of its key set in 5 seconds.
-		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing), c.Issuers)
+		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing, oidc.WithWaitArm(c.WaitArm)), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
 		if !slices.Contains(c.Issuers, issuer) {
@@ -265,7 +265,7 @@ func New(c Config) (*Provider, error) {
 		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, true); err != nil {
 			return nil, err
 		}
-		if entry.IssueCreate {
+		if entry.IssueCreatePod != "" {
 			switch {
 			case entry.Job.Listed():
 				return nil, fmt.Errorf("exchange: %s: a job entry cannot carry %s", where, oauthwire.ScopeIssueCreate)
@@ -275,6 +275,8 @@ func New(c Config) (*Provider, error) {
 				return nil, fmt.Errorf("exchange: %s: %s cannot be set on an entry that fixes a session (%q)", where, oauthwire.ScopeIssueCreate, entry.Session)
 			case isDefaultServiceAccount(entry.Account):
 				return nil, DefaultAccountRefusal("exchange: "+where, entry.Account)
+			case !PodNameForm(entry.IssueCreatePod):
+				return nil, fmt.Errorf("exchange: %s: the %s pod %q is no Kubernetes object name", where, oauthwire.ScopeIssueCreate, entry.IssueCreatePod)
 			}
 		}
 		if _, listed := p.accounts[entry.Account]; listed {
@@ -352,9 +354,6 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	}
 	return p.pod(ctx, trade.Token, trade.Subject, trade.Session, trade.Projects)
 }
-
-// This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades
-// write no launcher subject, and the registry reads none from it.
 
 // Principal is the principal of a service account.
 func (p *Provider) Principal(address string) string { return Principal(address) }
