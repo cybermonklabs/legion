@@ -22,15 +22,8 @@ type RoleRenewal struct {
 	Renewed    []string
 	Superseded []SupersededRenewal
 	Dropped    []DroppedRenewal
-	// Unjudged is each role the registration stated an epoch for whose rule (RenewRoleClaims'
-	// holds) could not be read where the renewal weighed it, in the order it weighed them: its
-	// claim is neither read nor written, since the renewal cannot tell whether the request may
-	// weigh that claim at all. The caller answers the registration as an outage of the rule.
-	Unjudged []string
-	// landed is, for each role of Renewed that the registration stated an epoch for, the holder
-	// epoch of the claim the renewal's write left, which the request's next renewal weighs that
-	// role against (HolderStatement.JudgedBy).
-	landed map[string]uint64
+	Unjudged   []string
+	landed     map[string]uint64
 }
 
 // SupersededRoles is the roles of r.Superseded, in its order.
@@ -57,9 +50,6 @@ type DroppedRenewal struct {
 	ReadRevision uint64
 }
 
-// renewalSuperseded is renewRoleClaim's errRoleEffectSuperseded, carrying holderEpoch, the epoch
-// of the claim that refused the renewal (the record writeRoleClaim stopped at), which
-// RenewRoleClaims answers beside the role.
 type renewalSuperseded struct {
 	holderEpoch uint64
 }
@@ -219,10 +209,6 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 	return renewal, errors.Join(failures...)
 }
 
-// weighs asks holds of role once, where the renewal weighs that role, and reports whether the
-// renewal goes on to it: holds holds it, or could not be read for a role stated names no epoch
-// for, which an outage of the rule leaves renewed. A role stated names an epoch for whose rule
-// could not be read is answered in Unjudged instead.
 func (renewal *RoleRenewal) weighs(role string, holds RoleRule, stated HolderStatement) bool {
 	if holds == nil {
 		return true

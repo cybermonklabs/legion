@@ -26,19 +26,9 @@ import (
 type RoleReleaseAuthority struct {
 	ClientInstanceID string
 	Force            bool
-	// Stated is what the release's request states of the roles it acts on (HolderStatement),
-	// which only POST /v1/interests/unsubscribe states. A role it states an epoch for, and Rule
-	// holds, is read from the role bucket stream's leader for every decision of its release, and
-	// its claim is neither freed nor marked where that claim carries a later epoch and names a
-	// holder the statement's holder test shows: the release is a former holder's, refused as
-	// superseded (errRoleEffectSuperseded), and the role's lane topic stays. Any other role gets
-	// the release's own checks alone.
-	Stated HolderStatement
-	// Rule is the caller's rule over the roles the request may hold (RoleRule), nil for one that
-	// holds every role, asked once for each role Stated names an epoch for, where the release
-	// weighs that role's claim (statementOf).
-	Rule      RoleRule
-	handsBack bool
+	Stated           HolderStatement
+	Rule             RoleRule
+	handsBack        bool
 }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
@@ -50,11 +40,6 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 	return a.Force || claim.HeldByProcess(a.ClientInstanceID)
 }
 
-// statementOf is the statement this release weighs role's claim under, decided once, from one ask
-// of Rule: a role Stated names an epoch for is weighed as stated where Rule holds it, and with no
-// statement where Rule refuses it, as a role the request may not learn the claim of. Where Rule
-// could not be read the release cannot tell which of the two applies, so the role is neither freed
-// nor marked, and the error wraps Rule's. A role Stated names no epoch for asks nothing.
 func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, error) {
 	stated := a.Stated.of(role)
 	if !stated.named || a.Rule == nil {
@@ -276,9 +261,6 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 			undecodable.met(role, scanned.Err)
 			continue
 		}
-		// A role weighed under a stated epoch is decided on the leader's record and not on the
-		// scan's copy, which can still hold a delete marker or a former holder's claim; every
-		// other role on the record the scan delivered.
 		claim := scanned.Claim
 		if stated.named {
 			if claim, err = r.RoleClaimFromLeader(ctx, role); err != nil {

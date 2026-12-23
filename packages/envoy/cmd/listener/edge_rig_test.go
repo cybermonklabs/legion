@@ -261,11 +261,6 @@ func (r *edgeRig) call(t *testing.T, method, token, path, body string) *httptest
 	return recorder
 }
 
-// callBesideStall sends one request through the whole stack, as call does, on a goroutine of its
-// own, and hands its answer over. began is a stall's stream (stallSessionReads), which a caller
-// reads only by waiting for its next item (testwait.Next): once the request has answered, the
-// goroutine adds to began a read of no key, which no stall holds, so that item ends a wait for a
-// held read once none can come.
 func (r *edgeRig) callBesideStall(t *testing.T, began *testwait.Stream[stalledRead], method, token, path, body string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := brokerTokenRequest(t, r.caller, method, path, token, body)
@@ -305,12 +300,6 @@ func (r *edgeRig) placeElsewhereFollowing(t *testing.T, sessionID string, projec
 	}
 }
 
-// leaderReadUnanswered is the error StoredByWriter returns for a leader read that did not answer,
-// in the shape the registry wraps nats.go's "no responders" in (session.SessionRegistry's
-// StoredByWriter). A test installs it through the registry's leader-read seam
-// (SetStoredByWriterSeamForTest) so one leader read fails while the cache and every other read
-// still answer, which a cancelled request context cannot do: the Legion listing's own bucket read
-// takes the same context, so a cancel fails that read first and the confirmation is never reached.
 func leaderReadUnanswered(sessionID string) error {
 	return fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, errors.New("nats: no responders available for request"))
 }

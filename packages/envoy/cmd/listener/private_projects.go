@@ -419,10 +419,6 @@ func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.A
 	return shown, nil
 }
 
-// holds is the hold's rule over the claim keyed key (store.RoleRule): a role of no project, of a
-// project the token names or of a public project is held, and one of a private project the token
-// does not name is not. Without a list the listener may act on, a role of a project the token
-// does not name is errPrivateProjectsUnknown, which each caller wraps with what needed the list.
 func (h *privateHold) holds(key string) (bool, error) {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)

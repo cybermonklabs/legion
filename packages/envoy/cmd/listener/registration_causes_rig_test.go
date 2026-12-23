@@ -142,10 +142,7 @@ type causeRigConfig struct {
 	deliveryURL    string
 	relayClock     *clocktest.Fake
 	grantNow       func() time.Time
-	// debugLogs keeps the lines of the rig's routes and session delivery from Debug up in the
-	// harness's log, where the harness keeps them from Info: a registration on the unchanged path
-	// writes its own lines at Debug (registrationLogLevel).
-	debugLogs bool
+	debugLogs      bool
 }
 
 type causeRig struct {

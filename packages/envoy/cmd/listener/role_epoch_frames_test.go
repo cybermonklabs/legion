@@ -388,14 +388,6 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		requireKeptCopiesCarryNoEpoch(t, rig, role, 0)
 	})
 
-	// The setup of TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewHolder
-	// (role_late_forward_unread_test.go): the frame is withdrawn while C holds the role and C receives
-	// it past the withdrawal, carrying the epoch of C's claim, which that pass read, and not the epoch
-	// of A's, which the withdrawn frame carries. A comes back and takes the role, the retry meets A's
-	// withdrawn frame, and while its read of the frame's mark waits (lateMarkRead) B, which never had
-	// the message, takes the role. The next pass resolves B and forwards the frame to B
-	// (pastWithdrawn.forward) with the frame's first event id, carrying the epoch of B's claim, which
-	// that pass read, and not the epoch the withdrawn frame carries.
 	t.Run("I-F11 a retry's forward past a withdrawn frame to a new holder carries the new holder's epoch", func(t *testing.T) {
 		t.Parallel()
 		rig, _ := newLateForwardRig(t)

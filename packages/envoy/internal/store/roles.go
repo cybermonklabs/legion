@@ -634,8 +634,6 @@ type HolderShown func(ctx context.Context, holderSessionID string) bool
 // error is a rule that could not be read then, which decides nothing. A nil rule holds every role.
 type RoleRule func(roleKey string) (holds bool, err error)
 
-// refuses reports whether rule refuses the role keyed roleKey. A rule that could not be read
-// refuses nothing, so an outage of it frees no claim.
 func (rule RoleRule) refuses(roleKey string) bool {
 	if rule == nil {
 		return false
@@ -649,11 +647,8 @@ func (rule RoleRule) refuses(roleKey string) bool {
 // holds the epochs as the caller stated them and no rule over which roles the request may hold,
 // which is asked where each claim is weighed (RoleRule). The zero value states nothing.
 type HolderStatement struct {
-	epochs HolderEpochs
-	shown  HolderShown
-	// floors and refused are what a renewal earlier in the same request left (JudgedBy): floors,
-	// for each role it renewed that epochs names, the holder epoch of the claim its write left;
-	// refused, for each role it refused as superseded, the epoch of the claim that refused it.
+	epochs  HolderEpochs
+	shown   HolderShown
 	floors  map[string]uint64
 	refused map[string]uint64
 }

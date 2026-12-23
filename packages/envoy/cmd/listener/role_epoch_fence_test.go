@@ -1,7 +1,3 @@
-// The holder epoch on the unchanged path of a heartbeat, and on the full path that follows it in
-// the same request where its admission fence fails: each path renews the session's claims, and each
-// weighs the epochs the heartbeat states against the claim it reads.
-
 package main
 
 import (
@@ -25,23 +21,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// droppedRenewalLine is the line the registration route writes of each renewal a claim landed
-// under between its read and its write, spelled here and not read from the listener.
 const droppedRenewalLine = "registry dropped a role claim renewal a claim landed under"
 
-// A heartbeat that changes only its holder_epochs keeps the unchanged path (holder_epochs is a
-// field whose change is no change of the registration, subscribeFieldClasses), whose renewal weighs
-// the epochs it states as the full path's does. Each row keeps the session's registration on a
-// listener with a known-session store, so its heartbeats take that path by registerOnWire's two
-// oracles, and sends a heartbeat stating an older epoch than the session's claim carries: the
-// answer refuses the role superseded, the heartbeat sends one leader read of the claim and no
-// write of it, and the claim stands at its revision. In the first row the claim is the one the
-// session's process took; in the second, a claim that names no process, which the full
-// registration after it adopts, so the adoption's raise lies between the two heartbeats, and the
-// heartbeat states the epoch before it. In each, a heartbeat stating the claim's own epoch renews
-// it and answers no role_refusals.
-//
-// It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
 func runUnchangedHeartbeatStatedEpochRows(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -57,8 +38,6 @@ func runUnchangedHeartbeatStatedEpochRows(t *testing.T) {
 	}
 }
 
-// unchangedEpochRowOwnClaim is the row of a claim the session's process took through POST
-// /v1/roles/set.
 func unchangedEpochRowOwnClaim(t *testing.T) {
 	const role = "epoch-unchanged-own"
 	c := newQuietCauseCase(t, causeRigConfig{})
@@ -82,8 +61,6 @@ func unchangedEpochRowOwnClaim(t *testing.T) {
 	requireUnchangedHeartbeatRenews(t, c, s, role, before)
 }
 
-// unchangedEpochRowAdoption is the row of a claim that names no process (causeClaim), at E0, which
-// the full registration after it adopts for the session's process at a raised epoch.
 func unchangedEpochRowAdoption(t *testing.T) {
 	const role = "epoch-unchanged-adopted"
 	c := newQuietCauseCase(t, causeRigConfig{})
@@ -109,9 +86,6 @@ func unchangedEpochRowAdoption(t *testing.T) {
 	requireUnchangedHeartbeatRenews(t, c, s, role, before)
 }
 
-// requireUnchangedHeartbeatRefused sends s's heartbeat stating stated for role, which must take
-// the unchanged path, be refused superseded and write nothing: one leader read of role's claim and
-// no write of it, and the leader still holding before at its revision.
 func requireUnchangedHeartbeatRefused(t *testing.T, c *causeCase, s *causeSession, role string, stated uint64, before store.RoleClaim) {
 	t.Helper()
 	kept := s.body
@@ -127,8 +101,6 @@ func requireUnchangedHeartbeatRefused(t *testing.T, c *causeCase, s *causeSessio
 	}
 }
 
-// requireUnchangedHeartbeatRenews sends s's heartbeat stating the epoch of before, role's claim,
-// which must take the unchanged path, renew the claim and answer no role_refusals.
 func requireUnchangedHeartbeatRenews(t *testing.T, c *causeCase, s *causeSession, role string, before store.RoleClaim) {
 	t.Helper()
 	kept := s.body
@@ -145,7 +117,6 @@ func requireUnchangedHeartbeatRenews(t *testing.T, c *causeCase, s *causeSession
 	}
 }
 
-// heartbeatRefusals is the role_refusals of answer, a registration's 200.
 func heartbeatRefusals(t *testing.T, what string, answer subscribeAnswer) []listenerwire.RoleEffectRefusal {
 	t.Helper()
 	var registered listenerwire.SubscribeResponse
@@ -209,9 +180,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsIsWeighedAgainOnTheFullPath(t *testi
 	}
 }
 
-// fenceFailure is one row of TestAnUnchangedHeartbeatWhoseFenceFailsIsWeighedAgainOnTheFullPath: a
-// listener whose known-session store answers each leader read through reads, its registry, and the
-// session s, registered by holdingProcess, whose claim of role the row weighs.
 type fenceFailure struct {
 	c        *causeCase
 	reads    *knownLeaderReads
@@ -231,8 +199,6 @@ func newFenceFailure(t *testing.T, sessionName, topic, role string) *fenceFailur
 	return &fenceFailure{c: c, reads: reads, registry: c.a.harness.registry, s: s, role: role}
 }
 
-// claimedByItsProcess gives the session's process the role through POST /v1/roles/set, leaves the
-// session on the unchanged path, and answers the claim the leader then holds.
 func (f *fenceFailure) claimedByItsProcess(t *testing.T) store.RoleClaim {
 	t.Helper()
 	f.c.register(t, f.s, "the first registration", wantFullPath)
@@ -250,10 +216,6 @@ func (f *fenceFailure) claimedByItsProcess(t *testing.T) store.RoleClaim {
 	return before
 }
 
-// claimedNamingNoProcess gives the session the role by a claim that names no process and is on no
-// row of the session, as a claim granted through another listener whose row write was lost leaves
-// it (granted to standIn, then written again naming the session), leaves the session on the
-// unchanged path, and answers the claim the leader then holds.
 func (f *fenceFailure) claimedNamingNoProcess(t *testing.T, standIn string) store.RoleClaim {
 	t.Helper()
 	f.c.keep(t, f.s)
@@ -279,11 +241,6 @@ func (f *fenceFailure) claimedNamingNoProcess(t *testing.T, standIn string) stor
 	return before
 }
 
-// heartbeat sends the session's heartbeat stating stated for the role, which must take the
-// unchanged path, fail its fence and take the full path after it, and answers its answer and the
-// lines it wrote of a renewal refused as superseded. The heartbeat's first leader read of its
-// known-session record is its admission's, and its second the fence's, after its entry write and
-// its renewal, which fails; atRead, where set, runs first at each, given its count n.
 func (f *fenceFailure) heartbeat(t *testing.T, what string, stated uint64, atRead func(n int)) (subscribeAnswer, []supersededRenewalLogLine) {
 	t.Helper()
 	var fenced atomic.Bool
@@ -329,10 +286,6 @@ func fenceRowOwnAdoption(t *testing.T) {
 	}
 }
 
-// failingClaimLeaderReads is the role bucket with each read of role's claim from the bucket
-// stream's leader (NewestFromLeader, bus.LeaderReads) failed with errFailedClaimLeaderRead while
-// failing holds, and answered by leader, the handle it stands in for, otherwise. Every other call
-// is the bucket's own.
 type failingClaimLeaderReads struct {
 	natsgo.KeyValue
 	leader  bus.KeyValue
@@ -360,8 +313,6 @@ func fenceRowFailedRenewal(t *testing.T) {
 	failedBefore := f.c.a.logCount(errFailedClaimLeaderRead.Error(), f.s.id)
 	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose renewal of it and whose fence fail", stated, f.role)
 
-	// Each read of the claim between the admission's leader read and the fence's is the unchanged
-	// path's.
 	answer, lines := f.heartbeat(t, what, stated, func(n int) { failing.Store(n == 1) })
 
 	failing.Store(false)
@@ -476,8 +427,6 @@ func fenceRowDroppedRenewal(t *testing.T) {
 	var taken atomic.Pointer[store.RoleClaim]
 	what := fmt.Sprintf("the heartbeat stating %s's epoch %d, whose renewal is dropped and whose fence fails while another session takes the role", f.role, before.HolderEpoch())
 
-	// The one read of the claim between the admission's leader read and the fence's is the
-	// unchanged path's renewal's.
 	answer, lines := f.heartbeat(t, what, before.HolderEpoch(), func(n int) {
 		switch n {
 		case 1:
@@ -515,8 +464,6 @@ func fenceRowDroppedRenewal(t *testing.T) {
 	}
 }
 
-// supersededRenewalLogLine is one line the registration route wrote of a renewal refused as
-// superseded (supersededRenewalLine), as a row reads it: raw is the line itself.
 type supersededRenewalLogLine struct {
 	raw         string
 	Level       string  `json:"level"`
@@ -526,8 +473,6 @@ type supersededRenewalLogLine struct {
 
 func (l supersededRenewalLogLine) String() string { return l.raw }
 
-// supersededRenewalLines is each line rig's log holds of a renewal refused as superseded that
-// names sessionID, in the order the listener wrote them.
 func supersededRenewalLines(t *testing.T, rig *causeRig, sessionID string) []supersededRenewalLogLine {
 	t.Helper()
 	var lines []supersededRenewalLogLine

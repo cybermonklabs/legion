@@ -195,8 +195,6 @@ func TestAReleaseJudgesEachClaimKeyOnceAcrossRepeatedTopics(t *testing.T) {
 						if calls[role] == 1 {
 							return true, nil
 						}
-						// A refused role whose later spelling were judged again would drop the
-						// epoch and act; a successful one would fail the request.
 						if outcome.superseded {
 							return false, nil
 						}

@@ -24,10 +24,8 @@ import (
 
 const raiseWaitReads = 50
 
-// errResultLineRefused is the error refusingWriter answers each write with.
 var errResultLineRefused = errors.New("standard output refuses every write")
 
-// refusingWriter is a standard output that refuses every write.
 type refusingWriter struct{}
 
 func (refusingWriter) Write([]byte) (int, error) { return 0, errResultLineRefused }
@@ -76,8 +74,6 @@ func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, 
 	}
 }
 
-// requireNothingOnStderr fails the row unless the in-process raise wrote nothing to standard
-// error.
 func requireNothingOnStderr(t *testing.T, stderr *bytes.Buffer) {
 	t.Helper()
 	if stderr.Len() != 0 {

@@ -336,11 +336,6 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err err
 	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-// requestRoleRule is the rule over the roles a request may hold (store.RoleRule), which the store
-// asks once for each role where it weighs that role's claim: at an edge listener (edge, projects
-// the token's) a role of one of projects (roleOfProjects), on any other listener a role private,
-// the request's private hold, does not refuse (privateHold.holds), and nil for a request neither
-// rule holds, which holds every role.
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
 	switch {
 	case edge:
@@ -351,10 +346,6 @@ func requestRoleRule(projects []string, edge bool, private *privateHold) store.R
 	return nil
 }
 
-// roleRule is the rule over the roles the hold's session may hold (requestRoleRule), which its
-// registration's statement, its release of refused roles and its renewal each ask: at the edge
-// (a hold with no private rule) a role of the token's projects, off it the private hold's rule,
-// and nil for a nil hold, the registration of a request neither rule holds.
 func (h *edgeTopicHold) roleRule() store.RoleRule {
 	if h == nil {
 		return nil

@@ -28,14 +28,12 @@ import (
 )
 
 const (
-	epochRouteHolder     = "ses_epoch_route_holder"
-	epochRouteOther      = "ses_epoch_route_other"
-	epochRouteRole       = lostLaneRole
-	epochRouteSecondRole = "legion-controller"
-	epochRouteJoined     = "notifications.team.epoch-joined"
-	supersededReason     = "superseded"
-	// supersededRenewalLine is the line the registration route writes of each renewal it was
-	// refused as superseded, spelled here for the same reason.
+	epochRouteHolder      = "ses_epoch_route_holder"
+	epochRouteOther       = "ses_epoch_route_other"
+	epochRouteRole        = lostLaneRole
+	epochRouteSecondRole  = "legion-controller"
+	epochRouteJoined      = "notifications.team.epoch-joined"
+	supersededReason      = "superseded"
 	supersededRenewalLine = "registry refused a role claim renewal stating an older holder epoch than the claim's"
 )
 
@@ -122,11 +120,6 @@ func (kv claimReadInterleave) read(key string) {
 	}
 }
 
-// interleaveClaimRead lands change once, just after the next read of role's claim registry makes,
-// so it falls between an effect's read of the claim and its conditional write over that read
-// (claimReadInterleave). other is another listener's store on the same buckets, which reads the
-// claim the change left. It answers the func that answers the claim the leader held once change
-// landed, which fails the row where no read of the claim ran change or change failed.
 func interleaveClaimRead(t *testing.T, registry, other *store.Registry, role string, change func(ctx context.Context) error) func() store.RoleClaim {
 	t.Helper()
 	var armed atomic.Bool
@@ -690,26 +683,14 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 	})
 }
 
-// edgeEpochHolder is the holder of the claim one row of runEdgeStatedEpochOverAHiddenHolder states
-// an epoch over, and how the edge meets it.
 type edgeEpochHolder int
 
 const (
-	// edgeShownHolder is a session of the token's project, registered at the edge.
 	edgeShownHolder edgeEpochHolder = iota
-	// edgeHiddenHolder is a session registered elsewhere under another project.
 	edgeHiddenHolder
-	// edgeUnconfirmedHolder is a session the edge's cache shows under the token's project, whose
-	// record the stream leader's read does not confirm, since that read does not answer.
 	edgeUnconfirmedHolder
-	// edgeStalledHolder is edgeUnconfirmedHolder whose leader read stalls rather than fails, so
-	// only the holder test's own bound ends it.
 	edgeStalledHolder
-	// edgeHiddenHolderRace is a session registered elsewhere under another project, whose grant
-	// of the role lands between the renewal's leader read of the reader's own claim and its write.
 	edgeHiddenHolderRace
-	// edgeShownHolderRace is edgeHiddenHolderRace with a holder registered elsewhere under the
-	// token's project.
 	edgeShownHolderRace
 )
 
@@ -732,15 +713,11 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 			t.Parallel()
 			rig := newEdgeRigServing(t, []string{"PRIV"})
 			token := rig.personToken(reader, "PRIV")
-			// The stalled row's routes run on a fake that only its driver moves, set before the
-			// rig's first request, so every read before the stall answers inside its bound.
 			fake := clocktest.New(time.Now())
 			if row.kind == edgeStalledHolder {
 				onStillClock(rig.deps, fake)
 			}
 			requireStatus(t, rig.subscribe(t, token, reader, lane), http.StatusOK, "the reader's registration")
-			// standing is the claim the reader's requests are made over, and landed, in a race
-			// row, answers the claim that landed between the renewal's read and its write.
 			var standing store.RoleClaim
 			var landed func() store.RoleClaim
 			var began *testwait.Stream[stalledRead]
@@ -766,8 +743,6 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 				}
 				rig.placeElsewhere(t, row.holder, project)
 				other := openEpochListenerStore(t, rig.harness.client)
-				// The reader's own claim names no process, so its registration, which states
-				// none, writes over it, and that write loses to the holder's grant.
 				standing = mustGrantEpochRole(t, rig.deps.registry, reader, "", role)
 				landed = interleaveClaimRead(t, rig.deps.registry, other, role, func(ctx context.Context) error {
 					return grantEpochRole(ctx, other, row.holder, holdingProcess, role)
@@ -776,8 +751,6 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 			if standing.HolderEpoch() <= 1 {
 				t.Fatalf("UNKNOWN: %s's claim carries epoch %d, so no stated epoch lies below it and the row tests nothing", role, standing.HolderEpoch())
 			}
-			// call sends one of the reader's requests, past the stalled holder read where the
-			// request states an epoch in the stalled row.
 			call := func(path, body string, stated bool) *httptest.ResponseRecorder {
 				t.Helper()
 				if began != nil && stated {
@@ -866,17 +839,6 @@ func runEdgeStatedEpochOverAHiddenHolder(t *testing.T) {
 	}
 }
 
-// callPastOneStalledHolderRead makes one request of rig's whole stack (edgeRig.callBesideStall)
-// while rig's routes run on fake (listenerDeps.clock), past the one read of the holder's session
-// the stall holds (stallSessionReads, whose stream began is): the holder test of a stated epoch,
-// a leader read. It fails the row where the request answers before that read begins, since the
-// stated epoch was then weighed without the holder test; where the read's context is still live
-// once fake has moved roleHolderReadTimeout on from the moment the read began, since no bound of
-// the read's own holds it then; and where the request reads the holder's session a second time,
-// since the holder test answers once for each holder in a request. In the last two it moves fake
-// past the request's own budget too, so the request answers before the row fails and none of it
-// runs on past the row. Otherwise it answers the request. It reads the read of no key the answer
-// adds to began, so the next call's wait starts past it.
 func callPastOneStalledHolderRead(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	answered := rig.callBesideStall(t, began, method, token, path, body)
@@ -1007,9 +969,6 @@ func runPrivateStatedEpochOverAHiddenHolder(t *testing.T) {
 	}
 }
 
-// newPrivateOutageRig is a private rig whose copy of the private projects reads its clock at an
-// offset the row moves: blind moves it past privateProjectsStale, so the copy holds no list the
-// listener may act on, and see moves it back and reads the list again.
 func newPrivateOutageRig(t *testing.T) (rig *privateRig, blind, see func()) {
 	t.Helper()
 	var offset atomic.Int64
@@ -1022,8 +981,6 @@ func newPrivateOutageRig(t *testing.T) (rig *privateRig, blind, see func()) {
 	return rig, blind, see
 }
 
-// requirePrivateListOutage fails the row unless answer is the 503 private_projects_unknown with
-// Retry-After: 1 of a request the private rule cannot decide (privateProjectsUnknownRefusal).
 func requirePrivateListOutage(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	var refusal edgeAnswer
@@ -1034,49 +991,6 @@ func requirePrivateListOutage(t *testing.T, answer *httptest.ResponseRecorder, w
 	}
 }
 
-// While the listener cannot read which projects are private, a broker token's stated holder epoch
-// for a role of a project the token does not name is answered 503 private_projects_unknown with
-// Retry-After: 1 on the registration (E1) and on each kind of unsubscribe (E2 to E4): the listener
-// cannot tell whether the stated effect is stale, so it makes no refusal as superseded and no
-// effect without one. The role is PUB's (epochRouteRole), the token names INFRA alone, and the
-// claim is the token's own session's, which the private rule keeps through the outage
-// (store.Registry.ReleaseRefusedRoleClaims frees no role whose rule it cannot read). Each row
-// requires the claim as it stood, at its revision, and on an unsubscribe its lane topic still on
-// the session's record: what stands through the 503 is the role claims and their lanes, while the
-// registration's 503 renews the session's entry (answerRepositoryOutage). In the mixed row, one
-// release that also states an INFRA role at its claim's epoch, that claim and its lane stand too.
-// The registration's claim is one no row of the session names, so the hold's own outage 503 for a
-// PUB lane on the row does not answer first.
-//
-// The list may also turn unreadable once the registration has judged its statement: in the E1 row
-// whose list turns unreadable before the renewal, PUB is public at the statement, so the rule holds
-// the stated role, and the list goes stale at listenerDeps.afterRegistrationUnlock, which runs just
-// before the renewal. The renewal finds the rule unreadable for the stated role, so it neither
-// renews nor writes that claim, and the registration is answered the same 503. Control: a renewal
-// that renews a stated role while the list is unreadable answers 200 and renews the claim. The E1
-// row on the unchanged path is the same on a session the listener keeps: the INFRA token's session
-// registers in full, is granted the PUB role, and registers again until it is kept, and the
-// heartbeat stating the claim's epoch takes the unchanged path by the registration counters, whose
-// renewal finds the list stale. It is answered the same 503 in place of that path's 200, with the
-// claim at its revision and no line that the registration was accepted. Control: an unchanged path
-// that answers its 200 whatever the renewal could not weigh answers 200.
-//
-// The E1 row of a role of private PRIV is the case that a statement judged at the start gets
-// wrong. The session's process holds privRole's claim at E, on no row of the session, and the
-// registration states E-1. PRIV is private and unnamed when the statement is made, so a statement
-// that judged the role there would drop its epoch. The list turns unreadable in the admission's
-// leader read of the session's known-session record, which comes after the statement and before
-// the release of the roles the token may not hold, so that release reads no list and frees
-// nothing. The renewal, which weighs the role on the list it reads, finds the rule unreadable,
-// writes nothing, and the registration is answered the same 503. Controls: a statement that drops
-// the epoch of a role the rule refuses at the start, and a renewal that renews a stated role
-// whose rule cannot be read, each answer 200.
-//
-// Positive rows: during the outage a role of no project and an INFRA role stated older are refused
-// superseded in a 200, and the PUB role stated as 0 or null is released as by a request stating no
-// epoch; once the list reads again the PUB role stated older is refused superseded.
-//
-// It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
 func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 	const role, infraRole, noProjectRole, standIn = epochRouteRole, "legion-infra-infra-3-architect", "lead-reviewer", "ses_epoch_route_stand_in"
 	seed := func(t *testing.T, rig *privateRig, role string) store.RoleClaim {
@@ -1090,8 +1004,6 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		}
 		return claim
 	}
-	// stood fails the row unless the leader holds before for role at its revision and, where
-	// laned, the session's record still carries role's lane topic: the claim and its lane stand.
 	stood := func(t *testing.T, rig *privateRig, role string, before store.RoleClaim, laned bool) {
 		t.Helper()
 		if after := epochLeaderClaim(t, rig.deps.registry, role); !reflect.DeepEqual(after, before) {
@@ -1117,7 +1029,6 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		}
 		return rig.call(t, http.MethodPost, token, "/v1/interests/unsubscribe", string(encoded))
 	}
-	// refusals is the role_refusals of answer, an unsubscribe's 200.
 	refusals := func(t *testing.T, answer *httptest.ResponseRecorder, what string) []listenerwire.RoleEffectRefusal {
 		t.Helper()
 		requireStatus(t, answer, http.StatusOK, what)
@@ -1137,9 +1048,6 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe",
 			consumerRegistration(privIntruder, "epoch-1", releaseKeptTopic)), http.StatusOK, "the registration before the outage")
 		awaitPulled(t, rig.consumers, []string{privIntruder})
-		// A claim whose lane topic is on no row of the session, as a grant through another
-		// listener whose row write was lost leaves it: granted to a stand-in, then written again
-		// naming the session.
 		granted := mustGrantEpochRole(t, rig.deps.registry, standIn, holdingProcess, role)
 		granted.HolderSessionID = privIntruder
 		record, err := json.Marshal(granted)
@@ -1171,7 +1079,6 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		if !found {
 			t.Fatal("the known-session copy has no record of the registration before the outage")
 		}
-		// Admission would clear this principal even though the token still names the same session.
 		recorded.Principal = "earlier@example.com"
 		recorded.Scope = session.NewKnownScope(recorded.Principal, []string{"INFRA"})
 		admission, err := rig.deps.known.AdmitRegistration(testwait.Context(t), privIntruder, recorded.Principal, nil, nil)
@@ -1335,8 +1242,6 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		rig.rebuildRoutes()
 		reads.open(t, rig.url)
 		token := rig.namedToken(privIntruder, "INFRA")
-		// A claim whose lane topic is on no row of the session, so the plan of the registration
-		// reads no list (holdPlan): granted to a stand-in, then written again naming the session.
 		granted := mustGrantEpochRole(t, rig.deps.registry, standIn, holdingProcess, privRole)
 		granted.HolderSessionID = privIntruder
 		record, err := json.Marshal(granted)
@@ -1495,18 +1400,6 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 	})
 }
 
-// Off the edge a broker token's stated holder epoch is weighed where the renewal weighs the claim,
-// on the list of private projects the renewal reads, and not on the list the request read when it
-// made its statement. The session's process holds privRole's claim at E, the INFRA token does not
-// name PRIV, and the registration states E-1. At the statement PRIV is private. PRIV turns public
-// in the admission's leader read of the session's known-session record, which comes after the
-// statement and before the release of the roles the token may not hold: a release that read PRIV
-// as private would free the claim, which listenerDeps.afterRegistrationUnlock, running after that
-// release, would come too late to prevent. The renewal reads PRIV public, weighs E-1 against E,
-// refuses the role superseded in the 200, and writes nothing. Control: a statement that drops the
-// role's epoch where PRIV was private at the start renews the claim under no statement.
-//
-// It runs as a subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
 func runPrivateStatedEpochWhoseProjectTurnsPublic(t *testing.T) {
 	rig := newPrivateRig(t)
 	reads := &knownLeaderReads{}

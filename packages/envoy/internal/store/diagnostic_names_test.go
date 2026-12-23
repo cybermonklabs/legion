@@ -13,8 +13,7 @@ func TestDiagnosticName(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		input string
-		// kept is the input's retained prefix; the whole input when it is not cut.
-		kept string
+		kept  string
 	}{
 		{name: "empty"},
 		{name: "127 bytes remain complete", input: strings.Repeat(block, 7) + block[:15], kept: strings.Repeat(block, 7) + block[:15]},
@@ -49,14 +48,11 @@ func TestDiagnosticNames(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("0123456789abcdef", 8)
 	for _, row := range []struct {
-		name  string
-		input []string
-		// listed is the retained text of each name the list keeps, in order; omitted is how many
-		// names it leaves out, each named in absent.
-		listed  []string
-		omitted int
-		absent  []string
-		// originalBytes is the byte count each cut name reports.
+		name          string
+		input         []string
+		listed        []string
+		omitted       int
+		absent        []string
 		originalBytes []int
 	}{
 		{name: "empty"},

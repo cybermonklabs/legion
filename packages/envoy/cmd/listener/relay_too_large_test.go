@@ -633,7 +633,6 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 func TestTheNoticeOfARoleFrameTooLargeToPublishCarriesItsHolderEpoch(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
-	// POST /v1/roles/set needs the delivery config main wires for it; the relay keeps the rig's own.
 	withPublishRoute(t, rig.deps)
 	const holder, role = "ses_role_notice_epoch", "notice-epoch-holder"
 	topic := contracts.RoleTopicPrefix + role

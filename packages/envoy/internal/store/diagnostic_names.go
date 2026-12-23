@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// A registration can record one failure per cached role lane from a request of up to 4 MiB.
-// Bound both each quoted name and the aggregate list before the cause outlives that request.
 const (
 	diagnosticNameBytes = 128
 	diagnosticListBytes = 512

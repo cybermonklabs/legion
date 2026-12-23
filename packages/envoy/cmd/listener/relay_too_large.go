@@ -172,10 +172,8 @@ func relayNoticeClaimed(data []byte) bool {
 
 type noticeTexts struct {
 	eventID, originalTopic, source, sourceSession, payloadSummary, repo, role, traceID string
-	// holderEpoch is a role frame's holder_epoch, which the notice's envelope carries beside its
-	// role mark, and nil for none.
-	holderEpoch *int64
-	repoUnread  bool
+	holderEpoch                                                                        *int64
+	repoUnread                                                                         bool
 }
 
 func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) noticeTexts {
@@ -248,7 +246,6 @@ func (held noticeTexts) cut(carried noticeTexts) []string {
 	return cut
 }
 
-// epochText is epoch in decimal, as noticeTexts.cut compares it with the texts, and "" for none.
 func epochText(epoch *int64) string {
 	if epoch == nil {
 		return ""

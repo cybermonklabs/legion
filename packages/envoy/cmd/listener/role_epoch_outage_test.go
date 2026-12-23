@@ -109,8 +109,6 @@ func TestPrivateListOutageDiagnosticsStayBoundedForEveryCachedRoleLane(t *testin
 					t.Fatalf("%s renewal failure = %+v, recorded %t; want the private-list outage", role, failure, ok)
 				}
 				length := len(failure.Err.Error())
-				// The 512-byte name list, its omitted count and fixed wrappers fit below
-				// 1024 bytes; the lane's own role/session identity is not shared context.
 				bound := len(role) + len(privIntruder) + 1024
 				if length > bound {
 					t.Errorf("role of %d bytes retained diagnostic has %d bytes; want at most %d", len(role), length, bound)
@@ -120,8 +118,6 @@ func TestPrivateListOutageDiagnosticsStayBoundedForEveryCachedRoleLane(t *testin
 	}
 }
 
-// The fallback creates its listing after preflight, so this hook changes the list the store
-// judges without changing what the handler's initial statement read.
 type privateOutageOnRoleScan struct {
 	jetstream.KeyValue
 	blind func()

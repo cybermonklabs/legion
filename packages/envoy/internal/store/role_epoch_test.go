@@ -707,8 +707,6 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 		ledger.recordRaised(t, "processless grant", initial)
 
 		row := registeredRow(t, reg, holderA)
-		// The renewal's context ends on a fake the row moves once the adoption waits on its clock
-		// behind E, so the end of that context, and nothing the parallel tests' load does, ends it.
 		budget := clocktest.New(epochBaseTime)
 		ctx, cancel := budget.WithTimeout(context.Background(), 60*time.Millisecond)
 		defer cancel()
@@ -1021,9 +1019,6 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 			t.Fatalf("seed %s's interest: %v", holderB, err)
 		}
 
-		// The claim's budget ends on a fake the row moves once the claim waits on its clock behind E.
-		// That context reports no deadline, so the rollback after it runs in claimCleanupWindow on
-		// reg2's timer clock, which nothing moves (claimCleanupContext).
 		budget := clocktest.New(epochBaseTime)
 		ctx, cancel := budget.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
@@ -1433,8 +1428,6 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 		}
 		ledger.recordRaised(t, "this build binds epoch", c2)
 
-		// This build's next renewal of the same claim keeps the epoch it bound: a renewal raises
-		// none, and a bound epoch is this grant's.
 		clk.Advance(beat)
 		if renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance); err != nil || len(renewal.Renewed) != 1 {
 			t.Fatalf("this build's next renewal: %+v, %v", renewal, err)
@@ -1931,7 +1924,6 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 	regA := openMember(0)
 	regB := openMember(1)
 
-	// Sequential: the rows share regA, regB and clk, the clock both registries read.
 	t.Run("two outright claims at one clock reading land at distinct revisions with two different epochs", func(t *testing.T) {
 		const (
 			role    = "concurrent-outright"
@@ -2038,7 +2030,6 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		ledger.recordRaised(t, "second landed claim", second.claim)
 	})
 
-	// Sequential: the rows share regA, regB and clk, the clock both registries read.
 	t.Run("two soft claims at one clock reading: one lands and the other is refused with the winner's epoch", func(t *testing.T) {
 		const (
 			role    = "concurrent-soft"
@@ -2125,7 +2116,6 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		ledger.recordRaised(t, "soft winner", winner.claim)
 	})
 
-	// Sequential: the rows share regA, regB and clk, the clock both registries read.
 	t.Run("a soft claim that loses its write to a claim of its own session and process is answered with the claim that landed", func(t *testing.T) {
 		const (
 			role   = "concurrent-own"
@@ -2191,7 +2181,6 @@ func TestAStatedEpochAsksItsHolderTestBeforeItWeighsTheEpoch(t *testing.T) {
 	statement := func(stated uint64, shown HolderShown) roleEpochStatement {
 		return NewHolderStatement(HolderEpochs{role: stated}, shown).of(role)
 	}
-	// counting is a holder test that answers shows, and counts the times it is asked.
 	counting := func(shows bool) (HolderShown, *atomic.Int32) {
 		var asked atomic.Int32
 		return func(_ context.Context, holderSessionID string) bool {
@@ -2243,8 +2232,6 @@ func TestAReleaseWhoseRuleCannotBeReadLeavesAStatedRoleStanding(t *testing.T) {
 	const role, holder = "release-rule-unread", "ses_release_rule_unread"
 	errRuleUnread := errors.New("the caller's rule could not be read")
 	unread := func(string) (bool, error) { return false, errRuleUnread }
-	// stating is authority stating the epoch of role's claim under the rule that cannot be read,
-	// beside that claim.
 	stating := func(t *testing.T, reg *Registry, authority RoleReleaseAuthority) (RoleReleaseAuthority, RoleClaim) {
 		t.Helper()
 		seeded := storedRoleClaim(t, reg, role)

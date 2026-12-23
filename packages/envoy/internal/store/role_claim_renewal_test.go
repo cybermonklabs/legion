@@ -625,7 +625,6 @@ func TestARenewalAsksItsRuleOnceForEachRoleItWeighs(t *testing.T) {
 			{name: "a rule that refuses the role", holds: func(string) (bool, error) { return false, nil }},
 			{name: "a rule that cannot be read", holds: unread, unjudged: []string{role}},
 		} {
-			// Sequential: these rules weigh the same earlier refusal and registry.
 			t.Run(row.name, func(t *testing.T) {
 				renewal, err := reg.RenewRoleClaims(ctx, holder, roleClaimInstance, Interest{SessionID: holder}, 0, counting(t, row.holds), judged)
 				if err != nil || len(renewal.Set) != 0 || !slices.Equal(renewal.Superseded, row.superseded) || !slices.Equal(renewal.Unjudged, row.unjudged) {
