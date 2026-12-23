@@ -596,15 +596,18 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
-  if (parsed.tool === "dispatch_ask") {
-    const problem = askInputProblem(parsed.args);
-    if (problem !== undefined) {
-      return refuse(
-        new ToolInputError(parsed.tool, [problem], { aboutAFlag: false }).message,
-        USAGE,
-        parsed.tool
-      );
-    }
+  const askProblem =
+    parsed.tool === "dispatch_ask"
+      ? askInputProblem(parsed.args.question, "question")
+      : parsed.tool === "dispatch_request_approval"
+        ? askInputProblem(parsed.args.summary, "summary")
+        : undefined;
+  if (askProblem !== undefined) {
+    return refuse(
+      new ToolInputError(parsed.tool, [askProblem], { aboutAFlag: false }).message,
+      USAGE,
+      parsed.tool
+    );
   }
   for (const field of documentFields) {
     const text = parsed.args[field];

@@ -334,7 +334,7 @@ type authorityRule struct {
 // projectPath names the object of a route's path whose project a write belongs to, which is the
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
 // path's issue, project, artifact, ask, comment, message or check result, or, for the document
-// check alone (documentPathOf), of the document a mark's path names.
+// check alone (documentRowOf), of the document a mark's path names.
 type projectPath int
 
 const (
@@ -347,6 +347,10 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	// projectPathSession is the session whose conversation a path names ({session_id}), which
+	// no project holds: the sight gate holds it to the rule that reads that conversation's files,
+	// access.PartyClause (sightStatements), and no project check reads it.
+	projectPathSession
 	projectPathMarkedDocument
 )
 
@@ -379,6 +383,9 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass), at every version it is served in (routeDecl.Sight).
+	Sight sightClass
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
@@ -386,10 +393,10 @@ type routeRow struct {
 	Handler http.HandlerFunc
 	// VariesOnAsks says the route's answer depends on the request's Dispatch-Asks header, since
 	// the route answers a document's markdown in the form that header asks for (readsAsks). Every
-	// answer the document check or the handler writes names Dispatch-Asks in Vary (varyOnAsks), so
-	// no cache between a reader and Dispatch hands a reader that sent it the answer written for one
-	// that did not, and the document check's refusal of a document the caller cannot see carries
-	// the Vary a missing document's refusal carries (withinSeenDocument).
+	// answer the handler writes names Dispatch-Asks in Vary (varyOnAsks), so no cache between a
+	// reader and Dispatch hands a reader that sent it the answer written for one that did not. Each
+	// such route is sightPath on its document's row, and the sight gate answers a document its
+	// caller cannot see as it answers one nobody holds, before the header is read (holdToSight).
 	VariesOnAsks bool
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
@@ -460,8 +467,22 @@ type routeRow struct {
 	// a caller by; every route whose method is not GET names one.
 	Scope writeScope
 	// ProjectOf is the object of the path whose project a scopeProject write belongs to, which
-	// every scopeProject row names (undecidableWrites).
+	// every scopeProject row names (undecidableWrites), and whose sight a sightPath route is held
+	// to on every method (holdToSight). A row that names none takes the object its pattern names
+	// (mountRow, projectPathOf).
 	ProjectOf projectPath
+	// AdminsReach marks a sightPath row an administrator (DISPATCH_ADMINS) who is a full member
+	// reaches whatever project its path names, seen or not, through their own sign-in or a
+	// credential whose list names that project (adminReaches): a project's access record (its
+	// owner, visibility and list), which is none of the project's content, so a private project
+	// whose owner left can still be given to another. Only adminsReachRows may set it
+	// (sightClassRefusals). False for every other row.
+	AdminsReach bool
+	// AccessAccountsReach marks a sightPath row a verified service account DISPATCH_ACCESS_ACCOUNTS
+	// names reaches whatever project its path names: the secrets broker's membership answer, which
+	// it reads of private projects its account's viewer does not see. Only accessAccountsReachRows
+	// may set it. False for every other row.
+	AccessAccountsReach bool
 	// SessionPath is the path value that names the one session a scopeSession write belongs to
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
 	// empty where the path names none.
@@ -633,7 +654,7 @@ func (route apiRoute) shape() routeShape {
 // /api/v1 route these are the facts register has always read.
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
+		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
@@ -672,8 +693,12 @@ func documentOwnerOf(pattern string) documentOwnerKind {
 
 // mountRow is the apiRoutes of one routeRow: one at /api/v2, and one at /api/v1 first where its
 // Versions is both, its zero value, whose successor is the /api/v2 one. Each carries the row's
-// own columns, its body bound resolved.
+// own columns, its body bound resolved, and the object its pattern names where the row names none
+// (projectPathOf), as v1Route reads a route file's.
 func mountRow(row routeRow) []apiRoute {
+	if row.ProjectOf == projectPathNone {
+		row.ProjectOf = projectPathOf(row.Pattern)
+	}
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == onlyV2 {
 		versions = []apiVersion{apiV2}

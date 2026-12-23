@@ -3937,12 +3937,11 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
+  test("a check's run that quotes a reference prints as written", async () => {
     const task =
       ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
-    // declares it a string, so the listing reads it as text: only what the schema declares
-    // block[] is a pointer.
+    // declares it a string, so the listing reads it as text.
     const check =
       ':::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispatch read --ref dispatch://DSP-8/spec#b-r1"}\nThe spec is read.\n:::';
     const markdown = `${task}\n\n${check}`;
@@ -4036,18 +4035,16 @@ describe("executeDispatchTool", () => {
         "  issue: dispatch://DSP-9",
       ].join("\n")
     );
-    // The check's own pointer is printed, and nothing else of it: the line after its serves is
-    // the listing's trailer, so the run went unprinted rather than reading as a second pointer.
+    // The command remains a run value even though its arguments include a block reference.
     expect(result.text).toContain(
       [
         'k1 check (sha256:k1; 0 comments, 0 asks): :::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispat…',
         "  serves: dispatch://DSP-8/spec#b-r1",
+        "  run: dispatch read --ref dispatch://DSP-8/spec#b-r1",
         "",
         "Document token: sha256:doc",
       ].join("\n")
     );
-    expect(result.text).not.toContain("run:");
-    expect(result.text).not.toContain("dispatch read --ref");
   });
 
   // Every Dispatch the hosts reach pages the listing (sjawhar/legion#1612), so an array answered to
@@ -5051,49 +5048,59 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("limits prints the server's bounds", async () => {
-    const requests: string[] = [];
-    const bounds = {
-      block_units: DISPATCH_BLOCK_UNITS,
-      item_blocks: DISPATCH_ITEM_BLOCKS,
-      ask_options: 8,
-      ask_units: DISPATCH_EVENT_BODY_MAX,
-      event_body_units: DISPATCH_EVENT_BODY_MAX,
-      request_bytes: 1_048_576,
-      document_bytes: 1_048_576,
-      handoff_bytes: 32_768,
-    };
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      requests.push(new URL(String(url)).pathname);
-      return response(bounds);
-    };
+  test.each([true, false])(
+    "limits prints the server's bounds (ask-specific limits: %s)",
+    async (hasAskLimits) => {
+      const requests: string[] = [];
+      const bounds = {
+        block_units: DISPATCH_BLOCK_UNITS,
+        item_blocks: DISPATCH_ITEM_BLOCKS,
+        ask_options: 8,
+        ask_units: DISPATCH_EVENT_BODY_MAX,
+        ...(hasAskLimits ? { ask_question_units: 1_000, approval_summary_units: 1_000 } : {}),
+        event_body_units: DISPATCH_EVENT_BODY_MAX,
+        request_bytes: 1_048_576,
+        document_bytes: 1_048_576,
+        handoff_bytes: 32_768,
+      };
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        requests.push(new URL(String(url)).pathname);
+        return response(bounds);
+      };
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_limits",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+      const result = await executeDispatchTool({
+        tool: "dispatch_limits",
+        args: {},
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
 
-    expect(requests).toEqual(["/api/v1/limits"]);
-    expect(result.details).toEqual(bounds);
-    expect(result.text.split("\n")).toEqual([
-      "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
-      "Blocks in one body: 32,768.",
-      "An ask's question and its options together: 32,000 characters (UTF-16 units).",
-      "Options on one ask: 8.",
-      "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
-      "One request: 1,048,576 bytes.",
-      "One markdown document: 1,048,576 bytes.",
-      "One handoff body: 32,768 bytes.",
-      "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
-    ]);
-  });
+      expect(requests).toEqual(["/api/v1/limits"]);
+      expect(result.details).toEqual(bounds);
+      expect(result.text.split("\n")).toEqual([
+        "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
+        "Blocks in one body: 32,768.",
+        "An ask's question and its options together: 32,000 characters (UTF-16 units).",
+        ...(hasAskLimits
+          ? [
+              "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
+              "An approval request's summary: 1,000 characters (UTF-16 units).",
+            ]
+          : []),
+        "Options on one ask: 8.",
+        "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
+        "One request: 1,048,576 bytes.",
+        "One markdown document: 1,048,576 bytes.",
+        "One handoff body: 32,768 bytes.",
+        "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
+      ]);
+    }
+  );
 
   test("dispatch_whoami returns the session and the personal token's owner", async () => {
     const requests: string[] = [];
@@ -7666,11 +7673,19 @@ describe("executeDispatchTool", () => {
             token: "sha256:k",
             references: { comments: 0, asks: 0 },
             attributes: [
-              { name: "serves", value: requirement },
-              { name: "surface", value: "browser" },
-              { name: "run", value: "bun test web/src/features/issue" },
-              { name: "when", value: "before_merge" },
-              { name: "negative_control", value: "Draw the asks unsorted and watch this fail." },
+              { name: "serves", kind: "block[]", value: requirement },
+              { name: "surface", kind: "enum", value: "browser" },
+              { name: "run", kind: "string", value: "bun test web/src/features/issue" },
+              { name: "when", kind: "enum", value: "before_merge" },
+              {
+                name: "negative_control",
+                kind: "string",
+                value: "Draw the asks unsorted and watch this fail.",
+              },
+              { name: "ci_check", kind: "string", value: "##[group]legion" },
+              { name: "program", kind: "string", value: "\u001b[2Jcleared" },
+              { name: "ci_repo", kind: "string", value: '"x"' },
+              { name: "branches", kind: "string", value: "main\vrelease" },
             ],
           },
         ]
@@ -7686,6 +7701,10 @@ describe("executeDispatchTool", () => {
           "run: bun test web/src/features/issue",
           "when: before_merge",
           "negative_control: Draw the asks unsorted and watch this fail.",
+          'ci_check: "##\\u005bgroup]legion"',
+          'program: "\\u001b[2Jcleared"',
+          'ci_repo: "\\"x\\""',
+          'branches: "main\\u000brelease"',
           "Changed in version: 4",
           "Text:",
           "The issue page draws the open asks, the most urgent first.",
@@ -7693,6 +7712,57 @@ describe("executeDispatchTool", () => {
           "- none",
           "Links:",
           `- serves block ${requirement} (2026-10-23T00:00:00Z)`,
+        ].join("\n")
+      );
+    });
+
+    test("a plan task block prints each string list on one line", async () => {
+      const taskRef = "dispatch://CORE-1/spec#b-t1";
+      const node = {
+        ...blockNode,
+        id: "CORE-1/spec#t1",
+        block_id: "t1",
+        ref: taskRef,
+        changed_version: 2,
+        changed_at: "2026-10-23T00:00:00Z",
+        text: "Build the parser.",
+      };
+      const { result } = readBlock(
+        taskRef,
+        () => response({ node, edges: [] }),
+        () => response({ node, edges: [] }),
+        [
+          {
+            id: "t1",
+            type: "plan_task",
+            from: 0,
+            to: 10,
+            token: "sha256:t",
+            references: { comments: 0, asks: 0 },
+            attributes: [
+              { name: "steps", kind: "string", value: "implementer" },
+              { name: "skills", kind: "string[]", value: "[developing-ci]" },
+              { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+            ],
+          },
+        ]
+      );
+
+      expect((await result).text).toBe(
+        [
+          "Block: t1",
+          "Type: plan_task",
+          "Document: dispatch://CORE-1/spec",
+          "steps: implementer",
+          'skills: "[developing-ci]"',
+          'docs: ["README.md","docs/testing.md"]',
+          "Changed in version: 2",
+          "Text:",
+          "Build the parser.",
+          "Referenced by:",
+          "- none",
+          "Links:",
+          "- none",
         ].join("\n")
       );
     });
@@ -17457,9 +17527,8 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  // Dispatch takes a mention's target only as role:<name> or session:<id>
-  // (validateCommentMentions, model.ParseRoute), so the command refuses any other in the
-  // server's own words before it sends anything.
+  // The command refuses a target that does not match any of Dispatch's three mention forms
+  // before sending a request.
   test.each([
     ["no route prefix", ["legion-infra-infra-1-architect"]],
     ["an uppercase role", ["role:Architect"]],
@@ -17467,6 +17536,7 @@ describe("executeDispatchTool", () => {
     ["a space in a session id", ["session:ses 1"]],
     ["a trailing newline", ["role:architect\n"]],
     ["one bad target among good ones", ["role:architect", "user:alice"]],
+    ["a person without a dotted domain", ["person:bob@example"]],
   ])("refuses a mention target with %s before calling the server", async (_case, mentions) => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -17485,12 +17555,11 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       })
-    ).rejects.toThrow("- mention target must be role:<name> or session:<id>\n");
+    ).rejects.toThrow("- mention target must be role:<name>, session:<id>, or person:<login>\n");
     expect(requests).toEqual([]);
   });
 
-  // Dispatch takes at most ten mentions on one comment: ten are sent, and an eleventh is refused
-  // in the server's own words before anything is sent.
+  // Ten agent delivery targets are sent. An eleventh is refused before any request.
   test("sends ten mentions and refuses an eleventh before calling the server", async () => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {

@@ -616,6 +616,22 @@ var (
 	CredentialNamesNobody = Condition{"going credential names nobody"}
 	// GoingWordsBlank is a going request whose words are blank.
 	GoingWordsBlank = Condition{"going words blank"}
+	// GoingStreamsFull is an event stream beyond the per-process limit for a run or its author.
+	GoingStreamsFull = Condition{"going streams full"}
+	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
+	RunCredentialNotPersonal = Condition{"run credential is not personal"}
+	// GoingRunModeUnknown is an unrecognized mode on a run start.
+	GoingRunModeUnknown = Condition{"going run mode unknown"}
+	// GoingRunMissing names a run that is missing or not the caller's.
+	GoingRunMissing = Condition{"going run missing"}
+	// GoingPlanMissing names an owned run that has not proposed a plan.
+	GoingPlanMissing = Condition{"going plan missing"}
+	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
+	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
+	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
+	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
+	// GoingRunQueueAtLimit is a start after the person filled their queue.
+	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
 	// BodyProjectMalformed is a project a request's body names that is no project key: POST
 	// /api/v2/going-requests.
 	BodyProjectMalformed = Condition{"body project malformed"}
@@ -792,6 +808,13 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
+	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate), on the one /api/v2 row that answers as_of, GET
+	// /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md, decision 18).
+	AsOfUnreadable = Condition{"as_of unreadable"}
+	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
+	// route reads one (GET /api/v2/me/inbox's issue and artifact).
+	QueryOwnersConflict = Condition{"query owners conflict"}
 	// LimitOutOfBounds is a limit that is no integer within the route's bound.
 	LimitOutOfBounds = Condition{"limit out of bounds"}
 	// OffsetOutOfBounds is an offset that is no integer within the route's bound.
@@ -839,6 +862,11 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
+	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
+	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
+	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
+	// that is no RFC3339 time.
+	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -935,6 +963,54 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+)
+
+// The conditions of who may see a project and who changes that: a project's access record, the
+// deployment's members, the secrets broker's access answers, and the projects a personal token
+// lists.
+var (
+	// AccessInputInvalid is an access write naming neither an owner nor a visibility, a visibility
+	// that is neither public nor private, or a person by no email.
+	AccessInputInvalid = Condition{"project access input invalid"}
+	// AccessNotOwned is an access write by a caller who is neither an administrator nor the
+	// project's owner, each a full member.
+	AccessNotOwned = Condition{"project access written by neither its owner nor an administrator"}
+	// AccessOwnerNotAllowed is a transfer to an owner who is no full member who has signed in.
+	AccessOwnerNotAllowed = Condition{"new project owner no full member"}
+	// DefaultAssigneeNotOwner is a project create, of a key no project holds, whose default assignee,
+	// who becomes its owner, is no full member who has signed in: a login nobody has signed in with
+	// and a restricted member's are one condition, whose one answer does not tell them apart (GET
+	// /api/v1/users, which lists everyone who has signed in, does).
+	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
+	// AccessListAtCapacity is a person added to an access list that names its most already.
+	AccessListAtCapacity = Condition{"project access list full"}
+	// MachineApprovalPending is a removal that owes a person's machine logins a revocation while an
+	// approval of theirs is being relayed to the secrets broker.
+	MachineApprovalPending = Condition{"machine login approval in flight during an access removal"}
+	// AdminMissing is a member route called by a person who is no administrator.
+	AdminMissing = Condition{"caller no administrator"}
+	// MemberInputInvalid is a member write naming a person by no email, or a kind that is neither
+	// full nor restricted.
+	MemberInputInvalid = Condition{"member input invalid"}
+	// MemberUnknown is a member write naming an email nobody has signed in with.
+	MemberUnknown = Condition{"member nobody signed in as"}
+	// MemberStillOwns is a person made restricted while they own a project or an access group.
+	MemberStillOwns = Condition{"member still owns a project or a group"}
+	// AccessAccountMissing is an access answer read by a caller that is no verified service
+	// account DISPATCH_ACCESS_ACCOUNTS names.
+	AccessAccountMissing = Condition{"caller no access account"}
+	// AccessPersonMissing is a read of a person's access answer that names no person.
+	AccessPersonMissing = Condition{"access answer names no person"}
+	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
+	// the minting credential does not see, or on a read-only token.
+	TokenProjectsInvalid = Condition{"token projects invalid"}
+	// TokenProjectsMissing is a restricted member's personal token that lists no project.
+	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
+	PrivateSwitchOff = Condition{"switch to private not available"}
+	// RestrictedMemberOff is a person made a restricted member, refused in every release before
+	// E6b's.
+	RestrictedMemberOff = Condition{"restricted member not available"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.
