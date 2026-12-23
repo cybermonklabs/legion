@@ -295,6 +295,30 @@ func TestAReplacementBacklogLeavesHalfTheBudget(t *testing.T) {
 	}
 }
 
+// TestAnOrdinaryPatchLeavesHalfTheHourToTheCreates: with half of the hour's writes spent, a
+// conclusion change at one head still posts, on the whole bound, while a title-only patch at
+// another is refused with the time the half frees a write, so patches never take the writes a
+// create or a conclusion change needs.
+func TestAnOrdinaryPatchLeavesHalfTheHourToTheCreates(t *testing.T) {
+	f := newPublisher(t)
+	titled := f.post("success")
+	changed := f.post("success")
+	changed.Head = "2222222222222222222222222222222222222222"
+	if out := f.publish(titled, changed); out.Created != 2 || !out.Complete {
+		t.Fatalf("first runs: %+v", out)
+	}
+	// Half of the hour, written ten minutes ago, so the minute's bound has room.
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour)
+	titled.Title = "Updated output"
+	changed.Conclusion = "failure"
+	out := f.publish(titled, changed)
+	writes := f.Posted()
+	if out.Created+out.Updated != 1 || out.Patched != 0 || out.Complete || out.RetryAt.IsZero() || len(writes) != 3 || writes[2].Head != changed.Head {
+		t.Fatalf("a title patch took a write of the creates' half: %+v, writes=%+v", out, writes)
+	}
+}
+
 func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {
 	f := newPublisher(t)
 	patch := f.post("failure")
