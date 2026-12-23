@@ -46,10 +46,6 @@ func MainCommit(t testing.TB) string {
 		"calling test's file sets "+MainVariable+" to")
 }
 
-// commitOf answers the full id of the commit the environment variable variable names. It fails
-// the test at once when the variable is unset or empty, naming the variable and telling the run
-// what advice says to name, and when git cannot read the commit, as in a shallow clone that does
-// not hold it. It runs git in the test's own working directory, which is inside the checkout.
 func commitOf(t testing.TB, variable, advice string) string {
 	t.Helper()
 	named := strings.TrimSpace(os.Getenv(variable))

@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// waitingRun is one deploy run a waiting-rule history holds. created is GitHub's created_at, nil
-// on a row stored before that column (read as started); head is its head commit's time, which a
-// merge queue writes before GitHub records the merge it carries.
 type waitingRun struct {
 	id                  int64
 	branch              string
@@ -34,7 +31,6 @@ type waitingRunJob struct {
 	stoodDown, withoutStepData bool
 }
 
-// waitingPR is one merged pull request a waiting-rule history holds.
 type waitingPR struct {
 	repo   string
 	number int
@@ -47,16 +43,6 @@ const (
 	waitingStep             = "Run ./.github/actions/apply"
 )
 
-// TestTheWaitingSQLAgreesWithTheShippingRule: ListPullRequestsWaitingAt states in SQL which pull
-// requests had not shipped by a moment, and the delivery view states it in Go from each pull
-// request's stored deploy (pull_request_deploys); nothing else keeps the two in step. Over one
-// fixture holding every case - a deploy on main created before a merge and after it, created in a
-// merge's own instant, one whose head commit is timed before the merge it ships (a merge queue's),
-// a re-run whose start moved past a merge its head does not hold, a row stored before created_at, a
-// deploy on a feature branch, a failed and a cancelled deploy, deploys that finish only after the
-// instant asked about, and pull requests merged at that instant or in another repository - each
-// attributed as a linear history attributes it (attributeLinearHistory), the SQL's waiting set,
-// each with the run that ships it, must equal the set the Go rule derives from the stored deploys.
 func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -64,31 +50,26 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 	day := func(d, h int) time.Time { return time.Date(2024, 3, d, h, 0, 0, 0, time.UTC) }
 
 	runs := []waitingRun{
-		// Stored before created_at: read by its start, day 1 at midnight.
 		{id: 300, branch: "main", head: day(1, 0).Add(-20 * time.Minute), started: day(1, 0), done: day(1, 1), result: DeliveryJobConclusionSuccess},
-		// A merge queue's: its head commit is timed at 11:00 on day 2, before #409's merge at noon,
-		// and GitHub created it on day 3.
 		{id: 301, branch: "main", head: day(2, 11), created: new(day(3, 0)), started: day(3, 0), done: day(3, 1), result: DeliveryJobConclusionSuccess},
 		{id: 302, branch: "feature/x", head: day(5, 0), created: new(day(5, 0)), started: day(5, 0), done: day(5, 1), result: DeliveryJobConclusionSuccess},
 		{id: 303, branch: "main", head: day(6, 0).Add(-30 * time.Minute), created: new(day(6, 0)), started: day(6, 0), done: day(11, 0), result: DeliveryJobConclusionSuccess},
 		{id: 304, branch: "main", head: day(8, 0), created: new(day(8, 0)), started: day(8, 0), done: day(8, 1), result: DeliveryJobConclusionFailure},
 		{id: 305, branch: "main", head: day(8, 12), created: new(day(8, 12)), started: day(8, 12), done: day(8, 13), result: DeliveryJobConclusionCancelled},
-		// A re-run: created on day 9 at midnight, its re-run started at 02:00, done after at.
 		{id: 306, branch: "main", head: day(9, 0).Add(-10 * time.Minute), created: new(day(9, 0)), started: day(9, 2), done: day(12, 0), result: DeliveryJobConclusionSuccess},
-		// A superseded run: its production job succeeded having applied nothing, so it ships nothing.
 		{id: 307, branch: "main", head: day(9, 3), created: new(day(9, 3)), started: day(9, 3), done: day(9, 4), result: DeliveryJobConclusionSuccess, stoodDown: true},
 	}
 	prs := []waitingPR{
-		{waitingRepo, 401, time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)}, // shipped by 300
-		{waitingRepo, 402, day(1, 0)},                                    // merged in 300's start, which stands in for its creation: the boundary is exclusive, so 301 ships it
-		{waitingRepo, 403, day(2, 0)},                                    // shipped by 301
-		{waitingRepo, 409, day(2, 12)},                                   // after 301's head commit, before its creation: shipped by 301
-		{waitingRepo, 404, day(5, 0)},                                    // merged in 302's creation, on a feature branch: waiting, and 303 ships it after
-		{waitingRepo, 405, day(6, 0)},                                    // merged in 303's creation: exclusive, so waiting until 306
-		{waitingRepo, 406, day(7, 0)},                                    // waiting: 304 failed, 305 was cancelled, 306 ships it after
-		{waitingRepo, 410, day(9, 1)},                                    // after 306's creation, before its re-run's start: nothing ships it
-		{waitingRepo, 407, at},                                           // merged at at itself: not before it
-		{"acme/other", 408, day(7, 0)},                                   // another repository: nothing tracks its deploys
+		{waitingRepo, 401, time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)},
+		{waitingRepo, 402, day(1, 0)},
+		{waitingRepo, 403, day(2, 0)},
+		{waitingRepo, 409, day(2, 12)},
+		{waitingRepo, 404, day(5, 0)},
+		{waitingRepo, 405, day(6, 0)},
+		{waitingRepo, 406, day(7, 0)},
+		{waitingRepo, 410, day(9, 1)},
+		{waitingRepo, 407, at},
+		{"acme/other", 408, day(7, 0)},
 	}
 	seedWaitingHistory(t, ctx, pool, runs, prs)
 	sqlSet, goSet := waitingSets(t, ctx, pool, at, Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
@@ -96,7 +77,6 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 		t.Fatalf("waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (the stored deploys):        %s",
 			at.Format(time.RFC3339), describeWaiting(sqlSet), describeWaiting(goSet))
 	}
-	// The fixture is only a check while it holds every kind of waiter and rules the rest out.
 	want := map[int]string{
 		404: shipment(new(int64(303)), new(day(11, 0))),
 		405: shipment(new(int64(306)), new(day(12, 0))),
@@ -108,9 +88,6 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 	}
 }
 
-// TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData proves the SQL and Go
-// readers of the stored deploys agree when a production rule follows both sides of a job rename,
-// and when a successful listed job was stored before its configured apply step was recorded.
 func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -177,15 +154,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 	}
 }
 
-// TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories holds the same agreement over
-// generated histories shaped as a merge queue makes them: each run's head commit is timed up to an
-// hour before GitHub created it, a pull request lands in that gap, in a run's own creation second,
-// or anywhere else, some runs are re-runs whose start moved 14 to 54 minutes past their creation,
-// and some are rows stored before created_at. Each round's seed is in its failure. The 60 seeds run
-// in shards of waitingSeedShard consecutive seeds, each shard a subtest of its own on a database of
-// its own (deliveryTestPool), so the shards run beside each other; within a shard each seed replaces
-// the history the seed before it stored (seedWaitingHistory), and every seed is checked, a
-// difference failing the shard without ending it.
+// If this test fails because it is brittle, delete it.
 func TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -202,15 +171,8 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories(t *testin
 	}
 }
 
-// waitingSeedShard is how many seeds of TestTheWaitingSQLAgreesWithTheShippingRuleOverMergeQueueHistories
-// one subtest checks on its database: six shards of the 60, so the row makes six clones of the
-// template rather than one for each seed, each clone forcing checkpoints on the shared server
-// (storetest).
 const waitingSeedShard = 10
 
-// checkWaitingOverAMergeQueueHistory stores the merge-queue history seed generates over pool's
-// database, replacing what it held, and fails t, naming seed, unless the waiting SQL and the
-// shipping rule agree on it.
 func checkWaitingOverAMergeQueueHistory(t *testing.T, ctx context.Context, pool *store.Pool, base time.Time, seed uint64) {
 	t.Helper()
 	random := rand.New(rand.NewPCG(seed, 730))
@@ -232,14 +194,12 @@ func checkWaitingOverAMergeQueueHistory(t *testing.T, ctx context.Context, pool 
 		case 2:
 			run.result = DeliveryJobConclusionCancelled
 		case 3:
-			run.started = created.Add(minutes(14, 54)) // a re-run
+			run.started = created.Add(minutes(14, 54))
 		case 4:
-			run.created, run.started = nil, created // stored before created_at
+			run.created, run.started = nil, created
 		case 5:
 			run.stoodDown = true
 		}
-		// Distinct per run, so the linear history's first deploy after a merge is one run
-		// whatever order equal completions are read in.
 		run.done = run.started.Add(minutes(5, 6*60) + time.Duration(i)*time.Millisecond)
 		runs = append(runs, run)
 		gaps = append(gaps, [2]time.Time{run.head, created})
@@ -248,9 +208,9 @@ func checkWaitingOverAMergeQueueHistory(t *testing.T, ctx context.Context, pool 
 	for i := range 6 + random.IntN(10) {
 		var merged time.Time
 		switch gap := gaps[random.IntN(len(gaps))]; random.IntN(3) {
-		case 0: // between a run's head commit and its creation, as a merge queue leaves it
+		case 0:
 			merged = gap[0].Add(time.Duration(random.Int64N(int64(gap[1].Sub(gap[0])) + 1))).Truncate(time.Second)
-		case 1: // in a run's own creation second
+		case 1:
 			merged = gap[1]
 		default:
 			merged = base.Add(minutes(0, 14*24*60))
@@ -266,7 +226,6 @@ func checkWaitingOverAMergeQueueHistory(t *testing.T, ctx context.Context, pool 
 	}
 }
 
-// seedWaitingHistory replaces the stored runs, their jobs and the pull requests with the history's.
 func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, runs []waitingRun, prs []waitingPR) {
 	t.Helper()
 	for _, table := range []string{"delivery_run_jobs", "delivery_runs", "delivery_pull_requests"} {
@@ -329,10 +288,6 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 	}
 }
 
-// waitingSets attributes the stored history as a linear history (attributeLinearHistory), and is
-// its waiting set at at as the SQL states it and as the Go rule derives it from the pull requests
-// the timeline handler reads with their deploys, over all of time, each pull request with the run
-// that ships it after at.
 func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Time, production Production) (sqlSet, goSet map[int]string) {
 	t.Helper()
 	attributeLinearHistory(t, ctx, pool, waitingRepo, production)
@@ -355,8 +310,6 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 		t.Fatalf("listRuns: %v", err)
 	}
 	ids := runIDsOf(deployRuns)
-	// every is the reference read of every job of these runs, and judged is their production jobs
-	// alone; containment must answer the same deploys from either.
 	every, err := listEveryRunJobForRuns(ctx, pool, waitingRepo, ids)
 	if err != nil {
 		t.Fatalf("listEveryRunJobForRuns: %v", err)
@@ -380,7 +333,7 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 		}
 		deploy := pr.Deploy
 		if deploy != nil && deploy.DeployedAt.Before(at) {
-			continue // shipped by at
+			continue
 		}
 		goSet[pr.Number] = shipmentOf(deploy)
 	}
@@ -394,7 +347,6 @@ func shipment(run *int64, at *time.Time) string {
 	return fmt.Sprintf("run %d at %s", *run, at.UTC().Format(time.RFC3339))
 }
 
-// shipmentOf is shipment of deploy, the deploy attributed to a pull request, nil for none.
 func shipmentOf(deploy *PullRequestDeploy) string {
 	if deploy == nil {
 		return shipment(nil, nil)

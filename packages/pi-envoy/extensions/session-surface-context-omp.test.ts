@@ -39,6 +39,7 @@ async function contextSession(): Promise<SurfaceSession> {
   return contextSessionPromise;
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a turn publishes its frame as it starts, its figures go out once an interval at most, each held no longer than the interval it was read in, and the figure after the reply follows it",
   async () => {

@@ -114,15 +114,6 @@ func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.
 	return sequence, err
 }
 
-// formerTopic is topic under the former name of the repository it names, and whether there is such
-// a copy to publish at all. A deployment that configures no rename, and a topic no pair names,
-// answer false having allocated nothing, so the publisher is the bus's own behaviour for them: one
-// call, the same error. One walk of the topic and one map read decide it, which is what every
-// GitHub publish pays. The caller publishes the copy by giving the envelope it already holds by
-// value this topic, so no envelope is copied for a repository nothing renames.
-//
-// A rewrite the former name makes too long for the bus is the one false worth a line in the log,
-// and the same lookup has already found the pair to name in it, so it is logged here.
 func (p *Publisher) formerTopic(topic string) (string, bool) {
 	former, pair, named := p.renames.rewrite(topic)
 	if !named {
@@ -135,11 +126,6 @@ func (p *Publisher) formerTopic(topic string) (string, bool) {
 	return former, true
 }
 
-// warnDeclined logs the one line a skipped copy is worth: the rewrite of subject under pair's
-// former name is past contracts.SubjectMaxBytes, so the envelope went out under its own topic alone
-// and a subscriber of the former name did not hear it. Every other copy a publisher does not make
-// is "no pair names this repository", which is every publish of every other repository and is
-// silent.
 func (p *Publisher) warnDeclined(subject, former string, pair Rename) {
 	p.logger.Warn("github rename copy skipped: the subject under the former name is past the subject limit",
 		slog.String("former", pair.Former),

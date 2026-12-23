@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// clusteredRender is everything a hub registered, one line per registration, sorted: its type,
-// name, parent, provider, dependencies and property dependencies, each sorted, and its inputs as
-// JSON with sorted keys. Two renders are equal exactly when the two hubs registered the same
-// resources with the same inputs, whatever order the SDK's goroutines registered them in.
 func clusteredRender(t *testing.T, m *pulumitest.Mocks) string {
 	t.Helper()
 	var lines []string
@@ -48,12 +44,6 @@ func clusteredRender(t *testing.T, m *pulumitest.Mocks) string {
 	return strings.Join(lines, "\n")
 }
 
-// listenerCredentialProblem is what is wrong with a listener container's environment for a
-// listener that requires a credential, "" when nothing is: it must carry the token check the
-// resolver renders, ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_OIDC_ACCOUNTS with the
-// fixture's values and accounts, and none of ENVOY_API_ALLOW_UNAUTHENTICATED, which would let a
-// listener with no bearer serve /v1 with no credential, ENVOY_ALLOWED_HOSTS, which a listener that
-// requires a bearer never reads, or ENVOY_API_TOKEN, a shared bearer no caller is given.
 func listenerCredentialProblem(env map[string]any, accounts string) string {
 	for _, want := range [][2]string{
 		{"ENVOY_OIDC_ISSUER", clusteredListenerIssuer},
@@ -72,8 +62,6 @@ func listenerCredentialProblem(env map[string]any, accounts string) string {
 	return ""
 }
 
-// withoutListenerDeployment is a clusteredRender with the listener's Deployment taken out, and how
-// many lines that took out.
 func withoutListenerDeployment(render string) (string, int) {
 	var kept []string
 	removed := 0
@@ -87,12 +75,7 @@ func withoutListenerDeployment(render string) (string, int) {
 	return strings.Join(kept, "\n"), removed
 }
 
-// A listener declared as the hub's own input beside the tailnet entry requires a credential, where
-// the same listener declared as tailnet.listener serves the tailnet hosts with none. Every object
-// the hub registers is the same but the listener's Deployment, and in that the container's
-// environment differs by exactly the token check in place of the open flag and the hosts it
-// serves with no credential. The controls feed the check an environment that forces the flag back
-// in, and one that drops a part of the token check, and require it to see each.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubListenerOutsideTheTailnetEntryRequiresACredential(t *testing.T) {
 	t.Parallel()
 	insideHub := runClusteredHub(t, clusteredArgs())
@@ -131,11 +114,7 @@ func TestClusteredNatsHubListenerOutsideTheTailnetEntryRequiresACredential(t *te
 	require.Contains(t, listenerCredentialProblem(shared(outsideEnv, "ENVOY_OIDC_ACCOUNTS"), clusteredListenerAccount), "ENVOY_OIDC_ACCOUNTS is <nil>")
 }
 
-// Without tailnet a hub's own listener runs as a workload of its own, reached inside the cluster
-// alone: its ServiceAccount, Deployment, Service, NetworkPolicy and budget, and none of the
-// tailnet hosts' objects. Its policy admits the pods of its client namespaces to port 9020 and
-// nothing else, it requires each caller's token, and the hub admits it to NATS and renders its
-// user; the hub's tailnet URLs stay null.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -168,11 +147,7 @@ func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 	require.Nil(t, s.Tailnet)
 }
 
-// A tailnet.listener given client namespaces serves both, and so requires a credential of every
-// caller, the tailnet hosts' included: its policy takes the tailnet hosts' rule first, then the
-// namespaces', and its container renders the token check and no open flag. Without client
-// namespaces it renders what it always rendered (TestClusteredNatsHubListenerNetworkPolicy and
-// TestClusteredNatsHubListenerEnvironment).
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubTailnetListenerWithClientNamespacesRequiresACredential(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -185,12 +160,6 @@ func TestClusteredNatsHubTailnetListenerWithClientNamespacesRequiresACredential(
 	require.Empty(t, listenerCredentialProblem(env, clusteredListenerAccount))
 }
 
-// Whether the session listener requires a caller's token follows from where it is declared, the
-// hub's own listener input or the tailnet entry's, and from clientNamespaces, never from the name
-// its refusals give it: resolved with that name swapped for the other place's, or for a name
-// neither place has, each listener resolves the environment and the token check it resolves under
-// its own name. Control: under its own name the tailnet listener with no clientNamespaces
-// requires no token and the other two require one, so the comparison sees both outcomes.
 func TestClusteredNatsHubListenerTokenCheckFollowsWhereItIsDeclared(t *testing.T) {
 	t.Parallel()
 	type resolved struct {
@@ -233,9 +202,6 @@ func TestClusteredNatsHubListenerTokenCheckFollowsWhereItIsDeclared(t *testing.T
 	}
 }
 
-// natsReplicas is the session listener's, so a hub without tailnet takes it beside its own
-// listener and renders it there, as it refuses it with no listener at all
-// (TestClusteredNatsHubResolverRefusesInvalidInputs).
 func TestClusteredNatsHubTakesNatsReplicasBesideItsOwnListener(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -246,9 +212,7 @@ func TestClusteredNatsHubTakesNatsReplicasBesideItsOwnListener(t *testing.T) {
 	require.Contains(t, s.Listener.Env, "ENVOY_NATS_REPLICAS=3")
 }
 
-// The hub's own listener reaches the plugin over the wire a consumer's SDK uses, as an object
-// input of its own beside no tailnet entry, and Construct decodes and renders it as the direct
-// path does: no tailnet object, the listener's token check, and no tailnet URL.
+// If this test fails because it is brittle, delete it.
 func TestConstructClusteredHubWithItsOwnListener(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()

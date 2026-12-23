@@ -114,7 +114,7 @@ Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
 Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
-view-switch timing, bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
 alone builds no broker. The runner decides once, from its own command line, and hands the answer
 to its workers and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start
 with no `playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`,
@@ -318,12 +318,8 @@ none: `--project=stub --ui` opens as it is.
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
 these rows in the full lane's `chromium` and `iphone` projects.
-`e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
-It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
-On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
-Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
-Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
-The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
+
+An ask card's header follows these rules, which `e2e/ask-header-sweep.e2e.ts` checks.
 Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
 From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
 The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
@@ -343,14 +339,6 @@ A step that sizes a card header reads it once the first native rendering step af
 With `page.clock` installed, the reader uses Playwright's bound native `requestAnimationFrame` and `setTimeout`, not the clock's callbacks.
 Decision-block and record headers use CSS layout and need no frame wait.
 Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
-The spec measures room before Rewrite and does not use displacement.
-It includes the state/copy group and its reserved float.
-When the failed badge is hidden, every box returns to its position before Rewrite.
-When the badge is shown again, every box returns to its failed-state position.
-The badge rows hold the stand-in model's reply until they finish reading the pending badge, then release it and check the result.
-`e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
-Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
-`e2e:ask-card:run` does not name them; the full lane runs them.
 
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
 It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
@@ -371,24 +359,6 @@ Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's f
 With the stand-in model the stand-in must get each press's call within 1,000 ms of the press, and the page draw its words within 1,000 ms of the stand-in's reply, so a run that waits before its model call fails as one that draws late does; with a model group of the caller's own (`DISPATCH_REWRITE_DEFINE_MODEL_*`, which `e2e/run-server.sh` passes to the server) each row must meet its aid's bars, a first-word p90 of at most 15 s for Rewrite and a whole-answer p90 of at most 20 s for both.
 Run it from this package with `bun run build:contracts && bun run build:web:test && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
 `e2e/model-aid-latency-lib.ts` holds the parts another latency file of a model aid reuses: the page's stamps of one press (`armPress`, `pressEnded`), read at each animation frame from before the press, where text in a hidden element or one of no size is not shown; the p50 and p90 of the shown presses (`figuresOf`); the table it prints (`reportFigures`); the bars a row missed (`barsMissed`); and the control's hold (`delayWordReads`).
-
-The ask card's 25 pictures (check e9277b51) are one row of
-`e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
-project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's
-fixture text (`e2e/ask-card-fixtures.ts`) through the stack's server, with the
-stand-in model, and writes each picture under the row's output directory. With
-`DISPATCH_E2E_ASK_CARD_DEMO` naming a directory of the demo's pictures it lays
-each beside the demo's with its share of changed pixels
-(`bunx pixelmatch@5.3.0`), and
-`bun e2e/tools/ask-card-pictures-diff.ts <built> <demo> <out>` does the same for
-pictures taken elsewhere. The pictures are drawn in Inter, as the demo's were,
-and the app asks for the family `Inter`. On a machine that lacks it, point
-Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
-`InterVariable.ttf` (from `Inter-4.1.zip`, the release
-`web/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
-`Inter Variable`, the name that file gives itself; without that mapping
-Chromium draws every screen in a fallback, and each picture differs from the
-demo's in every line of text.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
@@ -1181,7 +1151,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 The three stub projects run that layer.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
@@ -1191,7 +1161,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`.
+They run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
@@ -1246,10 +1216,9 @@ Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
 A deployed run (`bun run e2e:deployed`) uses the
-same projects but the three stubbed ones, the three `-alone` ones, `chromium-view-ack-timing` and
-`chromium-bus`, so its `iphone` project also runs only the `@phone` tests, and it holds no
-wall-clock or view-switch timing row: that command names no project, and the three wall-clock
-projects and `chromium-view-ack-timing` are out of the default selection. A deployed
+same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
+names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
@@ -1272,10 +1241,10 @@ as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
 phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
-`e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
+and `e2e/delivery-live.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
-`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, the phone
+the phone
 layout and interaction rows of `e2e/inbox-phone.e2e.ts`, `e2e/inbox-reading-pane.e2e.ts` and
 `e2e/inbox.e2e.ts`, and the touch chooser row of `e2e/agent-attach-file.e2e.ts`, selected by
 title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone opens those
@@ -1365,20 +1334,6 @@ a space as a second project name.
 The Dismissed focus and row-count proof reads no clock.
 Run it on Chromium with `bun run e2e -- --project=chromium e2e/inbox-dismissed-window.e2e.ts --workers=1` and a real Dispatch stack.
 
-`chromium-view-ack-timing` runs `e2e/issue-page-view-ack.e2e.ts`, and only where a command names it:
-no run that names no project, no CI job and not `bun run e2e:clock` holds its rows.
-The paragraph of `viewAckTimingProjects` in "The Playwright configuration" gives each of its settings and the reason for it.
-Its two named cases create their own device contexts: Desktop Chrome at 1440x900 and CPU 2, and iPhone 13 at 390x844 and CPU 4.
-Each switch's reading is the time from the trusted click to the frame the browser presents for it: the largest Event Timing `startTime + duration` among the entries of the click's interaction, minus the click's `timeStamp`.
-Where the browser exports no entry of that interaction, the reading is "below 16 ms", since it exports none shorter than its minimum `durationThreshold` of 16 ms.
-Frame samples show that the selected control and the loading line stood in that frame and the destination did not; they supply no latency reading.
-The cases attach the raw click, Event Timing and frame records of each switch, compare the final view's rows with those of the same view opened at its address, and check where the focus ends.
-Run it with no other work on the machine, from `packages/dispatch`:
-
-```bash
-bun run e2e -- --project=chromium-view-ack-timing e2e/issue-page-view-ack.e2e.ts --workers=1
-```
-
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
@@ -1392,8 +1347,6 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
-`ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
-where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
 
 ## The tools that measure the suite
@@ -1604,26 +1557,14 @@ start nothing. That module says why each question is asked and why the third tra
 workers in an environment variable.
 
 `timingFile`:
-A command that names a timing spec file as a filter without the project that runs it
-(`timingFileWithoutProject`, e2e/configurations.ts), of either of two kinds, which the answer
-names (`TimingFile`'s `kind`).
-A wall-clock spec file in a command that names no project: the three wall-clock projects
+A command that names a wall-clock spec file as a filter and names no project
+(`timingFileWithoutProject`, e2e/configurations.ts): the three wall-clock projects
 (`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
 names no project holds a row of the file such a command named, whatever Playwright then does
 with the rest of the line - for example, answer "No tests found", or run the whole default
 selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts).
-The view-switch timing file (`viewAckTimingSpecNames`, e2e/configurations.ts), written as its
-stem, its file name or that name with a line number, in a command whose projects leave out
-`chromium-view-ack-timing`: one that names no project, or one that names others,
-`chromium-alone` among them. No project but `chromium-view-ack-timing` selects that file
-(`viewAckTimingProjects`), so such a command holds none of its rows either. A longer name that
-only begins with the stem is left alone.
-No such answer names a cure; this says the command that does run the file, in the message the
-answer's kind picks. For a wall-clock file the first line is
-`bun run e2e -- --project=chromium-alone <filter> --workers=1`, and for the view-switch timing
-file it is
-`bun run e2e -- --project=chromium-view-ack-timing <filter> --workers=1`, followed by a line that
-says the project is out of the default selection, CI and `bun run e2e:clock`. Throwing as this
+No such answer names a cure; this says the command that does run the file. Its first line is
+`bun run e2e -- --project=chromium-alone <filter> --workers=1`. Throwing as this
 module evaluates is what puts the message on standard error and the run's status above zero,
 and Playwright prints a config error with a stack after it, so the first line is the command
 and nothing else.
@@ -2048,12 +1989,7 @@ parallel projects that name the ignore also leave these files out.
 The live view's phone layout (its keyboard cap, gutter and scroll locks), its model
 pill's ellipsis (the two engines lay out a flex child's min-width differently), the
 header's model and thinking pickers on a phone, what the Conversation's floating pills
-cover on a phone, the decision card's phone layout on Dashboard
-(`decision-card-first-line.e2e.ts`'s phone row), which WebKit lays out from its own flex and
-container-query engine, and the one-socket invariant also run in WebKit, the engine iOS
-Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
-placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
-reason box and answer box.
+cover on a phone, and the one-socket invariant also run in WebKit, the engine iOS Safari uses.
 `agent-view`'s empty-composer row checks that the actual textarea does not scroll with the phone keyboard up.
 The complete delivery-mode prefix stays visible while the footer and its picker are hidden.
 So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
@@ -2227,10 +2163,10 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
 
 `nestingLayoutProject`:
-`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
 Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
-It stays in the default selection, unlike the `-alone`, view-switch timing and bus projects.
+It stays in the default selection, unlike the `-alone` and bus projects.
 `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
 and the target's deadline, read from one attempt per row, holds each run.
 
@@ -2279,7 +2215,7 @@ Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `fir
 `nested-directive.e2e.ts` ran in `chromium` alone and runs in `chromium-alone` alone, as does
 `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
 engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
-and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+and `iphone`, in `agent-workspace-budget.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
 `selection-in-view-boxes.e2e.ts`, `block-places.e2e.ts` and `inbox-dismissed-scale.e2e.ts` read
@@ -2301,31 +2237,6 @@ the reporting around them does: a row whose claim is a wall-clock time has nothi
 from a second attempt, because a threshold that a regression misses half the time would fail
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.
-
-`viewAckTimingProjects`:
-The one project that times a view switch on the new issue page, `chromium-view-ack-timing`
-(`viewAckTimingProjectNames`, e2e/configurations.ts). It selects `e2e/issue-page-view-ack.e2e.ts`
-by `testMatch` (`viewAckTimingSpecPattern`), and every project in `parallelProjects` ignores that
-file, so no other project runs it. It is declared in one-process runs only, beside
-`aloneProjects` and `busProjects`. Desktop Chrome, the configuration `chromium` runs; each case
-then opens a context of its own with its device, viewport and CPU rate.
-`default: false`, so a run that names no project holds no row of it, for the reason the
-paragraph of `aloneProjects` gives, and no script or CI job names it: its rows are a
-measurement taken by hand, and they add no time to CI or to `bun run e2e:clock`.
-`workers: 1`: each case reads a wall clock against its 200 ms bound, so the project's own rows
-run one at a time however wide the run is, as the paragraph of `aloneProjects` says that cap
-works. Another project's rows can still run beside them, which is why the command the
-configuration prints (`timingFile`) and the one in "Projects" name `--workers=1` for the run.
-`retries: 0`: a switch that misses its bound on the first attempt and meets it on a second would
-be reported `flaky` and leave the run green, which is the paragraph of `aloneProjects`'s reason
-too.
-`trace: "off"`, whatever the run's own `trace` holds: a trace with DOM snapshots, which a
-local run turns on to read a failure (the paragraph of `trace`), records them on the page's
-main thread around each action and `expect`, so it would add work inside the interaction a
-case times.
-No `dependencies`: a filter narrows a project it selects and never a project selected to run
-before it, so a dependency would pull the rest of the suite in behind any command that names
-this file, as the paragraph of `aloneProjects` says of the projects that once had them.
 
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
@@ -2470,7 +2381,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-view-ack-timing`, `chromium-bus`,
+none of its own: the three `-alone` projects, `chromium-bus`,
 `chromium-layout`, the two `visual` ones, the three stubbed ones and the multiprocess one each set
 `retries: 0`, each for a reason its own paragraph gives.
 
