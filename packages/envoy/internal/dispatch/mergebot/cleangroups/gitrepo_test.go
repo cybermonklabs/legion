@@ -72,6 +72,23 @@ func (r *repo) commit(files map[string]*string, parents ...string) string {
 	return r.git(env, "", append(args, r.git(env, "", "write-tree"))...)
 }
 
+// commitEntry writes a commit on parents whose tree is the first parent's with path set to data in
+// mode. Its entry goes through --index-info -z, so path may hold any byte but NUL, a newline too.
+func (r *repo) commitEntry(path, mode, data string, parents ...string) string {
+	r.t.Helper()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(r.t.TempDir(), "index")}
+	if len(parents) > 0 {
+		r.git(env, "", "read-tree", parents[0])
+	}
+	blob := r.git(env, data, "hash-object", "-w", "--stdin")
+	r.git(env, mode+" "+blob+"\t"+path+"\x00", "update-index", "-z", "--index-info")
+	args := []string{"commit-tree", "-m", "fixture"}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	return r.git(env, "", append(args, r.git(env, "", "write-tree"))...)
+}
+
 func (r *repo) squash(head, parent string) string {
 	r.t.Helper()
 	tree := r.git(nil, "", "rev-parse", head+"^{tree}")
@@ -314,7 +331,8 @@ func TestALayerThatMergedANewerDefaultBranchIsMeasuredFromItsOwnChange(t *testin
 	}
 }
 
-// Missing names each id the clone holds no commit of, and Resolve names a commit in full.
+// Missing names each id the clone holds no commit of, and Resolve names a commit in full. An id
+// with a newline in it is missing too, and cannot split git's batch into an extra request.
 func TestMissingAndResolveReadTheClone(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -322,9 +340,10 @@ func TestMissingAndResolveReadTheClone(t *testing.T) {
 	repository := openRepo(t, r)
 	absent := strings.Repeat("0", 39) + "1"
 	tree := r.git(nil, "", "rev-parse", base+"^{tree}")
-	missing, err := repository.Missing(t.Context(), []string{base, absent, tree})
-	if err != nil || !slices.Equal(missing, []string{absent, tree}) {
-		t.Errorf("Missing answered %v, %v; want the absent id and the tree, which is no commit", missing, err)
+	split := absent + "\n" + base
+	missing, err := repository.Missing(t.Context(), []string{base, absent, split, tree})
+	if err != nil || !slices.Equal(missing, []string{absent, split, tree}) {
+		t.Errorf("Missing answered %q, %v; want the absent id, the id with a newline and the tree, which is no commit", missing, err)
 	}
 	r.git(nil, "", "update-ref", "refs/heads/main", base)
 	if got, err := repository.Resolve(t.Context(), "main"); err != nil || got != base {
@@ -1778,6 +1797,45 @@ func TestARevertAcrossSharedForksIsNotDropped(t *testing.T) {
 				t.Fatalf("Edited answered %t, %v; want the revert %s behind the merge that keeps f", edited, err, reverted)
 			}
 			assertConflict(t, r, main, base, head, []string{"f"})
+		})
+	}
+}
+
+// The candidate's own merge writes a version of the file neither parent has: other bytes, or the
+// same bytes as one parent in another mode, under a path that may hold a newline. That merge is an
+// edit, so git's conflict over the two forks stands.
+func TestAMergeThatWritesItsOwnVersionIsAnEdit(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, path, earlier, mode string }{
+		{"in its bytes", "f", "earlier main\n", "100644"},
+		{"in its mode", "f", "main\n", "100755"},
+		{"under a path with a newline", "f\nline", "earlier main\n", "100644"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			root := r.commitEntry(test.path, "100644", "root\n")
+			earlier := r.commitEntry(test.path, test.mode, test.earlier, root)
+			main := r.commitEntry(test.path, "100644", "main\n", earlier)
+			oldStage := r.commitEntry(test.path, "100644", "old staging\n", root)
+			base := r.commitEntry(test.path, "100644", "chain resolution\n", oldStage, main)
+			first := r.commit(nil, earlier, oldStage)
+			second := r.commit(nil, oldStage, main)
+			head := r.commitEntry(test.path, "100644", "main\n", first, second)
+			if forks := strings.Fields(r.git(nil, "", "merge-base", "--all", base, head)); len(forks) != 2 {
+				t.Fatalf("the head's merge bases with the base are %v, want two", forks)
+			}
+			git := openRepo(t, r)
+			if edited, err := git.Edited(t.Context(), head, []string{main, oldStage}, test.path); err != nil || !edited {
+				t.Fatalf("Edited answered %t, %v; want the head's own merge, which matches neither parent", edited, err)
+			}
+			got, err := Plan(t.Context(), git, Input{Main: main, Base: base, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{test.path}) || len(got.Rounds) != 0 {
+				t.Fatalf("#1 stands %+v with rounds %v, want git's conflict in %q", s, roundMembers(got), test.path)
+			}
 		})
 	}
 }

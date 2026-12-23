@@ -148,23 +148,34 @@ func (r *Repository) Resolve(ctx context.Context, rev string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Missing answers each of ids that the clone does not hold as a commit, in their order.
+// Missing answers each of ids that the clone does not hold as a commit, in their order. Only whole
+// object ids reach git's newline-separated batch, so no id can split a line of it; anything else
+// is missing.
 func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error) {
-	if len(ids) == 0 {
-		return nil, nil
+	var asked []string
+	for _, id := range ids {
+		if objectID(id) {
+			asked = append(asked, id)
+		}
 	}
-	out, err := runGit(ctx, r.dir, gitEnvironment, []byte(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(lines) != len(ids) {
-		return nil, fmt.Errorf("git cat-file answered %d lines for %d objects", len(lines), len(ids))
+	kinds := map[string]string{}
+	if len(asked) > 0 {
+		out, err := runGit(ctx, r.dir, gitEnvironment, []byte(strings.Join(asked, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+		if err != nil {
+			return nil, err
+		}
+		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		if len(lines) != len(asked) {
+			return nil, fmt.Errorf("git cat-file answered %d lines for %d objects", len(lines), len(asked))
+		}
+		for k, line := range lines {
+			_, kinds[asked[k]], _ = strings.Cut(line, " ")
+		}
 	}
 	var missing []string
-	for k, line := range lines {
-		if _, kind, _ := strings.Cut(line, " "); kind != "commit" {
-			missing = append(missing, ids[k])
+	for _, id := range ids {
+		if kinds[id] != "commit" {
+			missing = append(missing, id)
 		}
 	}
 	return missing, nil
@@ -295,7 +306,7 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 // Edited lists, with git rev-list --full-history, every commit head reaches and none of bases
 // reaches that differs from one of its parents in path, so the history behind a merge counts
 // whichever parent's version the merge kept. It answers true for any of them but a merge whose
-// path is one of its parents' version.
+// entry for path, its mode and object both, is one of its parents'.
 func (r *Repository) Edited(ctx context.Context, head string, bases []string, path string) (bool, error) {
 	args := []string{"rev-list", "--full-history", "--end-of-options", head}
 	for _, base := range bases {
@@ -310,46 +321,43 @@ func (r *Repository) Edited(ctx context.Context, head string, bases []string, pa
 		return false, nil
 	}
 	// Without a path, rev-list prints each commit's own parents, not those of the path's history.
+	// The lines hold object ids alone, so a path's bytes cannot split them.
 	out, err = r.run(ctx, []byte(strings.Join(commits, "\n")+"\n"), "rev-list", "--stdin", "--no-walk=unsorted", "--parents")
 	if err != nil {
 		return false, err
 	}
-	var merges [][]string
-	var queries strings.Builder
 	for line := range strings.Lines(string(out)) {
 		ids := strings.Fields(line)
 		if len(ids) < 3 {
 			return true, nil
 		}
-		merges = append(merges, ids)
-		for _, id := range ids {
-			queries.WriteString(id + ":" + path + "\n")
+		kept := false
+		for _, parent := range ids[1:] {
+			if kept, err = r.sameEntry(ctx, parent, ids[0], path); err != nil || kept {
+				break
+			}
 		}
-	}
-	out, err = r.run(ctx, []byte(queries.String()), "cat-file", "--batch-check=%(objectname)")
-	if err != nil {
-		return false, err
-	}
-	var blobs []string
-	for line := range strings.Lines(string(out)) {
-		line = strings.TrimSuffix(line, "\n")
-		if strings.HasSuffix(line, " missing") {
-			line = "" // the commit has no path
+		if err != nil {
+			return false, err
 		}
-		blobs = append(blobs, line)
-	}
-	next := 0
-	for _, ids := range merges {
-		if next+len(ids) > len(blobs) {
-			return false, fmt.Errorf("git cat-file answered %d objects for %d names", len(blobs), strings.Count(queries.String(), "\n"))
-		}
-		own, parents := blobs[next], blobs[next+1:next+len(ids)]
-		next += len(ids)
-		if !slices.Contains(parents, own) {
+		if !kept {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// sameEntry reports whether the commits a and b hold the same entry for path, mode and object, or
+// neither holds one: git diff-tree compares whole entries, and takes path as an argument.
+func (r *Repository) sameEntry(ctx context.Context, a, b, path string) (bool, error) {
+	_, err := r.run(ctx, nil, "diff-tree", "--quiet", "-r", "--end-of-options", a, b, "--", ":(literal)"+path)
+	if err == nil {
+		return true, nil
+	}
+	if exitOne(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 // splitNull splits git's -z output into its fields.
