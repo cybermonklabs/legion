@@ -85,13 +85,16 @@ func heapAsksChecksFixtureMarkdown(prose string) string {
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(head, "\n"))
-	for block := range 400 {
+	for block := range heapAsksChecksBlocks {
 		fmt.Fprintf(&b, "\n\n:::ask{#q%d urgency=\"low\"}\nShip part %d now?\n\n- Yes: Now.\n- No: Later.\n:::", block, block)
 		fmt.Fprintf(&b, "\n\n:::check{#k%d subject=\"code\" program=\"worker\"}\nPart %d passes its check.\n:::", block, block)
 	}
 	b.WriteString("\n")
 	return b.String()
 }
+
+// heapAsksChecksBlocks is how many asks, and how many checks, heapAsksChecksFixtureMarkdown holds.
+const heapAsksChecksBlocks = 400
 
 type preparedHeapFixture struct {
 	state     []byte
@@ -159,13 +162,13 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		logHeapDelta(t, treeCommit, "prose", 1, trial, d1)
 		proseDeltas[1] = append(proseDeltas[1], d1)
 
-		d2, d3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, false, allDocs, lastDoc)
+		d2, d3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, 0, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "prose", 2, trial, d2)
 		logHeapDelta(t, treeCommit, "prose", 3, trial, d3)
 		proseDeltas[2] = append(proseDeltas[2], d2)
 		proseDeltas[3] = append(proseDeltas[3], d3)
 
-		d4, lastDoc = measureEditedArm(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, false, allDocs, lastDoc)
+		d4, lastDoc = measureEditedArm(t, service, httpServer.URL, issueKey, proseDocID, proseFixture.sha256, 0, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "prose", 4, trial, d4)
 		proseDeltas[4] = append(proseDeltas[4], d4)
 
@@ -175,13 +178,13 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		allDocs = append(allDocs, askDocID)
 
 		var a2, a3, a4 int64
-		a2, a3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, true, allDocs, lastDoc)
+		a2, a3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, 1, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "ask", 2, trial, a2)
 		logHeapDelta(t, treeCommit, "ask", 3, trial, a3)
 		askDeltas[2] = append(askDeltas[2], a2)
 		askDeltas[3] = append(askDeltas[3], a3)
 
-		a4, lastDoc = measureEditedArm(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, true, allDocs, lastDoc)
+		a4, lastDoc = measureEditedArm(t, service, httpServer.URL, askIssueKey, askDocID, askFixture.sha256, 1, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "ask", 4, trial, a4)
 		askDeltas[4] = append(askDeltas[4], a4)
 
@@ -191,13 +194,13 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		allDocs = append(allDocs, taskDocID)
 
 		var k2, k3, k4 int64
-		k2, k3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, false, allDocs, lastDoc)
+		k2, k3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, 0, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "task", 2, trial, k2)
 		logHeapDelta(t, treeCommit, "task", 3, trial, k3)
 		taskDeltas[2] = append(taskDeltas[2], k2)
 		taskDeltas[3] = append(taskDeltas[3], k3)
 
-		k4, lastDoc = measureEditedArm(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, false, allDocs, lastDoc)
+		k4, lastDoc = measureEditedArm(t, service, httpServer.URL, taskIssueKey, taskDocID, taskFixture.sha256, 0, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "task", 4, trial, k4)
 		taskDeltas[4] = append(taskDeltas[4], k4)
 
@@ -207,13 +210,13 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 		allDocs = append(allDocs, checksDocID)
 
 		var c2, c3, c4 int64
-		c2, c3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, true, allDocs, lastDoc)
+		c2, c3, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, heapAsksChecksBlocks, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "asks-checks", 2, trial, c2)
 		logHeapDelta(t, treeCommit, "asks-checks", 3, trial, c3)
 		asksChecksDeltas[2] = append(asksChecksDeltas[2], c2)
 		asksChecksDeltas[3] = append(asksChecksDeltas[3], c3)
 
-		c4, lastDoc = measureEditedArm(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, true, allDocs, lastDoc)
+		c4, lastDoc = measureEditedArm(t, service, httpServer.URL, checksIssueKey, checksDocID, asksChecksFixture.sha256, heapAsksChecksBlocks, allDocs, lastDoc)
 		logHeapDelta(t, treeCommit, "asks-checks", 4, trial, c4)
 		asksChecksDeltas[4] = append(asksChecksDeltas[4], c4)
 	}
@@ -415,7 +418,7 @@ func measureDecodedDocumentArm(t *testing.T, service *Service, allDocs []string,
 	return int64(after) - int64(base), nextWeak
 }
 
-func measureReadAndBlocksArms(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, withAsk bool, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) (deltaRead, deltaBlocks int64, nextWeak weak.Pointer[crdt.Doc]) {
+func measureReadAndBlocksArms(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, asks int, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) (deltaRead, deltaBlocks int64, nextWeak weak.Pointer[crdt.Doc]) {
 	t.Helper()
 	base := measureHeapBaseline(t, service, allDocs, lastDoc)
 	writeIssueClosed(t, service.store, issueKey, true)
@@ -431,8 +434,8 @@ func measureReadAndBlocksArms(t *testing.T, service *Service, serverURL, issueKe
 	deltaRead = int64(afterRead) - int64(base)
 
 	checkBlocksRead(t, service, docID)
-	if withAsk {
-		checkTextWithAsksRead(t, service, docID, false)
+	if asks > 0 {
+		checkTextWithAsksRead(t, service, docID, asks, false)
 	}
 	if service.srv.GetDoc(docID) == nil {
 		t.Fatalf("document %s is no longer resident after arm 3 reads", docID)
@@ -448,7 +451,7 @@ func measureReadAndBlocksArms(t *testing.T, service *Service, serverURL, issueKe
 	return deltaRead, deltaBlocks, nextWeak
 }
 
-func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, withAsk bool, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) (int64, weak.Pointer[crdt.Doc]) {
+func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID, wantSHA256 string, asks int, allDocs []string, lastDoc weak.Pointer[crdt.Doc]) (int64, weak.Pointer[crdt.Doc]) {
 	t.Helper()
 	base := measureHeapBaseline(t, service, allDocs, lastDoc)
 	writeIssueClosed(t, service.store, issueKey, false)
@@ -492,9 +495,9 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 	})
 
 	checkEditedTextRead(t, service, docID)
-	if withAsk {
+	if asks > 0 {
 		checkBlocksRead(t, service, docID)
-		checkTextWithAsksRead(t, service, docID, true)
+		checkTextWithAsksRead(t, service, docID, asks, true)
 	}
 	if service.srv.GetDoc(docID) == nil {
 		t.Fatalf("document %s is no longer resident after arm 4 edits and reads", docID)
@@ -536,14 +539,16 @@ func checkEditedTextRead(t *testing.T, service *Service, docID string) {
 	}
 }
 
-func checkTextWithAsksRead(t *testing.T, service *Service, docID string, expectEdits bool) {
+// checkTextWithAsksRead holds TextWithAsks of docID to asks asks, and an edited room's markdown,
+// where expectEdits says the arm edited it, to both edits.
+func checkTextWithAsksRead(t *testing.T, service *Service, docID string, asks int, expectEdits bool) {
 	t.Helper()
 	asked, err := service.TextWithAsks(context.Background(), docID, false)
 	if err != nil {
 		t.Fatalf("TextWithAsks read on %s: %v", docID, err)
 	}
-	if len(asked.Asks) != 1 {
-		t.Fatalf("TextWithAsks read on %s returned %d asks, want 1", docID, len(asked.Asks))
+	if len(asked.Asks) != asks {
+		t.Fatalf("TextWithAsks read on %s returned %d asks, want %d", docID, len(asked.Asks), asks)
 	}
 	if expectEdits {
 		if !strings.Contains(asked.Markdown, "## "+heapBrowserNew) || !strings.Contains(asked.Markdown, heapAgentNew) {
