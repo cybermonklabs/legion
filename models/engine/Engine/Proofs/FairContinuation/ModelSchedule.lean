@@ -68,20 +68,22 @@ def DutyOffer (rules : Rules) (cut : Cut) (duty : NativeDuties.Duty) (attempt : 
 opportunity. Coverage must offer an allowed choice for every such original
 opportunity at an admitted cut. Clock progress and pending release inputs
 are constructive local obligations of the policy. -/
-structure Policy (rules : Rules) (Node : Type) where
+structure Policy (rules : Rules) (Node Label : Type) where
   view : Node → Cut
-  scheduler : Schedule Node Choice
+  choice : Label → Choice
+  scheduler : Schedule Node Label
   sound : ∀ s a t, scheduler.legal s a t →
-    ComposedStep rules (view s).state (view s).sender a.owner a.event a.senderEvent (view t).state (view t).sender
+    ComposedStep rules (view s).state (view s).sender (choice a).owner (choice a).event
+      (choice a).senderEvent (view t).state (view t).sender
   native : ∀ {part selects}, NativeNeed part selects →
     ∃ id, (∀ s, NativeOffer rules (view s) part selects → scheduler.Enabled s id) ∧
-      (∀ s a t, scheduler.serves id s a t → a.owner = part ∧ selects a.event)
+      (∀ s a t, scheduler.serves id s a t → (choice a).owner = part ∧ selects (choice a).event)
   sender : ∀ {part action}, SenderNeed part action →
     ∃ id, (∀ s, SenderOffer rules (view s) part action → scheduler.Enabled s id) ∧
-      (∀ s a t, scheduler.serves id s a t → a.owner = part ∧ a.senderEvent = some action)
+      (∀ s a t, scheduler.serves id s a t → (choice a).owner = part ∧ (choice a).senderEvent = some action)
   duty : ∀ duty attempt,
     ∃ id, (∀ s, DutyOffer rules (view s) duty attempt → scheduler.Enabled s id) ∧
-      (∀ s a t, scheduler.serves id s a t → a.owner = .daemon ∧ a.event = .dutyInput duty attempt ∧
+      (∀ s a t, scheduler.serves id s a t → (choice a).owner = .daemon ∧ (choice a).event = .dutyInput duty attempt ∧
         DutyOffer rules (view s) duty attempt)
   clock : ∃ id, (∀ s, scheduler.Enabled s id) ∧
       ∀ s a t, scheduler.serves id s a t → (timed (view s).state).now < (timed (view t).state).now
@@ -90,10 +92,10 @@ structure Policy (rules : Rules) (Node : Type) where
     ∃ id, (∀ s, (fleet (view s).state).release = .active episode →
         (view s).state.native.releaseEnds episode = none → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (fleet (view s).state).release = .active episode ∧
-        a.event = .releaseEndInput episode)
+        (choice a).event = .releaseEndInput episode)
   carryRelease : ∀ episode s a t, scheduler.legal s a t →
     (fleet (view s).state).release = .active episode → (view s).state.native.releaseEnds episode = none →
-    a.event ≠ .releaseEndInput episode →
+    (choice a).event ≠ .releaseEndInput episode →
     (fleet (view t).state).release = .active episode ∧ (view t).state.native.releaseEnds episode = none
 
 private theorem assembleTemporal {rules : Rules} {r : Runner rules}
@@ -120,21 +122,27 @@ private theorem assembleTemporal {rules : Rules} {r : Runner rules}
 /-- The model run uses the restricted policy's actual edges. This theorem
 adds no premise to `Temporal` or to an exact control: its obligations are
 conditions to prove of a proposed scheduling policy. -/
-theorem Policy.fairRun {rules : Rules} {Node : Type} (policy : Policy rules Node) (initial : Node) :
-    ∃ (r : Runner rules) (states : Nat → Node) (actions : Nat → Choice),
-      r.originalUntil = 0 ∧ states 0 = initial ∧
-      (∀ n, r.state n = (policy.view (states n)).state ∧ r.sender n = (policy.view (states n)).sender ∧
-        r.owner n = (actions n).owner ∧ r.event n = (actions n).event ∧ r.senderEvent n = (actions n).senderEvent ∧
-        policy.scheduler.legal (states n) (actions n) (states (n + 1))) ∧ Temporal r := by
-  obtain ⟨states, actions, first, legal, recurrence⟩ := policy.scheduler.recurrentFairRun initial
+def Policy.Follows {rules : Rules} {Node Label : Type} (policy : Policy rules Node Label)
+    (r : Runner rules) (states : Nat → Node) (actions : Nat → Label) : Prop :=
+  r.originalUntil = 0 ∧ ∀ n, r.state n = (policy.view (states n)).state ∧
+    r.sender n = (policy.view (states n)).sender ∧ r.owner n = (policy.choice (actions n)).owner ∧
+    r.event n = (policy.choice (actions n)).event ∧ r.senderEvent n = (policy.choice (actions n)).senderEvent ∧
+    policy.scheduler.legal (states n) (actions n) (states (n + 1))
+
+private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy : Policy rules Node Label)
+    (states : Nat → Node) (actions : Nat → Label)
+    (legal : ∀ n, policy.scheduler.legal (states n) (actions n) (states (n + 1)))
+    (recurrence : ∀ first id, (∀ k ≥ first, ∃ n ≥ k, policy.scheduler.Enabled (states n) id) →
+      ∃ n ≥ first, policy.scheduler.serves id (states n) (actions n) (states (n + 1))) :
+    ∃ r : Runner rules, policy.Follows r states actions ∧ Temporal r := by
   let r : Runner rules := {
     state := fun n => (policy.view (states n)).state
     sender := fun n => (policy.view (states n)).sender
-    owner := fun n => (actions n).owner
-    event := fun n => (actions n).event
-    senderEvent := fun n => (actions n).senderEvent
+    owner := fun n => (policy.choice (actions n)).owner
+    event := fun n => (policy.choice (actions n)).event
+    senderEvent := fun n => (policy.choice (actions n)).senderEvent
     valid n := by simpa only [Nat.not_lt_zero, ite_false] using policy.sound _ _ _ (legal n) }
-  refine ⟨r, states, actions, rfl, first, fun n => ⟨rfl, rfl, rfl, rfl, rfl, legal n⟩,
+  refine ⟨r, ⟨rfl, fun n => ⟨rfl, rfl, rfl, rfl, rfl, legal n⟩⟩,
     assembleTemporal ?_ ?_ ?_ ?_ ?_⟩
   · intro part selects needed n recurrent
     obtain ⟨id, covers, selected⟩ := policy.native needed
@@ -191,7 +199,7 @@ theorem Policy.fairRun {rules : Rules} {Node : Type} (policy : Policy rules Node
         · subst n; exact ⟨active, unended⟩
         · have before : n ≤ m := by omega
           have known := ih before
-          have noEnd : (actions m).event ≠ .releaseEndInput episode := fun chosen =>
+          have noEnd : (policy.choice (actions m)).event ≠ .releaseEndInput episode := fun chosen =>
             never ⟨m, before, known.1, chosen⟩
           exact policy.carryRelease episode _ _ _ (legal m) known.1 known.2 noEnd
     obtain ⟨id, covers, selected⟩ := policy.release episode
@@ -199,6 +207,30 @@ theorem Policy.fairRun {rules : Rules} {Node : Type} (policy : Policy rules Node
       ⟨k, Nat.le_refl _, covers _ (waiting k after).1 (waiting k after).2⟩
     exact never ⟨m, later, selected _ _ _ served⟩
 
+theorem Policy.fairRun {rules : Rules} {Node Label : Type} (policy : Policy rules Node Label) (initial : Node) :
+    ∃ (r : Runner rules) (states : Nat → Node) (actions : Nat → Label),
+      states 0 = initial ∧ policy.Follows r states actions ∧ Temporal r := by
+  obtain ⟨states, actions, first, legal, recurrence⟩ := policy.scheduler.recurrentFairRun initial
+  obtain ⟨r, follows, temporal⟩ := policy.ofFairTrace states actions legal recurrence
+  exact ⟨r, states, actions, first, follows, temporal⟩
+
+/-- The two arms share the chosen path, rather than choosing independently
+fair continuations and trying to match their inputs afterward. The common
+legal relation can require both projections to take the same prescribed
+input, except for a response that is optional in one arm. -/
+theorem Policy.pairedFairRun {left right : Rules} {Node Label : Type}
+    (good : Policy left Node Label) (bad : Policy right Node Label)
+    (sameSchedule : bad.scheduler = good.scheduler) (initial : Node) :
+    ∃ (a : Runner left) (b : Runner right) (states : Nat → Node) (actions : Nat → Label),
+      states 0 = initial ∧ good.Follows a states actions ∧ bad.Follows b states actions ∧ Temporal a ∧ Temporal b := by
+  obtain ⟨states, actions, first, legal, recurrence⟩ := good.scheduler.recurrentFairRun initial
+  obtain ⟨a, goodPath, fairA⟩ := good.ofFairTrace states actions legal recurrence
+  obtain ⟨b, badPath, fairB⟩ := bad.ofFairTrace states actions
+    (by rw [sameSchedule]; exact legal) (by rw [sameSchedule]; exact recurrence)
+  exact ⟨a, b, states, actions, first, goodPath, badPath, fairA, fairB⟩
+
+#print axioms Policy.Follows
+#print axioms Policy.pairedFairRun
 #print axioms Policy.fairRun
 
 end Engine.V7.Contracts.FairContinuation

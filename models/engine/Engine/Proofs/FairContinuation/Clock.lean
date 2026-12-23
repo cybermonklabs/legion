@@ -78,12 +78,12 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
           .native _ (.tick _) (Or.inr online) (Or.inl trivial)
         have schedule : rules.permitsNativeGap s (.fleet .tick) (afterTick s.fleet) := by
           cases cfg : s.native.limits with
-          | none => exact trivial
+          | none => simp [RuleRunner.Rules.permitsNativeGap, cfg]
           | some limits =>
             simpa only [RuleRunner.Rules.permitsNativeGap, cfg] using tickTiming s rules buffered
         have drain : rules.permitsDrainGap s (.fleet .tick) (afterTick s.fleet) := by
           cases cfg : s.native.limits with
-          | none => exact trivial
+          | none => simp [RuleRunner.Rules.permitsDrainGap, cfg]
           | some limits =>
             simpa only [RuleRunner.Rules.permitsDrainGap, cfg] using tickDrain s rules
         have edge := RuleRunner.Step.gap (rules := rules) s tracked tick keptTick
