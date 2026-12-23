@@ -984,7 +984,6 @@ function AnsweredShortRow({
   );
 }
 
-// A list answer can move one ask without changing the other cards' props.
 const askListRows = new WeakMap<InboxRow, InboxListRow>();
 
 const InboxShortRow = memo(function InboxShortRow({
