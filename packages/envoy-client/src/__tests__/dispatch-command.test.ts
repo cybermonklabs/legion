@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type DispatchToolSpec,
   dispatchToolSchema,
@@ -1435,7 +1438,12 @@ const config = {
 };
 
 /** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
-function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
+function run(
+  tool: string,
+  args: Record<string, unknown>,
+  answer: NonNullable<Parameters<typeof fakeDispatchFetch>[0]>["handler"],
+  env: Record<string, string> | null = {}
+) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
     tool,
@@ -1444,7 +1452,7 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
     host: "omp",
     sessionId: "session-1",
     config,
-    env: {},
+    ...(env === null ? {} : { env }),
     exec: async (file, argv) => {
       throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
     },
@@ -1452,6 +1460,108 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
   });
   return { result, requests: dispatch.calls };
 }
+
+test("dispatch engine snapshot reads the project's state and watermark as JSON", async () => {
+  const parsed = parseCommand(["engine", "snapshot", "--project", "CORE"], noFiles);
+  expect(parsed).toEqual({
+    kind: "call",
+    tool: "dispatch_engine_snapshot",
+    dryRun: false,
+    args: { project: "CORE" },
+  });
+  const snapshot = { project: "CORE", watermark: 17, issues: [{ issue_key: "CORE-1" }] };
+  const { result, requests } = run("dispatch_engine_snapshot", { project: "CORE" }, () =>
+    Response.json(snapshot)
+  );
+  expect(JSON.parse((await result).text)).toEqual(snapshot);
+  expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual([
+    "GET /api/v2/engine/snapshot?project=CORE",
+  ]);
+});
+
+test.each([
+  {
+    name: "uses its start epoch rather than the replacement's epoch",
+    env: { LEGION_AUTHORITY_EPOCH: "1" },
+    epoch: 1,
+  },
+  { name: "sends a null epoch when no environment was provided", env: null, epoch: null },
+])("work close $name", async ({ env, epoch }) => {
+  const { result, requests } = run(
+    "dispatch_work_close",
+    { issue: "CORE-1", result: "verified" },
+    ({ method, url, body }) => {
+      if (method === "POST") {
+        const requested = JSON.parse(body);
+        return Response.json(
+          {
+            request_id: requested.request_id,
+            request_kind: "work_decision",
+            answer: "refused",
+            reason: "authority_stale",
+            current_revision: 21,
+            result: null,
+          },
+          { status: 409 }
+        );
+      }
+      return Response.json(
+        url.pathname.endsWith("work-record")
+          ? { run_epoch: 1, mode_epoch: 1, authority_epoch: 2, record_revision: 1 }
+          : { key: "CORE-1", last_seq: 21 }
+      );
+    },
+    env
+  );
+  expect((await result).refused).toBe(true);
+  const sent = requests.find((request) => request.method === "POST");
+  expect(JSON.parse(sent?.body ?? "{}").authority_epoch).toBe(epoch);
+});
+
+test("work delivery-set uses its start epoch and returns the stale refusal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dispatch-delivery-set-"));
+  try {
+    const file = join(dir, "delivery.json");
+    const input = {
+      authority_epoch: 2,
+      request_id: "b816223b-fc63-405c-a880-45d5eb453efc",
+      delivers: "Report readers",
+    };
+    writeFileSync(file, JSON.stringify(input));
+    const { result, requests } = run(
+      "dispatch_work_delivery_set",
+      { issue: "CORE-1", file },
+      ({ body }) =>
+        JSON.parse(body).authority_epoch === 1
+          ? Response.json(
+              {
+                request_id: input.request_id,
+                request_kind: "delivery_set",
+                answer: "refused",
+                reason: "authority_stale",
+                current_revision: 21,
+                result: null,
+              },
+              { status: 409 }
+            )
+          : Response.json({
+              request_id: input.request_id,
+              request_kind: "delivery_set",
+              answer: "committed",
+              reason: null,
+              current_revision: 21,
+              result: {},
+            }),
+      { LEGION_AUTHORITY_EPOCH: "1" }
+    );
+    expect(JSON.parse((await result).text).reason).toBe("authority_stale");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("PUT");
+    expect(JSON.parse(requests[0]?.body ?? "{}")).toEqual({ ...input, authority_epoch: 1 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered

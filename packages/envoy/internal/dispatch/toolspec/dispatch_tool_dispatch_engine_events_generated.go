@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_engine_events = dispatchToolEntry{
-	next: &tool_dispatch_priorities,
+	next: &tool_dispatch_engine_snapshot,
 	tool: DispatchTool{
 		Name:        "dispatch_engine_events",
 		Description: "Read committed engine events for a project as JSON. Pass next_after to resume. Use the project's daemon credential.",

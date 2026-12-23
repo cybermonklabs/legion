@@ -13,12 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type engineRequest struct {
 	ID, Kind                              string
 	RunEpoch, ModeEpoch, ExpectedRevision int64
+	AuthorityEpoch                        *int64
 	MayClose                              bool
 	CloseTargets                          []string
 	ClosePlacement                        map[string]*closeCheckPlacement
@@ -28,13 +30,14 @@ type engineRequest struct {
 type engineIssue struct {
 	Key, Project, Mode, Custodian string
 	RunEpoch, ModeEpoch, Revision int64
+	AuthorityEpoch                int64
 }
 
-const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq`
+const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq, coalesce(architect_authority_epoch, 0)`
 
 func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 	var issue engineIssue
-	err := row.Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision)
+	err := row.Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &issue.AuthorityEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issue, errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -156,6 +159,18 @@ func (s *server) storeEngineRequest(
 		if err := rows.Err(); err != nil {
 			return answer, false, err
 		}
+		descendants, err := refs.IssueDescendantRows(ctx, tx, key)
+		if err != nil {
+			return answer, false, err
+		}
+		for _, child := range descendants {
+			owners = append(owners, store.IssueOwner(child.Key))
+		}
+		descendantProjects, err := openDescendantProjects(ctx, tx, descendants)
+		if err != nil {
+			return answer, false, err
+		}
+		projects = append(projects, descendantProjects...)
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return answer, false, err
@@ -216,6 +231,9 @@ func (s *server) storeEngineRequest(
 		reason = "mode_epoch_stale"
 	case engineRequestFencesIssueRevision(req.Kind) && req.ExpectedRevision != issue.Revision:
 		reason = "revision_moved"
+	case issue.AuthorityEpoch != 0 && (req.Kind == "work_decision" || req.Kind == "delivery_set") &&
+		!actor.Credential.Holds(model.ScopeLegionStatus) && (req.AuthorityEpoch == nil || *req.AuthorityEpoch != issue.AuthorityEpoch):
+		reason = "authority_stale"
 	}
 	if reason == "" && !volatileHolder && authorize != nil {
 		reason, err = authorize(ctx, tx, issue, actor)

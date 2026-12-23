@@ -522,7 +522,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	// write of needs_add or needs_remove: it reads the links it merges into under these locks,
 	// which every write of an issue's links takes, so two such writes of one issue merge one after
 	// the other and each keeps the change of the other.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	mayStop := input.Status != nil && isWorkStopStatus(status) ||
+		(input.Labels != nil && !carriesLegion(*input.Labels))
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren || (held == nil && mayStop)
 	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	// The lock step below reads each target's and the parent's project again, and asks
@@ -628,6 +630,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	for _, below := range inheriting {
 		named = append(named, below.Key)
+	}
+	var stopChildren []refs.IssueDescendant
+	if mayStop {
+		stopChildren, err = refs.IssueDescendantRows(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		for _, child := range stopChildren {
+			named = append(named, child.Key)
+		}
 	}
 	// A listed child's status depends on its chain in its own project even when the child is open.
 	// A reopen can also change the chain in a project that does not itself hold the rule.
@@ -773,6 +785,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		afterParent = parent
 	}
 	statusChanged := input.Status != nil && before.Status != status
+	stopping := statusChanged && isWorkStopStatus(status) ||
+		input.Labels != nil && carriesLegion(before.Labels) && !carriesLegion(labels)
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
 	var labelsAfter *[]string
 	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
@@ -924,6 +938,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if dueDateProvided {
 		set("due_date", dueDate)
+	}
+	if stopping {
+		sets = append(sets, workStopEpochSQL)
 	}
 	// A needs_add or needs_remove that changes no link writes nothing, so a write of it alone
 	// appends no event.
@@ -1306,11 +1323,19 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 	}
-	if len(above.moves) > 0 {
+	var stopProjects []string
+	if stopping {
+		stopProjects, err = openDescendantProjects(ctx, tx, stopChildren)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if len(above.moves) > 0 || len(stopProjects) > 0 {
 		projects := []string{after.Project}
 		for _, move := range above.moves {
 			projects = append(projects, move.before.Project)
 		}
+		projects = append(projects, stopProjects...)
 		if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1324,7 +1349,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			}
 		}
 	}
-	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact); err != nil {
+	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact, nil); err != nil {
 		return issueWriteResult{}, err
 	}
 	if previousClaim != nil {
@@ -1333,6 +1358,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, released)
+	}
+	if stopping {
+		stopped, err := s.stopWorkDescendants(ctx, tx, ledger, call.writer, engineController, key, stopChildren)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopped...)
 	}
 	if statusChanged && after.Parent != nil {
 		childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)

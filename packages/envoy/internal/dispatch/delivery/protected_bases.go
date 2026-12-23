@@ -33,7 +33,7 @@ func ProjectConfiguresRepository(ctx context.Context, q store.Queryer, project, 
 
 // PutProtectedBases replaces the explicit refs and promotes matching prior merges.
 // Publish the returned events only after committing tx.
-func PutProtectedBases(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]string, []model.Event, error) {
+func PutProtectedBases(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]string, []model.Event, error) {
 	repo = strings.ToLower(repo)
 	if err := lockProtectionPromotion(ctx, tx, repo, bases); err != nil {
 		return nil, nil, err
@@ -54,8 +54,16 @@ func PutProtectedBases(ctx context.Context, tx pgx.Tx, repo string, bases []stri
 	if err != nil {
 		return nil, nil, err
 	}
-	written, err := promoteProtectedMerges(ctx, tx, repo, bases)
+	written, err := reconcileProtection(ctx, tx, broker, repo, bases)
 	return refs, written, err
+}
+
+func protectedBaseNeedsDefault(ctx context.Context, q store.Queryer, repo, base string) (bool, error) {
+	var needsSeed bool
+	err := q.QueryRow(ctx, `select exists (select 1 from (`+configuredRepositories+`) c where c.repo=lower($1))
+		and not exists (select 1 from repository_protected_bases b
+			where b.repo=lower($1) and (b.source='github_default' or b.base_ref=$2))`, repo, base).Scan(&needsSeed)
+	return needsSeed, err
 }
 
 func lockRepositoryProtection(ctx context.Context, tx pgx.Tx, repo string) error {
@@ -66,8 +74,15 @@ func lockRepositoryProtection(ctx context.Context, tx pgx.Tx, repo string) error
 // Finalization locks the issue before the repository. A merge committed while we
 // took those locks may bring in another issue, so retry the lock set under a savepoint.
 func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases []string) error {
-	const query = `select distinct issue_key from work_pr_finalized
-		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base and issue_key is not null`
+	const query = `with unread as (
+		select number,issue_key from work_pr_finalized where repo=$1 and outcome='unread'
+	)
+	select issue_key from work_pr_finalized where repo=$1 and issue_key is not null
+		and base_ref=any($2) and outcome='merged' and not protected_base
+	union select issue_key from unread where issue_key is not null
+	union select issue_key from work_pr_bindings where repo=$1 and number in (select number from unread)
+	union select issue_key from pull_request_heads where lower(repo)=$1
+		and number in (select number from unread) and read_via is null and issue_key is not null`
 	readIssues := func(tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, query, repo, bases)
 		if err != nil {
@@ -107,12 +122,52 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 			complete = complete && held[issue]
 		}
 		if complete {
-			return save.Commit(ctx)
+			if err := save.Commit(ctx); err != nil {
+				return err
+			}
+			if len(current) < 2 {
+				return nil
+			}
+			rows, err := tx.Query(ctx, `select distinct project_key from issues where key=any($1)`, current)
+			if err != nil {
+				return err
+			}
+			projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return err
+			}
+			return events.LockEngineProjects(ctx, tx, projects)
 		}
 		if err := save.Rollback(ctx); err != nil {
 			return err
 		}
 	}
+}
+
+func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `select number from work_pr_finalized
+		where repo=$1 and outcome='unread' order by number`, repo)
+	if err != nil {
+		return nil, err
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, err
+	}
+	var written []model.Event
+	for _, number := range numbers {
+		resolved, err := readFinalization(ctx, tx, repo, number)
+		if err != nil {
+			return nil, err
+		}
+		more, err := writeFinalization(ctx, tx, broker, repo, number, resolved)
+		if err != nil {
+			return nil, err
+		}
+		written = append(written, more...)
+	}
+	promoted, err := promoteProtectedMerges(ctx, tx, repo, bases)
+	return append(written, promoted...), err
 }
 
 func promoteProtectedMerges(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]model.Event, error) {
@@ -247,7 +302,7 @@ func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *git
 			return nil, err
 		}
 		if tag.RowsAffected() > 0 {
-			written, err = promoteProtectedMerges(ctx, tx, repo, bases)
+			written, err = reconcileProtection(ctx, tx, broker, repo, bases)
 			if err != nil {
 				return nil, err
 			}

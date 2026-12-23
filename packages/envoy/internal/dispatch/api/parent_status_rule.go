@@ -867,7 +867,7 @@ func (s *server) queueReopenAboveEvents(
 			return nil, nil, nil, err
 		}
 		appended = append(appended, updated)
-		if err := queueIssueEngineEvents(ledger, parentStatusRuleWriter(), false, move.before, after, issueChangedFields(move.before, after), "", nil); err != nil {
+		if err := queueIssueEngineEvents(ledger, parentStatusRuleWriter(), false, move.before, after, issueChangedFields(move.before, after), "", nil, nil); err != nil {
 			return nil, nil, nil, err
 		}
 		if after.Parent != nil {

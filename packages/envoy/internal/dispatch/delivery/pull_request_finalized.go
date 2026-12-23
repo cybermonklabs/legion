@@ -147,8 +147,9 @@ type finalizationRead struct {
 
 func readFinalization(ctx context.Context, tx pgx.Tx, repo string, number int) (finalizationRead, error) {
 	var f finalizationRead
-	err := tx.QueryRow(ctx, `select coalesce(b.issue_key,h.issue_key),b.task_id,h.state,h.base_ref,h.merge_commit_sha,b.issue_key is not null
+	err := tx.QueryRow(ctx, `select coalesce(b.issue_key,h.issue_key,f.issue_key),b.task_id,h.state,h.base_ref,h.merge_commit_sha,b.issue_key is not null
 		from pull_request_heads h left join lateral (`+configuredFinalizationBinding+`) b on true
+		left join work_pr_finalized f on f.repo=lower(h.repo) and f.number=h.number and f.outcome='unread'
 		where lower(h.repo)=lower($1) and h.number=$2 and h.read_via is null
 		order by (h.repo=$1) desc,h.repo limit 1`, repo, number).Scan(&f.issue, &f.task, &f.state, &f.base, &f.commit, &f.bound)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -223,6 +224,17 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	default:
 		return nil, nil
 	}
+	var unreadReason *string
+	if state == "merged" {
+		unavailable, err := protectedBaseNeedsDefault(ctx, tx, repo, base)
+		if err != nil {
+			return nil, err
+		}
+		if unavailable {
+			outcome, mergedCommit = "unread", nil
+			unreadReason = new("GitHub did not confirm the protected base")
+		}
+	}
 	var previous string
 	var previousIssue, previousTask *string
 	var previousProtected bool
@@ -247,14 +259,18 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			repo, number).Scan(&outcome, &base, &mergedCommit); err != nil {
 			return nil, err
 		}
+		if outcome != "unread" {
+			unreadReason = nil
+		}
 	}
 	if issue == nil {
-		_, err := tx.Exec(ctx, `insert into work_pr_finalized (repo,number,outcome,merged_commit,base_ref,protected_base)
+		_, err := tx.Exec(ctx, `insert into work_pr_finalized (repo,number,outcome,merged_commit,base_ref,protected_base,unread_reason)
 			values ($1,$2,$3,$4,$5,$3='merged' and exists (
-				select from repository_protected_bases where repo=$1 and base_ref=$5))
+				select from repository_protected_bases where repo=$1 and base_ref=$5),$6)
 			on conflict (repo,number) do update set issue_key=null,task_id=null,obligation_id=null,
-				outcome=excluded.outcome,merged_commit=excluded.merged_commit,base_ref=excluded.base_ref,protected_base=excluded.protected_base`,
-			repo, number, outcome, mergedCommit, base)
+				outcome=excluded.outcome,merged_commit=excluded.merged_commit,base_ref=excluded.base_ref,
+				protected_base=excluded.protected_base,unread_reason=excluded.unread_reason`,
+			repo, number, outcome, mergedCommit, base, unreadReason)
 		return nil, err
 	}
 	var mode string
@@ -273,7 +289,7 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	protected = protected || previousProtected
 	var obligationID *string
 	var written []model.Event
-	if mode == "a2" {
+	if mode == "a2" && outcome != "unread" {
 		id, event, err := broker.OpenWorkObligation(ctx, tx, finalizedActor, engineevent.EngineWorkObligation{
 			AddressedIssue: *issue, Kind: finalizedObligationKind, SourceKind: engineevent.EngineEventPullRequestFinalized,
 			SourceID: fmt.Sprintf("%s#%d:%s", repo, number, outcome), SubjectIssue: issue, RecordRevision: revision,
@@ -287,15 +303,15 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		obligationID = &id
 	}
 	if _, err := tx.Exec(ctx, `insert into work_pr_finalized
-		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid)
+		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id,unread_reason)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid,$10)
 		on conflict (repo,number) do update set issue_key=excluded.issue_key, task_id=excluded.task_id,
-			outcome=excluded.outcome, merged_commit=excluded.merged_commit, base_ref=excluded.base_ref,
-			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id`,
-		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID); err != nil {
+			outcome=excluded.outcome,merged_commit=excluded.merged_commit,base_ref=excluded.base_ref,
+			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id, unread_reason=excluded.unread_reason`,
+		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID, unreadReason); err != nil {
 		return nil, err
 	}
-	if task != nil {
+	if task != nil && outcome != "unread" {
 		if _, err := tx.Exec(ctx, `update work_tasks set last_movement_at=clock_timestamp()
 			where issue_key=$1 and task_id=$2`, *issue, *task); err != nil {
 			return nil, err
@@ -304,11 +320,13 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	fact := engineevent.EngineWorkFinalized{
 		Repo: repo, Number: int64(number), TaskID: task, Outcome: outcome, MergedCommit: mergedCommit, BaseRef: &base,
 		ProtectedBase: &protected, InDeliverySet: inDeliverySet, ObligationID: obligationID,
+		UnreadReason: unreadReason,
 	}
 	finalized := engineevent.PullRequestFinalizedArchitect{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
 	finalized.Payload.Repo, finalized.Payload.Number, finalized.Payload.TaskID = fact.Repo, fact.Number, fact.TaskID
 	finalized.Payload.Outcome, finalized.Payload.MergedCommit, finalized.Payload.BaseRef = outcome, mergedCommit, base
 	finalized.Payload.ProtectedBase, finalized.Payload.InDeliverySet, finalized.Payload.ObligationID = protected, inDeliverySet, obligationID
+	finalized.Payload.UnreadReason = unreadReason
 	projected := engineevent.PullRequestFinalizedEngine{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
 	row := events.EngineWorkEvent(model.Event{IssueKey: issue, Type: engineevent.EngineEventPullRequestFinalized,
 		Actor: finalizedActor}, finalized, projected)
@@ -317,6 +335,9 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		return nil, err
 	}
 	written = append(written, event)
+	if outcome == "unread" {
+		return written, nil
+	}
 	extra, err := runFinalizedHooks(ctx, tx, *issue, fact)
 	if err != nil {
 		return nil, err
