@@ -10,8 +10,6 @@ import (
 	"slices"
 )
 
-// A mix file: the share of deliveries by route, event and action, each route's body-size
-// histogram, and the reading it was built from (README.md, "The mix file").
 type mixFile struct {
 	Provisional bool           `json:"provisional"`
 	Reading     string         `json:"reading"`
@@ -26,8 +24,6 @@ type mixRoute struct {
 	BodyBytes []bucket `json:"body_bytes"`
 }
 
-// A bucket is a Prometheus histogram's: the share of the route's deliveries whose body is at
-// most LE bytes. Between two bounds the sizes spread evenly, as histogram_quantile reads them.
 type bucket struct {
 	LE    float64 `json:"le"`
 	Share float64 `json:"share"`
@@ -41,7 +37,6 @@ type mixPair struct {
 	Basis  map[string]int `json:"basis,omitempty"`
 }
 
-// An excludedPair's share is of the original read, before retained pairs are normalized.
 type excludedPair struct {
 	Route  string  `json:"route"`
 	Event  string  `json:"event"`
@@ -60,7 +55,6 @@ func comparePairs(a, b pairKey) int {
 	return cmp.Or(cmp.Compare(a.Route, b.Route), cmp.Compare(a.Event, b.Event), cmp.Compare(a.Action, b.Action))
 }
 
-// routes is what the generator makes a delivery of.
 var routes = []string{"github", "slack"}
 
 func parseMix(b []byte) (*mixFile, error) {
@@ -76,9 +70,6 @@ func parseMix(b []byte) (*mixFile, error) {
 	return &mix, nil
 }
 
-// check holds a mix to its form: a reading named, each route's histogram rising to 1, each
-// pair once on a route of the mix with the listener's labels (checkLabels), each exclusion with
-// them too, and the shares adding up to 1.
 func (m *mixFile) check() error {
 	if m.Reading == "" {
 		return errors.New("it names no reading")
@@ -133,10 +124,6 @@ func (m *mixFile) check() error {
 	return nil
 }
 
-// checkLabels holds a pair to the event and action labels the listener counts it under: the
-// action none for an event with no action, and on Slack the kind message or mention with the
-// action none. A retained Slack pair names a kind the generator has a body of (slackBodies); an
-// excluded one may name a kind it has no body of.
 func checkLabels(key pairKey, retained bool) error {
 	switch {
 	case key.Action == "":
@@ -149,11 +136,6 @@ func checkLabels(key pairKey, retained bool) error {
 	return nil
 }
 
-// targetQuantile is the histogram quantile of body index (zero-based) among count bodies.
-// Each body targets the midpoint of its equal slice of the quantiles, (index+0.5)/count. For
-// 2–99 bodies, the nearest-rank p50 and p99 positions target those quantiles instead; their
-// midpoints can otherwise miss a sparse route's tail. A single body keeps its midpoint: it
-// cannot represent two distinct quantiles.
 func targetQuantile(index, count int) float64 {
 	if count >= 2 && count < 100 {
 		switch index {
@@ -166,7 +148,6 @@ func targetQuantile(index, count int) float64 {
 	return (float64(index) + 0.5) / float64(count)
 }
 
-// quantile is the body size at q of the route's histogram, as histogram_quantile reads it.
 func (r mixRoute) quantile(q float64) float64 {
 	prev := bucket{}
 	for _, b := range r.BodyBytes {
@@ -178,9 +159,6 @@ func (r mixRoute) quantile(q float64) float64 {
 	return prev.LE
 }
 
-// allocate splits n deliveries among the pairs by their shares, each its share's whole part and
-// the rest to the largest remainders, the earlier pair first among equal ones, so each pair's
-// count is its share of n within one delivery.
 func (m *mixFile) allocate(n int) []int {
 	counts := make([]int, len(m.Pairs))
 	remainders := make([]int, len(m.Pairs))
