@@ -565,14 +565,17 @@ function eventDocument(event: DispatchEvent): string | undefined {
   }
 }
 
+function askEventId(event: DispatchEvent): string | undefined {
+  return event.type === "ask.follower_added" || event.type === "ask.follower_removed"
+    ? payloadString(event, "ask_id")
+    : payloadString(event, "id");
+}
+
 // Follower events carry the ask under `ask_id`; every other ask event is the ask itself and
 // carries its `id`. Both refresh the ask's read (a reference to it, an ask page) and its thread,
 // which lists followers.
 function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
-  const id =
-    event.type === "ask.follower_added" || event.type === "ask.follower_removed"
-      ? payloadString(event, "ask_id")
-      : payloadString(event, "id");
+  const id = askEventId(event);
   if (id !== undefined) {
     targets.push({ queryKey: ["ask", id] }, { queryKey: ["ask-thread", id] });
   }
@@ -821,16 +824,23 @@ function isCommentLikeEvent(event: DispatchEvent): boolean {
   );
 }
 
-/** What an Inbox row reads of an ask or comment event: every ask event moves its ask's row (a
- *  follower, a hand-back between sections, an edit), and a reply in an ask's thread moves its
- *  `last_reply` and `waiting_on`. A comment outside every ask thread, and every message, moves no
- *  row: both write paths file a reply under the ask at the head of its thread (`ask_id`), and a
- *  delivery receipt names that ask too. A citation of an ask moves its row's backlink count, which
- *  the targets the event names restore (`changedReferenceTargets`). */
-function movesInboxRows(event: DispatchEvent): boolean {
+/** Limit wording and metadata writes to the row they can change. State, recipient and approval
+ *  writes can change which questions the reader sees, so they keep the full-list refresh. */
+function inboxAskEventTarget(event: DispatchEvent): RefreshTarget {
+  const rowOnly =
+    (event.type === "ask.edited" && event.payload.kind === "question") ||
+    event.type === "ask.anchor_refreshed" ||
+    event.type === "ask.follower_added" ||
+    event.type === "ask.follower_removed" ||
+    event.type === "ask.rewriting" ||
+    event.type === "ask.rewrite_failed";
+  const id = rowOnly ? askEventId(event) : undefined;
+  return id === undefined ? { queryKey: inboxKey } : inboxRowOfAsk(id);
+}
+
+/** Changes to a project document's approval or ask blocks that can move its Inbox rows. */
+function movesDocumentInboxRows(event: DispatchEvent): boolean {
   return (
-    isAskEvent(event) ||
-    (isCommentLikeEvent(event) && payloadString(event, "ask_id") !== undefined) ||
     event.type === "artifact.approved" ||
     event.type === "artifact.changes_requested" ||
     event.type === "block.repaired" ||
@@ -1614,6 +1624,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     }
   }
   if (isAskEvent(event)) {
+    targets.push(inboxAskEventTarget(event), ASK_COUNTS);
     appendAskReads(targets, event);
     // A copy of the ask on another of the project's documents reads its source's state from that
     // document's live text.
@@ -1627,8 +1638,10 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
+    const askId = payloadString(event, "ask_id");
+    if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
-  if (movesInboxRows(event)) {
+  if (movesDocumentInboxRows(event)) {
     targets.push(...INBOX_AND_ASK_COUNTS);
   }
   if (movesOpenAsks(event)) {
@@ -2072,15 +2085,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    // Opening a request can bring an ask into a read that has no row for its issue yet. A
-    // resolution of an approval request only changes reads that already hold that issue. Every
-    // ask event can move the reader's counts, which hold no row to test.
-    targets.push(
+    // Settling a request can also move the approval gate on other questions on its issue.
+    const inbox =
       event.type === "ask.resolved" && approvalGateMoved
         ? inboxRowsOf(key)
-        : { queryKey: inboxKey },
-      ASK_COUNTS
-    );
+        : inboxAskEventTarget(event);
+    targets.push(inbox, ASK_COUNTS);
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -2115,8 +2125,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A reply on an ask moves its `waiting_on`; the issue's ask list carries it, and a decision
     // block reads its turn from that list rather than from the Inbox. The Conversation's card
     // for that ask carries the reply itself.
-    if (payloadString(event, "ask_id") !== undefined) {
-      targets.push({ queryKey: ["asks", key] }, ...INBOX_AND_ASK_COUNTS);
+    const askId = payloadString(event, "ask_id");
+    if (askId !== undefined) {
+      targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
     }
     const document = eventDocument(event);
     if (document !== undefined) {
