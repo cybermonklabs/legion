@@ -38,7 +38,8 @@
 // A timer armed for a moment the fake has already reached, a wait of zero or less, fires as it is
 // armed, as the real clock's does, and is never pending: an AfterFunc's function starts on a
 // goroutine of its own that the arming call does not wait for, a channel timer's send is made at
-// once, a Sleep returns at once and a deadline context is ended before it is returned. Such a
+// once, a Sleep returns at once and a deadline context is ended before it is returned. A deadline
+// context that ends at a deadline above it arms no timer at all (Deadline contexts, below). Such a
 // channel timer sends the moment it was armed, the fake's present, and not the moment it was
 // armed for, as Go's does: Go arms a wait of zero or less for the moment it is armed (time.when).
 // That holds for a timer a function armed while a move fires it too, so the move does not wait
@@ -47,7 +48,8 @@
 // # What is armed
 //
 // Armed is the deadlines pending on the fake, in order: every timer armed and neither fired nor
-// stopped, a Sleep in progress and a deadline context not yet ended among them. AwaitArmed waits for
+// stopped, a Sleep in progress and a deadline context not yet ended among them, except a deadline
+// context that ends at a deadline above it, which arms none. AwaitArmed waits for
 // a count of them, AwaitArmedAt for one deadline among them, AwaitArmedCountAt for a count of
 // timers at one deadline and AwaitArmedWhere for any other condition on them, as clockwork's
 // BlockUntilContext does, so a test moves the fake past a deadline only once the code has armed it.
@@ -70,10 +72,23 @@
 //
 // # Deadline contexts
 //
-// WithTimeout, WithTimeoutCause and WithDeadline give a context that ends once the fake reaches its
-// deadline with context.DeadlineExceeded as its error, and as its cause or the one WithTimeoutCause
-// names, as a context derived from it does too; a cancel that runs first ends it with
-// context.Canceled as its error and cause, as the context package's own do. A deadline WithDeadline
+// WithTimeout, WithTimeoutCause, WithDeadline and WithDeadlineCause give a context that ends once
+// the fake reaches its deadline with context.DeadlineExceeded as its error, and as its cause or the
+// one WithTimeoutCause or WithDeadlineCause names, as a context derived from it does too; a cancel
+// that runs first ends it with context.Canceled as its error and cause, as the context package's
+// own do. One made under a deadline context of the same fake whose deadline comes at its own or
+// before, or under a WithValue or a clock.WithShownDeadline view of one, arms no timer and ends with
+// that deadline's error and cause, however far one move goes past both, as
+// context.WithDeadlineCause's child of an earlier parent does. Under a context of the context
+// package's, such as a WithCancel, between it and that deadline context, it arms its own timer, and
+// at that timer it takes an end that came above it first. One made under a parent whose Done is nil,
+// a context.WithoutCancel or a WithValue over one, looks above it for no deadline: it keeps its own,
+// as context.WithDeadline's does. One made under a context.WithCancel of a WithoutCancel still
+// differs from context.WithDeadline in the end it takes: the WithCancel has a Done, so the fake finds
+// a deadline context of its own above the WithoutCancel through its values, and where that context
+// has ended, by its deadline or its cancel, by the child's own deadline or a read of the child's Done
+// or Err, the child ends with that context's error and cause, which context.WithDeadline under the
+// same parent would never take. A deadline WithDeadline
 // takes is a moment as Now reads it, so on a fake whose wall was stepped it ends when the fake has
 // moved as far as the real clock's would, as a ResetAt does. Its
 // Deadline reports the parent's and never the fake's own: a fake deadline that reached pgx, nats.go
@@ -429,8 +444,9 @@ func (c *Fake) dueLocked(target time.Time) *timer {
 
 // Arms returns how many times a deadline has been armed since the fake was made. It counts each
 // NewTimer, NewTimerAt, After, AfterFunc, Sleep, Reset and ResetAt, and each deadline context whose
-// parent has not already ended. A wait of zero or less, or a NewTimerAt or ResetAt of an instant the
-// fake has passed, also counts: it fires as it is armed and never appears in Armed.
+// parent has not already ended, except one that ends at a deadline above it, which arms none. A wait
+// of zero or less, or a NewTimerAt or ResetAt of an instant the fake has passed, also counts: it
+// fires as it is armed and never appears in Armed.
 func (c *Fake) Arms() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -738,17 +754,23 @@ func (t *timer) drainLocked() {
 	}
 }
 
-// withDeadline is a deadline context on the fake at the moment due names, which ends there with
-// context.DeadlineExceeded as its error and cause as its cause.
-//
-// A deadline context of the same fake above it (aboveOf) whose deadline comes at that moment or
-// before ends it first, so it arms no timer, as context.WithDeadline arms none under a parent
-// whose deadline is earlier: its end is that deadline's, with that deadline's cause, however far
-// one move goes past both. Its due is then the one above, which a deadline context made under it
-// reads in turn.
+// withDeadline arms no timer where its parent shares the Done of a deadline context of the same fake
+// above it (aboveOf) whose deadline comes at or before due, as context.WithDeadline arms none under
+// an earlier parent: the parent is that deadline context or a wrapper of it with no Done of its own,
+// such as a WithValue or a clock.WithShownDeadline view, whose Done closes in that context's end, so
+// the context's end is that deadline's, with that deadline's cause, however far one move goes past
+// both. Under any other parent, such as a context.WithCancel, it arms its own timer, which settles
+// first, so an end that came above it by then is its end there too. A parent whose Done is nil, a
+// context.WithoutCancel or a context made over one with no Done of its own, such as a WithValue,
+// never ends, so withDeadline looks above it for no deadline context: the context keeps its own
+// deadline and cause, as a context.WithDeadline under such a parent does.
 func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time.Time, cause error) (context.Context, context.CancelFunc) {
 	inner, cancelInner := context.WithCancelCause(parent)
-	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, above: aboveOf(parent, c), done: make(chan struct{})}
+	var above *deadlineContext
+	if parent.Done() != nil {
+		above = aboveOf(parent, c)
+	}
+	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, above: above, done: make(chan struct{})}
 	ctx.timer = &timer{fake: c, f: func() {
 		// An end that came above it first, also in the move that reached this deadline, is
 		// its end, as the context package orders the two.
@@ -761,10 +783,13 @@ func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time
 	if ctx.settle(); ctx.ended() {
 		return ctx, cancel
 	}
+	// Done of a deadline context settles it, which can end it and so take the fake's lock: read
+	// both before taking it.
+	shared := above != nil && parent.Done() == above.Done()
 	c.mu.Lock()
 	ctx.due = due(c.nowLocked())
 	fire := func() {}
-	if ctx.above != nil && !ctx.above.due.After(ctx.due) {
+	if shared && !ctx.above.due.After(ctx.due) {
 		ctx.due = ctx.above.due
 	} else {
 		fire = c.placeLocked(ctx.timer, ctx.due)
