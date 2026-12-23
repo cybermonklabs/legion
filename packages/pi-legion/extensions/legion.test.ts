@@ -5183,7 +5183,7 @@ interface LaunchedControllerOptions {
 
 async function launchedController(options: LaunchedControllerOptions): Promise<LaunchedController> {
   const project = options.project ?? "omp";
-  const token = `legion-${project}-controller`; // fixture-secret: the controller's claim token, the role the daemon and the listener name it by; no client holds it
+  const token = `legion-${project}-controller`;
   const registration = {
     claimToken: token,
     role: "controller",

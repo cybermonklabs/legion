@@ -192,10 +192,6 @@ const positions = grownFold<Positions>(
   }
 );
 
-export function readPositionAhead(entries: readonly unknown[]): Promise<void> {
-  return positions.advance(entries);
-}
-
 export function branchPosition(
   messages: readonly unknown[],
   entries: readonly unknown[]

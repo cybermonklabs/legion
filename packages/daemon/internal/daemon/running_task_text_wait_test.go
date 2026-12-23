@@ -1,14 +1,3 @@
-// A later version of an owner's plan that changes only the text of a task, given while the task's
-// next start waits: on a parent's open children in awaiting_children, on an admission slot, or,
-// for an owner-step, on the outbox's retry of its first publish.
-// Each test boots the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
-// owner_steps_rig_test.go), makes its issue a parent with a real Dispatch child filed under it and
-// released by its architect, and reads what the daemon delivers after the version: the prompt the
-// start sends the role's own connection (takeText), or the owner-step notice the outbox publishes
-// to the owner's role topic. Each ends with the new text in the owner's part and the line the
-// workflow adds after that part, and holds no old text, but for an owner-step's retry after its
-// first publish, which sends that publish's text again. A parent's held testing start, whose task
-// ends with the base-merge sentence, is running_task_text_parent_test.go's.
 package daemon
 
 import (
@@ -99,16 +88,6 @@ func (r *ownerStepsRig) startsImplementing(steps, text string) string {
 	return artifact
 }
 
-// Issue A runs its owner's task a, `implementer reviewer`, with the text "Text one", and its
-// implementer takes its start. In the middle of that phase the architect releases a Dispatch child
-// filed under A, and the admission pass moves A to awaiting_children holding implementing, on the
-// task its implementer was given. During the wait the owner gives version 2, whose one change is
-// the text "Text two", and the child's pull request opens and merges and a person sets the child
-// done. A goes back to implementing, and the implementer's delivered start ends with "Text two" in
-// its owner's part, then the sentence that names the child that merged with its pull request, and
-// holds no "Text one". The send's read takes the text of the generation the task is of
-// (withTextInForce): the return's stored start task, sent as of generation 1, the issue's, takes
-// "Text two", and sent as of generation 2, which the issue has not reached, keeps "Text one".
 func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -142,10 +121,6 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	}
 }
 
-// The walk of TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText, but the child leaves the
-// workflow with no pull request: a person sets it done. A goes back to implementing, and the
-// implementer's delivered start holds "Text two" in its owner's part, which ends the task it held,
-// no "Text one", and no sentence naming a child that merged.
 func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -166,18 +141,6 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	}
 }
 
-// Issues A and B each run their owner's task a and hold a slot in implementing, A's with the text
-// "Text one", and the daemon boots again with admission_cap 1, which takes neither slot back. A
-// Dispatch child released under A stops A's implementer into awaiting_children, which frees A's
-// slot, and a person sets the child done with no pull request. A goes back to implementing, and the
-// start of its implementer, composed with "Text one", waits in the admission line, since B holds
-// the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
-// admission.active, and the outbox holds the implementer's start, unsent. While it waits the owner
-// gives version 2, whose one change is the text "Text two", and A waits still. B's implementer
-// completes and its tester passes its task's last step, which moves B into merging with its retro
-// beside it, where B, whose task has no review step and so no live binding, keeps no slot, and A
-// takes the slot: its implementer's delivered start holds "Text two" in its owner's part, which
-// ends the task, and no "Text one".
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -242,13 +205,6 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 	}
 }
 
-// acceptingWaitsAfterItsMerge walks the walk's issue A, a root whose owner's task a runs
-// `implementer tester acceptance:owner` with the text one, to awaiting_children holding accepting
-// after its own pull request merged: its implementer completes, its tester passes, A enters
-// accepting, and its owner, A's architect, is told the step once, with one; a Dispatch child
-// released under A moves A to awaiting_children holding accepting, on the task of the acceptance;
-// A's own pull request merges and is recorded merged; and the owner gives version 2, whose one
-// change is the text two. It answers the plan's artifact and the child's key.
 func (r *ownerStepsRig) acceptingWaitsAfterItsMerge(one, two string) (plan, child string) {
 	t := r.t
 	t.Helper()
@@ -285,13 +241,6 @@ func (r *ownerStepsRig) ownerStepsAfter(told int, was string) []listenerPublish 
 	return after
 }
 
-// The owner's acceptance after a merge during the wait. Issue A waits in awaiting_children holding
-// accepting after its own pull request merged, and the owner has given version 2, "Text two"
-// (acceptingWaitsAfterItsMerge). The child's pull request opens and merges and a person sets the
-// child done. A goes back to accepting, and the first owner-step notice published to the owner's
-// role topic after version 2 is taken, the return's, holds "Text two" in its owner's part, followed
-// by the sentence that names the child that merged with its pull request, and no owner-step
-// published after version 2 holds "Text one".
 func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -306,18 +255,6 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 	holdsTextThen(t, "returned owner-step", after[0].Payload, two, mergedDuringTheWait(r.key, child, number), one)
 }
 
-// A version given after the owner-step's first publish leaves its retries as they were. Issue A
-// waits in awaiting_children holding accepting after its own pull request merged, and the owner
-// has given version 2, "Text two" (acceptingWaitsAfterItsMerge). The owner's role topic refuses
-// every publish of A's owner-step from then on. A's child merges and A goes back to accepting: the
-// return queues its owner-step, and its first publish, which the topic refuses, holds "Text two",
-// the text the plan in force gives at that publish. Then the owner gives version 3, "Text three".
-// A publish the topic refuses can still have been stored by the listener, which names a daemon's
-// message by its key and its bytes, so every later attempt of the row sends the bytes of its first
-// publish (firstPublish): the publishes refused after version 3, and the one the outbox publishes
-// once the topic takes publishes again, hold "Text two", then the sentence that names the child
-// that merged, and neither "Text one" nor "Text three". A row that took its text again at each
-// attempt would send "Text three", which the listener stores as a second owner-step.
 func TestAnOwnerStepRetriedAfterALaterVersionSendsTheTextOfItsFirstPublish(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})

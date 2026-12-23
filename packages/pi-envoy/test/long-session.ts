@@ -5,9 +5,12 @@ import type { SessionAnswer } from "@legion/contracts";
 import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
 import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { CONSUMER_STATE_ENTRY, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
-import { ANSWERS_SENT_ENTRY, SESSION_ANSWERS_REPLACES } from "../src/session-answers-context";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
+
+const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
+const SESSION_ANSWERS_REPLACES =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
 
 function draws(seed: number): () => number {
   let state = seed;

@@ -193,15 +193,15 @@ test.skipIf(skip)(
       }),
     ]);
     await session.observe("the check to start", async () => await Bun.file(started).exists());
-    const answersReads = () =>
-      session.requests.filter((request) => request.path.endsWith("/answers")).length;
-    const readsBefore = answersReads();
+    const modelRequests = () =>
+      session.requests.filter((request) => request.path === "/anthropic/v1/messages").length;
+    const requestsBefore = modelRequests();
     await rm(hold);
     await session.observe(
-      "the next request's read of people's answers",
-      () => answersReads() > readsBefore
+      "the request after the check, whose model streams",
+      () => modelRequests() > requestsBefore
     );
-    await span(50, "the read's answer reaches the host before the Stop does");
+    await span(50, "the stream's first part reaches the host before the Stop does");
     const pressed = performance.now();
     const pressedAt = Date.now();
     const stop = session

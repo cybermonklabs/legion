@@ -27,52 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The entries TestTheBrokerGivesLegionStatusToTheDaemonAlone lists beside the fixture's own
-// account, daemon, read and sign-in entries. Each one mints a token whose session name looks like a
-// Legion daemon's or a Legion role's, and none of them is a daemon's entry.
 const (
-	// scopeLegionStatus is the OAuth scope of a Legion daemon's own token, which proves that token
-	// to Dispatch for the records the daemon writes of an issue. The test spells the word out, so
-	// it holds the word on the wire and not a constant beside it.
-	scopeLegionStatus = "legion-status"
-	// otherProjectAccount's entry names the project OTHERP and fixes no session, so its pod
-	// names its session in the request.
+	scopeLegionStatus   = "legion-status"
 	otherProjectAccount = "system:serviceaccount:example-ns:example-otherp"
-	// crossProjectAccount's entry names the project P2 and fixes the daemon session of P3.
 	crossProjectAccount = "system:serviceaccount:example-ns:example-cross"
-	// noProjectAccount's entry names no project and fixes the daemon session prefix alone.
-	noProjectAccount = "system:serviceaccount:example-ns:example-noproject"
-	// roleAccount's entry names the project ACME and fixes the session of a Legion role.
-	roleAccount = "system:serviceaccount:example-ns:example-role"
-	roleSession = "legion-acme-acme-1-implementer"
-	// legionWorkflow's entry names the project WF and fixes the daemon session of WF.
-	legionWorkflow = ".github/workflows/legion.yaml"
-	// vmMachine's entry names a person and the project VM, and fixes the daemon session of VM.
-	vmMachine = "example-vm@example-project.iam.gserviceaccount.com"
-	vmService = "example-vm"
-	// dispatchOrigin is the public origin of the Dispatch whose verifier reads each token.
-	dispatchOrigin = "https://dispatch.example"
+	noProjectAccount    = "system:serviceaccount:example-ns:example-noproject"
+	roleAccount         = "system:serviceaccount:example-ns:example-role"
+	roleSession         = "legion-acme-acme-1-implementer"
+	legionWorkflow      = ".github/workflows/legion.yaml"
+	vmMachine           = "example-vm@example-project.iam.gserviceaccount.com"
+	vmService           = "example-vm"
+	dispatchOrigin      = "https://dispatch.example"
 )
 
-// TestTheBrokerGivesLegionStatusToTheDaemonAlone: the broker grants the OAuth scope legion-status
-// to one kind of token alone. An account entry mints it when the entry names a project and fixes
-// the session legion-daemon:<that project>, as a Legion daemon's entry does. Dispatch reads the
-// scope as the proof of the daemon's own token for its step records, its plans and its role-holder
-// publications, so no other token may hold it. Each row
-// below is one other entry or trade. Some fix a daemon's name for another project or for no
-// project, or under an entry that is not an account's. Each of them mints a token that holds no
-// scope. The read entry's token holds read alone, and so does the daemon's own token when its
-// trade asks for read: a token narrowed to reading writes nothing. A request that names
-// legion-status in its scope parameter is refused invalid_scope, and the broker mints nothing for
-// it. A caller that names a daemon's session for itself, which only a daemon's own entry fixes
-// (exchange.DaemonNamed), is refused, and the broker mints nothing for it either.
-//
-// The broker's answer about each token then reaches a verifier built with the options Dispatch
-// gives it (cmd/dispatch, brokerTokenVerifier), through a stub of the broker's introspection
-// route. The live route answers the provider's answer unchanged (internal/cipher/api,
-// handlers_introspect.go), so the stub gives the verifier what the route gives it. Verifier.LiveUntil
-// reads that answer as Verify does, without the proof check. The Caller it answers has
-// LegionStatus set for the daemon's token alone.
 // If this test fails because it is brittle, delete it.
 func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	t.Parallel()
@@ -99,12 +66,9 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	broker, verifier := newDispatchVerifier(t)
 
 	for _, c := range []struct {
-		name string
-		// trade mints the row's token through the broker's token endpoint, bound to key.
-		trade func(t *testing.T, key *ecdsa.PrivateKey) string
-		// scope is the OAuth scope the broker's introspection answers for the token.
-		scope string
-		// caller is what Dispatch's verifier reads from that answer.
+		name   string
+		trade  func(t *testing.T, key *ecdsa.PrivateKey) string
+		scope  string
 		caller ciphertoken.Caller
 	}{
 		{name: "the daemon's entry, an account of ACME fixing legion-daemon:ACME",
@@ -222,10 +186,6 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	})
 }
 
-// newDispatchVerifier is a broker-token verifier built with the options Dispatch gives its own
-// (cmd/dispatch, brokerTokenVerifier), over a stub of the broker's introspection route. Only the
-// replay store differs: Dispatch's is a table of its database, and this one is the test's own.
-// Verifier.LiveUntil checks no proof, so it never writes to that store.
 func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoken.Verifier) {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -248,8 +208,6 @@ func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoke
 	return broker, verifier
 }
 
-// liveCaller is the Caller verifier reads for a request that presents token under the DPoP scheme,
-// failing the test when the verifier refuses it.
 func liveCaller(t *testing.T, verifier *ciphertoken.Verifier, token string) ciphertoken.Caller {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
@@ -261,8 +219,6 @@ func liveCaller(t *testing.T, verifier *ciphertoken.Verifier, token string) ciph
 	return caller
 }
 
-// unusedProofs is a DPoP replay store that Verifier.LiveUntil never reaches. It records no proof and
-// answers every call with an error, so a proof check that reaches it fails the test.
 type unusedProofs struct{}
 
 func (unusedProofs) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
