@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Legion facts consumer's whole read of a project reads which sessions wrote on which issues
+  from `issue_sessions`, one row per (issue, session) pair, in a read-only transaction whose
+  `BEGIN` sets a 3.5 s `statement_timeout`. It read the distinct pairs of every session event of
+  the log in one statement with no bound, which took 7.3 s on average in production. On a database
+  of production's size with the cache emptied, the old read took 2.8 s, and 6.0 s on average and up
+  to 8.5 s under load; the new one takes 0.3 to 0.4 s. A read the bound ends fails the consumer's
+  pass, which runs again 10 s later.
+time: 2026-12-23T00:00:00Z
+custom:
+  Issue: LINUX-2878
