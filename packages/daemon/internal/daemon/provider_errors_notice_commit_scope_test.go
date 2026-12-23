@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A run of provider errors of a phase worker's claim tells the issue's architect and the controller
@@ -31,7 +32,7 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		seenAtWake = append(seenAtWake, visible)
 		mu.Unlock()
 	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, "CAPTURE", log)
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "CAPTURE", log: log}
@@ -121,7 +122,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -139,7 +140,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
-			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 			admission := admit.New(projected, engine, 1, "LEGION", log)
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
@@ -162,7 +163,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
-			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
@@ -227,7 +228,7 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -247,7 +248,7 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			}
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
-			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 			admission := admit.New(projected, engine, 1, "LEGION", log)
 			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
 				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}

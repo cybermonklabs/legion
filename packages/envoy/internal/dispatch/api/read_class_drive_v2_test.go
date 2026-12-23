@@ -82,6 +82,7 @@ func init() {
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
+	copyRead("/_test/artifacts/schema-rechecks", "/artifacts/_test/schema-rechecks", "/_test/artifacts/schema-rechecks")
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/yjs-state", "/artifacts/{id}/_test/yjs-state", "/_test/artifacts/$spec/yjs-state")
@@ -112,6 +113,10 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	// P's command-bar run, which the seed stopped (driveWorld.stoppedGoingRun): its owner's read of
+	// the run, and of its frames, whose stream sends the stopped run's ending and closes.
+	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
+	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
@@ -130,6 +135,7 @@ func init() {
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
 		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
+		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
@@ -175,6 +181,11 @@ func init() {
 	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
 		target:     "/api/v2/access/projects/$project/repositories",
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		status:     http.StatusForbidden,
+	}
+	readRowDrives["GET /api/v2/projects/{key}/exclusion-roster"] = rowDrive{
+		target:     "/api/v2/projects/$project/exclusion-roster",
+		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
 		status:     http.StatusForbidden,
 	}
 }

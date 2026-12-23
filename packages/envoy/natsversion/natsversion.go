@@ -30,6 +30,7 @@ package natsversion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -80,14 +81,14 @@ func fixed(major, minor, patch int, prerelease bool) bool {
 		return major > 2
 	}
 	at := func(first int) bool { return patch > first || (patch == first && !prerelease) }
-	switch {
-	case minor == 11:
+	switch minor {
+	case 11:
 		return at(12)
-	case minor == 12:
+	case 12:
 		return at(4)
-	case minor == 13:
+	case 13:
 		return true
-	case minor == 14:
+	case 14:
 		return at(0)
 	default:
 		return minor > 14
@@ -197,6 +198,12 @@ func ConnectedRefusal(ctx context.Context, conn *nats.Conn) error {
 	return connectedRefusal(ctx, conn)
 }
 
+// ErrNotConnected is what ConnectedVersion and ConnectedRefusal answer, wrapped, when the
+// connection reported no server version within the wait: it was cut, or is reconnecting, and was
+// not back in time. A caller may wait that out, as against a closed connection or a refused
+// version.
+var ErrNotConnected = errors.New("the NATS connection is not connected")
+
 // serverConn is what ConnectedVersion reads of a connection, the seam its tests reach a reconnect
 // between two reads through.
 type serverConn interface {
@@ -224,7 +231,7 @@ func connectedVersion(ctx context.Context, conn serverConn) (string, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("the NATS connection is not connected: it reported no server version within the wait (%w)", ctx.Err())
+			return "", fmt.Errorf("%w: it reported no server version within the wait (%w)", ErrNotConnected, ctx.Err())
 		case <-time.After(reconnectPoll):
 		}
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -355,7 +356,7 @@ func (h *harness) startListener(options ...cistore.Option) {
 	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.listener = listener
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 // driveLoop moves the CI store's clock to the earliest moment armed on it when that moment is no
@@ -535,13 +536,6 @@ func heads(count int64) []fakePull {
 		made = append(made, head(number))
 	}
 	return made
-}
-
-// atHead is item, a check object, as GitHub lists it for sha of repository.
-func atHead(repository, sha string, item object) object {
-	item["head_sha"] = sha
-	item["html_url"] = fmt.Sprintf("https://github.com/%s/runs/%v", repository, item["id"])
-	return item
 }
 
 // runsOf and suitesOf are the paths the stand-in lists one head's check runs and check suites at.
@@ -969,31 +963,3 @@ func number(t *testing.T, line map[string]any, field string) int {
 // syncBuffer is a log buffer two goroutines may write, since a pass and the test read and write
 // it from their own.
 type syncBuffer = logtest.Buffer
-
-// checkRun is one check run object as GitHub's listing answers it, and as its webhook carries it.
-func checkRun(id int64, name, status, conclusion string, appID int, observedAt string) object {
-	return object{
-		"id":           id,
-		"name":         name,
-		"status":       status,
-		"conclusion":   conclusion,
-		"head_sha":     headSHA,
-		"completed_at": observedAt,
-		"started_at":   observedAt,
-		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, id),
-		"app":          object{"id": appID},
-		"check_suite":  object{"id": 900, "head_branch": "feature/x"},
-	}
-}
-
-// checkSuite is one check suite object as GitHub's listing answers it.
-func checkSuite(id int64, status, conclusion string, appID int, observedAt string) object {
-	return object{
-		"id":         id,
-		"status":     status,
-		"conclusion": conclusion,
-		"head_sha":   headSHA,
-		"app":        object{"id": appID},
-		"updated_at": observedAt,
-	}
-}

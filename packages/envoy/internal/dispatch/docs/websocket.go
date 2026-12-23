@@ -16,19 +16,23 @@ import (
 )
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
-// authorization of the same request (authorize) registered it: the caller, resolved once
-// (requestActor), and the admission's one read of the document's issue, which authorize takes
+// authorization of the same request (authorize) registered it: the caller, taken once
+// (requestCaller), and the admission's one read of the document's issue, which authorize takes
 // rather than resolving or reading either again; then the room, the connection id the service gave
-// the browser, and whether authorize registered it, which tells the socket's end whether its place
-// under the connection cap is the connection's count to forget (removeConnection) or a reservation
-// to give back (releaseConnection). What else a socket's admission reads off its request goes here
-// too.
+// the connection, and whether authorize registered it, which tells the socket's end whether its
+// place under the connection cap is the connection's count to forget (removeConnection) or a
+// reservation to give back (releaseConnection). What else a socket's admission reads off its
+// request goes here too.
 type connectionState struct {
-	room  string
-	id    uint64
-	actor model.Actor
-	issue issueRead
-	added bool
+	room string
+	id   uint64
+	// caller is the caller ServeHTTP took (SocketCaller): authorize registers the connection as
+	// its Actor and admits the socket writable only for a person's caller (kind "user"), so the
+	// connection of a broker-issued token's session stays read-only for its life, its token
+	// message included.
+	caller SocketCaller
+	issue  issueRead
+	added  bool
 	// admission is this socket's schema admission: ServeHTTP makes it with the document's
 	// documentSince and the cancel of the socket's own request context, authorize decides and
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
@@ -332,8 +336,8 @@ var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 //     ends, a failure purging the room's slots, a repair's among them: not stored;
 //   - the update's class is marked stored, by a committed batch, a joined flush, a settlement, a
 //     live write, a catch-up or a repair, or a writer's slot took an update with no class: stored;
-//   - the update's instance has dropped an update the gate refused (roomCursor.refusalDropped):
-//     not stored;
+//   - the update's instance holds an update the store never will, one the gate refused or one
+//     ygo logged unobserved (roomCursor.refusalDropped): not stored;
 //   - an update with no class is appended on its own: stored once that append commits, not stored
 //     when the gate refuses it for the delete or a closed issue or the append fails;
 //   - a fresh copy cannot decode the update, which fails the room: not stored;
@@ -382,9 +386,10 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
 	// An early read of the mark, before the append takes a connection and the document's lock: an
-	// update of an instance that has dropped one the gate refused is dropped here as the gate
-	// would drop it (appendRoomTx), and an append that meets the mark taken after this read is
-	// dropped by the gate all the same.
+	// update of an instance that holds one the store never will - the gate refused it, or ygo
+	// logged it unobserved (classifyDrained) - is dropped here as the gate would drop it
+	// (appendRoomTx), and an append that meets the mark taken after this read is dropped by the
+	// gate all the same.
 	if class.cursor.droppedRefusal() {
 		return false, nil
 	}
@@ -986,7 +991,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	})
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
-	s.installPageUpdateCheck(room, doc)
+	rendering.sizeHolds = s.installPageUpdateCheck(room, doc)
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
@@ -1036,7 +1041,8 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 // has ended, and nil while that context is live. Dispatch ends the context only to close the
 // socket: a re-check cancels it with errSchemaRevoked, and a schema switch with
 // schemaSwitchClose. The /ws/doc/{room} route runs inside the API's whileCallerResolves, which
-// cancels it with errCredentialExpired once the credential the socket was admitted with expires.
+// cancels it with errCredentialExpired once the credential the socket was admitted with expires,
+// or once a check of it has no answer within the check's bound.
 // whileCallerResolves cancels it with no cause once that credential stops resolving for any other
 // reason, such as a logout, so context.Cause returns context.Canceled, which has no CloseCode.
 // Each of these closes decides that the page writes nothing more, so an update that arrives after
@@ -1127,13 +1133,16 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the instance that parked
 // them, which starts the instance's close as StoreUpdateStored's refusal of a browser update does,
 // and any other failed append fails the room. Such a refusal drops bytes that are in no tree, so it
-// does not mark the instance (roomCursor.refusalDropped). Bytes of an instance whose persistence
-// has marked it are dropped unstored, as every later update of it is: the read here, before the
-// append, only spares the append its transaction, and the append reads the mark again once it
-// holds the document's lock (appendRoomTx), which is the read that decides, since the refusal that
-// marks the instance takes the mark under that lock. Bytes wait for an edit the room lacks and can
-// build on the update the gate refused as well; the browser that reconnects to the room loaded
-// after the close sends them again with the edit they wait for.
+// does not mark the instance (roomCursor.refusalDropped). Bytes of a marked instance are dropped
+// unstored, as every later update of it is: the read here, before the append, only spares the
+// append its transaction, and the append reads the mark again once it holds the document's lock
+// (appendRoomTx), which is the read that decides, since the refusal that marks the instance takes
+// the mark under that lock. The drain that marks an instance for a commit ygo logged unobserved
+// does so without that lock (classifyDrained): that commit queues no bytes, and the drain marks
+// the instance before it queues any later bytes of it, so this read finds the mark for each of
+// them. Bytes wait for an edit the room lacks and can build on the update the store never takes
+// as well; the browser that reconnects to the room loaded after the close sends them again with
+// the edit they wait for.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -1167,6 +1176,11 @@ func (s *Service) storeParked(room string) {
 	}
 }
 
+// errUnobservedCommit fails a room whose update log handed its drain a commit ygo called no
+// observer for (crdt.LoggedUpdate.Unobserved, classifyDrained): the live document holds what that
+// commit changed, and no store will.
+var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+
 // classifyDrained records the class of logged, the update room's log handed over at commit
 // position seq in instance, given whether it changed the room's rendered markdown and, when it
 // did, the ask blocks it left: the drain's own copy of its commit note's set, nil where the note
@@ -1185,7 +1199,9 @@ func (s *Service) storeParked(room string) {
 // transaction that wrote it, and a catch-up's are the stored rows themselves, so only another
 // origin's bytes are queued. A commit that only parked
 // is logged with an empty update (emptyUpdateV1), and ygo calls no OnUpdate for it, so no
-// persistence call will ever take a class for it: none is queued.
+// persistence call will ever take a class for it: none is queued. A commit ygo logs unobserved
+// (crdt.LoggedUpdate.Unobserved) queues no class and no parked bytes: it marks the instance
+// (roomCursor.dropRefused) and fails the room.
 //
 // The cursor is the instance's, taken here rather than looked up when the update reaches the
 // store: a room evicted and reloaded in between is a different instance, which did not take this
@@ -1195,6 +1211,27 @@ func (s *Service) storeParked(room string) {
 // (roomInstance.unstored) as it is classified, so a room query of another process can answer with
 // it (unstoredShare).
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
+	if logged.Unobserved {
+		// No observer saw this commit, so ygo never hands it to the room's persistence: a class
+		// queued for it would never be taken (consumeUpdateClass), so the room would never go idle,
+		// and under AnswerOnceStored this instance answers every later frame 0. Loading
+		// from the store is the one state the room and the store agree on, so the room fails: its
+		// eviction closes its sockets, each browser sends what it holds when it reconnects, and the
+		// room that replaces this one loads from the store. failRoom takes the room state's lock, as
+		// the queues below do, then the suppression slots' lock, and evicts on a goroutine of its
+		// own, so this drain waits neither for ygo's close of the room nor for a settlement's
+		// document lock (readPoint).
+		//
+		// The instance is marked first (roomCursor.dropRefused): a later update of it can build on
+		// this commit, which no store holds. The eviction hands the classes no call has taken yet
+		// to the record that replaces this one (handOverFailedRoomLocked), and ygo's stranded
+		// persistence can hand one of them on once the room is no longer failed. The gate refuses
+		// every run of a marked instance (gateAppend), and every later class of this drain is
+		// queued behind the mark.
+		instance.cursor.dropRefused()
+		s.failRoom(room, errUnobservedCommit)
+		return false, false, false
+	}
 	origin, published := logged.Origin.(*liveWriteOrigin)
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
@@ -1271,11 +1308,14 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	return true, contentChanged, !remote
 }
 
-// soleConnectedActor is the one actor connected to a room, and whether more than one distinct
-// actor is: an update made while exactly one of them is connected can be pinned on that actor; one
-// made while several are cannot be pinned on any single one of them.
-func soleConnectedActor(connected map[uint64]model.Actor) (sole *model.Actor, ambiguous bool) {
-	for _, actor := range connected {
+// soleWriter is the one actor whose connections to state's room were admitted writable
+// (roomState.writers), and whether more than one distinct such actor is: an update made while
+// exactly one of them is connected can be pinned on that actor; one made while several are cannot
+// be pinned on any single one of them. A read-only connection cannot send an update, so it is never
+// the sole sender and never makes a writer's update ambiguous. The caller holds state.mu.
+func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
+	for id := range state.writers {
+		actor := state.connected[id]
 		if sole == nil {
 			sole = new(actor)
 		} else if actorKey(actor) != actorKey(*sole) {
@@ -1315,7 +1355,7 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 	var author *model.Actor
 	if _, remote := origin.(*remoteUpdateOrigin); remote {
 		author = nil
-	} else if sole, ambiguous := soleConnectedActor(state.connected); ambiguous {
+	} else if sole, ambiguous := soleWriter(state); ambiguous {
 		author = new(SettlementActor)
 	} else {
 		author = sole
@@ -1359,10 +1399,11 @@ func (s *Service) originCreditsNoOne(origin any) bool {
 
 // creditContentChange credits an observed content change to its authors, or to no one where its
 // origin credits no one (originCreditsNoOne). Any other update is a browser edit by one of the
-// peers, which ygo applies while that peer's connection is registered. ygo does not say which
-// connection sent it, so every connected peer is credited with it: when exactly one is connected
-// it is the latest edit source and replaces `lastActor`, and otherwise the edit cannot be pinned
-// on a single peer and no older actor may stand in for it.
+// writable peers, which ygo applies while that peer's connection is registered; a read-only peer's
+// update ygo never applies. ygo does not say which writable connection sent it, so every connected
+// writer is credited with it (connectedCreditLocked): when exactly one is connected it is the
+// latest edit source and replaces `lastActor`, and otherwise the edit cannot be pinned on a single
+// writer and no older actor may stand in for it.
 //
 // The credit goes to F, the room's in-flight credits, until the edit's append lands it
 // (AppendUpdatesWithCredit): the returned UpdateCredit is how that append reaches it, and how
@@ -1405,25 +1446,37 @@ func (s *Service) unchangedCredit(room string, origin any, hold *roomHold) *Upda
 	return &UpdateCredit{service: s, room: room, state: state, record: connectedCreditLocked(state), hold: hold}
 }
 
-// connectedCreditLocked is a credit record naming the peers connected to state, and the one of
-// them it pins the edit on, if one. The caller holds state.mu.
+// connectedCreditLocked is a credit record naming the writers connected to state - the connections
+// admitted writable, which alone can send the room an update (roomState.writers) - and the one of
+// them it pins the edit on, if one. A read-only connection is named by neither. The caller holds
+// state.mu.
 func connectedCreditLocked(state *roomState) *inflightCredit {
-	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.connected))}
-	for _, actor := range state.connected {
-		mergeAuthor(record.authors, actor)
+	record := &inflightCredit{authors: make(map[string]model.Actor, len(state.writers))}
+	for id := range state.writers {
+		mergeAuthor(record.authors, state.connected[id])
 	}
-	record.lastActor, _ = soleConnectedActor(state.connected)
+	record.lastActor, _ = soleWriter(state)
 	return record
 }
 
-// registerConnectionLocked registers a browser connected to the room whose state is state, which
-// the caller holds locked. It is credited only with browser edits observed while it is connected
-// (creditContentChange), never for connecting or for an agent's edit. It counts nothing: the
-// browser's count (connections) is the place under the connection cap reserveConnection took for
-// it before, which removeConnection gives back as it forgets the browser. authorize registers each
-// document socket's browser through it.
-func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor) {
+// registerConnectionLocked registers a connection to the room whose state is state, which the
+// caller holds locked, as actor: a person's browser, or the session a broker-issued token names
+// (SocketCaller.Actor). writable is the connection's admission (schemaAdmission.writable): only a
+// writable connection can send the room an update, so only it is credited with the socket edits
+// observed while it is connected (creditContentChange) or pinned as their sender (soleWriter). A
+// read-only connection - every broker-issued token's, and a browser's on a closed issue or a page
+// the fleet does not admit - is connected, present and a participant (connectedActors), never an
+// edit's author. Neither kind is credited for connecting or for an agent's API edit. It counts
+// nothing: the connection's count (connections) is the place under the connection cap
+// reserveConnection took for it before, which removeConnection gives back as it forgets the
+// connection. authorize registers each document socket through it.
+func (s *Service) registerConnectionLocked(state *roomState, id uint64, actor model.Actor, writable bool) {
 	state.connected[id] = actor
+	if writable {
+		state.writers[id] = struct{}{}
+	} else {
+		delete(state.writers, id)
+	}
 	forgetMarkAuthorDeparture(state, actor)
 }
 
@@ -1441,6 +1494,7 @@ func (s *Service) removeConnection(room string, id uint64) {
 	actor, registered := state.connected[id]
 	if registered {
 		delete(state.connected, id)
+		delete(state.writers, id)
 		s.connections.Add(-1)
 		recordMarkAuthorDeparture(state, actor, s.now())
 	}

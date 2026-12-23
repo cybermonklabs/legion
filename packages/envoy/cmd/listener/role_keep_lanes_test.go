@@ -352,6 +352,11 @@ func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptR
 	return guard
 }
 
+// reportsInline runs a report a walk owes (walkKeptRole's owe) at once, for a row that calls the
+// walk directly, with no handover to run it off the role's guard: the report has run by the time
+// the walk returns.
+func reportsInline(report func()) { report() }
+
 func laneLookupClient(t *testing.T) (*listenerRelay, *bus.Client, *bus.Client) {
 	t.Helper()
 	_, uri := testnats.Start(t)

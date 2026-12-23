@@ -256,15 +256,6 @@ func StartWithCalloutAccounts(t testing.TB, keys CalloutKeys, accounts CalloutAc
 // StartWithCalloutServer runs the server StartWithCallout runs and returns it with its client URL,
 // for a test that stops, starts or restarts it under connected clients. Its relay and its own
 // client port listen on a loopback address of their own, as every server start makes does.
-//
-// A test of the auth service counts what its hub sends the service, and the hub sends it a
-// request for every client that reaches it. In the envoy-go-race step a client another test left
-// behind, with no credential, reached a callout test's hub through a port the kernel had given out
-// again, and its replica counted three dropped requests where the test had sent one; while the
-// server's own client port listened on 127.0.0.1, such a client still reached the hub there, and
-// TestAClosingReplicaLogsWhatItCountedSinceItsLastLine/drops counted five drops after its first
-// line where its two connects made two (job 135649687816). The address of its own (start) puts the
-// hub out of such a client's reach, whichever port it gets.
 func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser) (*Server, string) {
 	t.Helper()
 	server := start(t, CalloutConfig(keys, static...), []string{"-js"})
@@ -291,7 +282,7 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 // JetStream through a static user of its own, or through a client the service it starts admits.
 func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
-	return noFileStoreLimit.startClusterWithCallout(t, n, keys, static...)
+	return noFileStoreLimit.startClusterWithCallout(t, "", n, keys, static...)
 }
 
 // StartClusterWithCallout is StartClusterWithCallout with each member taking l as its file store
@@ -299,16 +290,16 @@ func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...St
 func (l FileStoreLimit) StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
 	l.require(t)
-	return l.startClusterWithCallout(t, n, keys, static...)
+	return l.startClusterWithCallout(t, "", n, keys, static...)
 }
 
 // startClusterWithCallout starts the cluster StartClusterWithCallout describes, each member taking
-// l as its file store limit, or none for noFileStoreLimit.
-func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+// l as its file store limit, or none for noFileStoreLimit, with stores under parent when nonempty.
+func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := l.startCluster(t, n, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := l.startCluster(t, parent, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed
 	cluster.awaitInitial(t)
 	for _, server := range cluster.Servers {
@@ -345,7 +336,7 @@ func awaitSeed(t testing.TB, uri, seed string) {
 		t.Fatalf("read the seed's public key: %v", err)
 	}
 	end := boundOf(t)
-	until(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
+	untilErr(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
 		conn, err := ConnectSeed(t, uri, seed, endDial(end))
 		if errors.Is(err, natsgo.ErrAuthorization) {
 			t.Fatalf("NATS at %s refused the nkey user %s (%v): the server's configuration refuses that user, so no later try is admitted", uri, public, err)

@@ -170,8 +170,13 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	js := c.JS()
 	var restored []string
 	if err == nil {
+		if err := c.keeperStep(ctx, func(ctx context.Context) error {
+			return c.createRetentionDurableFirst(ctx, js)
+		}); err != nil && !c.stopped() {
+			c.warnRetentionStep("envoy nats retention durable not created before the keeper's stream pass", err)
+		}
 		err = c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			restored, err = keepStream(ctx, c.log(), js, cfg, defaultsAnUnsetCap)
+			restored, err = keepStream(c.withRetentionConfirmed(ctx), c.log(), js, cfg, defaultsAnUnsetCap)
 			return err
 		})
 	}
@@ -182,6 +187,13 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 		c.log().Warn("envoy nats keeper could not restore the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("error", err.Error()))
 	case len(restored) > 0:
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
+	}
+	if err == nil {
+		if err := c.keeperStep(ctx, func(ctx context.Context) error {
+			return c.switchRetention(ctx, js, false)
+		}); err != nil && !c.stopped() {
+			c.warnRetentionStep("envoy nats stream retention not switched; the keeper tries again", err)
+		}
 	}
 	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
 }
@@ -374,16 +386,17 @@ func (c *Client) awaitKeeper() {
 // again, needs nothing more, and one the server refused as overlapping the stream itself is sent
 // again until the stream needs nothing more or its sends run out (updateStream). Each update sent
 // again is kept from the read before it, and none is sent when that read finds the stream a newer
-// build's or carrying the role lanes, the two streams a first read leaves alone; the fields it
-// returns are those of the last update against the read it was made from, so a field another
-// writer set between two sends is not reported as one this pass restored. The lines of its reads
-// sent again go to logger.
+// build's, carrying the role lanes, or one that runs interest retention at a lower generation
+// before this client confirmed its retention durable (leftToTheRetentionDurable), the three streams
+// a first read leaves alone; the fields it returns are those of the last update against the read it
+// was made from, so a field another writer set between two sends is not reported as one this pass
+// restored. The lines of its reads sent again go to logger.
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {
 		return nil, err
 	}
-	if newerBuild(info) {
+	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
 	kept := keptStream(info, cfg, defaultsAnUnsetCap)
@@ -394,7 +407,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 		return nil, err
 	}
 	keep := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) || roleLanesLeftToAStart(current) != nil {
+		if leavesStreamAsItIs(ctx, current) || roleLanesLeftToAStart(current) != nil {
 			return nats.StreamConfig{}, false
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
@@ -406,7 +419,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 	switch {
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
-	case update.declined && !newerBuild(update.from):
+	case update.declined && !leavesStreamAsItIs(ctx, update.from):
 		return nil, roleLanesLeftToAStart(update.from)
 	case update.declined:
 		return nil, nil
@@ -443,6 +456,9 @@ func restoredFields(deployed, kept *nats.StreamConfig) []string {
 	}
 	if kept.MaxConsumers != deployed.MaxConsumers {
 		restored = append(restored, fmt.Sprintf("max_consumers %d -> %d", deployed.MaxConsumers, kept.MaxConsumers))
+	}
+	if kept.AllowMsgTTL != deployed.AllowMsgTTL {
+		restored = append(restored, "allow_msg_ttl enabled")
 	}
 	if kept.MaxAge != deployed.MaxAge {
 		restored = append(restored, fmt.Sprintf("max_age %s -> %s", deployed.MaxAge, kept.MaxAge))

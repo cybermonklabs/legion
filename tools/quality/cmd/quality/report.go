@@ -17,9 +17,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/busy"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/sjawhar/legion/tools/quality/internal/jobstart"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
@@ -46,7 +46,7 @@ var nowFunc = time.Now
 
 // workerStart is the job's start read from its Runner.Worker process, for when the job's record
 // cannot be read. A test replaces it.
-var workerStart = func() (time.Time, error) { return busy.WorkerStart("/proc", os.Getpid()) }
+var workerStart = func() (time.Time, error) { return jobstart.WorkerStart("/proc", os.Getpid()) }
 
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
@@ -116,14 +116,10 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
 	var stop context.CancelFunc
-	var stopCancel func() bool
-	// Observe the final report/job context and keep it and its cancellation link live until
-	// worktree removal finishes. Early returns before jobLimits have neither stop function.
+	// Observe the final report/job context and keep it live until worktree removal finishes. Early
+	// returns before jobLimits have no stop function.
 	defer func() {
 		cleanup.run(ctx)
-		if stopCancel != nil {
-			stopCancel()
-		}
 		if stop != nil {
 			stop()
 		}
@@ -167,9 +163,9 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f.jobTimeout, getenv, client, all, selected)
-		// Env's memoized Git reads own the original report context. End it when the job's
-		// narrower context ends too; that context keeps its own deadline status and cause.
-		stopCancel = context.AfterFunc(ctx, cancel)
+		// From here Env's memoized Git reads take the job's narrower context, so none starts
+		// after the job's deadline.
+		env.Narrow(ctx)
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
 			r.Notes = append(r.Notes, note)
@@ -340,7 +336,7 @@ func selectTools(all []run.Tool, env run.Env, changes []gitx.Change) (map[string
 
 // jobLimits narrows the report's ctx, under a job limit of jobTimeout, to where that limit leaves
 // the steps after it jobMargin. The limit counts from the job's start: the record's started_at,
-// else the start of the step's Runner.Worker process (busy.WorkerStart). With neither, nothing
+// else the start of the step's Runner.Worker process (jobstart.WorkerStart). With neither, nothing
 // keeps a late job inside its limit, so the selected whole-tree tools (tools.WholeTree) do not run.
 // How long the job waited for its runner sheds nothing: that wait says how full the shared pool
 // was, not anything about the change. With no job limit it reads nothing. It returns the narrowed
@@ -352,9 +348,9 @@ func jobLimits(ctx context.Context, jobTimeout time.Duration, getenv func(string
 		return ctx, func() {}, skipped, notes
 	}
 	var started time.Time
-	if q, ok := busy.FromEnv(getenv); ok {
+	if q, ok := jobstart.FromEnv(getenv); ok {
 		var err error
-		if started, err = busy.Read(ctx, client, q); err != nil {
+		if started, err = jobstart.Read(ctx, client, q); err != nil {
 			notes = append(notes, fmt.Sprintf("job record unknown: %v", err))
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,8 +107,9 @@ func TestAWatchedCallGetsNoSecondWatch(t *testing.T) {
 
 // A live context can end while the outer wrapper waits beside a handshake. That end must keep
 // the inner request's reconnect name even when the outer wait answers first.
+//
+//nolint:paralleltest // the answer must fit within heldBound and heldMargin while the lock is held.
 func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T) {
-	// Not parallel: the answer must fit within heldBound and heldMargin while the lock is held.
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
 	js, err := JetStreamOn(conn)
@@ -134,8 +136,9 @@ const jetStreamPlaceWait = 10 * time.Second
 
 // Every row reaches the server while the proxy freezes its replies. The cut
 // loses the answer, and the wrapper must report that loss within 100 ms of nats.go's drop report.
+//
+//nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 	for _, row := range []struct {
 		name, subject string
 		call          func(context.Context, nats.JetStreamContext) error
@@ -178,11 +181,107 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	}
 }
 
+// A connection's first watched request, a publish through a legacy JetStream context, is lost at a
+// drop after its send even when the goroutine beside it reads the connection connected before the
+// drop and takes the connection's own watch only after it: that watch's life began after the drop
+// and never ends, so the request is waited for beside the life it took before its send (watchedBy).
+// Each row reaches one of the two ways the publish takes that life, as the first watched call's
+// rows in life_drop_test.go do: the client's install follows the connection (followStatus), so the
+// publish takes that follow's life on the caller's goroutine (followedLife); or nothing follows the
+// connection yet (forgetLife), so the publish's own goroutine follows it right before the send. The
+// row holds the goroutine beside the publish once it has read the connection connected, as it is
+// about to take the connection's watch (jetStreamWatchTaken), cuts the link once the publish has
+// reached the server, and lets the goroutine go once the drop has done both things it does, which
+// come in either order: the drain has ended the life the connection had at the hold
+// (followedLife), and the client has heard of the drop (ConnectionChanged). The watch the goroutine
+// then takes follows the life the drop began, which never ends while the link is cut, and sees no
+// later event. The publish must answer ErrRequestLostWithConnection, with the connection still
+// down, not the test's deadline.
+//
+// The control for both rows is a publish that takes no life before its send. In the first row it
+// waits out the test's deadline (testwait.Context) and answers `bus: NATS is reconnecting`; in the
+// second nothing follows the connection at the hold, which the row fails on at once. A publish whose
+// own goroutine takes no life when nothing follows its connection fails only the second row.
+func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// forgotten forgets the life the client's install followed the connection with (forgetLife).
+		forgotten bool
+	}{
+		{"the client's install follows the connection", false},
+		{"nothing follows the connection yet", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reached, release := make(chan struct{}), make(chan struct{})
+			var hold, let sync.Once
+			held := func() {
+				hold.Do(func() {
+					close(reached)
+					<-release
+				})
+			}
+			letGo := func() { let.Do(func() { close(release) }) }
+			subject := contracts.LegacyAgentSubject("ses_first_watched")
+			proxy := testnats.StartProxy(t, testnats.URL(t))
+			client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
+				WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
+				clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = held }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(proxy.Restore)
+			// Runs first, so a row that fails while the goroutine is held lets it go before the close.
+			t.Cleanup(letGo)
+			arrived := jetStreamPlaceArrivals(t, subject)
+			conn := client.Connection()
+			if follows := followsOf(conn); follows != 1 {
+				t.Fatalf("control: the client's install followed its connection %d times before its first watched request, want 1", follows)
+			}
+			if row.forgotten {
+				forgetLife(conn)
+			}
+			js, err := JetStreamOn(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := testwait.Context(t)
+			proxy.FreezeServerReplies()
+			answered := make(chan jetStreamPlaceAnswer, 1)
+			go func() {
+				_, err := js.Publish(subject, []byte("stored"), nats.Context(ctx))
+				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
+			}()
+			awaitJetStreamPlaceSend(t, answered, arrived, "the publish to reach the server while its reply is frozen")
+			testwait.Receive(t, "the goroutine beside the publish to read the connection connected and reach its hold", reached)
+			life := followedLife(conn)
+			if life == nil {
+				t.Fatal("control: nothing follows the connection at the hold, though the publish took its life before its send")
+			}
+			changed := client.ConnectionChanged()
+			proxy.Cut()
+			testwait.Receive(t, "the life the connection had at the hold to end at the drop", life)
+			testwait.Receive(t, "the client's connection event for the drop", changed)
+			letGo()
+			got := testwait.Receive(t, "the publish's answer", answered)
+			if !errors.Is(got.err, ErrRequestLostWithConnection) {
+				t.Fatalf("the connection's first watched request answered %v, want ErrRequestLostWithConnection", got.err)
+			}
+			if conn.IsConnected() {
+				t.Error("the loss answered only after the connection was back, want it still down")
+			}
+		})
+	}
+}
+
 // The rows cover both a publish's pending flush and an already published forward's
 // reply wait. At the base, the former can answer the flush's own error at the cut; the latter
 // waits out its window. Neither base answer is ErrRequestLostWithConnection.
+//
+//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))

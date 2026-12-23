@@ -91,7 +91,7 @@ func newStartMergedRig(t *testing.T, merge record.Merge) *startMergedRig {
 		}
 	}
 	rig.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
-		records: records, tokens: roleTokens{}, project: "legion", githubAPI: url, now: time.Now}
+		records: records, tokens: roleTokens{}, project: "legion", githubAPI: url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return rig
 }
 
@@ -232,14 +232,14 @@ func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *test
 		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue and saying the start waits, once per generation", told)
 	}
 	held := mergedHeadWait(r.issue, payload, startMergedBranch)
-	if !errors.Is(held, wait.ErrWaiting) || !routineWait(held) ||
+	if !errors.Is(held, wait.ErrWaiting) || !wait.OnlyRoutine(held) ||
 		!strings.Contains(held.Error(), startMergedBranch) || !strings.Contains(held.Error(), "head") {
 		t.Fatalf("mergedHeadWait = %v, want a routine wait naming %s and the head it waits for", held, startMergedBranch)
 	}
 }
 
 // nextChangeWorkspaceNotices is how many next-change-workspace notices the outbox holds for issue.
-func nextChangeWorkspaceNotices(t *testing.T, r *adoptionRig, issue string) int {
+func nextChangeWorkspaceNotices(t *testing.T, r *builderRig, issue string) int {
 	t.Helper()
 	var count int
 	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
@@ -251,7 +251,7 @@ func nextChangeWorkspaceNotices(t *testing.T, r *adoptionRig, issue string) int 
 
 // callerStartRow enqueues a next change's supervise start row for issue's implementer, carrying
 // StartAt at, as the outbox's supervise reads one (record.SuperviseRequest.StartAt).
-func callerStartRow(t *testing.T, r *adoptionRig, issue string, at *record.StartAt) {
+func callerStartRow(t *testing.T, r *builderRig, issue string, at *record.StartAt) {
 	t.Helper()
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue,
 		Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: "implement the next change", StartAt: at},
@@ -262,7 +262,7 @@ func callerStartRow(t *testing.T, r *adoptionRig, issue string, at *record.Start
 // change's start is driven against.
 func callerIssue(key string, merge record.Merge) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: adoptionProject, Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1,
+		Project: builderProject, Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "U", HandedOver: true, Merge: merge, NextChangeStart: record.Merge{Number: merge.Number, Base: merge.Base, Head: merge.Head}}
 }
 
@@ -270,7 +270,7 @@ func callerIssue(key string, merge record.Merge) record.Issue {
 // leased, run and settled (the outbox's settle), so a wait is kept and retried on its backoff and
 // anything else finishes the row, and every send a machine started is waited for. It returns the
 // run's own answer and the row as the attempt read it.
-func callerAttempt(t *testing.T, r *adoptionRig, issue string) (record.OutboxRow, error) {
+func callerAttempt(t *testing.T, r *builderRig, issue string) (record.OutboxRow, error) {
 	t.Helper()
 	var row record.OutboxRow
 	if err := r.pool.QueryRow(r.ctx, `select id, kind, issue, payload, attempts, created_at from outbox
@@ -291,18 +291,18 @@ func callerAttempt(t *testing.T, r *adoptionRig, issue string) (record.OutboxRow
 // row is one an earlier release queued: this release writes no StartAt for a change whose run
 // merged nothing in the issue's own repository (workflow's nextChangeStartAt). The start waits: its
 // run answers a routine wait that names what it waits for, the fake runtime is asked for no
-// resume, no spawn and no StartAtBranch, the claim stays suspended holding no task and its agent
+// resume and no spawn, the claim stays suspended holding no task and its agent
 // is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
 // and the owning architect is told in one next-change-workspace notice, which a second attempt
 // does not repeat. Then the merge the change starts from is recorded on the issue with its final
 // head (issues.next_change_start_number and _head, as record.Store.FillNextChangeStartHead writes
 // a head), and the next attempt of the same row starts the role: its run finishes the row, the
-// claim is resumed, and once its agent is ready the runtime's StartAtBranch carries that head.
+// claim is resumed, and the task its agent is sent once ready names that head (sentTask).
 func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2611"
 	head := strings.Repeat("e", 40)
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	r.put(callerIssue(key, record.Merge{}))
 	r.openTree(key)
 	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
@@ -312,11 +312,11 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		row, err := callerAttempt(t, r, key)
-		if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !strings.Contains(err.Error(), branch) ||
+		if !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) || !strings.Contains(err.Error(), branch) ||
 			!strings.Contains(err.Error(), "waits for the head") {
 			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head of the merge the branch of %s's next change starts from", attempt, err, key)
 		}
-		for _, method := range []string{"Resume", "Spawn", "StartAtBranch"} {
+		for _, method := range []string{"Resume", "Spawn"} {
 			if calls := r.rt.CallsOf(method); len(calls) != 0 {
 				t.Fatalf("after attempt %d the fake runtime received %d %s calls, want none while the start waits for a merged head",
 					attempt, len(calls), method)
@@ -359,9 +359,8 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 	r.boot(key, claim.RoleImplementer)
 
-	starts := r.rt.CallsOf("StartAtBranch")
-	if len(starts) != 1 || starts[0].StartAt.MergedHead != head || starts[0].StartAt.Bookmark != branch {
-		t.Fatalf("the fake runtime received %+v, want one StartAtBranch of %s carrying the recorded merged head %s", starts, branch, head)
+	if sent := sentTask(t, r, key); !strings.Contains(sent, branch) || !strings.Contains(sent, head) {
+		t.Fatalf("the implementer was sent %q, want its task to start the working copy at %s with the recorded merged head %s", sent, branch, head)
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s after the start ran, want the one of its wait", told, key)
@@ -369,12 +368,12 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 }
 
 // Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
-// carries a merged head, and the fake runtime receives a StartAtBranch request carrying that head.
-func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
+// carries a merged head, and the task its agent is sent names that head.
+func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2610"
 	head := strings.Repeat("d", 40)
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	r.put(callerIssue(key, record.Merge{}))
 	r.openTree(key)
 	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
@@ -384,11 +383,26 @@ func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
 	r.run()
 	r.boot(key, claim.RoleImplementer)
 
-	starts := r.rt.CallsOf("StartAtBranch")
-	if len(starts) != 1 || starts[0].StartAt.MergedHead != head {
-		t.Fatalf("the fake runtime received %+v, want one StartAtBranch carrying the record's merged head %s", starts, head)
+	if sent := sentTask(t, r, key); !strings.Contains(sent, head) {
+		t.Fatalf("the implementer was sent %q, want its task to name the record's merged head %s", sent, head)
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 0 {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
 	}
+}
+
+// sentTask is the text of the one task the agent of key's implementer was sent, which opens with
+// the line that starts the working copy at the branch, `legion working-copy`, composed from the
+// delivery's start at the branch (supervise.Delivery.StartAt).
+func sentTask(t *testing.T, r *builderRig, key string) string {
+	t.Helper()
+	conn, ok := r.workers[r.token(key, claim.RoleImplementer)]
+	if !ok {
+		t.Fatalf("the implementer of %s has no connection", key)
+	}
+	prompts := conn.Prompts()
+	if len(prompts) != 1 {
+		t.Fatalf("the implementer of %s was sent %+v, want its task once", key, prompts)
+	}
+	return prompts[0].Message
 }

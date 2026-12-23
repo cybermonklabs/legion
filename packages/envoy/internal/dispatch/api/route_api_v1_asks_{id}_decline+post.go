@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/asks/{id}/decline",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Decline to answer an ask: the person closes it with no answer, and Dispatch writes beside their note the words that tell the asking agent to decide without one. The note is optional, and at most the event body limit (400 CAP_EXCEEDED); the ask resolves with the kind declined, a block ask's block records it as every other resolution does, and an approval request is 409 ASK_NOT_DECLINABLE, being answered with Approve or Request changes." +
 		" The body can contain note and actor. Both are optional. A personal token can use actor to identify " +
 		"an acting session that the credential does not prove. Dispatch trims note and measures it in UTF-16 " +
@@ -26,7 +27,9 @@ var _ = declareRoute(routeDecl{
 		"ASK_NOT_DECLINABLE. An ask on a closed issue returns 409 ISSUE_CLOSED. The full resolution reaches " +
 		"ask followers in ask.resolved. A later question opened on the issue can return declined_asks in its " +
 		"advice. GET /api/v1/agents/{session_id}/answers shows declined_your_ask to the asking session and " +
-		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words.",
+		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words. " +
+		"A token the secrets broker minted for a person's pod acts for its person but does not decline for " +
+		"them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:     (*server).declineAsk,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,

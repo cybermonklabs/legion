@@ -1,0 +1,206 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+// verdictDayAt returns the fixture day's time, hh:mm UTC.
+func verdictDayAt(clock string) time.Time {
+	t, err := time.Parse(time.RFC3339, "2026-12-07T"+clock+":00Z")
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+// requiring is the state of an active ruleset on main that requires checks.
+func requiring(checks ...string) *rulesetState {
+	rule := branchRule{Type: "required_status_checks"}
+	for _, check := range checks {
+		rule.Parameters.RequiredChecks = append(rule.Parameters.RequiredChecks, requiredCheck{Context: check})
+	}
+	return &rulesetState{Target: "branch", Enforcement: "active", Rules: []branchRule{rule},
+		Conditions: rulesetConditions{RefName: &nameCondition{Include: []string{"~DEFAULT_BRANCH"}}}}
+}
+
+func contexts(required requiredSet) []string {
+	var names []string
+	for _, check := range required {
+		names = append(names, check.Context)
+	}
+	return names
+}
+
+// TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
+// journal records a required run unless mergewindow.IsMergeOutputCheck names it, so a name added
+// to that set leaves the check's facts of a verdict too.
+func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
+	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
+		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}
+	required := requiredChecks(requiring(names...).Rules)
+	var held, left int
+	for _, name := range names {
+		got := required.holds(verdictCheckRun{Name: name})
+		if want := !mergewindow.IsMergeOutputCheck(name); got != want {
+			t.Errorf("holds(%q) = %v, want %v: the journal leaves out exactly the merge-output checks", name, got, want)
+		}
+		if got {
+			held++
+		} else {
+			left++
+		}
+	}
+	if held == 0 || left == 0 {
+		t.Fatalf("held %d and left out %d of %d required names; the cases must hold some and leave out some", held, left, len(names))
+	}
+}
+
+// TestRequiredAtReadsTheVersionInForce holds requiredAt to the version of each ruleset in force at
+// the time it reads, the last one written at or before it, and to no ruleset made after it.
+func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
+	t.Parallel()
+	day := verdictDayAt("00:00")
+	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
+		{ID: 1, SourceType: "Repository", CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{
+			{VersionID: 1, UpdatedAt: day.AddDate(0, 0, -6), State: requiring("ci-ok")},
+			{VersionID: 2, UpdatedAt: verdictDayAt("12:00"), State: requiring("ci-ok", "lint")},
+		}},
+		{ID: 2, SourceType: "Repository", CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{
+			{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: requiring("e2e")},
+		}},
+	}}
+	for _, tc := range []struct {
+		clock string
+		want  []string
+	}{
+		{"00:00", []string{"ci-ok"}},
+		{"11:59", []string{"ci-ok"}},
+		{"12:00", []string{"ci-ok", "lint"}},
+		{"14:59", []string{"ci-ok", "lint"}},
+		{"15:00", []string{"ci-ok", "lint", "e2e"}},
+	} {
+		if got := contexts(r.requiredAt(verdictDayAt(tc.clock))); !slices.Equal(got, tc.want) {
+			t.Errorf("required at %s = %v, want %v", tc.clock, got, tc.want)
+		}
+	}
+	if faults := r.rulesetFaults(day); len(faults) != 0 {
+		t.Errorf("faults %v, want none", faults)
+	}
+}
+
+// TestNeededVersionsAreTheOneInForceAndTheDays holds the collection to the versions a day needs:
+// the one in force when it began, and each one written during it.
+func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
+	t.Parallel()
+	day := verdictDayAt("00:00")
+	end := day.AddDate(0, 0, 1)
+	for _, tc := range []struct {
+		name    string
+		history []time.Time
+		want    []time.Time
+	}{
+		{"older versions, one during the day and one after", []time.Time{end, verdictDayAt("05:00"), day.AddDate(0, 0, -6), day.AddDate(0, 0, -17)},
+			[]time.Time{day.AddDate(0, 0, -6), verdictDayAt("05:00")}},
+		{"a version written as the day began", []time.Time{day, day.AddDate(0, 0, -6)}, []time.Time{day}},
+		{"a ruleset made during the day", []time.Time{verdictDayAt("15:00")}, []time.Time{verdictDayAt("15:00")}},
+		{"a ruleset made after the day", []time.Time{end}, nil},
+	} {
+		var history []rulesetVersion
+		for i, written := range tc.history {
+			history = append(history, rulesetVersion{VersionID: int64(i + 1), UpdatedAt: written})
+		}
+		var got []time.Time
+		for _, v := range neededVersions(history, day, end) {
+			got = append(got, v.UpdatedAt)
+		}
+		if !slices.EqualFunc(got, tc.want, time.Time.Equal) {
+			t.Errorf("%s: needed %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestOnMainAppliesTheConditions holds each condition the check applies to whether a ruleset's
+// rules hold on main of acme/widgets, and refuses the ones it cannot apply.
+func TestOnMainAppliesTheConditions(t *testing.T) {
+	t.Parallel()
+	refs := func(include, exclude []string) *nameCondition {
+		return &nameCondition{Include: include, Exclude: exclude}
+	}
+	for _, tc := range []struct {
+		name  string
+		state rulesetState
+		on    bool
+		err   string
+	}{
+		{"the default branch", rulesetState{Enforcement: "active", Target: "branch", Conditions: rulesetConditions{RefName: refs([]string{"~DEFAULT_BRANCH"}, nil)}}, true, ""},
+		{"main by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/main"}, nil)}}, true, ""},
+		{"every branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, true, ""},
+		{"a pattern", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/ma*"}, nil)}}, true, ""},
+		{"another branch", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, nil)}}, false, ""},
+		{"main excluded", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, []string{"refs/heads/main"})}}, false, ""},
+		{"no ref name condition", rulesetState{Enforcement: "active"}, false, ""},
+		{"evaluate", rulesetState{Enforcement: "evaluate", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
+		{"disabled", rulesetState{Enforcement: "disabled", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
+		{"tags", rulesetState{Enforcement: "active", Target: "tag", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
+		{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"wid*"}, nil)}}, true, ""},
+		{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"gadgets"}, nil)}}, false, ""},
+		{"repository properties", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryProperty: json.RawMessage(`{"include":[]}`)}}, false,
+			"its conditions name repository ids or properties, which the check cannot apply"},
+		{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
+			`its pattern "refs/heads/[" is one the check cannot read`},
+		{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
+			`its pattern "refs/heads/**/*" is one the check cannot read`},
+	} {
+		on, err := tc.state.onMain("acme/widgets")
+		if on != tc.on || errorText(err) != tc.err {
+			t.Errorf("%s: on main %t, error %q; want %t, %q", tc.name, on, errorText(err), tc.on, tc.err)
+		}
+	}
+}
+
+// TestRulesetFaultsNameWhatTheDayCannotRead holds the check to UNKNOWN where the record cannot say
+// what main's rules required: a ruleset that stood when the day began with no version then, a
+// version with no state, and conditions the check cannot apply.
+func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
+	t.Parallel()
+	day := verdictDayAt("00:00")
+	cannot := requiring("ci-ok")
+	cannot.Conditions.RepositoryID = json.RawMessage(`{"repository_ids":[1]}`)
+	r := verdictTimeRecord{Repo: "acme/widgets", Day: "2026-12-07", Rulesets: []dayRuleset{
+		{ID: 1, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 1, UpdatedAt: verdictDayAt("05:00"), State: requiring("ci-ok")}}},
+		{ID: 2, CreatedAt: day.AddDate(0, -1, 0), Versions: []rulesetVersion{{VersionID: 2, UpdatedAt: day.AddDate(0, 0, -1)}}},
+		{ID: 3, CreatedAt: verdictDayAt("15:00"), Versions: []rulesetVersion{{VersionID: 3, UpdatedAt: verdictDayAt("15:00"), State: cannot}}},
+	}}
+	want := []string{
+		"ruleset 1 stood when 2026-12-07 began, and the record holds no version of it in force then",
+		"ruleset 2 version 2 holds no state",
+		"ruleset 3 version 3: its conditions name repository ids or properties, which the check cannot apply",
+	}
+	if got := r.rulesetFaults(day); !slices.Equal(got, want) {
+		t.Errorf("faults %q, want %q", got, want)
+	}
+}
+
+// TestHistoryPathByTheRulesetsSource holds the history read to the path of the ruleset's source.
+func TestHistoryPathByTheRulesetsSource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rs        dayRuleset
+		path, err string
+	}{
+		{dayRuleset{ID: 7, SourceType: "Repository", Source: "acme/widgets"}, "/repos/acme/widgets/rulesets/7/history", ""},
+		{dayRuleset{ID: 8, SourceType: "Organization", Source: "acme"}, "/orgs/acme/rulesets/8/history", ""},
+		{dayRuleset{ID: 9, SourceType: "Enterprise", Source: "big"}, "", `ruleset 9 is of Enterprise "big", whose history GitHub gives no repository`},
+	} {
+		path, err := tc.rs.historyPath("acme/widgets")
+		if path != tc.path || errorText(err) != tc.err {
+			t.Errorf("ruleset %d: %q, %q; want %q, %q", tc.rs.ID, path, errorText(err), tc.path, tc.err)
+		}
+	}
+}

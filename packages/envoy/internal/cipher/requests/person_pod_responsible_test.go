@@ -134,11 +134,11 @@ func TestPersonPodSharedRequestFollowsTheSetting(t *testing.T) {
 			if t.Failed() {
 				t.Fatalf("before the change, record %s of pod %s is not listed for %s alone: the listing for everyone after the change needs it first", *first.RecordID, pod, samisPod.person)
 			}
-			if err := m.Cancel(ctx, first.ID, pod); err != nil {
+			if err := m.Cancel(ctx, first.ID, pod, nil); err != nil {
 				t.Fatalf("Cancel(request %s, by pod %s that made it) = %v; want it cancelled, so that the pod's next request is a new one", first.ID, pod, err)
 			}
 
-			tc.change(m.PodOperators)
+			tc.change(m.Persons.PodOperators)
 			requireSamisRow(t, m, pod, "after "+tc.name)
 
 			again := askShared(t, m, pod, key)

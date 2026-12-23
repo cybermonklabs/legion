@@ -30,8 +30,9 @@ import (
 // role's identity (runtime.RoleIdentitiesVariable), asked once per App, the claim's own first,
 // each for that same repository, nothing else of the Apps, and a launch whose own identity cannot
 // be resolved does not happen.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (Unset).
 func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (Unset).
 	stateDir := t.TempDir()
 	token, err := claim.NewToken("s1", "S1-1", claim.RoleImplementer)
 	if err != nil {
@@ -385,12 +386,12 @@ type launchTokens struct {
 	minted     []appauth.AppRole
 }
 
-func (l *launchTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (l *launchTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	l.minted = append(l.minted, role)
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner, Identity: l.identities[role]}, nil
 }
 
-func (l *launchTokens) ReadToken(_ context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+func (l *launchTokens) ReadToken(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
 	return appauth.Lease{}, fmt.Errorf("a launch asks the %s App for no read token", role)
 }
 

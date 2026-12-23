@@ -18,8 +18,9 @@ import (
 // Under runtime tmux, `legion config check` refuses, with exit 1 and no Config OK, a file
 // role_config_files names that a pane of the role could not read, naming the role and the file, as
 // boot does before any pane starts; a file that is there passes.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	dir := t.TempDir()
 	present, missing := filepath.Join(dir, "fallback.yml"), filepath.Join(dir, "missing.yml")
@@ -49,15 +50,16 @@ func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
 // Under runtime kubernetes, `legion config check` refuses a role's overlay no mount of the
 // operator's pod block holds, since no pod could read it, and passes one a mount holds; whether the
 // ConfigMap holds the key is the image probe's to read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	const pod = "    pod:\n" +
 		"      volumes:\n" +
 		"        - {name: operator-route, config_map: {name: legion-operator-route}}\n" +
 		"      volume_mounts:\n" +
 		"        - {volume: operator-route, mount_path: /etc/legion-operator}\n"
-	const secretsGap = "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
+	const secretsGap = "" // the fixture's broker, which dispatch_url needs, closes the secrets row
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
 	config := kubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")

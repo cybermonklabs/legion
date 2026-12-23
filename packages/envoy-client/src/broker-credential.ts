@@ -11,13 +11,15 @@
 // did, it is the machine itself — a pod's projected service-account token, a Compute Engine
 // machine's Google identity token, or one minted through a workload identity pool — bound to a
 // key this process made. A sign-in that cannot be traded is an error, never the machine's token
-// in its place.
+// in its place, except one this machine cannot renew that holds no live enrollment, which the
+// factory passes over as Go's chain does (`signin-pass-over.ts` in `@legion/cipher-client`).
 //
 // It is the last source a section consults. Every bearer a deployment writes today —
 // `DISPATCH_TOKEN`, `DISPATCH_TOKEN_FILE`, `ENVOY_TOKEN`, `ENVOY_TOKEN_FILE`, an envoy.json's own
 // token — is resolved first and unchanged, so a session that has a token by any of those routes
 // behaves exactly as it did before this module existed.
 
+import { DeviceLoginIdentity } from "@legion/cipher-client/device-login";
 import type { DpopKey } from "@legion/cipher-client/dpop";
 import {
   BROKER_URL_VAR,
@@ -27,6 +29,8 @@ import {
   IDENTITY_VAR,
   machineIdentity,
   type ReadTrade,
+  tokenFileClient,
+  usesTokenFile,
 } from "@legion/cipher-client/environment";
 import { chooseSignIn, type SignInRecord } from "@legion/cipher-client/signins";
 import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token-client";
@@ -69,6 +73,7 @@ export type BrokerRoute =
   | { readonly traded: false; readonly gap: string };
 
 export function brokerRouteConfigured(env: BrokerEnvironment): BrokerRoute {
+  if (usesTokenFile(env)) return { traded: true };
   if ((env[BROKER_URL_VAR] ?? "").trim() === "") {
     return { traded: false, gap: `${BROKER_URL_VAR} names no secrets broker to trade it at` };
   }
@@ -76,6 +81,17 @@ export function brokerRouteConfigured(env: BrokerEnvironment): BrokerRoute {
     return { traded: false, gap: `${IDENTITY_VAR} names no identity this machine proves` };
   }
   return { traded: true };
+}
+
+/**
+ * Whether a broker credential made under `env` trades this machine's device login, as
+ * `brokerTokenClient` decides it (`machineIdentity(env) instanceof DeviceLoginIdentity`): such a
+ * trade may refresh the login, which spends its refresh token and holds the login's lock until the
+ * answer is kept. It throws where the identity cannot be read, as `machineIdentity` does; a
+ * resolved Dispatch is on the broker route only once `brokerRouteConfigured` has read it.
+ */
+export function brokerTradesDeviceLogin(env: BrokerEnvironment): boolean {
+  return !usesTokenFile(env) && machineIdentity(env) instanceof DeviceLoginIdentity;
 }
 
 /** A client the factory made, and the sign-in it trades as {@link signInName} names one, or ""
@@ -89,8 +105,8 @@ interface Made {
 interface Held {
   /**
    * The factory's answer, under way or given. A factory that failed is not kept, so the next
-   * call asks it again: a store the person corrected — one of two sign-ins removed, say — is read
-   * with no restart.
+   * call asks it again: a store the person corrected — one of two sign-ins removed, say — or a
+   * sign-in client written into the machine's settings file is read with no restart.
    */
   making: Promise<Made> | undefined;
   /** What `making` answered, once it has. */
@@ -104,7 +120,8 @@ interface Held {
    * refused again at once, with no request to the issuer or the broker, and a sign-in it does not
    * — a new `agent-secrets login` made a new box key — gets a client of its own. Go then enrols
    * under the machine; this client never does, so a revoked sign-in stops its sessions rather than
-   * turning them into the machine.
+   * turning them into the machine. The one pass-over is a sign-in this machine cannot renew whose
+   * enrollment the broker says is not live, as Go's chain passes it over too.
    */
   readonly refused: Map<string, unknown>;
 }
@@ -285,6 +302,10 @@ export interface TradedToken {
    *  there; the identity is stricter on purpose, since this client cannot tell whether another
    *  entry trades as the same person. */
   readonly identity: string;
+  /** When the client trades again for `token`, as it reckoned that moment when the token landed
+   *  (`BrokerTokenClient.renewalOf`), in epoch milliseconds; undefined where the client holds
+   *  another token by now. */
+  readonly renewsAt?: number | undefined;
 }
 
 /**
@@ -310,7 +331,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
   });
 }
 
-/** What one {@link tradedToken} call asks for: the `signal` that ends its wait, whether it waits
+/** What one {@link tokenForSession} call asks for: the `signal` that ends its wait, whether it waits
  *  for ready (`waitForReady`, false unless set), and the read trade `read`, where it asks for one. */
 interface TradeOptions {
   readonly signal?: AbortSignal | undefined;
@@ -345,11 +366,21 @@ async function tokenFor(
  * sign-in refused for good is remembered against that sign-in (`Held.refused`), so later calls
  * fail with the same words.
  */
-async function tradedToken(
+async function tokenForSession(
   env: BrokerEnvironment,
   own: string,
   { signal, waitForReady = false, read }: TradeOptions
 ): Promise<TradedToken> {
+  if (usesTokenFile(env)) {
+    signal?.throwIfAborted();
+    const client = await untilAborted(tokenFileClient(env, own, read), signal);
+    return {
+      token: await client.token(signal),
+      key: client.key,
+      session: client.session,
+      identity: JSON.stringify([client.session, keyOf(env, own, read).variables]),
+    };
+  }
   const { entry, made } = await untilAborted(clientFor(env, own, read), signal);
   const { client } = made;
   if (client === undefined) {
@@ -358,11 +389,13 @@ async function tradedToken(
     );
   }
   const { session, variables } = keyOf(env, own, read);
+  const token = await tokenFor(client, entry, made.signIn, signal, waitForReady);
   return {
-    token: await tokenFor(client, entry, made.signIn, signal, waitForReady),
+    token,
     key: client.key,
     session: own,
     identity: JSON.stringify([session, variables, made.signIn]),
+    renewsAt: client.renewalOf(token),
   };
 }
 
@@ -372,14 +405,37 @@ async function tradedToken(
  * bound to, since both are this process's one client for that session (`CLIENTS`). A session
  * name read from a function is read at each call, so a process that moved to another session
  * takes that session's token. A call fails fast, or waits for ready where `waitForReady` says
- * so, as `tradedToken` says.
+ * so, as `tokenForSession` says.
  */
 export function brokerTokenFor(
   env: BrokerEnvironment,
   session: BrokerSessionName | undefined
 ): (signal?: AbortSignal, waitForReady?: boolean) => Promise<TradedToken> {
   // The shared client, which asks for no scope: the NATS auth service refuses a read-only token.
-  return (signal, waitForReady) => tradedToken(env, sessionName(session), { signal, waitForReady });
+  return (signal, waitForReady) =>
+    tokenForSession(env, sessionName(session), { signal, waitForReady });
+}
+
+/**
+ * The live token the one client {@link clientFor} keeps for a caller of `env` acting as the
+ * session `own` holds now, and the key it is bound to, with no trade and no wait
+ * (`BrokerTokenClient.inHand`); undefined where that client holds none live or was never made. A
+ * NATS connection's authenticator, which cannot wait, reads it where its own token has lapsed, so
+ * a CONNECT presents the token another caller's renewal landed rather than none.
+ */
+export function heldTokenFor(env: BrokerEnvironment, own: string): TradedToken | undefined {
+  const key = keyOf(env, own);
+  const made = CLIENTS.get(key.session)?.get(key.variables)?.made;
+  const client = made?.client;
+  const token = client?.inHand();
+  if (made === undefined || client === undefined || token === undefined) return undefined;
+  return {
+    token,
+    key: client.key,
+    session: own,
+    identity: JSON.stringify([key.session, key.variables, made.signIn]),
+    renewsAt: client.renewalOf(token),
+  };
 }
 
 /** Has the client at `key` drop `token`, or the token it holds where `token` is undefined. Looked
@@ -395,6 +451,7 @@ function dropHeld(key: ClientKey, token: string | undefined): void {
  * the session's HTTP calls stop presenting it too; a fresher token the client holds is kept.
  */
 export function dropTradedToken(env: BrokerEnvironment, traded: TradedToken): void {
+  if (usesTokenFile(env)) return;
   dropHeld(keyOf(env, traded.session), traded.token.accessToken);
 }
 
@@ -458,13 +515,14 @@ export function brokerCredential(
   const own = (acting: string | undefined): string => (acting ?? "").trim() || sessionName(session);
   return {
     scheme: "DPoP",
+    ...(usesTokenFile(env) ? { allowAnonymousFallback: false as const } : {}),
     async headers(
       method: string,
       url: string,
       acting?: string,
       signal?: AbortSignal
     ): Promise<Readonly<Record<string, string>>> {
-      const traded = await tradedToken(env, own(acting), { signal, read });
+      const traded = await tokenForSession(env, own(acting), { signal, read });
       const { token, key, identity } = traded;
       presented = token.accessToken;
       const headers = {
@@ -480,6 +538,7 @@ export function brokerCredential(
     },
     identity: (headers) => presentedAs.get(headers)?.identity,
     stale(acting?: string, headers?: Readonly<Record<string, string>>): void {
+      if (usesTokenFile(env)) return;
       // The presentation's own client, and its token alone, where the caller names it: the host
       // may have moved to another session since, and the client may hold a fresher token.
       // Otherwise the session `acting` resolves to now.
@@ -487,6 +546,7 @@ export function brokerCredential(
       dropHeld(told?.key ?? keyOf(env, own(acting), read), told?.token);
     },
     async approveRoute(signal?: AbortSignal): Promise<ApproveRoute | undefined> {
+      if (usesTokenFile(env)) return undefined;
       // The client the session's own calls trade with, so the placeholder is traded by the
       // person and the box key whose sign-in that client holds, under the same session name. A
       // session narrowed to reading trades as its read trade asks, and the broker refuses it the
@@ -512,6 +572,7 @@ export function brokerCredential(
       }
       return {
         placeholder: held.placeholder,
+        proxyPassword: held.proxyPassword,
         proxyUrl: held.proxyUrl,
         caCertificate: held.caCertificate,
         hosts: approve.hosts,

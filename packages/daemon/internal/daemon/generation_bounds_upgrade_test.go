@@ -12,10 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A database this release upgrades holds an open run of generation 0, as 20261207052831's upgrade
@@ -33,7 +34,7 @@ import (
 func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_generation_bounds_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_generation_bounds_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before: %v", err)
 	}
@@ -69,7 +70,7 @@ func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, pool, "api", "move-back", intake.BackwardMove{Issue: key, Requester: claim.RoleImplementer,
 		To: phase.Implementing, Reason: "the retro found a missing case"}, engine)
 	if err != nil {

@@ -1,10 +1,6 @@
-// Package topology declares selected JetStream stores of Envoy's hub, each with its consumers and
-// the source of its settings (Declared): the CI revisions stream with Dispatch's durable, the
-// listener state bucket, the measurement job's stream, the Legion task bucket and the CI events
-// stream with ClickHouse's durable. A topology identity can provision them independently of
-// serving programs. Two serving programs also make one for themselves on a hub that lacks it: the
-// listener ensures its state bucket, and the webhook listener creates the CI events stream and
-// ClickHouse's durable. Each call to Declared returns fresh values that callers may change.
+// Package topology declares JetStream stores an operator can provision independently of serving
+// programs. The listener can also make its state bucket when the hub lacks it; the webhook
+// listener can make the CI events stream and its ClickHouse durable.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -35,6 +31,8 @@ const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -98,18 +96,14 @@ const measureMaxBytes = 1 << 20
 // 134,836,387,840 bytes.
 const ciEventsMaxBytes = 128_590 << 20
 
-// Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
-// source of its settings. Exactly one of Stream and Bucket is set.
+// Store is one row of the table. Exactly one of Stream, Bucket and Object is set.
 type Store struct {
-	// Stream is a stream's declared configuration, nil for a bucket.
 	Stream *nats.StreamConfig
-	// Bucket is a bucket's declared configuration, as its program opens it, nil for a stream.
-	// Apply and Check work on the bucket's stream, KV_<bucket>, with the configuration nats.go
-	// gives it (Config).
 	Bucket *nats.KeyValueConfig
+	Object *nats.ObjectStoreConfig
 	// Consumers are the stream's declared consumers, each a durable.
 	Consumers []Consumer
-	// Owner is the issue whose decision the row's values are.
+	// Owner identifies the rule or component that owns the row's values.
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
@@ -122,7 +116,7 @@ type Store struct {
 type Consumer struct {
 	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner is the issue whose decision the consumer's values are.
+	// Owner identifies the rule or component that owns the consumer's values.
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
@@ -277,11 +271,11 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
-// legiontasks.Bucket; and CIEventsStream with its one consumer, ClickHouseCIDurable. Every row is
-// on file storage at 3 replicas. Each call returns fresh values, so a caller may change its copy.
+// Declared returns the hub's ordered topology, including the private-projects bucket and intake's
+// stream and body store. Every row uses file storage at 3 replicas. Each call returns fresh values
+// callers may change.
 func Declared() []Store {
+	intake := Intake(IntakeCopies)
 	return []Store{
 		{
 			Stream: &nats.StreamConfig{
@@ -346,6 +340,16 @@ func Declared() []Store {
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
 		},
 		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivateProjectsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9386",
+			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+		},
+		{
 			Stream: &nats.StreamConfig{
 				Name:       CIEventsStream,
 				Subjects:   []string{CIEventsSubjects},
@@ -378,22 +382,29 @@ func Declared() []Store {
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
 		},
+		intake[0],
+		intake[1],
 	}
 }
 
-// Name is the name of the store's stream: Stream's name, or KV_<bucket> for a bucket.
+// Name is the JetStream name, including the KV_ or OBJ_ prefix for a bucket.
 func (s Store) Name() string {
 	if s.Bucket != nil {
 		return "KV_" + s.Bucket.Bucket
 	}
+	if s.Object != nil {
+		return "OBJ_" + s.Object.Bucket
+	}
 	return s.Stream.Name
 }
 
-// Config is the stream configuration the row declares: Stream, or for a bucket the stream nats.go
-// makes for it (bucketStream).
+// Config returns the declared stream configuration, translating buckets as nats.go does.
 func (s Store) Config() nats.StreamConfig {
 	if s.Bucket != nil {
 		return bucketStream(s.Bucket)
+	}
+	if s.Object != nil {
+		return objectStream(s.Object)
 	}
 	return *s.Stream
 }
@@ -441,5 +452,36 @@ func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {
 		MaxConsumers:      -1,
 		AllowDirect:       true,
 		Discard:           nats.DiscardNew,
+	}
+}
+
+// objectStream matches nats.go's CreateObjectStore: chunks and metadata share one stream.
+func objectStream(object *nats.ObjectStoreConfig) nats.StreamConfig {
+	replicas := object.Replicas
+	if replicas == 0 {
+		replicas = 1
+	}
+	maxBytes := object.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = -1
+	}
+	var compression nats.StoreCompression
+	if object.Compression {
+		compression = nats.S2Compression
+	}
+	return nats.StreamConfig{
+		Name:        "OBJ_" + object.Bucket,
+		Description: object.Description,
+		Subjects:    []string{"$O." + object.Bucket + ".C.>", "$O." + object.Bucket + ".M.>"},
+		MaxAge:      object.TTL,
+		MaxBytes:    maxBytes,
+		Storage:     object.Storage,
+		Replicas:    replicas,
+		Placement:   object.Placement,
+		Discard:     nats.DiscardNew,
+		AllowRollup: true,
+		AllowDirect: true,
+		Metadata:    object.Metadata,
+		Compression: compression,
 	}
 }

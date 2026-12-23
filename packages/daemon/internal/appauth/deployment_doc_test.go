@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // deploymentDoc is the runbook that gives each role's token_command and the profiles those
@@ -23,7 +25,7 @@ var deploymentDoc = filepath.Join("..", "..", "..", "..", "docs", "deployment.md
 // docReadProfile the one it names for its read token.
 var (
 	docRoleProfile = map[AppRole]string{Implement: "LEGION_IMPLEMENT_APP", Review: "LEGION_REVIEW_APP"}
-	docReadProfile = map[AppRole]string{Implement: "GITHUB_LEGION_READ", Review: "LEGION_REVIEW_APP_READ"}
+	docReadProfile = map[AppRole]string{Implement: "LEGION_IMPLEMENT_APP_READ", Review: "LEGION_REVIEW_APP_READ"}
 )
 
 // fencedBlock is the body of the first fence of lang in the deployment doc whose body opens with
@@ -76,8 +78,9 @@ type docProfile struct {
 	Name   string `json:"name"`
 	Source string `json:"source"`
 	GitHub *struct {
-		Permissions map[string]string `json:"permissions"`
-		Value       string            `json:"value"`
+		Permissions  map[string]string `json:"permissions"`
+		Repositories json.RawMessage   `json:"repositories"`
+		Value        string            `json:"value"`
 	} `json:"github"`
 	Proxy json.RawMessage `json:"proxy"`
 }
@@ -141,12 +144,10 @@ exec "$@"
 	return calls
 }
 
-// Each role's token_command in docs/deployment.md, run under `sh -c` as execTokenCommand runs it,
-// asks for the role's profile, or the role's read profile when LEGION_GITHUB_READ_ONLY is set,
-// narrows it with one --target for each repository LEGION_GITHUB_REPOSITORY names, or, where it
-// names none, with --target to LEGION_GITHUB_OWNER exactly when that is set, and prints the release
-// of the profile it asked for, which the daemon reads (parseRelease): every account's entry with no
-// owner, and the owner's alone with one.
+// Each documented token_command asks for its role's write or read profile and optionally targets
+// the owner, never an individual repository. The legacy repository environment variable must not
+// affect the target. It prints every account's release when no owner is given, or that owner's
+// release alone otherwise.
 func TestTheDeploymentDocTokenCommandNamesTheRoleProfile(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	calls := stubAgentSecrets(t, []string{"acme", "example-user"}, now.Add(time.Hour))
@@ -157,8 +158,9 @@ func TestTheDeploymentDocTokenCommandNamesTheRoleProfile(t *testing.T) {
 			{"acme", "", "", " --target acme"},
 			{"", "1", "", ""},
 			{"acme", "1", "", " --target acme"},
-			{"acme", "", "acme/gadgets acme/widgets", " --target acme/gadgets --target acme/widgets"},
-			{"acme", "1", "acme/widgets", " --target acme/widgets"},
+			{"acme", "", "acme/gadgets acme/widgets", " --target acme"},
+			{"acme", "1", "acme/widgets", " --target acme"},
+			{"", "", "acme/widgets", ""},
 		} {
 			profile := docRoleProfile[role]
 			if ask.readOnly != "" {
@@ -168,7 +170,7 @@ func TestTheDeploymentDocTokenCommandNamesTheRoleProfile(t *testing.T) {
 			if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
-			run := exec.Command("sh", "-c", command)
+			run := exec.CommandContext(testwait.Context(t), "sh", "-c", command)
 			run.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 				return strings.HasPrefix(entry, tokenCommandNamespace)
 			}), TokenCommandOwner+"="+ask.owner, TokenCommandReadOnly+"="+ask.readOnly, "LEGION_GITHUB_REPOSITORY="+ask.repositories)
@@ -200,11 +202,9 @@ func TestTheDeploymentDocTokenCommandNamesTheRoleProfile(t *testing.T) {
 	}
 }
 
-// The profiles docs/deployment.md declares for the token commands hold what this package asks for
-// with a key of its own, so a lease reads and writes the same in token mode as in key mode: each
-// role's profile is writePermissions of that role and its read profile, of the same source, is
-// readPermissions. Each is `"value": "installations"`, the release parseRelease reads, and has no
-// proxy block, since the daemon hands its tokens to the panes' gh bundles.
+// The documented profiles hold the daemon's permission sets and omit a repository list, so their
+// installation tokens reach every repository of each installation. Each has value "installations",
+// the release parseRelease reads, and no proxy block: the daemon hands its tokens to gh bundles.
 func TestTheDeploymentDocProfilesHoldTheDaemonsPermissionSets(t *testing.T) {
 	profiles := deploymentDocProfiles(t)
 	for role, name := range docRoleProfile {
@@ -224,6 +224,8 @@ func TestTheDeploymentDocProfilesHoldTheDaemonsPermissionSets(t *testing.T) {
 				continue
 			case !maps.Equal(profile.GitHub.Permissions, want.permissions):
 				t.Errorf("%s's profile %s asks for %v, want %v (permissions.go)", deploymentDoc, want.name, profile.GitHub.Permissions, want.permissions)
+			case profile.GitHub.Repositories != nil:
+				t.Errorf("%s's profile %s limits repositories to %s, want the whole installation", deploymentDoc, want.name, profile.GitHub.Repositories)
 			case profile.GitHub.Value != "" && profile.GitHub.Value != "installations":
 				t.Errorf("%s's profile %s has the value %q, want installations, the default", deploymentDoc, want.name, profile.GitHub.Value)
 			case profile.Proxy != nil:

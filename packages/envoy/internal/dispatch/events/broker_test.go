@@ -139,7 +139,9 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: false,
 		},
 		// A check state a release that withheld check.state_changed stored before the settler
-		// started is quiet; a change of a check's state is not.
+		// started is quiet, and so is a state of no result the settler marks quiet from the row it
+		// replaces; a change of a check's state is not, a state of no result its payload does not
+		// mark among them.
 		{
 			name:  "a check state of the backlog",
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
@@ -151,13 +153,13 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: true,
 		},
 		{
-			name:  "a change of a check's state",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1"}},
+			name:  "a change of a check's state to no result, with no quiet mark",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("no"), Reason: "no_result"}},
 			quiet: false,
 		},
 		{
 			name:  "that change as the outbox scanned it",
-			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1"}},
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
 			quiet: false,
 		},
 	}
@@ -802,9 +804,9 @@ func issueUpdated(key string) model.Event {
 // A write on one issue must never wait for an open write on another: Append locks only its
 // owner's row (Broker.Append). The second write here must commit while the first is still open,
 // and its own backend must never queue behind a lock the first holds.
+//
+//nolint:paralleltest // the second write must commit within its 5 s deadline, and load could hold a correct write past it.
 func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
-	// Not parallel: the second write must commit within its 5 s deadline, and load could hold a
-	// correct write past it.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedEventOwners(t, database)

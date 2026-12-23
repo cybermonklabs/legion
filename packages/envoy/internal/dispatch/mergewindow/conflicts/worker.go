@@ -183,8 +183,9 @@ func parseProxy(p *Proxy) (*Proxy, error) {
 // parents. A commit beside a Base commit its other parent already holds brings no Base commit in:
 // it counts only where it records that other parent's tree, so it hides no edit.
 // ForwardMergeOnly also requires each such merge's tree to be the tree a clean re-merge writes.
-// ForwardMergeOnly implies BaseMergesOnly. A reader can use either for approval carry while a
-// worker built before BaseMergesOnly was added still serves clean-merge proofs.
+// ForwardMergeOnly implies BaseMergesOnly. A reader that carries an owner's acceptance across
+// merges of the base can use either while a worker built before BaseMergesOnly was added still
+// serves clean-merge answers.
 // ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
 // least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
 // more than two parents.
@@ -192,11 +193,36 @@ func parseProxy(p *Proxy) (*Proxy, error) {
 // absence from this complete list proves From already contains that merge.
 // Every successful answer carries a non-nil slice, so a reader can distinguish an older worker.
 type ForwardMergeAnswer struct {
-	Pair             ForwardMergePair `json:"pair"`
-	ForwardMergeOnly bool             `json:"forward_merge_only"`
-	BaseMergesOnly   bool             `json:"base_merges_only"`
-	ConflictMerges   []string         `json:"conflict_merges"`
-	Error            string           `json:"error,omitempty"`
+	Pair                  ForwardMergePair `json:"pair"`
+	ForwardMergeOnly      bool             `json:"forward_merge_only"`
+	BaseMergesOnly        bool             `json:"base_merges_only"`
+	ConflictMerges        []string         `json:"conflict_merges"`
+	Error                 string           `json:"error,omitempty"`
+	baseMergesOnlyMissing bool
+}
+
+// DecidesBaseMergesOnly distinguishes an explicit answer from a worker that predates the field.
+// Callers still check Error before using an answer.
+func (a ForwardMergeAnswer) DecidesBaseMergesOnly() bool {
+	return !a.baseMergesOnlyMissing
+}
+
+func (a *ForwardMergeAnswer) UnmarshalJSON(data []byte) error {
+	type wire ForwardMergeAnswer
+	var raw struct {
+		wire
+		BaseMergesOnly *bool `json:"base_merges_only"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*a = ForwardMergeAnswer(raw.wire)
+	if raw.BaseMergesOnly == nil {
+		a.baseMergesOnlyMissing = true
+	} else {
+		a.BaseMergesOnly = *raw.BaseMergesOnly
+	}
+	return nil
 }
 
 type ForwardMergeResponse struct {
@@ -299,8 +325,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
-// A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
-var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// A commit is its whole id in lowercase hex, 40 digits in a SHA-1 repository or 64 in a SHA-256
+// one: no ref name, no abbreviation, nothing an option. The same rule reads the object ids git
+// prints, since a clone takes its origin's object format (repository.objectFormat). It is
+// packages/contracts' COMMIT_ID_PATTERN, the rule envoy's commitid holds every Dispatch route to,
+// spelled here because this package depends on the standard library alone; a test holds the two
+// equal (TestTheWorkersCommitRuleIsTheSharedOne).
+var shaRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
 // The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
@@ -323,11 +354,11 @@ func parseRepo(repo string) (string, error) {
 	return repo, nil
 }
 
-// parseCommit answers sha when it is a full commit SHA, and an error naming field when it is not.
+// parseCommit answers sha when it is a whole commit id, and an error naming field when it is not.
 // Every git argument the worker builds from a commit comes from its answer.
 func parseCommit(field, sha string) (string, error) {
 	if !shaRule.MatchString(sha) {
-		return "", fmt.Errorf("%s is not a full commit SHA (40 lowercase hex digits)", field)
+		return "", fmt.Errorf("%s is not a whole commit id (40 lowercase hex digits, or 64 for a SHA-256 repository)", field)
 	}
 	return sha, nil
 }

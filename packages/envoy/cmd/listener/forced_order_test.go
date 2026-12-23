@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -342,16 +343,8 @@ func (r *durableForcedRig) durableLed(info *natsgo.ConsumerInfo) bool {
 	return info.Cluster != nil && info.Cluster.Leader != ""
 }
 
-// The lease holder's create of a durable the server removed (startListenerSubscription, through
-// ensureListenerDurable and correctListenerDurable, the path a term's preparation and the
-// resubscribe after the probe finds the durable gone both take): the removed durable's held write
-// must not reach the one the holder creates, which has a name of its own, at deliver policy new, and
-// delivers every message stored after its create (requireCreatedAgainNew).
-func TestForcedOrderACreateAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
-	// second test hooking the server at once, and holds writes at that hook's hold points
-	// (HoldWrites, HoldNewer).
+//nolint:paralleltest // The forced-order hook is process-wide and cannot be installed by two tests at once.
+func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
@@ -365,17 +358,64 @@ func TestForcedOrderACreateAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMe
 	})
 }
 
-// The create row's own order, forced on an R1 cluster
-// (forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval): until the meta leader applies the
-// removal no member answers a read of the durable, and the lease holder's read of its current at a
-// term's start (consumernames' Ensure, through durableServer.Info), which it sends once, waits out
-// its whole bound. The holder's create after the removal (forcedorder.Servers.RemoveFromOutside)
-// must create the durable again under a name of its own. A removal that does not wait for the meta
-// leader to apply it fails here every time, with the create's own error.
+//nolint:paralleltest // The forced-order hook is process-wide and cannot be installed by two tests at once.
+func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
+		r.sameNameControl(t)
+		original := make(chan *natsgo.Msg, 4*durableMessages)
+		replacement := make(chan *natsgo.Msg, 4*durableMessages)
+		var physical string
+		named := make(chan struct{})
+		receiver := newDurableReceiver(durableReceiverOptions{
+			client:   r.client,
+			consumer: r.durable,
+			handle: func(ctx context.Context, msg *natsgo.Msg) {
+				meta, err := msg.Metadata()
+				if err != nil {
+					t.Errorf("read delivery metadata: %v", err)
+					return
+				}
+				select {
+				case <-named:
+				case <-ctx.Done():
+					return
+				}
+				// A late delivery from the original subscription says nothing about its replacement.
+				received := replacement
+				if meta.Consumer == physical {
+					received = original
+				}
+				select {
+				case received <- msg:
+				case <-ctx.Done():
+				}
+			},
+			refused: func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
+			logger:  listenerRigLogger(t, "forced-order receiver"),
+			timing:  testReceiveTiming(),
+		})
+		receiver.Start(nil)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			receiver.Stop(ctx)
+		})
+		awaitReceiving(t, receiver, "the receiver to bind the original durable")
+		physical = forcedDurableName(t, r.client, r.durable)
+		close(named)
+		seqs := r.publish(t, durableMessages)
+		held := r.ackHeld(t, physical, original, seqs)
+		r.RemoveFromOutside(t, r.conn, bus.Stream, physical, natsgo.MaxWait(30*time.Second))
+		ctx := t.Context()
+		r.createAfterTheHeldWrite(t, held, func() error {
+			return rebuildListenerDependencies(ctx, r.client, nil, func() error { return receiver.probe(ctx) }, receiver.resubscribe)
+		})
+		r.requireCreatedAgainNew(t, physical, seqs, replacement, "the durable the rebuild created")
+	})
+}
+
+//nolint:paralleltest // The forced-order hook is process-wide and cannot be installed by two tests at once.
 func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newDurableForcedRig), a process-wide CompareAndSwap that refuses a second
-	// test hooking the server at once, and holds the meta leader at that hook's MetaApply.
 	skipOnARefusedListener(t)
 	r := newDurableForcedRig(t, forcedorder.Topologies[1])
 	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })

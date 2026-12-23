@@ -170,7 +170,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			m2 := runRoleMessage(heldRole, "m2")
 			send(m2)
 			testwait.Receive(t, "B's session relay to read the claim of M2's role from the role bucket's leader", claim.Held())
-			js, err := publisher.JetStream()
+			js, err := publisher.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("run %d: open JetStream: %v", run, err)
 			}

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -24,24 +23,18 @@ import (
 // the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
 // record does not hold tells nobody.
 //
-// The fact's cause chooses the words, the notice kind and the warning line. A session no store
-// holds (gone, and a fact with no cause), a Claude Code claim's session with no transcript file
-// and a Claude Code session left behind because its role instructions changed since its
-// last launch are told as lost, in a notice of the kind session-lost, whose detail says which. A
-// session that the pod's launcher, older than this release, could not look up by its id, and that
-// Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
-// session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
-// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
-// outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
-// has a kind of its own.
+// A missing session, a Claude Code session without a transcript, or a changed Claude Code role
+// profile uses session-lost. If neither the older launcher nor Oh My Pi resumes by ID, or the
+// pod cannot guarantee the required Oh My Pi resume directory, the notice uses session-forgotten.
+// A backend or Claude Code role change also uses session-forgotten: the old transcript may still exist.
+// The notice headline names the kind, so the architect can distinguish these cases before reading
+// the detail.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is
 // read into an agent's prompt, so it is quoted as a Go string (strconv.Quote): the quotes bound it,
 // and a quote or a newline inside it is escaped rather than closing the one around it.
-// sessionStoreFault quotes its own detail for the same reason. The words of a forgotten session
-// carry no detail; they name the session the claim forgot (intake.SessionLost.Session), which the
-// agent's registration chose, quoted the same way.
+// The session name comes from the agent's registration and needs the same quoting.
 //
 // A lost session of a keyed claim names the agent, as the current plan identifies it: a token
 // named for its role can belong to a keyed or an unkeyed step. The fact's claim selects its stored
@@ -115,6 +108,13 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
 			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
 		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossBackendChanged, supervise.SessionLossClaudeRoleChanged:
+		kind = "session-forgotten"
+		told = fmt.Sprintf("%s forgot the session it recorded, %s: %s. "+
+			"The daemon did not delete the transcript. %s starts a fresh session with no earlier turns.",
+			subject, strconv.Quote(fact.Session), strconv.Quote(fact.Detail), runner)
+		line = "workflow: a worker forgot a session incompatible with its next launch"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {

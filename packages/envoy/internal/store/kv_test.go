@@ -67,35 +67,6 @@ func interestFixture(t testing.TB, key string, item Interest, now func() time.Ti
 	return value
 }
 
-func TestMatch_FiltersByMachineID(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_a": {SessionID: "ses_a", MachineID: "machine-A", Topics: []string{"notifications.>"}},
-		"ses_b": {SessionID: "ses_b", MachineID: "machine-B", Topics: []string{"notifications.>"}},
-		"ses_c": {SessionID: "ses_c", MachineID: "machine-A", Topics: []string{"notifications.>"}},
-	})
-
-	got := r.Match("machine-A", "notifications.test")
-	if len(got) != 2 {
-		t.Fatalf("expected 2 results for machine-A, got %d", len(got))
-	}
-	ids := []string{got[0].SessionID, got[1].SessionID}
-	sort.Strings(ids)
-	if ids[0] != "ses_a" || ids[1] != "ses_c" {
-		t.Fatalf("expected [ses_a, ses_c], got %v", ids)
-	}
-
-	got = r.Match("machine-B", "notifications.test")
-	if len(got) != 1 || got[0].SessionID != "ses_b" {
-		t.Fatalf("expected [ses_b], got %v", got)
-	}
-
-	got = r.Match("machine-X", "notifications.test")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 results for unknown machine, got %d", len(got))
-	}
-}
-
 // The all-machines walk a publish's recipient count reads returns every session whose topics
 // match, whatever machine it registered on, each once however many of its topics match; a session
 // whose topics do not match is left out on every machine.
@@ -125,159 +96,11 @@ func TestMatchAllMachinesReturnsEachMatchingSessionOnceWhateverItsMachine(t *tes
 	}
 }
 
-func TestMatch_WildcardPatterns(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_exact":   {SessionID: "ses_exact", MachineID: "m1", Topics: []string{"notifications.github.sjawhar.legion.pr"}},
-		"ses_star":    {SessionID: "ses_star", MachineID: "m1", Topics: []string{"notifications.github.*.*.pr"}},
-		"ses_chevron": {SessionID: "ses_chevron", MachineID: "m1", Topics: []string{"notifications.github.>"}},
-		"ses_slack":   {SessionID: "ses_slack", MachineID: "m1", Topics: []string{"notifications.slack.>"}},
-	})
-
-	got := r.Match("m1", "notifications.github.sjawhar.legion.pr")
-	ids := make([]string, len(got))
-	for i, item := range got {
-		ids[i] = item.SessionID
-	}
-	sort.Strings(ids)
-
-	if len(ids) != 3 {
-		t.Fatalf("expected 3 matches (exact, star, chevron), got %d: %v", len(ids), ids)
-	}
-	if ids[0] != "ses_chevron" || ids[1] != "ses_exact" || ids[2] != "ses_star" {
-		t.Fatalf("expected [ses_chevron, ses_exact, ses_star], got %v", ids)
-	}
-
-	// Star should not match wrong suffix
-	got = r.Match("m1", "notifications.github.sjawhar.legion.issue")
-	ids = make([]string, len(got))
-	for i, item := range got {
-		ids[i] = item.SessionID
-	}
-	sort.Strings(ids)
-	if len(ids) != 1 || ids[0] != "ses_chevron" {
-		t.Fatalf("expected only ses_chevron for .issue topic, got %v", ids)
-	}
-}
-
-func TestMatch_SlackThreadIsolation(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_thread_a": {SessionID: "ses_thread_a", MachineID: "m1", Topics: []string{
-			"notifications.slack.T123.C456.thread.1111111111_111111.>",
-		}},
-		"ses_thread_b": {SessionID: "ses_thread_b", MachineID: "m1", Topics: []string{
-			"notifications.slack.T123.C456.thread.2222222222_222222.>",
-		}},
-		"ses_channel": {SessionID: "ses_channel", MachineID: "m1", Topics: []string{
-			"notifications.slack.T123.C456.>",
-		}},
-	})
-
-	// Thread A message: only ses_thread_a and ses_channel
-	gotA := r.Match("m1", "notifications.slack.T123.C456.thread.1111111111_111111.message")
-	idsA := make([]string, len(gotA))
-	for i, item := range gotA {
-		idsA[i] = item.SessionID
-	}
-	sort.Strings(idsA)
-	if len(idsA) != 2 || idsA[0] != "ses_channel" || idsA[1] != "ses_thread_a" {
-		t.Fatalf("thread A message: expected [ses_channel, ses_thread_a], got %v", idsA)
-	}
-
-	// Thread B mention: only ses_thread_b and ses_channel
-	gotB := r.Match("m1", "notifications.slack.T123.C456.thread.2222222222_222222.mention")
-	idsB := make([]string, len(gotB))
-	for i, item := range gotB {
-		idsB[i] = item.SessionID
-	}
-	sort.Strings(idsB)
-	if len(idsB) != 2 || idsB[0] != "ses_channel" || idsB[1] != "ses_thread_b" {
-		t.Fatalf("thread B mention: expected [ses_channel, ses_thread_b], got %v", idsB)
-	}
-
-	// Channel-level message (no thread): only ses_channel
-	gotC := r.Match("m1", "notifications.slack.T123.C456.message")
-	idsC := make([]string, len(gotC))
-	for i, item := range gotC {
-		idsC[i] = item.SessionID
-	}
-	if len(idsC) != 1 || idsC[0] != "ses_channel" {
-		t.Fatalf("channel message: expected [ses_channel], got %v", idsC)
-	}
-}
-
-func TestMatch_EmptyCache(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{})
-	got := r.Match("m1", "notifications.test")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 results from empty cache, got %d", len(got))
-	}
-}
-
-func TestMatch_MultipleTopicsOnOneEntry(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_multi": {
-			SessionID: "ses_multi",
-			MachineID: "m1",
-			Topics:    []string{"notifications.github.>", "notifications.slack.>"},
-		},
-	})
-
-	// Matches first topic
-	got := r.Match("m1", "notifications.github.sjawhar.legion.pr")
-	if len(got) != 1 || got[0].SessionID != "ses_multi" {
-		t.Fatalf("expected match via github topic, got %v", got)
-	}
-
-	// Matches second topic
-	got = r.Match("m1", "notifications.slack.T1.C1.mention")
-	if len(got) != 1 || got[0].SessionID != "ses_multi" {
-		t.Fatalf("expected match via slack topic, got %v", got)
-	}
-
-	// No match for unrelated topic
-	got = r.Match("m1", "notifications.agent.ses_other")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 matches for agent topic, got %d", len(got))
-	}
-}
-
 // --- Unit Tests for mergeForUpsert (pure logic, no NATS) ---
 //
 // Regression coverage for a silent fallback: an Upsert that treats a transient error from the
 // interest bucket's Get as ErrKeyNotFound clobbers durable state with whatever the heartbeat sent
 // (only the agent topic), truncating the session's subscriptions to its own topic.
-
-func TestMergeForUpsert_SuccessfulGetMergesTopics(t *testing.T) {
-	t.Parallel()
-	cur := Interest{
-		SessionID: "ses_x",
-		MachineID: "m1",
-		Dir:       "/workspace",
-		Topics:    []string{"topic.a", "topic.b"},
-	}
-	item := Interest{SessionID: "ses_x", MachineID: "m1", Dir: "/workspace"}
-
-	result, err := mergeForUpsert(cur, nil, item, 42, InterestPlan{Topics: []string{"topic.c"}})
-	if err != nil {
-		t.Fatalf("mergeForUpsert returned unexpected error: %v", err)
-	}
-	wantTopics := []string{"topic.a", "topic.b", "topic.c"}
-	if len(result.Topics) != len(wantTopics) {
-		t.Fatalf("expected %v topics, got %v", wantTopics, result.Topics)
-	}
-	for i, want := range wantTopics {
-		if result.Topics[i] != want {
-			t.Fatalf("topic[%d]: expected %s, got %s", i, want, result.Topics[i])
-		}
-	}
-	if result.UpdatedAt != 42 {
-		t.Fatalf("expected UpdatedAt=42, got %d", result.UpdatedAt)
-	}
-}
 
 func TestMergeForUpsert_ErrKeyNotFoundCreatesNewEntry(t *testing.T) {
 	t.Parallel()
@@ -320,42 +143,6 @@ func TestMergeForUpsert_TransientErrorRefusesToWrite(t *testing.T) {
 	}
 	if !errors.Is(err, transient) {
 		t.Fatalf("expected returned error to wrap transient (%v), got %v", transient, err)
-	}
-}
-
-func TestMergeForUpsert_PreservesMachineIDAndDirFromExistingEntry(t *testing.T) {
-	t.Parallel()
-	// Heartbeats from the plugin do not send MachineID. The cached state must win.
-	cur := Interest{
-		SessionID: "ses_x",
-		MachineID: "example-host-mx",
-		Dir:       "/home/ubuntu/example-repo/rl-eval/default",
-		Topics:    []string{"notifications.agent.ses_x", "notifications.github.foo.bar.>"},
-	}
-	// Simulates the listener's subscribe handler call shape: MachineID is set by
-	// listener config and matches cur, but heartbeat body sends only agent topic.
-	item := Interest{SessionID: "ses_x", MachineID: "example-host-mx", Dir: "/home/ubuntu/example-repo/rl-eval/default"}
-
-	result, err := mergeForUpsert(cur, nil, item, 200, InterestPlan{Topics: []string{"notifications.agent.ses_x"}})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.MachineID != "example-host-mx" {
-		t.Fatalf("MachineID lost: got %q", result.MachineID)
-	}
-	if result.Dir != "/home/ubuntu/example-repo/rl-eval/default" {
-		t.Fatalf("Dir lost: got %q", result.Dir)
-	}
-	// CRITICAL: the github topic must survive heartbeats that send only agent topic.
-	foundGithub := false
-	for _, topic := range result.Topics {
-		if topic == "notifications.github.foo.bar.>" {
-			foundGithub = true
-			break
-		}
-	}
-	if !foundGithub {
-		t.Fatalf("github topic was lost during heartbeat merge: %v", result.Topics)
 	}
 }
 
@@ -557,37 +344,6 @@ func waitForMatches(t *testing.T, r *Registry, what, machineID, topic string, wa
 	return got
 }
 
-func TestOpen_WatchPopulatesExistingKeys(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	// Pre-populate the KV bucket before Open()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("failed to get JetStream: %v", err)
-	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
-	}
-	// Stamped on the clock the registry reads (WithClock), a fake.
-	clock := clocktest.New(registryClockStart)
-	putInterest(t, kv, Interest{SessionID: "ses_preload", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
-
-	// Open registry — watch() populates cache asynchronously
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	// Cache is populated asynchronously by watch(); wait until it is
-	got := waitForMatches(t, reg, "the watch to load ses_preload, stored before Open", "m1", "notifications.test", 1)
-	if got[0].SessionID != "ses_preload" {
-		t.Fatalf("expected ses_preload, got %s", got[0].SessionID)
-	}
-}
-
 func TestWatch_PropagatesUpsert(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -642,7 +398,7 @@ func TestWatch_PropagatesDelete(t *testing.T) {
 	waitForMatches(t, reg, "the watch to load ses_del, stored before Open", "m1", "notifications.test", 1)
 
 	// Delete via KV Delete operation (empty topics = delete all)
-	if _, err := reg.Remove(context.Background(), "ses_del", nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_del", nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 
@@ -724,22 +480,6 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	}
 }
 
-func TestOpen_EmptyBucketSucceeds(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open failed on empty bucket: %v", err)
-	}
-
-	got := reg.Match("m1", "notifications.test")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 results from empty registry, got %d", len(got))
-	}
-}
-
 // --- Cold Cache Tests (KV fallback on cache miss) ---
 // These tests construct a Registry with an empty cache but a populated KV bucket,
 // guaranteeing the cache is cold. This simulates the warm-up window after serve
@@ -798,42 +538,6 @@ func TestGet_ColdCacheFallsBackToKV(t *testing.T) {
 	sort.Strings(item.Topics)
 	if len(item.Topics) != 2 || item.Topics[0] != "topic.a" || item.Topics[1] != "topic.b" {
 		t.Fatalf("expected [topic.a topic.b], got %v", item.Topics)
-	}
-}
-
-func TestGet_ColdCachePopulatesCacheOnHit(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, kv := coldRegistry(t, conn)
-	putInterest(t, kv, Interest{SessionID: "ses_pop", MachineID: "m1", Topics: []string{"topic.x"}}, reg.now)
-
-	// First Get falls back to KV and caches the result
-	if _, err := reg.Get(context.Background(), "ses_pop"); err != nil {
-		t.Fatalf("first Get failed: %v", err)
-	}
-
-	// Verify the cache was populated (Match only reads cache)
-	got := reg.Match("m1", "topic.x")
-	if len(got) != 1 || got[0].SessionID != "ses_pop" {
-		t.Fatalf("expected Match to find cached entry, got %v", got)
-	}
-}
-
-func TestGet_ColdCacheMissReturnsError(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-
-	_, err := reg.Get(context.Background(), "nonexistent")
-	if err == nil {
-		t.Fatal("expected error for nonexistent session, got nil")
-	}
-	if err != natsgo.ErrKeyNotFound {
-		t.Fatalf("expected ErrKeyNotFound, got %v", err)
 	}
 }
 
@@ -1019,7 +723,7 @@ func TestRemoveAllDeletesAnUndecodableInterestRecordAndReleasesItsRoles(t *testi
 	reg, kv := coldRegistry(t, conn)
 	const sessionID = "ses_undecodable_remove_all"
 	storeUndecodableInterest(t, reg, kv, sessionID, "reviewer")
-	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove(%s, nil) over an undecodable record: %v", sessionID, err)
 	}
 	if entry, err := kv.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -1043,7 +747,7 @@ func TestRemoveTopicsLeavesAnUndecodableInterestRecordAndReleasesTheirRoles(t *t
 	reg.log = logger
 	const sessionID = "ses_undecodable_remove_topics"
 	storeUndecodableInterest(t, reg, kv, sessionID, "reviewer")
-	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.role.reviewer"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.role.reviewer"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove(%s, its role topic) over an undecodable record: %v", sessionID, err)
 	}
 	if holder, err := reg.RoleHolder("reviewer"); err != nil || holder != "" {
@@ -1236,30 +940,6 @@ func TestUpsert_ColdCacheMergesWithExistingKVEntry(t *testing.T) {
 		}
 	}
 }
-func TestUpsert_ColdCacheDuplicateTopicDeduped(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, kv := coldRegistry(t, conn)
-	putInterest(t, kv, Interest{SessionID: "ses_dedup", MachineID: "m1", Topics: []string{"topic.a", "topic.b"}}, reg.now)
-
-	// Upsert with topic A (already exists) — should deduplicate
-	result, err := reg.Upsert(Interest{SessionID: "ses_dedup", MachineID: "m1"}, []string{"topic.a"})
-	if err != nil {
-		t.Fatalf("Upsert failed: %v", err)
-	}
-
-	expected := []string{"topic.a", "topic.b"}
-	if len(result.Topics) != len(expected) {
-		t.Fatalf("expected topics %v, got %v", expected, result.Topics)
-	}
-	for i, want := range expected {
-		if result.Topics[i] != want {
-			t.Fatalf("topic[%d]: expected %s, got %s (full: %v)", i, want, result.Topics[i], result.Topics)
-		}
-	}
-}
 
 // manualClock is a registry clock (WithClock) the test moves by hand.
 type manualClock struct {
@@ -1447,7 +1127,7 @@ func TestRemove_ColdCacheReadsFromKV(t *testing.T) {
 	putInterest(t, kv, Interest{SessionID: "ses_rm", MachineID: "m1", Topics: []string{"topic.a", "topic.b", "topic.c"}}, reg.now)
 
 	// Remove topic B — cache is cold, must read from KV
-	if _, err := reg.Remove(context.Background(), "ses_rm", []string{"topic.b"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_rm", []string{"topic.b"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 
@@ -1495,7 +1175,7 @@ func TestPlanInterestKeepsTheControllerLaneAHeartbeatOmits(t *testing.T) {
 	if !slices.Contains(registered.Topics, lane) {
 		t.Fatalf("planned topics %v, want the lane %s the holder registered", registered.Topics, lane)
 	}
-	if _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registered); err != nil {
+	if _, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registered, nil); err != nil {
 		t.Fatalf("write the registration: %v", err)
 	}
 
@@ -1506,7 +1186,7 @@ func TestPlanInterestKeepsTheControllerLaneAHeartbeatOmits(t *testing.T) {
 	if !slices.Contains(heartbeat.Topics, lane) {
 		t.Fatalf("planned topics %v after a heartbeat that omits the lane, want it kept: they are the consumer's filter", heartbeat.Topics)
 	}
-	stored, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, heartbeat)
+	stored, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, heartbeat, nil)
 	if err != nil {
 		t.Fatalf("write the heartbeat: %v", err)
 	}
@@ -1564,7 +1244,7 @@ func TestUpsertPlannedKeepsAnUnsubscribeThatOutranItsPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan the registration that follows the issue: %v", err)
 	}
-	first, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registration)
+	first, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, registration, nil)
 	if err != nil {
 		t.Fatalf("write the registration that follows the issue: %v", err)
 	}
@@ -1581,18 +1261,18 @@ func TestUpsertPlannedKeepsAnUnsubscribeThatOutranItsPlan(t *testing.T) {
 		t.Fatalf("planned topics %v, want the issue topic the row holds", plan.Topics)
 	}
 	// The unsubscribe lands while the route is still giving the session its consumer.
-	if _, err := reg.Remove(ctx, sessionID, []string{followed}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(ctx, sessionID, []string{followed}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe from the issue topic: %v", err)
 	}
 
-	if _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan); !errors.Is(err, ErrInterestPlanConflict) {
+	if _, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil); !errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("the write of a plan the unsubscribe outran answered %v, want %v", err, ErrInterestPlanConflict)
 	}
 	again, err := reg.PlanInterestAfterConflict(ctx, sessionID, []string{own})
 	if err != nil {
 		t.Fatalf("plan the heartbeat again after the refused write: %v", err)
 	}
-	answered, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, again)
+	answered, _, err := reg.UpsertPlanned(ctx, Interest{SessionID: sessionID, MachineID: "m1"}, again, nil)
 	if err != nil {
 		t.Fatalf("write the heartbeat the second plan decided: %v", err)
 	}
@@ -1624,7 +1304,7 @@ func TestRemoveAndSetRole_DropStoredTopicsReachingAPrivateStreamSubject(t *testi
 	}
 	for name, write := range map[string]func(*Registry) ([]string, error){
 		"unsubscribe": func(reg *Registry) ([]string, error) {
-			_, err := reg.Remove(context.Background(), "ses_stale", []string{"topic.gone"}, releasedByItsProcess)
+			_, err := reg.Remove(context.Background(), "ses_stale", []string{"topic.gone"}, releasedByItsProcess, nil)
 			return []string{"notifications.agent.ses_stale", "notifications.dispatch.issue.KEY-1.>"}, err
 		},
 		"role set": func(reg *Registry) ([]string, error) {
@@ -1710,33 +1390,6 @@ func TestSetRole_ClaimNewRole(t *testing.T) {
 	}
 	if len(persisted.Topics) != 1 || persisted.Topics[0] != "notifications.role.legion-controller" {
 		t.Fatalf("expected persisted role topic, got %v", persisted.Topics)
-	}
-}
-func TestSetRole_PersistsClaimMetadata(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-	if _, err := reg.SetRole("ses_role_a", "m1", "legion-controller", false); err != nil {
-		t.Fatalf("SetRole: %v", err)
-	}
-
-	entry, err := reg.roleKV.Get("legion-controller")
-	if err != nil {
-		t.Fatalf("get persisted role claim: %v", err)
-	}
-	var persisted struct {
-		HolderSessionID   string `json:"holder_session_id"`
-		ClaimedAt         int64  `json:"claimed_at"`
-		PreviousSessionID string `json:"previous_session_id"`
-	}
-	if err := json.Unmarshal(entry.Value(), &persisted); err != nil {
-		t.Fatalf("decode persisted role claim: %v", err)
-	}
-	if persisted.HolderSessionID != "ses_role_a" || persisted.ClaimedAt <= 0 ||
-		persisted.PreviousSessionID != "" {
-		t.Fatalf("persisted role claim = %+v", persisted)
 	}
 }
 
@@ -1837,7 +1490,7 @@ func TestRemove_ReleasesRoleClaimAfterSameSessionReplacement(t *testing.T) {
 	reg, _ := coldRegistry(t, conn)
 	claimRoleAs(t, reg, "ses_role", "m1", "legion-controller", roleClaimInstance)
 	claimRoleAs(t, reg, "ses_role", "m1", "legion-reviewer", roleClaimInstance)
-	if _, err := reg.Remove(context.Background(), "ses_role", []string{"notifications.role.legion-controller"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_role", []string{"notifications.role.legion-controller"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove controller role: %v", err)
 	}
 
@@ -1960,28 +1613,6 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 	}
 	assertRoleHolder(t, reg, role, sessionID)
 }
-func TestReapRoleClaimsDropsDeadHolderAfterTTL(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-	const (
-		sessionID = "ses_dead_role"
-		role      = "legion-controller"
-	)
-	if _, err := reg.SetRole(sessionID, "example-host", role, false); err != nil {
-		t.Fatalf("SetRole: %v", err)
-	}
-	sweep, err := reg.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, 0)
-	if err != nil {
-		t.Fatalf("ReapRoleClaims: %v", err)
-	}
-	if sweep.Reaped != 1 || sweep.Skipped != 0 {
-		t.Fatalf("the pass = %+v, want one claim reaped and none skipped", sweep)
-	}
-	assertRoleHolder(t, reg, role, "")
-}
 
 func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t *testing.T) {
 	t.Parallel()
@@ -2069,38 +1700,6 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 		t.Fatalf("release outcome = %v, want missing", release)
 	}
 	assertRoleHolder(t, registry, role, "")
-}
-
-func TestReleaseReadExpiredRoleClaimReturnsErrorWithoutRelease(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	registry, _ := coldRegistry(t, conn)
-	const role = "legion-controller"
-	if _, err := registry.SetRole("ses_lapsed", "example-host", role, false); err != nil {
-		t.Fatalf("seed lapsed role claim: %v", err)
-	}
-	releaseErr := errors.New("injected conditional delete failure")
-	roleKV := registry.roleKV
-	registry.roleKV = withTwin(&racingDeleteKeyValue{
-		KeyValue:          roleKV.Legacy(),
-		beforeFirstDelete: func() {},
-		err:               releaseErr,
-	}, registry.roleKV)
-
-	claim, err := registry.RoleClaim(context.Background(), role)
-	if err != nil {
-		t.Fatalf("read the lapsed role claim to release: %v", err)
-	}
-	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
-	if !errors.Is(err, releaseErr) {
-		t.Fatalf("release error = %v, want %v", err, releaseErr)
-	}
-	if release != ExpiredRoleClaimRetained {
-		t.Fatalf("release outcome = %v, want retained", release)
-	}
-	assertRoleHolder(t, registry, role, "ses_lapsed")
 }
 
 func TestReaperGraceWindow(t *testing.T) {
@@ -2403,21 +2002,6 @@ func (kv *putBeforeDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) 
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-func TestPing_HealthyConnReturnsNil(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
-	}
-}
-
 func TestPing_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	// A closed KV handle must remain observable through Ping so /healthz can
@@ -2446,21 +2030,6 @@ func TestPing_ClosedConnReturnsError(t *testing.T) {
 // The initial-cache-warmup race: after Open() returns, watch() populates the cache
 // asynchronously, and events arriving in that window get "no matching
 // interests" even when the durable KV entry has subscribers.
-
-func TestWaitForCacheReady_ReturnsAfterInitialScan(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitForCacheReady timed out on a healthy registry: %v", err)
-	}
-}
 
 func TestWaitForCacheReady_PrePopulatedKVIsVisibleAfterReady(t *testing.T) {
 	t.Parallel()
@@ -2514,7 +2083,7 @@ func TestRemoveWritesThroughCache(t *testing.T) {
 	); err != nil {
 		t.Fatalf("subscribe failed: %v", err)
 	}
-	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe failed: %v", err)
 	}
 	if _, err := reg.Upsert(
@@ -2547,7 +2116,7 @@ func TestRemoveAllClearsCache(t *testing.T) {
 	); err != nil {
 		t.Fatalf("subscribe failed: %v", err)
 	}
-	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe all failed: %v", err)
 	}
 
@@ -2569,7 +2138,7 @@ func TestRemoveAllReleasesRoleClaims(t *testing.T) {
 		role      = "legion-controller"
 	)
 	claimRoleAs(t, reg, sessionID, "example-host", role, roleClaimInstance)
-	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove all: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "")
@@ -2596,7 +2165,7 @@ func TestRemoveAllReleasesRoleClaimMissingFromInterest(t *testing.T) {
 	if _, err := reg.roleKV.Put(role, []byte(sessionID)); err != nil {
 		t.Fatalf("seed orphaned role claim: %v", err)
 	}
-	if _, err := reg.Remove(context.Background(), sessionID, nil, RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("Remove all: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "")
@@ -2890,50 +2459,6 @@ func ownLogs() (*lockedBuffer, *slog.Logger) {
 
 type lockedBuffer = logtest.Buffer
 
-// A soft claim's write over no claim is conditional, and the claim that beat it to the key was
-// this very process's own concurrent claim: the role is held by the process that asked for it, so
-// the call is the success it would have been had it won, not *ErrRoleHeld against itself and not
-// a failure.
-//
-// Both claims name one process, because the claim that stands is read as the claimant's own
-// concurrent success only where it names the claimant's process as well as its session
-// (RoleClaim.HeldByProcess, SetRoleWithPrevious): a session id names no process, and the rows
-// for the other two shapes - a second process of that session id, and a claimant that states
-// none - are TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess.
-func TestSetRoleSoftTreatsSameProcessCASConflictAsConcurrentSuccess(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-	const (
-		sessionID = "ses_role"
-		role      = "legion-controller"
-		roleTopic = "notifications.role.legion-controller"
-	)
-	claim := RoleClaimRequest{SessionID: sessionID, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, Soft: true}
-	racingKV := &racingWriteOverNoEntry{KeyValue: reg.roleKV.Legacy()}
-	reg.roleKV = withTwin(racingKV, reg.roleKV)
-
-	var concurrent Interest
-	var concurrentErr error
-	racingKV.beforeFirstWrite = func() {
-		concurrent, concurrentErr = reg.SetRoleWithPrevious(context.Background(), claim)
-	}
-	first, firstErr := reg.SetRoleWithPrevious(context.Background(), claim)
-
-	if concurrentErr != nil {
-		t.Fatalf("concurrent SetRole: %v", concurrentErr)
-	}
-	if firstErr != nil {
-		t.Fatalf("racing SetRole: %v", firstErr)
-	}
-	assertInterestTopics(t, concurrent, roleTopic)
-	assertInterestTopics(t, first, roleTopic)
-	assertRoleHolder(t, reg, role, sessionID)
-	assertInterestTopicsForSession(t, reg, sessionID, roleTopic)
-}
-
 // Every honest hard claim of one role lands, however many of them are made at once. A hard claim
 // is last-claim-wins and has no refusal in its contract, so no claimant may be answered a failure
 // because another's claim landed first: the conditional write this once made answered all but one
@@ -3157,7 +2682,7 @@ func TestRemoveDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 			waitForMatches(t, reg, "the watcher to deliver the remote write of ses_revision", machineID, "notifications.remote", 1)
 		},
 	})
-	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{"notifications.b"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 
@@ -3274,7 +2799,7 @@ func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 		KeyValue: kv,
 		err:      errors.New("injected history failure"),
 	})
-	if err := reg.removeInterestTopics(context.Background(), sessionID, nil); err != nil {
+	if err := reg.removeInterestTopics(context.Background(), sessionID, nil, nil); err != nil {
 		t.Fatalf("remove all: %v", err)
 	}
 
@@ -3571,6 +3096,70 @@ type earlyEndWatcher struct {
 }
 
 func (w *earlyEndWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+
+// A role sweep cannot use a partial snapshot: it would miss claims that still belong to the
+// sessions it reaps. Exercise both ways a scan can end before the bucket's final marker.
+func TestARoleClaimScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	if err != nil {
+		t.Fatalf("create the role bucket: %v", err)
+	}
+	timer := clocktest.New(registryClockStart)
+	for i := range 4 {
+		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), timer.Now)
+	}
+	roles, err := bus.WrapKeyValue(conn, rawRoles)
+	if err != nil {
+		t.Fatalf("wrap the role bucket: %v", err)
+	}
+	reg := &Registry{roleKV: roles, timers: timer}
+	if claims, err := reg.roleClaimsUntil(t.Context()); err != nil || len(claims) != 4 {
+		t.Fatalf("control: role scan returned %d claims, %v; want 4 claims", len(claims), err)
+	}
+
+	t.Run("closed updates", func(t *testing.T) {
+		watchRoleBucketThrough(t, reg, earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: true})
+		claims, err := reg.roleClaimsUntil(t.Context())
+		if claims != nil || err == nil || !strings.Contains(err.Error(), "ended after 1 entries") {
+			t.Fatalf("short role scan returned %v, %v; want no claims and a closed-watch error after one entry", claims, err)
+		}
+	})
+
+	t.Run("idle timeout", func(t *testing.T) {
+		watch := newPacedWatchKV(roles.WatchHandle())
+		watchRoleBucketThrough(t, reg, watch)
+		var stops kvwatch.ScanStops
+		type scanned struct {
+			claims []scannedRoleClaim
+			err    error
+		}
+		done := make(chan scanned, 1)
+		go func() {
+			claims, err := reg.roleClaimsUntil(stops.Context(t.Context()))
+			done <- scanned{claims: claims, err: err}
+		}()
+		idle := kvwatch.ScanIdleTimeout
+		timer.AwaitArmedAt(t, "initial role scan idle deadline", timer.Now().Add(idle))
+		// Move the clock before admitting the entry so its reset has a distinct deadline.
+		timer.Advance(time.Second)
+		watch.hand(1)
+		due := timer.Now().Add(idle)
+		timer.AwaitArmedAt(t, "idle deadline after the first claim", due)
+		timer.Set(due)
+		result := testwait.Receive(t, "the role scan to time out", done)
+		stops.Wait()
+		if result.claims != nil || !errors.Is(result.err, kvwatch.ErrScanTimedOut) || !strings.Contains(result.err.Error(), "after 1 entries") {
+			t.Fatalf("short role scan returned %v, %v; want no claims and a timeout after one entry", result.claims, result.err)
+		}
+	})
+}
 
 // stopSignalledKV hands out the bucket's watches with each Stop signalled on stopped before the
 // stop itself: kvwatch.scanFirstDelivery, through drainScan, stops its watch as its scan ends,

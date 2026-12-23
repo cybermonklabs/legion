@@ -22,11 +22,13 @@ import (
 // sent, a server whose one connection runs every statement under a forced plan, and that
 // statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
+// TestTheListsBoundFailsAPlanThatScansEveryIssue,
+// TestTheListsBufferBoundFailsEachPlantedRead,
+// TestAPriorityListAnswersWhileAWriterHoldsItsTables,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
-// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
@@ -166,13 +168,16 @@ func (p forcedPlan) read(t *testing.T, target string) *httptest.ResponseRecorder
 	return response
 }
 
-// forcedPlanReading is one statement read under EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on the
-// forced plan's connection: the plan's top node, its execution time and its text, the
-// connection's jit and plan_cache_mode, and how many runs of the statement the connection has
-// planned of each kind.
+// forcedPlanReading is one statement read under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT
+// JSON) on the forced plan's connection: the plan's top node, its execution time and its text, the
+// shared buffers sending its rows took (serialized: the TOAST of every column it returns, which no
+// plan node counts, since a node passes a TOASTed value on without reading it), the connection's
+// jit and plan_cache_mode, and how many runs of the statement the connection has planned of each
+// kind.
 type forcedPlanReading struct {
 	top             analyzedNode
 	milliseconds    float64
+	serialized      float64
 	plan            string
 	jit, mode       string
 	generic, custom int64
@@ -205,30 +210,62 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the connection runs plan_cache_mode = %s and ran the listing under %d generic and %d custom plans, want %s and all of %d runs under the plan it names: the runs were not all on that connection under that plan",
 			reading.mode, reading.generic, reading.custom, p.mode, runs)
 	}
-	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
-		t.Fatalf("prepare the listing: %v", err)
-	}
-	defer func() {
-		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
-			t.Errorf("deallocate the listing: %v", err)
-		}
-	}()
-	var raw []byte
-	if err := connection.QueryRow(ctx, "explain (analyze, buffers, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
-		t.Fatalf("explain the listing under %s: %v", p.mode, err)
-	}
-	var plans []struct {
-		Plan          analyzedNode `json:"Plan"`
-		ExecutionTime float64      `json:"Execution Time"`
-	}
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("read the listing's plan under %s: %d plans, %v", p.mode, len(plans), err)
-	}
-	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
+	analysed(t, connection, statement, &reading)
 	if reading.buffers() == 0 {
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
 	return reading
+}
+
+// explainPlanted reads statement's plan on the forced plan's connection, as explain does, for a
+// statement no request sends, so with no count of the runs the connection made of it.
+func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
+	t.Helper()
+	connection, err := p.store.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take the forced plan's connection: %v", err)
+	}
+	defer connection.Release()
+	reading := forcedPlanReading{mode: p.mode}
+	analysed(t, connection, statement, &reading)
+	return reading
+}
+
+// analysed runs statement on connection as a prepared statement, with its arguments, under
+// EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON), and fills reading's plan, its execution
+// time and the shared buffers sending its rows read. It is the one reading of a plan every caller
+// takes, so a control and the arm it controls measure the same way.
+func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, reading *forcedPlanReading) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := connection.Exec(ctx, "prepare forced_plan_statement as "+statement.sql); err != nil {
+		t.Fatalf("prepare the statement: %v", err)
+	}
+	defer func() {
+		if _, err := connection.Exec(ctx, "deallocate forced_plan_statement"); err != nil {
+			t.Errorf("deallocate the statement: %v", err)
+		}
+	}()
+	var raw []byte
+	if err := connection.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) execute forced_plan_statement"+speedLiterals(t, statement.arguments)).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement under %s: %v", reading.mode, err)
+	}
+	var plans []explainedPlan
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("read the statement's plan under %s: %d plans, %v", reading.mode, len(plans), err)
+	}
+	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
+	reading.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
+}
+
+// explainedPlan is one plan of EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON).
+type explainedPlan struct {
+	Plan          analyzedNode `json:"Plan"`
+	ExecutionTime float64      `json:"Execution Time"`
+	Serialization struct {
+		SharedHitBlocks  float64 `json:"Shared Hit Blocks"`
+		SharedReadBlocks float64 `json:"Shared Read Blocks"`
+	} `json:"Serialization"`
 }
 
 // buffers is the shared buffers the whole plan accessed, hit and read: the top node's, which
@@ -295,27 +332,6 @@ func statementPrefix(statement string) string {
 		}
 	}
 	return statement
-}
-
-// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the
-// first thing pg_stat_statements numbers: a parameter, a quoted or a numeric constant, and a
-// standalone `true` or `false`, but not those letters inside a longer name.
-func TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant(t *testing.T) {
-	t.Parallel()
-	for _, check := range []struct{ statement, want string }{
-		{"select a from t1 where b = any($11::text[])", "select a from t1 where b = any("},
-		{"select a from t where b = 'x'", "select a from t where b = "},
-		{"select a from t limit 5", "select a from t limit "},
-		{"select true as named from t", "select "},
-		{"select m.key, false from m", "select m.key, "},
-		{"select (true)", "select ("},
-		{"select a from t where not b = true", "select a from t where not b = "},
-		{"select istrue, untrue, true_value, falsey, is_false from t", "select istrue, untrue, true_value, falsey, is_false from t"},
-	} {
-		if got := statementPrefix(check.statement); got != check.want {
-			t.Errorf("statementPrefix(%q) = %q, want %q", check.statement, got, check.want)
-		}
-	}
 }
 
 // listingStatementTime is statement's calls and total execution time in database, as

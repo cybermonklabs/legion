@@ -6,9 +6,13 @@ import { ownGroup } from "./own-group";
 import { rowWaits } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 
-// The Claude Code backend proof's credential guard, taken from claude-backend-tmux.sh and run
-// against live processes this suite starts, with lib/rig.sh sourced as the script sources it.
-const fn = scriptFunctions(join(import.meta.dir, "..", "claude-backend-tmux.sh"));
+// The Claude Code backend proof's credential guard, taken from lib/tmux-deployment.sh, the
+// deployment claude-backend-tmux.sh sources, and run against live processes this suite starts, with
+// lib/rig.sh sourced as the script sources it.
+const fn = scriptFunctions(
+  join(import.meta.dir, "..", "claude-backend-tmux.sh"),
+  join(import.meta.dir, "tmux-deployment.sh")
+);
 const rig = join(import.meta.dir, "rig.sh");
 const root = join(import.meta.dir, "..", "..", "..");
 const guards = ["read_environ", "endpoint_mismatch"].map(fn).join("\n");
@@ -40,7 +44,7 @@ spawn() {
   // hangs the runner up where that group is orphaned, as in a Legion pod.
   const result = Bun.spawnSync(ownGroup(["bash", "-c", `${prelude}\n${body}`]), {
     cwd: dir,
-    env: { PATH: process.env.PATH ?? "", SCRATCH: dir, ...vars },
+    env: { PATH: process.env.PATH ?? "", SCRATCH: dir, BUN: process.execPath, ...vars },
   });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
@@ -55,10 +59,11 @@ host.describe("endpoint_mismatch", () => {
     "ENVOY_URL=http://127.0.0.1:2",
     "ENVOY_NATS_URL=nats://127.9.9.9:3",
   ];
-  // agent ENV… starts an agent stand-in, sleep under env -i with exactly ENV, and checks it once its
-  // environment is the one it was given, failing the run when it never is.
+  // agent ENV… starts an agent stand-in, the Bun running this file under env -i with exactly ENV,
+  // alive until the run kills it, and checks it once its environment is the one it was given,
+  // failing the run when it never is.
   const agent = (env: string[]) => `
-spawn env -i ${env.join(" ")} "$(command -v sleep)" 600
+spawn env -i ${env.join(" ")} "$BUN" -e 'setTimeout(() => {}, 600_000)'
 ready=
 while :; do grep -qz '^ENVOY_NATS_URL=' "/proc/$pid/environ" 2>/dev/null && { ready=1; break; }; [ "$SECONDS" -lt "$until_true_deadline" ] || break; sleep 0.05; done
 [ -n "$ready" ] || { echo "the agent stand-in $pid never carried its environment" >&2; exit 1; }

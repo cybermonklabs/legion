@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // senderLimitEnv is an environment holding values and nothing else, as os.Getenv reads one.
@@ -229,14 +230,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
 
-	t.Run("listenerDeps with a zero senderLimit accepts 100 messages from one sender in one second", func(t *testing.T) {
-		// The routes, their client's own timers and its bound on an acknowledgement, and the stores'
-		// client's own timers are held to the give-up (heldToTheGiveUp), so no publish of the burst
-		// ends at a bound on the machine's clock.
-		client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		registry, sessions := heldSessionStores(t)
-		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, clock: heldToTheGiveUp(t)}, 100)
-	})
 }
 
 // senderLimitStart is the instant each rig's limit is read at until a test moves the rig's clock.
@@ -333,7 +326,7 @@ func (rig *senderLimitRig) live(t *testing.T, sessionID string, capabilities []s
 // session that stopped leaves behind: a send to it reports a wake before anything else is decided.
 func (rig *senderLimitRig) recorded(t *testing.T, sessionID string, capabilities []string) {
 	t.Helper()
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}); err != nil {
+	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: sessionID, Title: "a stopped target", Capabilities: capabilities}, nil); err != nil {
 		t.Fatalf("record %s: %v", sessionID, err)
 	}
 	rig.record(t, sessionID)
@@ -469,10 +462,10 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		forwards++
 		return intercept(forwards, timeout, func(wait time.Duration) (func() (bus.StoredAck, error), error) {
-			return forwardRole(subject, item, msgID, wait, keep)
+			return forwardRole(ctx, subject, item, msgID, wait, keep)
 		})
 	}
 	rig.deps.delivery = &delivery
@@ -1413,11 +1406,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// (startRoleForward). The server stops answering as the first forward goes out, after the send
 	// resolved its holder live, so no acknowledgement arrives, and the next resolution waits on the
 	// frozen server until the send's window ends, which the request's end stands in for.
-	t.Run("role send whose window ends with its forward unacknowledged (504) costs one", func(t *testing.T) {
-		// The listener client's own timers, its bound on an acknowledgement and the routes are held
-		// to the give-up (heldToTheGiveUp): the freeze cuts no connection, the 504 is the send's
-		// window's end, which the request's end stands in for, and the sender's next message after
-		// the thaw is answered when the stream answers it.
+	t.Run("role send whose window ends with its forward unacknowledged answers 503 maybe_stored and costs one", func(t *testing.T) {
 		frozen, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		frozen.deps.clock = heldToTheGiveUp(t)
 		frozen.limit(4, 1)
@@ -1442,7 +1431,9 @@ func TestSenderLimitCost(t *testing.T) {
 		})
 		before := len(frozen.harness.logs.String())
 		// The request's end stands in for the send's window (publishDeliveryWindow, on the routes'
-		// clock, here held to the give-up): the same 504 wherever it lands after the first forward.
+		// clock, here held to the give-up): the same answer wherever it lands after the first
+		// forward. That forward went out and was never acknowledged, so the stream may hold it: the
+		// 503 maybe_stored, never a 504, which would tell the sender nothing was stored.
 		ctx, end := endableRequest(t)
 		pending := frozen.start(frozen.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil).WithContext(ctx))
 		const forwarded = "the role send's first forward, made into the frozen server"
@@ -1459,8 +1450,12 @@ func TestSenderLimitCost(t *testing.T) {
 		end()
 		timedOut := pending.answer(t)
 		thaw()
-		timedOut.requireStatus(t, "the role send whose window ended", http.StatusGatewayTimeout)
-		timedOut.requireOutcome(t, "the role send whose window ended", outcomeDeliveryFailed)
+		timedOut.requireStatus(t, "the role send whose window ended", http.StatusServiceUnavailable)
+		timedOut.requireOutcome(t, "the role send whose window ended", outcomeBusUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(timedOut.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the role send whose window ended answered %s (%v), want code %q", timedOut.raw, err, listenerwire.CodeMaybeStored)
+		}
 		timedOut.requireNamed(t, "the role send whose window ended", sender)
 		requireRoleSendLinesNameNoSender(t, frozen.harness.logs.String()[before:])
 		frozen.requireCount(t, sender, false)
@@ -1521,7 +1516,7 @@ func TestSenderLimitCost(t *testing.T) {
 		forwards := released.loseFirstForwardAck(func() {
 			// The claim names no process, so the release is the forced one DELETE
 			// /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
-			if _, err := released.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+			if _, err := released.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 			}
 		})

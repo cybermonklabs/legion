@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
@@ -20,8 +21,6 @@ const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 // line of its own for, at ERROR (ciEventsStreamStep).
 const ciEventsStreamFailedLine = "CI events stream read or create failed; retrying"
 
-// ciLaneRow is the topology table's row of the CI events stream, and false when the table
-// declares none: the table is the listener's code, so main ends the start on it.
 func ciLaneRow() (topology.Store, bool) {
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
@@ -38,8 +37,9 @@ func ciLaneRow() (topology.Store, bool) {
 // request itself would meet each pod alike, and an exit would only send each into a crash loop.
 // Each request of a try is bounded by conn's own wait (bus.APIRequester), and ctx is the start's.
 func openCIEventsStream(ctx context.Context, conn reconcile.Requester, row topology.Store, logger *logging.Logger) {
+	var unanswered []reconcile.Change
 	runStartStep(ciEventsStreamStep(logger, row.Config().Replicas), func() (struct{}, error) {
-		return struct{}{}, ensureCIEventsStream(ctx, conn, row, logger)
+		return struct{}{}, ensureCIEventsStream(ctx, conn, row, logger, &unanswered)
 	})
 }
 
@@ -79,19 +79,34 @@ func ciLaneClusterState(err error) (code int, ok bool) {
 	return bus.ClusterStateAnswer(&nats.APIError{Code: answer.Code, ErrorCode: nats.ErrorCode(answer.ErrCode), Description: answer.Description})
 }
 
-// ensureCIEventsStream is one try of openCIEventsStream: it makes, through conn, the CI events
-// stream and each consumer row declares, where the hub lacks them, exactly as row declares them,
-// and uses those the hub holds as they are. Until the provisioning Job applies the topology table,
-// the webhook listener is the program that makes the CI lane's stream, and an update could undo
-// what an operator or that Job set. It logs each store it made, and, once a try succeeds, each way
-// one the hub holds differs from its row; a failed try's differences are found again by the next.
-func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, row topology.Store, logger *logging.Logger) error {
+// Use existing resources as-is: an update could undo the provisioning job's settings.
+// Keep unanswered creates until a successful read confirms which resources they created.
+func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, row topology.Store, logger *logging.Logger, unanswered *[]reconcile.Change) error {
 	changes, differences, err := reconcile.CreateOnly(ctx, conn, row)
 	stream := slog.String("stream", topology.CIEventsStream)
+	made := func(change reconcile.Change) string {
+		return "github ci lane: " + change.String() + " as its topology row declares it"
+	}
 	for _, change := range changes {
-		logger.Info("github ci lane: "+change.String()+" as its topology row declares it", stream)
+		*unanswered = slices.DeleteFunc(*unanswered, func(sent reconcile.Change) bool { return sent == change })
+	}
+	if err == nil {
+		for _, sent := range *unanswered {
+			if !slices.ContainsFunc(differences, func(d reconcile.Difference) bool {
+				return d.Stream == sent.Stream && d.Consumer == sent.Consumer
+			}) {
+				logger.Info(made(sent), stream, slog.Bool("create_answer_lost", true))
+			}
+		}
+	}
+	for _, change := range changes {
+		logger.Info(made(change), stream)
 	}
 	if err != nil {
+		var lost *reconcile.UnansweredCreate
+		if errors.As(err, &lost) && !slices.Contains(*unanswered, lost.Change) {
+			*unanswered = append(*unanswered, lost.Change)
+		}
 		return err
 	}
 	for _, difference := range differences {

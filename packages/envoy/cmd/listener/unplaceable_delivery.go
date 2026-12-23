@@ -245,19 +245,25 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 // offered it, and any other session's wake is reported. A message that has no wait to take is
 // decided at once: under a window at or below zero; on a core delivery, or a durable one whose
 // metadata does not parse, since nothing bounds its wait; and on a first delivery that finds
-// unplaceableDeferralCap messages already waiting. Every later delivery is decided at once too:
-// the one wait is spent, whether it was this path's or the one an unanswered read took
-// (unreadAgentDelivery). The first delivery is the stream's count (NumDelivered): a delivery a
-// stopping pod handed back before its handler ran counts too, so the message its successor
-// receives has spent its one wait.
+// unplaceableDeferralCap messages already waiting, which logs agentWaitUnheldLine. The delivery
+// count comes from the stream: a stopping pod can hand a message back before its handler runs,
+// so the successor can receive a message whose one wait is already spent.
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 &&
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
-		sendAgentMessageBack(cfg, message, item, sessionID)
-		return
+	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 {
+		if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
+			sendAgentMessageBack(cfg, message, item, sessionID)
+			return
+		}
+		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
 	}
 	decideNoRecordAgentMessage(cfg, message, item, sessionID)
 }
+
+// agentWaitUnheldLine is the WARN a first delivery to a session with no record writes when the
+// cap leaves it no slot for the agent wait, before its wake is decided at once. A deployment that
+// logs it often is one whose agent-subject traffic is past what the cap bears.
+const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
 
 // decideNoRecordAgentMessage decides a message on the agent subject of a session with no record
 // whose one wait is spent, or that has none to take. The stopped Legion agent's daemon is offered
@@ -290,6 +296,11 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // before the read. Leaving the message to those listeners instead would lose its wake wherever
 // none decides it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	if envoyReceipt(item) {
+		// A receipt wakes nobody and is handed off to nobody (envoyReceipt).
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+		return
+	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if err != nil {

@@ -59,6 +59,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c := cmp.Or[Clock](req.Clock, clock.Real())
 	end := c.Now().Add(req.Bounds.Time)
 	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
+	transport.session = req.Session
 	if req.base != nil {
 		transport.base = req.base
 	}
@@ -67,10 +68,16 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// The history keeps every mark but the newest message's, which prepareStep places, and the
+	// system prompt's, which a run that asks for it takes out of the history's share.
+	historyMarks := 3
+	if req.CacheSystem {
+		historyMarks = 2
+	}
 	if !req.NoCache {
 		switch {
 		case anthropicKind(kind):
-			markAnthropicHistory(messages, len(history))
+			markAnthropicHistory(messages, len(history), historyMarks)
 		case kind == OpenAIResponses:
 			markOpenAIHistory(messages, len(history))
 		}
@@ -102,7 +109,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		opts = append(opts, aisdk.WithIncludeRawChunks())
 	}
 	if req.System != "" {
-		opts = append(opts, aisdk.WithSystem(req.System))
+		system := aisdk.SystemModelMessage{Content: req.System}
+		if req.CacheSystem && !req.NoCache && anthropicKind(kind) {
+			system.ProviderOptions = withOption(nil, anthropicSDK().CacheMark())
+		}
+		opts = append(opts, aisdk.WithSystemMessages(system))
 	}
 	if req.Final != nil {
 		final, err := finalOutput(req.Final)
@@ -920,8 +931,8 @@ func priced(usage provider.Usage, price Price) Usage {
 	}
 	counts := Usage{
 		Input: input, Output: output, CacheWrite: write, CacheRead: read,
-		Reasoning: reasoning,
-		Metered:   slices.ContainsFunc(counted, func(n *int) bool { return n != nil }),
+		Reasoning: reasoning, ReasoningReported: reasoningReported(usage),
+		Metered: slices.ContainsFunc(counted, func(n *int) bool { return n != nil }),
 	}
 	counts.CostUSD = price.cost(counts)
 	return counts
@@ -951,22 +962,44 @@ func reasoningApart(raw json.RawMessage) int {
 	return 0
 }
 
-// SumUsage is two usages added, their costs included; the sum is metered where either side is.
+// reasoningReported says the provider reported a call's reasoning, 0 included. The Chat
+// Completions SDK gives a reasoning count of 0 for a usage that holds no
+// completion_tokens_details.reasoning_tokens, so a usage of that protocol's shape, raw as the
+// provider sent it, reports it only where it holds that field; another protocol's SDK gives a
+// count only where its provider sent one.
+func reasoningReported(usage provider.Usage) bool {
+	if usage.OutputTokens.Reasoning == nil {
+		return false
+	}
+	var chat struct {
+		Prompt  *int `json:"prompt_tokens"`
+		Details *struct {
+			Reasoning *int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	}
+	if len(usage.Raw) == 0 || json.Unmarshal(usage.Raw, &chat) != nil || chat.Prompt == nil {
+		return true
+	}
+	return chat.Details != nil && chat.Details.Reasoning != nil
+}
+
+// SumUsage is two usages added, their costs included; the sum is metered where either side is,
+// and its reasoning reported where either side's is.
 func SumUsage(a, b Usage) Usage {
 	return Usage{
 		Input: a.Input + b.Input, Output: a.Output + b.Output,
 		CacheWrite: a.CacheWrite + b.CacheWrite, CacheRead: a.CacheRead + b.CacheRead,
-		Reasoning: a.Reasoning + b.Reasoning,
-		CostUSD:   a.CostUSD + b.CostUSD,
-		Metered:   a.Metered || b.Metered,
+		Reasoning: a.Reasoning + b.Reasoning, ReasoningReported: a.ReasoningReported || b.ReasoningReported,
+		CostUSD: a.CostUSD + b.CostUSD,
+		Metered: a.Metered || b.Metered,
 	}
 }
 
 // openaiEffort is the loop's own effort words in OpenAI's: a model asked for no reasoning at all
-// is configured "off", which both of OpenAI's protocols name "none". Every other word is the
-// provider's own and rides as it is.
+// is configured "off" or EffortThinkingOff, which both of OpenAI's protocols name "none". Every
+// other word is the provider's own and rides as it is.
 func openaiEffort(effort string) string {
-	if effort == "off" {
+	if effort == "off" || effort == EffortThinkingOff {
 		return "none"
 	}
 	return effort

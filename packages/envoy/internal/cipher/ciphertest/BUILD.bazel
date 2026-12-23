@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "approval.go",
         "client.go",
+        "delegation.go",
         "dispatch_signin.go",
         "rig.go",
         "validfor.go",
@@ -34,6 +35,7 @@ go_library(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
@@ -59,16 +61,13 @@ go_test(
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
-        "//packages/envoy/internal/cipher/proof",
-        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/cipherclient",
-        "@com_github_google_uuid//:uuid",
-        "@org_golang_x_oauth2//:oauth2",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
 )

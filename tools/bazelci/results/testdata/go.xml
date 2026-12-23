@@ -1,0 +1,14 @@
+<testsuites>
+	<testsuite errors="0" failures="1" skipped="1" tests="4" time="0.420" name="github.com/sjawhar/legion/tools/example" timestamp="2026-12-18T18:05:00.922Z">
+		<testcase classname="example" name="TestPasses" time="0.010"></testcase>
+		<testcase classname="example" name="TestFails" time="0.200">
+			<failure message="Failed" type="">example_test.go:12: got 1, want 2</failure>
+		</testcase>
+		<testcase classname="example" name="TestFails/subtest" time="0.100">
+			<failure message="Failed" type="">example_test.go:14: got 3, want 4</failure>
+		</testcase>
+		<testcase classname="example" name="TestSkipped" time="0.000">
+			<skipped message="Skipped" type="">example_test.go:20: needs a network</skipped>
+		</testcase>
+	</testsuite>
+</testsuites>

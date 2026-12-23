@@ -36,10 +36,8 @@ export interface ReviewSeed {
   readonly priority: string;
   /** The `from=…&to=…` query string, without the leading "?". */
   readonly deliveryQuery: string;
-  /** The `?at=` value the Pipeline page pins its seven days to. */
-  readonly pipelineAt: string;
-  /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the visual
-   *  rows' guard lets a page write again only exactly as they stand (`e2e/visual-guard.ts`). */
+  /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the guard on
+   *  a shared corpus lets a page write again only exactly as they stand (`e2e/corpus-guard.ts`). */
   readonly readMarks: SeededReadMarks;
 }
 
@@ -525,13 +523,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
-    // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
-    // The page's heading is drawn while that read is still out, so without this a run can shoot
-    // the page before the box and another after it, against the same baseline.
+    // The token list's own settled state, which Settings draws only once `GET
+    // /api/v1/me/agent-tokens` has answered (`web/src/features/settings/AgentTokensSection.tsx`):
+    // the review seed mints no personal token, so that is the empty list's line, drawn in the
+    // table and in the cards alike. The page's heading is drawn while that read is still out, so
+    // without this a run can shoot the page before the list and another after it, against the
+    // same baseline. The ready list does not wait on `GET /api/v1/whoami`: the one thing that
+    // read decides in this section, the Set P0 box, stands in the New token and Edit dialogs,
+    // which no shot opens.
     ready: (page) => [
       page.getByRole("heading", { level: 1, name: "Settings" }),
-      page.getByRole("checkbox", { name: "Set P0 (new token)" }),
+      page.getByText("No agent tokens yet.", { exact: true }),
     ],
   },
   {
@@ -544,22 +546,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`web/src/features/delivery/Timeline.tsx:550`, as `e2e/two-builds.multiprocess.e2e.ts`
     // locates it). The page's heading is drawn while that query is still pending, under
     // "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is the whole page the
-    // probe found missing in one run: the measure cards, the facets and the chart all wait on
-    // the same answer.
+    // probe found missing in one run: the facets and the chart both wait on the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "pipeline",
-    path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
-    pattern: "/pipeline",
-    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
-    ready: (page) => [
-      page.getByRole("heading", { level: 1, name: "Pipeline" }),
-      page.getByRole("table", { name: "PR CI: slowest jobs" }),
-      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
-    ],
   },
   {
     kind: "reviewed",
@@ -608,6 +596,22 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-delivery",
+    pattern: "/projects/:key/delivery",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-pipeline",
+    pattern: "/projects/:key/pipeline",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
@@ -819,7 +823,10 @@ export function routeRows(perRow: number): ReviewedRoute[][] {
  *  `e2e/layout-measure.stub.e2e.ts`, which times this wait) waits for neither: not for the ring,
  *  a shadow that moves no box, and not for a window, but until no element carries the mark the
  *  app puts on the number while a read of it is out, with nothing that moves the number in
- *  flight (`waitForInboxCountUnmarked`). */
+ *  flight (`waitForInboxCountUnmarked`). A page a real server answers in a row that sends no
+ *  write the seed does not already hold (`readOnlyRowRequests`: the accessibility rows) waits
+ *  for the ring, and then for the number as a page answered from routes does: no write of its
+ *  row moves the number, so no socket event can follow its reads. */
 export async function waitForRouteSettled(
   page: Page,
   route: Pick<ReviewedRoute, "ready">,
@@ -833,6 +840,10 @@ export async function waitForRouteSettled(
     case "server":
       await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
       await waitForInboxCountQuiet(page, requests.inFlight);
+      return;
+    case "server, read only":
+      await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
+      await waitForInboxCountUnmarked(page, requests.inFlight);
       return;
     default:
       throw new Error(
@@ -909,10 +920,18 @@ export interface RouteAnsweredRequests {
   readonly inFlight: InFlightRequests;
 }
 
+/** The requests of a page a real server answers in a row that writes nothing the seed does not
+ *  already hold (`readOnlyRowRequests`), whose Inbox number is waited for by its mark
+ *  (`waitForInboxCountUnmarked`). */
+interface ReadOnlyRowRequests {
+  readonly answers: "server, read only";
+  readonly inFlight: InFlightRequests;
+}
+
 /** A page's requests in flight, and what answers them: `waitForRouteSettled` chooses the Inbox
  *  wait by `answers`, so a source that does not say what answers its page is refused by the
  *  compiler rather than handed one of the two waits. */
-type PageRequests = RouteAnsweredRequests | ServerAnsweredRequests;
+type PageRequests = ReadOnlyRowRequests | RouteAnsweredRequests | ServerAnsweredRequests;
 
 /** The requests of `page.requests()` - the page's latest hundred, which holds every request
  *  recent enough to still be waiting - that can still answer: the ones the page's current
@@ -935,6 +954,15 @@ export function listedRequests(page: Page): ServerAnsweredRequests {
       return waiting;
     },
   };
+}
+
+/** `listedRequests`, for a row whose page sends no write the seed does not already hold: the
+ *  accessibility rows, which read a corpus seeded once for their block, repeat only the read marks
+ *  that seed wrote (`markWhatTheShotPagesRead`) and fail on any other write
+ *  (e2e/accessibility.e2e.ts). A repeated mark moves no number, so the number such a page draws
+ *  is final once each read it is drawn from has answered and been drawn, with no quiet window. */
+export function readOnlyRowRequests(page: Page): ReadOnlyRowRequests {
+  return { answers: "server, read only", inFlight: listedRequests(page).inFlight };
 }
 
 /** Starts reading `page`'s requests by the document that sent them, for a page whose answers come

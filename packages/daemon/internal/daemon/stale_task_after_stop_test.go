@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -42,7 +44,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		Plan: planmodel.Plan{ArtifactID: document, Version: 1, Tasks: []planmodel.Task{{ID: "a", Text: oldText,
 			Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}},
 	}, engine)
-	if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(ctx), pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}
@@ -67,6 +69,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	// As in the entry tests, execute the stored row and finish it by id, leaving unrelated writes alone.
 	run := func(row record.OutboxRow) {
@@ -84,7 +87,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	if !found {
 		t.Fatal("the implementing start created no worker")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	launched := machine.Claim()
 	pending := launched.Pending
 	if launched.State != supervise.StateLaunching || pending == nil || pending.Entry != entry || pending.PlanTask != "a" ||
@@ -156,7 +159,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
 	// Neither queued row has run: readiness must exercise the delivery fence, not the stop's retirement.
 	oldConn := fake.NewConn()
@@ -169,13 +172,13 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	}
 
 	run(stop)
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim(); held.State != supervise.StateSuspended || held.Pending != nil {
 		t.Fatalf("claim after step_stop = %+v, want suspended with no pending task", held)
 	}
 	sup.deps.Conns.(*fake.Conns).Remove(token)
 	run(replacement.row)
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim(); held.State != supervise.StateLaunching || held.Generation <= oldLaunch {
 		t.Fatalf("claim after the replacement start = %+v, want a new launch", held)
 	}

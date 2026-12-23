@@ -142,7 +142,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		budgetEnds, _ := budget.Deadline()
 		var passErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, nil)
+			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, nil, false)
 		})
 		testwait.Receive(t, "the registration's pass to return", returned)
 		if !errors.Is(passErr, bus.ErrRequestLostWithConnection) {
@@ -483,9 +483,9 @@ func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 //
 // The negative control is api.go before registersAgain: the lost write is the registration's
 // answer, 503, and the row fails at its check of the status.
+//
+//nolint:paralleltest // the registration must answer within sendRequestBudget's 3.5 s of its arrival, and that span holds the main connection's reconnect and a second pass.
 func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(t *testing.T) {
-	// Not parallel: the registration must answer within sendRequestBudget's 3.5 s of its arrival,
-	// and that span holds the main connection's reconnect and a second pass.
 	rig, hold, _ := mainHeldRig(t, bus.WithPromptReconnect())
 	// The routes are put back on the real clock, which the rig holds: the registration recovers on
 	// the new connection within its own budget (sendRequestBudget) or answers 503, and only the
@@ -503,7 +503,22 @@ func TestARegistrationWhoseStoreWriteLostItsConnectionRePlansOnTheNewConnection(
 		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
 		answers <- answer{recorder.Code, recorder.Body.String()}
 	}()
-	testwait.Receive(t, "the hold to withhold the answer to the registration's write of its interest row", held.Withheld())
+	// A registration that answered before the hold withheld its row's write - refused, say, at its
+	// budget before it reached the write on a loaded machine - never sends that write, so the wait
+	// ends at its answer, naming it, rather than at the give-up.
+	early := testwait.Until(t, "the hold to withhold the answer to the registration's write of its interest row, or the registration to answer first", func() (*answer, bool) {
+		select {
+		case <-held.Withheld():
+			return nil, true
+		case got := <-answers:
+			return &got, true
+		default:
+			return nil, false
+		}
+	})
+	if early != nil {
+		t.Fatalf("the registration answered %d %s before the hold withheld its interest row's write, so the write never met the dropped connection this row makes", early.status, early.body)
+	}
 	hold.Drop()
 	got := testwait.Receive(t, "the registration's answer", answers)
 	if got.status != http.StatusOK {

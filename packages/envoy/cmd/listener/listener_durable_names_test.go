@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -39,7 +37,7 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	t.Cleanup(client.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
@@ -81,7 +79,7 @@ func (r *durableRig) awaitBound(t *testing.T) {
 // current is the durable's current as its record names it.
 func (r *durableRig) current(t *testing.T) string {
 	t.Helper()
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -91,7 +89,7 @@ func (r *durableRig) current(t *testing.T) string {
 // removeFromOutside deletes consumer name as the server's inactivity removal would.
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,51 +109,39 @@ func (r *durableRig) rebuild(t *testing.T) {
 	r.bind(t)
 }
 
-// createSpy records the consumer names the server is asked to create on the stream.
-type createSpy struct {
-	mu      sync.Mutex
-	creates []string
-}
-
-func spyOnCreates(t *testing.T, uri string) (*createSpy, *natsgo.Conn) {
+// A marker from the publisher follows the requests on the wire. Flushing the observer alone
+// cannot tell whether it has seen everything the publisher sent.
+func spyOnCreates(t *testing.T, uri string, publisher *natsgo.Conn) func() []string {
 	t.Helper()
+	ctx := testwait.Context(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	spy := &createSpy{}
-	sub, err := conn.Subscribe("$JS.API.CONSUMER.>", func(msg *natsgo.Msg) {
-		tokens := strings.Split(msg.Subject, ".")
-		spy.mu.Lock()
-		defer spy.mu.Unlock()
-		switch {
-		case len(tokens) >= 6 && tokens[3] == "CREATE" && tokens[4] == bus.Stream:
-			spy.creates = append(spy.creates, tokens[5])
-		case len(tokens) >= 7 && tokens[3] == "DURABLE" && tokens[4] == "CREATE" && tokens[5] == bus.Stream:
-			spy.creates = append(spy.creates, tokens[6])
+	marker := "test.durable.create." + id.New()
+	heard := make(chan *natsgo.Msg, 128)
+	for _, subject := range []string{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + ".>", marker} {
+		if _, err := conn.ChanSubscribe(subject, heard); err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
 		}
-	})
-	if err != nil {
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
+	return func() []string {
+		t.Helper()
+		if err := publisher.Publish(marker, nil); err != nil {
+			t.Fatalf("publish the create marker: %v", err)
+		}
+		var creates []string
+		for {
+			msg := testwait.Receive(t, "the marker after the durable create requests", heard)
+			if msg.Subject == marker {
+				return creates
+			}
+			_, name, _ := strings.Cut(msg.Subject, "."+bus.Stream+".")
+			name, _, _ = strings.Cut(name, ".")
+			creates = append(creates, name)
+		}
 	}
-	return spy, conn
-}
-
-// settled is every create name the spy heard, once the spy's own connection flushed and 50 ms more
-// passed for the server to route to the spy the creates other connections sent before the call. A
-// flush answers for the spy's connection alone, so a create routed later than that is not heard:
-// the tests that read the spy run alone, under no load from parallel tests, for that bound.
-func (s *createSpy) settled(t *testing.T, conn *natsgo.Conn) []string {
-	t.Helper()
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.creates...)
 }
 
 // createdTwice is the first name sent to create a second time with a consumer of it gone between,
@@ -172,27 +158,21 @@ func createdTwice(names []string, removed map[string]bool) string {
 	return ""
 }
 
-// TestNoConsumerNameIsCreatedTwice is the fixed-name spy for the listener's own durable: in the
-// fresh mode the lease holder's first subscribe and its rebuild after the server removed the
-// durable create a fresh <durable>~<random> each, and never the fixed name. Its control is the
-// fixed mode's own rebuild, which the spy sees create the fixed name again after its removal.
+//nolint:paralleltest // The fixed-mode control must finish before testing for no duplicate names.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	// Not parallel: it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must
-	// record every create the server answered within 50 ms of its flush, which the load of the
-	// parallel tests could make it miss.
 	t.Run("control: the fixed mode's rebuild", func(t *testing.T) {
 		r := newDurableRig(t, consumernames.ModeFixed)
-		spy, spyConn := spyOnCreates(t, r.uri)
+		creates := spyOnCreates(t, r.uri, r.client.Connection())
 		r.bind(t)
 		r.removeFromOutside(t, r.durable)
 		r.rebuild(t)
-		if twice := createdTwice(spy.settled(t, spyConn), map[string]bool{r.durable: true}); twice != r.durable {
+		if twice := createdTwice(creates(), map[string]bool{r.durable: true}); twice != r.durable {
 			t.Fatalf("the spy saw %q created again after its removal; it cannot see the fixed mode's re-creation of %s", twice, r.durable)
 		}
 	})
 	t.Run("the fresh mode", func(t *testing.T) {
 		r := newDurableRig(t, consumernames.ModeFresh)
-		spy, spyConn := spyOnCreates(t, r.uri)
+		observed := spyOnCreates(t, r.uri, r.client.Connection())
 		r.bind(t)
 		removed := map[string]bool{}
 		for range 2 {
@@ -201,7 +181,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			r.removeFromOutside(t, name)
 			r.rebuild(t)
 		}
-		creates := spy.settled(t, spyConn)
+		creates := observed()
 		if twice := createdTwice(creates, removed); twice != "" {
 			t.Fatalf("the fresh mode created %s again after its removal: %v", twice, creates)
 		}
@@ -242,7 +222,7 @@ func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 		}
 		_ = msg.Ack()
 	})
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -295,9 +275,9 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	sets, _, err := consumers.SessionConsumerSets(ctx)
-	if err != nil {
-		t.Fatal(err)
+	sets, complete, err := consumers.SessionConsumerSets(ctx)
+	if err != nil || !complete {
+		t.Fatalf("list session consumer sets: complete=%t, err=%v", complete, err)
 	}
 	for sessionID, set := range sets {
 		for _, info := range set {

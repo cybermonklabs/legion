@@ -3312,6 +3312,7 @@ test("a press on an option of a closed row picks it and opens the row in one", a
 test("a child issue's row draws its title, its facts and its key as the tag", () => {
   const child: IssueChild = {
     active_at: "2026-11-05T12:00:00Z",
+    blockers: [],
     external_links: null,
     key: "CORE-2",
     needs: ["CORE-3"],

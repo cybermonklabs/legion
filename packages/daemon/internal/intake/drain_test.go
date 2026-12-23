@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,12 +113,11 @@ type warnings = testlog.Buffer
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// requests bounds the row's own NATS requests (publishes, consumer info) by the row's deadline,
-	// the test binary's deadline less 30 s (testwait.Remaining), in place of the five seconds the
-	// client gives a request whose context has no deadline (nats.go's defaultAPITimeout), so a NATS
-	// server the machine holds is waited out.
-	requests, cancelRequests := context.WithTimeout(ctx, testwait.Remaining(t))
-	defer cancelRequests()
+	// requests bounds the row's own NATS requests (publishes, consumer info) and OpenConsumers'
+	// by the row's deadline (testwait.Context), in place of the five seconds the client gives a
+	// request whose context has no deadline (nats.go's defaultAPITimeout), so a NATS server the
+	// machine holds is waited out.
+	requests := testwait.Context(t)
 	dsn := testpg.Clone(t, "legion_intake_drain_test")
 	direct := drainPool(t, dsn)
 	seedDrainProject(t, direct)
@@ -145,7 +143,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// GitHub answers that the approver can write to the repository; the count is every review the
 	// consumer asked GitHub about.
 	var asked atomic.Int64
-	consumers, err := intake.OpenConsumers(ctx, js, testpg.Counted(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(requests, js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
@@ -178,9 +176,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// pending afterwards, in a goroutine of its own (nats-server's signalConsumersLoop, which
 	// processStreamSignal's npc++ runs under), so a read right after the last ack can trail it by
 	// a message: CI read 5049 of 5050 once, when this backlog was 5,050 events. The count must
-	// reach the backlog, not be read once, and the wait for it is bounded by the test binary's
-	// deadline less 30 s (testwait.Remaining) rather than by a span of its own, which a loaded
-	// server could outrun.
+	// reach the backlog, not be read once, and the wait for it is bounded by testwait.Remaining
+	// rather than by a short span of its own, which a loaded server could outrun.
 	// A read that fails, the server held past the row's deadline among them, makes the next poll
 	// read again, and the wait's own message names the last count read and the last failure.
 	var waiting uint64
@@ -201,16 +198,21 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	go func() {
 		done <- consumers.Run(run, handlers...)
 	}()
-	stop := sync.OnceFunc(func() {
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
-	})
+	}
 	defer stop()
 
-	// The wait is a hang guard, bounded by the test binary's deadline less 30 s
-	// (testwait.Remaining) and not by a span the handlers' store work must finish inside.
+	// The wait is a hang guard, bounded by testwait.Remaining and not by a span fitted to the
+	// handlers' store work.
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		count, err := intake.ConsumerWaiting(requests, github)
 		if unread = err; err != nil {
@@ -240,12 +242,12 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// ConsumerSpec above takes is what makes this exact count sound: a handling here is a decode,
 	// for a review or a checks settlement the store read of whether its pull request is recorded,
 	// and for a Legion event one transaction, and a redelivery the count would see needs the whole
-	// window to pass before that handling's acknowledgement reaches the server. A fixed window let
-	// the machine decide that count: a store read of 61 s was cut at the 30 s this row used to set,
-	// and its message naked and delivered again. The window is what is left of the test binary's
-	// deadline less 30 s (testwait.Remaining), so a read however slow is waited out. This consumer is
-	// intake.OpenConsumers' own (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in
-	// consume.go).
+	// window to pass before that handling's acknowledgement reaches the server. A short fixed
+	// window lets the machine decide that count: a store read of 61 s is cut at a window of 30 s,
+	// and its message naked and delivered again. The window is testwait.DefaultSpan, or what is
+	// left of the test binary's deadline less 30 s when that is sooner (testwait.Remaining), so a
+	// read a loaded machine makes slow is waited out. This consumer is intake.OpenConsumers' own
+	// (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in consume.go).
 	info, err := github.Info(requests)
 	if err != nil {
 		t.Fatalf("read the GitHub consumer's info: %v", err)
@@ -257,11 +259,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// Nothing was logged at warn or above, so no message was poison, dropped, refused, read with a
 	// field taken as absent, cut or failed: a dropped settlement, a committed refusal and a field
 	// taken as absent are each acknowledged, so the count above cannot see them. One line is left
-	// out: lagWatch's (consume.go), which says the consumer reached a message more than
-	// consumerLagWarn, five minutes, after its publish. It tells how long the drain took, not
-	// whether it drained, and here that time follows from how long the handlers' store reads take:
-	// one read held 300 s writes it while every count of this row holds, so the row's verdict does
-	// not depend on how long a store read takes.
+	// out: lagWatch's (consume.go). It reports delivery lag, not a failed handler. The testwait
+	// hang guard still applies.
 	// That line is known by what slog wrote of it, its message and its fields (isLagLine), never by
 	// its text appearing somewhere in a line: another line that quotes it is not it. The lines
 	// left out are logged.
