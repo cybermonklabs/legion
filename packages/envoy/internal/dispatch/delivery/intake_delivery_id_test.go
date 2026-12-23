@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -218,6 +220,7 @@ func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
 
 	const sha = "3333333333333333333333333333333333333333"
 	at := time.Now().UTC().Truncate(time.Second)
+	sequences := make(map[string]uint64)
 	publish := func(id, action string, number int, branch string, cut bool, at time.Time) string {
 		t.Helper()
 		topic := contracts.GithubResourceSubject("acme", "widgets", "pr", strconv.Itoa(number))
@@ -228,6 +231,15 @@ func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
 			"updated_at": at.Format(time.RFC3339), "body_truncated": strconv.FormatBool(cut),
 		})
 		awaitAcknowledged(t, natsClient)
+		stored, err := natsClient.LastStoredMessage(ctx, topic)
+		if err != nil {
+			t.Fatalf("read the stored notification: %v", err)
+		}
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(stored.Data, &envelope); err != nil || envelope.EventID != eventID {
+			t.Fatalf("stored event ID = %q, error %v; want %q", envelope.EventID, err, eventID)
+		}
+		sequences[eventID] = stored.Sequence
 		return eventID
 	}
 	// Neither the unchanged owner nor an explicitly unowned PR creates an attribution
@@ -265,6 +277,10 @@ func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
 		t.Fatalf("current pull request head = %+v; want %s attributed to %s", got, sha, later)
 	}
 	type owner struct{ event, kind, project, issue string }
+	duplicate := publish("owner-opened", "opened", 42, "legion/"+later, false, at.Add(3*time.Second))
+	if sequences[duplicate] <= sequences[opened] {
+		t.Fatal("the duplicate must have its own later stream position")
+	}
 	for _, tc := range []struct {
 		delivery string
 		want     owner
@@ -285,6 +301,25 @@ func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
 			t.Errorf("read committed receipt %s: %v", tc.delivery, err)
 		} else if got != tc.want {
 			t.Errorf("receipt %s has %+v after reassignment at the same head; want %+v", tc.delivery, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name, project, event string
+		sequence             uint64
+		want                 dispatchwire.IntakeOwner
+	}{
+		{"opening stays owned", "DLVY", opened, sequences[opened], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerIssue, Issue: first}},
+		{"same owner", "DLVY", unchanged, sequences[unchanged], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerIssue, Issue: first}},
+		{"complete no-owner", "DLVY", unowned, sequences[unowned], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnowned}},
+		{"incomplete", "DLVY", unread, sequences[unread], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}},
+		{"foreign owner", "OTHER", opened, sequences[opened], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}},
+		{"wrong sequence", "DLVY", opened, sequences[unowned], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}},
+		{"same GUID, other envelope", "DLVY", duplicate, sequences[duplicate], dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}},
+		{"absent envelope", "DLVY", opened, sequences[duplicate] + 1, dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}},
+	} {
+		got, err := ReadIntakeOwner(ctx, pool, natsClient.NextStoredMessage, tc.project, tc.sequence, tc.event)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: owner = %+v, error %v; want %+v", tc.name, got, err, tc.want)
 		}
 	}
 }
@@ -310,8 +345,9 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	envelope := &contracts.Envelope{Source: "github", EventID: "envelope-failed", SourceEventID: "delivery-failed", Payload: string(payload)}
 	restore := withoutBranchCommits(t, ctx, pool)
-	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err == nil {
+	if _, err := intake.route(ctx, nil, envelope); err == nil {
 		t.Fatal("the head write succeeded with no branch_commits table to seed")
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-failed"); len(effects) != 0 {
@@ -322,11 +358,49 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	}
 	restore()
 
-	if _, err := intake.route(ctx, nil, &contracts.Envelope{SourceEventID: "delivery-failed", Payload: string(payload)}); err != nil {
+	// The trigger sees the receipt inside the transaction, then fails a later write. A missing
+	// receipt raises a different error, which cannot pass for a rollback of a written receipt.
+	if _, err := pool.Exec(ctx, `create function test_trip_after_intake_owner() returns trigger
+		language plpgsql as $$
+		begin
+			if not exists (select 1 from applied_deliveries where delivery_id = 'delivery-failed'
+				and effect = 'pull_request_head' and intake_owner_event = 'envelope-failed'
+				and intake_owner_kind = 'issue' and intake_owner_project = 'DLVY' and intake_owner_issue = 'HEAD-951') then
+				raise exception 'rollback control reached branch seed without its ownership receipt';
+			end if;
+			raise exception 'rollback control saw the written ownership receipt';
+		end;
+		$$`); err != nil {
+		t.Fatalf("install the transaction failure function: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `create trigger test_trip_after_intake_owner before insert on branch_commits
+		for each row execute function test_trip_after_intake_owner()`); err != nil {
+		t.Fatalf("install the transaction failure trigger: %v", err)
+	}
+	if _, err := intake.route(ctx, nil, envelope); err == nil || !strings.Contains(err.Error(), "rollback control saw the written ownership receipt") {
+		t.Fatalf("branch seed returned %v; want a failure after the trigger saw the exact receipt", err)
+	}
+	if effects := appliedEffects(t, ctx, pool, envelope.SourceEventID); len(effects) != 0 {
+		t.Fatalf("the transaction rolled back after the receipt write but left effects %v", effects)
+	}
+	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads where number = 42`); heads != 0 {
+		t.Fatalf("the transaction rolled back after the receipt write but left %d head rows", heads)
+	}
+	if _, err := pool.Exec(ctx, `drop trigger test_trip_after_intake_owner on branch_commits`); err != nil {
+		t.Fatalf("remove the transaction failure trigger from this test database: %v", err)
+	}
+
+	if _, err := intake.route(ctx, nil, envelope); err != nil {
 		t.Fatalf("the delivery handed back: %v", err)
 	}
 	if effects := appliedEffects(t, ctx, pool, "delivery-failed"); effects[effectPullRequestHead] != 1 {
 		t.Fatalf("the delivery handed back recorded %v, want its head written once", effects)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries
+		where delivery_id = $1 and effect = $2 and intake_owner_event = $3 and intake_owner_kind = 'issue'
+		and intake_owner_project = 'DLVY' and intake_owner_issue = $4`, envelope.SourceEventID,
+		effectPullRequestHead, envelope.EventID, issue); got != 1 {
+		t.Fatalf("receipt count after the transaction that finally committed = %d, want 1", got)
 	}
 	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads where number = 42`); heads != 1 {
 		t.Fatalf("the delivery handed back stored %d head rows, want 1", heads)

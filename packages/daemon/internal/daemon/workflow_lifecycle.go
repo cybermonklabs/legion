@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -97,6 +98,13 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+	}
+	if reader, ok := w.dispatch.(interface {
+		IntakeOwner(context.Context, string, uint64, string) (dispatchwire.IntakeOwner, error)
+	}); ok {
+		spec.ReadGitHubFailureOwner = func(ctx context.Context, sequence uint64, eventID string) (dispatchwire.IntakeOwner, error) {
+			return reader.IntakeOwner(ctx, cfg.Project, sequence, eventID)
+		}
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,7 +46,7 @@ func TestASettledIntakeGiveUpDoesNotQueueAnotherNotice(t *testing.T) {
 		t.Fatalf("record the failed event: %v", err)
 	}
 	queue := func(ctx context.Context, tx pgx.Tx) error {
-		return intake.QueueGivenUpNotice(ctx, tx, given, ghrepo.Renames{}, now)
+		return intake.QueueGivenUpNotice(ctx, tx, given, now)
 	}
 	abort := errors.New("abort the notice transaction")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

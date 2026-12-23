@@ -15,6 +15,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,15 +38,22 @@ func TestAnEventNoLegionIssueOwnsIsDroppedAtOnce(t *testing.T) {
 	pool := migratedPool(t)
 	seedFailureRecipientIssue(t, pool)
 	registerCaptureController(t, pool)
-	// The decoder accepts an opened pull request on an issue-shaped branch. No recorded issue
-	// or pull request owns this one. It must reach the handler, not the decoder's no-fact path.
+	// The pull request must reach the failing handler. Its branch does not determine the
+	// owner; the transport supplies a separate answer for this exact envelope.
 	const branch = "legion/CAPTURE-999"
 	data := githubEventEnvelope(t, "unowned", map[string]any{
 		"kind": "pr", "action": "opened", "number": "42", "head_ref": branch,
 		"head_repo": "sjawhar/legion", "head_sha": "head-42", "base_ref": "main",
 	})
 	logs := &lockedBuffer{}
-	delivery := openFailureRecipientDelivery(t, pool, boundSpec(logs, 2, time.Nanosecond),
+	spec := boundSpec(logs, 2, time.Nanosecond)
+	var readSeq uint64
+	var readEvent string
+	spec.ReadGitHubFailureOwner = func(_ context.Context, seq uint64, event string) (dispatchwire.IntakeOwner, error) {
+		readSeq, readEvent = seq, event
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnowned}, nil
+	}
+	delivery := openFailureRecipientDelivery(t, pool, spec,
 		githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42", data)
 	var seen Fact
 	settlement := delivery.apply(t, 1, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
@@ -53,6 +62,10 @@ func TestAnEventNoLegionIssueOwnsIsDroppedAtOnce(t *testing.T) {
 	}))
 	if pr, ok := seen.(PullRequestOpened); !ok || pr.Number != 42 || pr.Branch != branch || pr.Repo != "sjawhar/legion" {
 		t.Fatalf("handler received %#v, want the opened pull request sjawhar/legion#42 on %s to fail at delivery 1", seen, branch)
+	}
+	if readSeq != delivery.sent.Sequence || readEvent != "github-inventory-unowned" {
+		t.Errorf("authority read = (%d, %q); want the stored sequence %d and exact envelope ID",
+			readSeq, readEvent, delivery.sent.Sequence)
 	}
 	if settlement != failureDeliveryTerm {
 		t.Errorf("the broker reported %s at delivery 1, want %s", settlement, failureDeliveryTerm)
@@ -95,12 +108,64 @@ func TestALegacyGitHubEnvelopeDoesNotProveNoIssueOwnsIt(t *testing.T) {
 	if got != failureDeliveryNak {
 		t.Errorf("the broker reported %s for a failed legacy envelope with no ownership answer; want %s", got, failureDeliveryNak)
 	}
+	open, found := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
+	if !found || open.GivenUp() || open.Deliveries != 1 || open.EndedDelivery != 1 || open.FailureClass != "owner_unread" {
+		t.Errorf("legacy failure record = %+v (found %t); want one open owner_unread failure for delivery 1", open, found)
+	}
 	if notices := readFailureRecipientNotices(t, pool); len(notices) != 0 {
 		t.Errorf("the failed legacy publication queued notices: %+v; want none", notices)
 	}
 	if strings.Contains(logs.String(), giveUpLine) {
 		t.Errorf("the first failure of the legacy publication wrote a give-up line:\n%s", logs)
 	}
+}
+
+func TestAGitHubFailureRetriesUnreadOwnershipAndUsesTheIssueAnswer(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
+	registerCaptureController(t, pool)
+	recordPullRequest(t, pool, "CAPTURE-9", 42)
+	const event = "github-inventory-late-owner"
+	payload := githubEventEnvelope(t, "late-owner", map[string]any{
+		"kind": "pr", "action": "opened", "number": "42", "head_ref": "legion/CAPTURE-9",
+		"head_repo": "sjawhar/legion", "head_sha": "head-42", "base_ref": "main",
+	})
+	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
+	var reads []uint64
+	var readable bool
+	spec.ReadGitHubFailureOwner = func(_ context.Context, seq uint64, id string) (dispatchwire.IntakeOwner, error) {
+		if id != event {
+			t.Errorf("read ownership of envelope %q; want %q", id, event)
+		}
+		reads = append(reads, seq)
+		if !readable {
+			return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}, nil
+		}
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerIssue, Issue: failureRecipientIssue}, nil
+	}
+	d := openFailureRecipientDelivery(t, pool, spec,
+		githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42", payload)
+	fail := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
+	if got := d.apply(t, 1, fail); got != failureDeliveryNak {
+		t.Fatalf("first settlement = %s; want %s", got, failureDeliveryNak)
+	}
+	open, found := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
+	if !found || open.GivenUp() || open.FailureClass != "owner_unread" || len(readFailureRecipientNotices(t, pool)) != 0 {
+		t.Fatalf("first failure = %+v (found %t); want one unread record with no notice", open, found)
+	}
+	readable = true
+	if got := d.apply(t, 2, fail); got != failureDeliveryTerm {
+		t.Fatalf("second settlement = %s; want %s", got, failureDeliveryTerm)
+	}
+	given, found := intakeRecordOf(t, pool, d.consumerName, d.sent.Sequence)
+	if !found || given.ID != open.ID || !given.GivenUp() || given.FailureClass != "" {
+		t.Fatalf("second failure = %+v (found %t); want the same record superseded by known ownership", given, found)
+	}
+	if len(reads) != 2 || reads[0] != d.sent.Sequence || reads[1] != d.sent.Sequence {
+		t.Fatalf("ownership reads = %v; want exactly two reads of %d", reads, d.sent.Sequence)
+	}
+	assertFailureRecipientNotice(t, pool, d, "architect", "", given.EventID)
 }
 
 func TestAGivenUpListenerWakeReachesItsClaim(t *testing.T) {
@@ -298,6 +363,9 @@ func TestAnUnownedCrashRedeliveryClearsItsOpenFailureBeforeTermination(t *testin
 		StreamSeq: 42, StoredAt: now.Add(-2 * time.Hour), Payload: payload, EventSource: "github", EventID: "github-inventory-unowned-crash"},
 		1, 22, now.Add(-2*time.Hour))
 	run := productionRun(t, pool, &lockedBuffer{}, nil)
+	run.spec.ReadGitHubFailureOwner = func(context.Context, uint64, string) (dispatchwire.IntakeOwner, error) {
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnowned}, nil
+	}
 	last := first.deliveredAgain(23)
 	failuresAtTerm := -1
 	last.onTerm = func() { failuresAtTerm = len(intakeRecords(t, pool)) }

@@ -78,7 +78,10 @@ type IntakeMessage struct {
 	Payload       []byte
 	EventSource   string
 	EventID       string
+	FailureClass  string
 }
+
+const IntakeOwnerUnread = "owner_unread"
 
 // IntakeFailure is one row of intake_failures. It is an open failure while GivenUpAt is zero, and
 // a give-up after: open while ClosedAt is zero, and closed by a replay or a discard after.
@@ -226,7 +229,7 @@ const (
 	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,
 	ended_delivery, last_error, given_up_at, coalesce(give_up_reason, ''), replay_claimed_at, closed_at,
-	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, '')`
+	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, ''), coalesce(failure_class, '')`
 	intakeFailureColumns = intakeFailureKey + `headers, payload` + intakeFailureRest
 	intakeGiveUpColumns  = intakeFailureKey + `null::bytea, null::bytea` + intakeFailureRest
 )
@@ -248,7 +251,7 @@ func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	var reason, how string
 	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.Headers, &f.Payload, &f.EventSource,
 		&f.EventID, &f.FirstFailedAt, &f.UpdatedAt, &f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason,
-		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason); err != nil {
+		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason, &f.FailureClass); err != nil {
 		return IntakeFailure{}, err
 	}
 	f.Subject, f.StreamSeq = string(subject), uint64(seq)
@@ -343,13 +346,13 @@ func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message Intake
 // is and answers, and the intake terminates the message.
 func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13)
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created, failure_class)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, nullif($14, ''))
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at,
-			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error
+			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error, failure_class = excluded.failure_class
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
+		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.FailureClass)...)
 }
 
 // LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
@@ -628,23 +631,6 @@ func (s *Postgres) IntakeGiveUpByID(ctx context.Context, tx pgx.Tx, project stri
 		return IntakeFailure{}, fmt.Errorf("read %s's give-up %d: %w", project, id, err)
 	}
 	return failure, nil
-}
-
-// RetainedStreamRepository returns the single recorded repository whose encoded stream
-// subject and pull request number match. A subject maps dots to underscores, so spelling it
-// as a repository would give the wrong answer when the real name contains a dot.
-func (s *Postgres) RetainedStreamRepository(ctx context.Context, tx pgx.Tx, encoded string, number int) (string, error) {
-	var repo string
-	err := tx.QueryRow(ctx, `select min(repo) from pull_requests
-		where number = $1 and replace(lower(repo), '.', '_') = lower($2)
-		having count(*) = 1`, number, encoded).Scan(&repo)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("resolve the repository of retained stream event %s#%d: %w", encoded, number, err)
-	}
-	return repo, nil
 }
 
 // giveUpForUpdate is project's give-up id, locked for the rest of the transaction, and

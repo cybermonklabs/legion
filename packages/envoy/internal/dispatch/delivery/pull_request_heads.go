@@ -567,6 +567,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(owed)
 		}
 	}
+	if err := recordIntakeOwner(ctx, tx, head, applied); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
 	if err := writeHeadLifetime(ctx, tx, head); err != nil {
 		return headWritten{}, err
 	}

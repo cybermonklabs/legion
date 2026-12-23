@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -217,15 +218,42 @@ type failedEventOwner struct {
 	Claim          claim.Token
 	Role           claim.Role
 	RetainedReport bool // a report can settle a batch without one destination issue
+	unread         bool
 }
 
-func (r consumerRun) ownerOf(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage) (failedEventOwner, error) {
-	return ownerOfFailedEvent(ctx, tx, failing, decoded, r.spec.Renames)
+func (r consumerRun) readGitHubFailureOwner(ctx context.Context, failing record.IntakeMessage, decoded decodedMessage) dispatchwire.IntakeOwner {
+	if r.spec.ReadGitHubFailureOwner == nil || !strings.HasPrefix(failing.Subject, githubSubjectPrefix) ||
+		decoded.Source != "github" || decoded.EnvelopeID == "" {
+		return dispatchwire.IntakeOwner{}
+	}
+	read, cancel := context.WithTimeout(ctx, r.spec.AckWait)
+	defer cancel()
+	answer, err := r.spec.ReadGitHubFailureOwner(read, failing.StreamSeq, decoded.EnvelopeID)
+	if err != nil {
+		r.spec.Logger.WarnContext(ctx, "intake: the failed event's ownership is unread",
+			"event_id", decoded.EnvelopeID, "stream_seq", failing.StreamSeq, "error", err)
+		return dispatchwire.IntakeOwner{}
+	}
+	return answer
+}
+
+func (o failedEventOwner) canDrop(failing record.IntakeMessage, decoded decodedMessage) bool {
+	return !o.unread && o.Issue == "" && !o.RetainedReport && failureNeedsOwner(failing, decoded)
 }
 
 // ownerOfFailedEvent runs only when a delivery fails or a retained failure is settled. It does
 // not treat a failed database read as evidence that nobody owns the event.
-func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage, renames ghrepo.Renames) (failedEventOwner, error) {
+func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage, answer dispatchwire.IntakeOwner) (failedEventOwner, error) {
+	if strings.HasPrefix(failing.Subject, githubSubjectPrefix) {
+		switch {
+		case answer.Kind == dispatchwire.IntakeOwnerUnowned && answer.Valid():
+			return failedEventOwner{}, nil
+		case answer.Kind == dispatchwire.IntakeOwnerIssue && projectIssueKey(answer.Issue, failing.Project):
+			return failedEventOwner{Issue: answer.Issue, Role: claim.RoleArchitect}, nil
+		default:
+			return failedEventOwner{unread: true}, nil
+		}
+	}
 	token, err := claim.ProjectToken(failing.Project)
 	if err != nil {
 		return failedEventOwner{}, err
@@ -283,40 +311,6 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMes
 		owner.Issue = key
 	}
 
-	repo, number, branch := failedPullRequest(failing, decoded.Fact)
-	if number > 0 && decoded.Fact == nil && isStreamSubject(failing.Subject) && strings.Contains(repo, "_") {
-		repo, err = records.RetainedStreamRepository(ctx, tx, repo, number)
-		if err != nil || repo == "" {
-			return failedEventOwner{}, err
-		}
-	}
-	if owner.Issue == "" && number > 0 {
-		pr, err := ghrepo.Under(renames, repo, func(name string) (*record.PullRequest, error) {
-			return records.PullRequestRowByNumber(ctx, tx, name, number)
-		})
-		if err != nil {
-			return failedEventOwner{}, err
-		}
-		if pr != nil {
-			owner.Issue = pr.Issue
-			branch = ""
-		}
-		if pr == nil && branch != "" {
-			link, err := ghrepo.Under(renames, repo, func(name string) (*record.PullRequestLink, error) {
-				return records.PullRequestLinkOf(ctx, tx, name, number)
-			})
-			if err != nil {
-				return failedEventOwner{}, err
-			}
-			if link != nil && link.Refused == "" {
-				owner.Issue = link.Issue
-				branch = ""
-			}
-		}
-	}
-	if owner.Issue == "" && branch != "" {
-		owner.Issue, _ = claim.BranchIssue(branch)
-	}
 	if !projectIssueKey(owner.Issue, failing.Project) {
 		return failedEventOwner{}, nil
 	}
@@ -324,96 +318,18 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMes
 	if err != nil || issue == nil || issue.Project != failing.Project {
 		return failedEventOwner{}, err
 	}
-	if branch != "" {
-		// An opening can fail before it writes the PR row. A branch-shaped name alone does not
-		// make the event the issue's: the same repository and recorded branch must own it.
-		if !renames.Same(issue.GitHubRepo, repo) {
-			return failedEventOwner{}, nil
-		}
-		plan, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || !plan.HoldsBranch(*issue, issue.GitHubRepo, branch) {
-			return failedEventOwner{}, err
-		}
-	}
 	return owner, nil
 }
 
-// Use the decoded name when available (it can already be the recorded name after a GitHub
-// rename). Older failures and the sweep have only the retained Envoy delivery.
-func failedPullRequest(message record.IntakeMessage, fact Fact) (repo string, number int, branch string) {
-	if _, repo, number, ok := keptKindOf(fact); ok {
-		return repo, number, ""
-	}
-	switch f := fact.(type) {
-	case PullRequestOpened:
-		return f.Repo, f.Number, f.Branch
-	case PullRequestDraft:
-		return f.Repo, f.Number, ""
-	case PullRequestReviewRequests:
-		return f.Repo, f.Number, ""
-	case PullRequestConflictSeen:
-		return f.Repo, f.Number, ""
-	case PullRequestStreamRead:
-		return f.Repo, f.Number, ""
-	case PullRequestUnwatched:
-		return f.Repo, f.Number, ""
-	case Push:
-		return f.Repo, 0, f.Branch
-	}
-	if !strings.HasPrefix(message.Subject, githubSubjectPrefix) {
-		return "", 0, ""
-	}
-	var envelope envoyEnvelope
-	if json.Unmarshal(message.Payload, &envelope) != nil {
-		return "", 0, ""
-	}
-	if isStreamSubject(message.Subject) {
-		parts := strings.Split(message.Subject, ".")
-		if len(parts) == 7 && streamNumber.MatchString(parts[5]) && message.EventSource != "" && streamTypeSources[parts[6]] == envelope.Source && envelope.Source != "" {
-			number, _ := strconv.Atoi(parts[5])
-			return parts[2] + "/" + parts[3], number, ""
-		}
-		return "", 0, ""
-	}
-	if envelope.Source != "github" {
-		return "", 0, ""
-	}
-	var payload map[string]json.RawMessage
-	if json.Unmarshal([]byte(envelope.Payload), &payload) != nil {
-		return "", 0, ""
-	}
-	repo, _ = rawString(payload, "repo")
-	if _, err := ghrepo.Parse("the failed event's repository", repo); err != nil {
-		return "", 0, ""
-	}
-	kind, _ := rawString(payload, "kind")
-	switch kind {
-	case "pr", "checks", "review":
-		number, _ = rawNumber(payload, "number")
-		if action, _ := rawString(payload, "action"); kind == "pr" && (action == "opened" || action == "reopened") {
-			if head, _ := rawString(payload, "head_repo"); strings.EqualFold(head, repo) {
-				branch, _ = rawString(payload, "head_ref")
-			}
-		}
-		return repo, number, branch
-	case "push":
-		ref, _ := rawString(payload, "ref")
-		branch, _ := strings.CutPrefix(ref, "refs/heads/")
-		return repo, 0, branch
-	}
-	return "", 0, ""
-}
-
-// QueueGivenUpNotice uses a retained give-up's original message to find its current owner. It
-// queues nothing when ownership cannot be established and returns read errors to the caller.
-func QueueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, renames ghrepo.Renames, now time.Time) error {
-	return QueueGivenUpNoticeThrough(ctx, tx, given, renames, now, nil)
+// QueueGivenUpNotice addresses a retained give-up only when its own record proves a destination.
+func QueueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, now time.Time) error {
+	return QueueGivenUpNoticeThrough(ctx, tx, given, now, nil)
 }
 
 // QueueGivenUpNoticeThrough queues a retained give-up through the caller's commit-scoped outbox.
-func QueueGivenUpNoticeThrough(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, renames ghrepo.Renames, now time.Time,
+func QueueGivenUpNoticeThrough(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, now time.Time,
 	enqueue func(context.Context, pgx.Tx, record.OutboxRow) error) error {
-	owner, err := ownerOfFailedEvent(ctx, tx, given.IntakeMessage, decodedMessage{}, renames)
+	owner, err := ownerOfFailedEvent(ctx, tx, given.IntakeMessage, decodedMessage{}, dispatchwire.IntakeOwner{})
 	if err != nil {
 		return err
 	}
@@ -542,6 +458,10 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 			"nak the message that does not decode", decodeErr))
 		return false
 	}
+	if strings.HasPrefix(message.Subject(), githubSubjectPrefix) {
+		return r.failed(ctx, message, metadata, decodedMessage{}, nakOutcome("decode the GitHub event",
+			"nak the GitHub event whose ownership is unread", decodeErr))
+	}
 	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr)
 	if terminate {
 		return termMessage(spec.Logger, message)
@@ -563,16 +483,7 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 		var owner failedEventOwner
 		if failureNeedsOwner(failing, decodedMessage{}) {
 			var err error
-			// A malformed Dispatch event can name its issue by subject. A valid GitHub
-			// webhook envelope can name a recorded PR even if the review did not decode.
-			identity := record.IntakeMessage{Project: failing.Project, Subject: failing.Subject}
-			if strings.HasPrefix(failing.Subject, githubSubjectPrefix) && !isStreamSubject(failing.Subject) {
-				var envelope envoyEnvelope
-				if json.Unmarshal(failing.Payload, &envelope) == nil && envelope.valid(true) == nil {
-					identity.Payload = failing.Payload
-				}
-			}
-			owner, err = r.ownerOf(ctx, tx, identity, decodedMessage{})
+			owner, err = ownerOfFailedEvent(ctx, tx, failing, decodedMessage{}, dispatchwire.IntakeOwner{})
 			if err != nil {
 				return err
 			}
@@ -612,9 +523,13 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	delivered := metadata.NumDelivered
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	now := spec.Clock.Now()
+	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	var answer dispatchwire.IntakeOwner
+	if delivered-1 >= uint64(spec.GiveUpDeliveries) {
+		answer = r.readGitHubFailureOwner(ctx, failing, decoded)
+	}
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
 		failure, err := record.NewStore().NoteRedelivery(ctx, tx, failing, int(delivered), now)
 		if err != nil {
 			return err
@@ -631,11 +546,11 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			}
 			if !held {
 				givingUp = true
-				owner, err := r.ownerOf(ctx, tx, failing, decoded)
+				owner, err := ownerOfFailedEvent(ctx, tx, failing, decoded, answer)
 				if err != nil {
 					return err
 				}
-				if owner.Issue == "" && !owner.RetainedReport && failureNeedsOwner(failing, decoded) {
+				if owner.canDrop(failing, decoded) {
 					return record.NewStore().ClearInterruptedIntakeFailure(ctx, tx, spec.Project, failure.ID)
 				}
 				return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
@@ -726,16 +641,20 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	heldBack := held != nil || waitsForRecording(outcome.err) || deferred
 	readFailed := held != nil && held.readFailed()
 	waiting := heldBack && !readFailed
+	var answer dispatchwire.IntakeOwner
+	if !waiting || retention {
+		answer = r.readGitHubFailureOwner(ctx, failing, decoded)
+	}
 	var givenUp, givingUp, unowned bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var owner failedEventOwner
 		if !waiting || retention {
 			var err error
-			owner, err = r.ownerOf(ctx, tx, failing, decoded)
+			owner, err = ownerOfFailedEvent(ctx, tx, failing, decoded, answer)
 			if err != nil {
 				return err
 			}
-			if owner.Issue == "" && !owner.RetainedReport && !waiting && failureNeedsOwner(failing, decoded) {
+			if !waiting && owner.canDrop(failing, decoded) {
 				if r.mayHaveFailed(metadata) {
 					// A redelivery can have an open row from its crash-accounting note.
 					if _, err := record.NewStore().ClearIntakeFailure(ctx, tx, spec.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt); err != nil {
@@ -745,6 +664,9 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 				unowned = true
 				return nil
 			}
+		}
+		if owner.unread || (waiting && strings.HasPrefix(failing.Subject, githubSubjectPrefix)) {
+			failing.FailureClass = record.IntakeOwnerUnread
 		}
 		failing.Headers = record.IntakeHeaders(message.Headers())
 		if readFailed {
@@ -1022,7 +944,7 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 			return err
 		}
 		for _, failure := range given {
-			if err := QueueGivenUpNoticeThrough(ctx, tx, failure, spec.Renames, now, spec.EnqueueGivenUpNotice); err != nil {
+			if err := QueueGivenUpNoticeThrough(ctx, tx, failure, now, spec.EnqueueGivenUpNotice); err != nil {
 				return err
 			}
 		}

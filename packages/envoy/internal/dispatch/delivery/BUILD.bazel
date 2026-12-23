@@ -33,6 +33,7 @@ go_library(
         "intake.go",
         "intake_delivery.go",
         "intake_merge_group_cancel.go",
+        "intake_owner.go",
         "intake_tuning.go",
         "intakes.go",
         "jobs.go",
@@ -70,6 +71,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
@@ -197,6 +199,7 @@ go_test(
         "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
         "intake_merge_group_cancel_test.go",
+        "intake_owner_scope_test.go",
         "intake_push_test.go",
         "intake_reconnect_test.go",
         "intake_route_test.go",
@@ -310,6 +313,7 @@ go_test(
     tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

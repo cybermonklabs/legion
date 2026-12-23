@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -62,8 +63,15 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 
 func TestLegionIntakeOwnerRequiresTheProjectDaemonAndDoesNotGuess(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
 	project := brokerTestProject
+	var reads int
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, readIntakeOwner: func(_ context.Context, key string, seq uint64, id string) (dispatchwire.IntakeOwner, error) {
+		reads++
+		if key != project || seq != 41 || id != "missing-receipt" {
+			t.Errorf("lookup = (%q, %d, %q); want %s's exact receipt", key, seq, id, project)
+		}
+		return dispatchwire.IntakeOwner{Kind: dispatchwire.IntakeOwnerUnread}, nil
+	}})
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Intake"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
@@ -75,12 +83,23 @@ func TestLegionIntakeOwnerRequiresTheProjectDaemonAndDoesNotGuess(t *testing.T) 
 	other.Session = "legion-daemon:OTHER"
 	other.Projects = []string{"OTHER"}
 	rig.broker.Says("intake-other-daemon", other)
+	noStatus := liveDaemonToken(caller.jkt)
+	noStatus.Scope = "dispatch.write"
+	rig.broker.Says("intake-no-status", noStatus)
 
-	for _, token := range []string{"intake-non-daemon", "intake-other-daemon"} {
-		got := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
-		if got.Code != http.StatusForbidden {
-			t.Errorf("%s: status %d %s; want 403", token, got.Code, got.Body.String())
+	for _, denied := range []struct{ token, code string }{
+		{"intake-non-daemon", "ROLE_HOLDER_FORBIDDEN"},
+		{"intake-other-daemon", "PROJECT_SCOPE"},
+		{"intake-no-status", "ROLE_HOLDER_FORBIDDEN"},
+	} {
+		got := rig.serve(caller.presenting(t, http.MethodGet, path, denied.token, nil))
+		code, _ := refusalOf(t, got)
+		if got.Code != http.StatusForbidden || code != denied.code {
+			t.Errorf("%s: status %d code %q: %s; want 403 %s", denied.token, got.Code, code, got.Body.String(), denied.code)
 		}
+	}
+	if reads != 0 {
+		t.Fatalf("denied callers read %d receipts", reads)
 	}
 	got := rig.serve(caller.presenting(t, http.MethodGet, path, "intake-daemon", nil))
 	if got.Code != http.StatusOK {
@@ -92,6 +111,9 @@ func TestLegionIntakeOwnerRequiresTheProjectDaemonAndDoesNotGuess(t *testing.T) 
 	}
 	if err := json.Unmarshal(got.Body.Bytes(), &answer); err != nil || answer.Kind != "unread" || answer.Issue != "" {
 		t.Errorf("receipt not visible to Dispatch: %+v, %v; want unread with no issue", answer, err)
+	}
+	if reads != 1 {
+		t.Errorf("the proven daemon made %d receipt reads, want 1", reads)
 	}
 }
 

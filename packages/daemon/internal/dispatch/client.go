@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
@@ -965,6 +966,20 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event of %s", id, project, *event.Project)
 	}
 	return events[0], true, nil
+}
+
+// IntakeOwner reads Dispatch's failure-only answer without Git identity or redirects.
+func (c *HTTPClient) IntakeOwner(ctx context.Context, project string, sequence uint64, eventID string) (dispatchwire.IntakeOwner, error) {
+	var owner dispatchwire.IntakeOwner
+	path := "/api/v2/projects/" + url.PathEscape(project) + "/legion-intake-owner?sequence=" +
+		strconv.FormatUint(sequence, 10) + "&event_id=" + url.QueryEscape(eventID)
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, path, "", nil, &owner); err != nil {
+		return dispatchwire.IntakeOwner{}, err
+	}
+	if !owner.Valid() {
+		return dispatchwire.IntakeOwner{}, errors.New("Dispatch answered invalid intake ownership")
+	}
+	return owner, nil
 }
 
 type EventLogError struct {

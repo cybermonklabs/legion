@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -46,9 +45,6 @@ func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.O
 		return true, nil
 	}
 	h := controllerNoticeDeadLetters{project: r.dispatchProject, log: r.log, records: r.records}
-	if r.repositories != nil {
-		h.renames = r.repositories.renames
-	}
 	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if workspace {
 			if _, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderController, observed,
@@ -108,7 +104,7 @@ func (h controllerNoticeDeadLetters) settle(ctx context.Context, tx pgx.Tx, issu
 			if err != nil {
 				return err
 			}
-			if err := intake.QueueGivenUpNoticeThrough(ctx, tx, given, h.renames, now, records.Enqueue); err != nil {
+			if err := intake.QueueGivenUpNoticeThrough(ctx, tx, given, now, records.Enqueue); err != nil {
 				return err
 			}
 		}
@@ -214,7 +210,6 @@ func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 type controllerNoticeDeadLetters struct {
 	project string
 	log     *slog.Logger
-	renames ghrepo.Renames
 	records record.Store
 }
 

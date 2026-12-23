@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -162,6 +163,9 @@ type ConsumerSpec struct {
 	// EnqueueGivenUpNotice queues the owner's notice through the daemon's commit-scoped outbox.
 	// When unset, intake writes the row and the outbox's sweep finds it.
 	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
+	// ReadGitHubFailureOwner reads ownership of the exact stored envelope, not the current
+	// owner of the pull request. A missing reader or answer leaves ownership unread.
+	ReadGitHubFailureOwner func(context.Context, uint64, string) (dispatchwire.IntakeOwner, error)
 	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
 	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
 	// or the retention, a message that did not decode, and a message the consumer moved past (the

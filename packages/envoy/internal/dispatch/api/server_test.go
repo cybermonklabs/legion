@@ -285,6 +285,7 @@ type testServerOptions struct {
 	// queues none.
 	agentPublisher   AgentPublisher
 	noAgentPublisher bool
+	readIntakeOwner  IntakeOwnerReader
 	// embedder wires meaning search (LEGION-549); nil (every test but the meaning search tests'
 	// own) is the deployment with no embedder configured, where search answers keyword-only.
 	embedder embed.Embedder
@@ -713,6 +714,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
 		AgentStream:              options.agentStream,
 		AgentPublisher:           agentPublisher,
+		ReadIntakeOwner:          options.readIntakeOwner,
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
