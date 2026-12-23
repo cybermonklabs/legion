@@ -263,14 +263,14 @@ private theorem secondMatchingEnd {rules : Rules} {s : RuleRunner.State}
     simp [recordSecondEnd, NativeState.recordReleaseEnd, active, configured]
   have normal : rules.allowsNormal (recordSecondEnd s).native := by
     simp [Rules.allowsNormal, recordSecondEnd, NativeState.recordReleaseEnd, active, quiet]
-  have modeFrame : (recordSecondEnd s).keepsMode (completeSecond s).fleet := by
+  have modeFrame : (recordSecondEnd s).keepsModeAt (.fleet (.finishRelease 2)) (completeSecond s).fleet := by
     intro i attached
     change s.modeIssue = some i at attached
     rw [absent] at attached
     cases attached
   refine ⟨.releaseEndInput _ _, .fleet _ (.native (.finishRelease _ _ _ _ owner
     (.releaseFinished _ _ active))) modeFrame notGap trivial (.inl parent) ?_ ?_⟩
-  · rw [Rules.permitsNativeFleet, cfg]
+  · simp only [Rules.permitsNativeFleet, cfg]
     exact ⟨normal, recorded⟩
   · rw [Rules.permitsDrainFleet, cfg, mode]
     exact releaseFrame (.inr ⟨2, rfl⟩) rfl
@@ -2156,7 +2156,7 @@ private theorem undrainedFault : SingleFault skipsDrain := by
   refine ⟨by decide, ?_⟩
   intro property member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with same | same | same | same | same | same | same <;>
+  rcases member with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
     subst property <;> exact fun mismatch => mismatch rfl
 
 private def finiteMerge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩

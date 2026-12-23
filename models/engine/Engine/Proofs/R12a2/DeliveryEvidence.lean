@@ -1364,7 +1364,7 @@ private theorem deliverySingleFault : SingleFault closeRules := by
   refine ⟨by decide, ?_⟩
   intro property member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with same | same | same | same | same | same | same <;>
+  rcases member with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
     subst property <;> exact fun mismatch => mismatch rfl
 
 private theorem undeliveredSharedStates (outside : Bool) :

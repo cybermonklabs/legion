@@ -1,4 +1,5 @@
 import Engine.Proofs.R12a2.QuietTail
+import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -18,7 +19,7 @@ private theorem singleFault : SingleFault { fleet := .staleReleaseCompletion } :
   refine ⟨by decide, ?_⟩
   intro property member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with same | same | same | same | same | same | same <;>
+  rcases member with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
     subst property <;> exact fun mismatch => mismatch rfl
 
 private def actor : ReleaseActor := .operator 7
@@ -35,12 +36,12 @@ private def snapshot (release : Fleet.Release) (who : Option ReleaseActor)
 
 private def releaseDebt (before : TimedFleet.State) (episode : Nat) : RuleRunner.ReleaseDebt where
   architect := fun gap key => gap = episode ∧ before.fleet.release = .active episode ∧
-    before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key
+    before.fleet.admission.wanted key ∧ ¬ LiveOrReplacing before.fleet.engine.world key ∧
+    RuleRunner.nativeDeciderOwns {} before key
   worker := fun gap key id => gap = episode ∧ before.fleet.release = .active episode ∧
     before.current key ∧ before.fleet.hasAdmittedSlot key ∧
     before.fleet.engine.world.daemon.attempts id = none ∧
-    ∃ req work, before.fleet.engine.world.dispatch.work key.issue req = some work ∧
-      req.runEpoch = key.epoch ∧ work.worker = id
+    RuleRunner.nativeDeciderOwns {} before key ∧ RuleRunner.currentWorkerAuthorization {} before key id
 
 private def episodeDebt (active completed : Nat) : RuleRunner.ReleaseDebt :=
   releaseDebt (snapshot (.active active) (some actor) noEnds 0).fleet completed
@@ -88,9 +89,10 @@ private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho en
       (fun _ _ impossible => by cases impossible)
   let output : RuleRunner.State := { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet }
   have actual : RuleRunner.Step rules s .daemon (.fleet e) output :=
-    .fleet _ move (by simp [RuleRunner.State.keepsMode, s, snapshot]) rfl
+    .fleet _ move (by intro _ impossible; cases impossible) rfl
       (by cases quiet <;> trivial)
-      (Or.inr (by cases quiet <;> simp [TimedFleet.ParentCapacityControls.removedRule])) allowed permits
+      (Or.inr (by cases quiet <;> cases rules.parent <;>
+        simp [TimedFleet.ParentCapacityControls.Variant.keeps, TimedFleet.ParentCapacityControls.removedRule])) allowed permits
   have same : s.native.captureFleet s.fleet e t.fleet = t.native := by
     have frame := quietDrain (before := s.fleet) (after := t.fleet) quiet s.native.drain
     have configured : s.native.limits.isSome = true := rfl
@@ -138,10 +140,10 @@ private theorem staleStep (bad : Bool) (n : Nat) :
   · exact snapshotMove (.finish 1) (.native (.finishRelease _ 1 actor _ rfl (.releaseFinished _ 1 rfl))) ⟨trivial, rfl⟩
   · exact snapshotMove (.begin 2)
       (.native (.beginRelease _ 2 actor _ (Or.inr (Or.inr (by
-        rintro (⟨id, ticket, missing, _⟩ | ⟨key, ⟨x, res, absent, _⟩, _⟩ |
-          ⟨key, _, _, ⟨x, missing, _⟩, _⟩)
+        rintro (⟨id, ticket, missing, _⟩ | ⟨key, ⟨row, missing, _⟩, _⟩ |
+          ⟨key, req, work, ⟨row, missing, _⟩, _⟩)
         · cases missing.1
-        · exact List.not_mem_nil absent
+        · cases missing
         · cases missing)))
         (.releaseBegan _ 1 2 rfl (by decide))))
       ⟨trivial, .inl ⟨rfl, .inl (by cases bad <;> decide)⟩⟩
@@ -165,7 +167,7 @@ private def staleRun (bad : Bool) : Runner (selectedRules bad) where
     have empty : (staleState bad n).native.pendingInput = none := by
       rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases bad <;> rfl
     simp only [Nat.not_lt_zero, ite_false]
-    exact ⟨staleStep bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
+    exact CloseMail.normalLocalStep (staleStep bad n) (by simp [RuleRunner.Rules.allowsNormal, empty])
 
 private theorem staleBoot (bad : Bool) : Boots (staleRun bad) := by
   refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩

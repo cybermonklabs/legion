@@ -898,7 +898,8 @@ private theorem directTurnFault : SingleFault mutant := by
   refine ⟨by decide, ?_⟩
   intro property member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with same | same | same | same <;> subst property <;> exact fun impossible => impossible rfl
+  rcases member with h | h | h | h | h | h | h | h | h | h | h | h <;>
+    subst property <;> exact fun impossible => impossible rfl
 
 private theorem directTurnTrigger (bad : Bool) :
     let r := turnRun turnMerge bad
