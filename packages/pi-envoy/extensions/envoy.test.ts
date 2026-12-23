@@ -24911,7 +24911,13 @@ describe("envoy OMP extension", () => {
       await bothSubscribesRefuse("dials");
       expect(dials.dialed()).toBe(0);
       // nats.js's own default dial is counted, so the 0 above comes from a count that sees it.
-      await expect(realConnect()).rejects.toMatchObject({ code: ErrorCode.ConnectionRefused });
+      const [defaultDial] = await Promise.allSettled([realConnect()]);
+      // A count that missed the dial let it reach whatever serves 127.0.0.1:4222.
+      if (defaultDial.status === "fulfilled") await defaultDial.value.close();
+      expect(defaultDial).toMatchObject({
+        status: "rejected",
+        reason: { code: ErrorCode.ConnectionRefused },
+      });
       expect(dials.dialed()).toBe(1);
     });
   }

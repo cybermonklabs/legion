@@ -1,13 +1,4 @@
-import {
-  afterAll,
-  afterEach,
-  beforeEach,
-  expect,
-  jest,
-  mock,
-  onTestFinished,
-  setSystemTime,
-} from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, jest, mock, setSystemTime } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Socket, type TcpSocketConnectOpts } from "node:net";
@@ -492,13 +483,19 @@ const LOOPBACK_HOSTS = new Set([undefined, "127.0.0.1", "localhost"]);
 /**
  * Counts the row's dials of 127.0.0.1:`port` through `node:net`, which nats.js dials with, and
  * sends each to a port the row holds refused. So neither the count nor the dial's refusal depends
- * on what else on the machine listens on `port`: CI runs a NATS service on 4222, and a developer's
- * machine can too. Call it inside the row: the row's end takes it off.
+ * on what else on the machine listens on `port`, such as a developer's NATS, or a build Job's, on
+ * 127.0.0.1:4222.
+ *
+ * Call it inside the row. It registers its undoing there with `afterEach`, before it holds the
+ * port: Bun 1.4.4 runs a hook a row registers right after the row's body, before the file's own
+ * `afterEach` hooks, and a later call's first. An `onTestFinished` runs only after the file's
+ * hooks, and one of them that throws (`tearDownRow` rejecting) skips it, which would leave every
+ * later row of the process the patched connect and the port held.
  */
 export function countLoopbackDials(port: number): { readonly dialed: () => number } {
   const connect = Socket.prototype.connect;
   let refused: RefusedPort | undefined;
-  onTestFinished(() => {
+  afterEach(() => {
     Socket.prototype.connect = connect;
     refused?.release();
   });
