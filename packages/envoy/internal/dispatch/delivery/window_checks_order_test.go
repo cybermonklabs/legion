@@ -224,13 +224,18 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 			check(t, "success", "o/r", states[:]...)
 		}
 	})
-	t.Run("older_generation_with_a_different_run", func(t *testing.T) {
-		stale := record("R", "success", "", 1, 30)
-		run := stale.Checks[name]
-		run.CheckRunID = 300
-		stale.Checks[name] = run
-		check(t, "failure", "o/R", stale, datedFailure)
-		check(t, "failure", "o/R", datedFailure, stale)
+	t.Run("new_run_after_record_expiry", func(t *testing.T) {
+		old := record("R", "success", "", 5, 30)
+		recreated := record("R", "failure", "2026-11-22T00:10:00Z", 0, 31)
+		newRun := recreated.Checks[name]
+		newRun.CheckRunID = 300
+		recreated.Checks[name] = newRun
+		view := reduceWindowChecks(nil, cistore.SummaryOf(old, true))
+		view = reduceWindowChecks(&view, cistore.SummaryOf(recreated, true))
+		want := cistore.CheckRunRef{Name: name, ID: 300, AppID: 5341305, Conclusion: "failure"}
+		if !slices.Contains(windowAppRuns(view), want) || view.VerificationUpdates[300].Repo != "o/R" {
+			t.Fatalf("a recreated record's new run was hidden: %+v, order %+v", windowAppRuns(view), view.VerificationUpdates)
+		}
 	})
 	t.Run("unmarked", func(t *testing.T) {
 		running, complete := clockAhead, datedFailure
