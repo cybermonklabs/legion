@@ -1,6 +1,12 @@
 /** @stack real A question and a reply read from Dispatch, and navigation through actual Inbox rows. */
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject } from "./api";
+import {
+  createArtifactAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  createProjectDocument,
+} from "./api";
 import { nextFrames } from "./frames";
 import {
   backToList,
@@ -77,6 +83,59 @@ test("Inbox rows are 56 px tall at 1440 px", async ({ page }) => {
 // SLOW(>=2s): seed a question and a reply, then measure the real phone list.
 test("Inbox rows are 56 px tall at 390 px @phone @phone-only", async ({ page }) => {
   await expectCompactRows(page, 390, 844);
+});
+
+// SLOW(>=2s): seed a document question and read the actual text box in the phone Inbox.
+test("a long document reference ellipsizes inside its phone Inbox row @phone @phone-only", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const name = "Runbook for restoring the delayed regional ledger";
+  const question = "Keep the runbook in the repository?";
+  const asker = asSession();
+  const runbook = await createProjectDocument("CORE", { content: "# Runbook\n", name }, asker);
+  const ask = await createArtifactAsk(runbook.artifact.id, { question }, asker);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?group=none");
+  await page.evaluate(() => document.fonts.ready.then(() => {}));
+  expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+  const label = `CORE · ${name}`;
+  const reference = inboxRow(page, ask.id).getByRole("link", { name: label, exact: true });
+  const text = reference.getByText(label, { exact: true });
+  await expect(text).toBeVisible();
+
+  const geometry = await text.evaluate((node) => {
+    const link = node.closest("a");
+    const slot = node.closest('[data-row-part="key"]');
+    if (link === null || slot === null) throw new Error("missing document reference or row slot");
+    const css = getComputedStyle(node);
+    return {
+      linkRight: link.getBoundingClientRect().right,
+      slotRight: slot.getBoundingClientRect().right,
+      textRight: node.getBoundingClientRect().right,
+      clientWidth: node.clientWidth,
+      scrollWidth: node.scrollWidth,
+      textOverflow: css.textOverflow,
+      overflow: css.overflowX,
+      whiteSpace: css.whiteSpace,
+    };
+  });
+  expect(
+    geometry.linkRight,
+    "the phone document link stays within its ellipsis slot"
+  ).toBeLessThanOrEqual(geometry.slotRight + 0.5);
+  expect(geometry.textRight).toBeLessThanOrEqual(geometry.slotRight + 0.5);
+  expect(geometry.clientWidth).toBeGreaterThan(0);
+  expect(geometry.scrollWidth, "the seeded link needs to ellipsize").toBeGreaterThan(
+    geometry.clientWidth
+  );
+  expect(geometry).toMatchObject({
+    textOverflow: "ellipsis",
+    overflow: "hidden",
+    whiteSpace: "nowrap",
+  });
 });
 
 // SLOW(>=2s): seed a blocking question, then measure the rendered row at seven widths.
