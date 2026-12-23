@@ -630,6 +630,7 @@ POST /me/inbox/read
 POST /me/inbox/read-by-type
 PUT /me/issues/{key}/state
 PUT /me/threads/{id}/read
+PUT /members/{email}
 PATCH /messages/{id}
 POST /messages/{id}/deliveries
 POST /messages/{id}/deliveries/{attempt}/accept
@@ -638,6 +639,9 @@ POST /priorities
 DELETE /priorities/{id}
 PATCH /priorities/{id}
 POST /projects
+PUT /projects/{key}/access
+PUT /projects/{key}/access/persons/{email}
+DELETE /projects/{key}/access/persons/{email}
 PUT /projects/{key}/architecture-sources/{owner}/{repo}
 PUT /projects/{key}/default-assignee
 PUT /projects/{key}/default-repository
@@ -708,6 +712,7 @@ PATCH /me/agent-tokens/{id}
 PATCH /me/marks
 PATCH /me/marks/{kind}/{id}
 DELETE /me/signins/{id}
+PUT /members/{email}
 PATCH /messages/{id}
 POST /messages/{id}/deliveries
 PUT /messages/{id}/deliveries/{attempt}/state
@@ -717,6 +722,9 @@ DELETE /priorities/{id}
 PATCH /priorities/{id}
 POST /projects
 PATCH /projects/{key}
+PUT /projects/{key}/access
+PUT /projects/{key}/access/persons/{email}
+DELETE /projects/{key}/access/persons/{email}
 PUT /projects/{key}/architecture-sources/{owner}/{repo}
 PUT /projects/{key}/controller
 POST /projects/{key}/delivery-rank
