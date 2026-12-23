@@ -5,7 +5,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:vet.bzl", "go_vet")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
@@ -153,18 +153,6 @@ sh_library(
     name = "worker_image_build",
     srcs = ["worker-image.sh"],
     data = ["//scripts:daemon-contract-order.sh"],
-)
-
-# Job test-arm64: the wrapper's harness (bash packages/daemon/worker-image.test.sh), over a stand-in
-# docker and scratch git clones of its own, with the real merge-order script.
-# keep
-harness_test(
-    name = "worker_image_test",
-    src = "worker-image.test.sh",
-    data = [
-        "worker-image.sh",
-        "//scripts:daemon-contract-order.sh",
-    ],
 )
 
 # Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,

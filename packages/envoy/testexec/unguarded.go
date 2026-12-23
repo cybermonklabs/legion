@@ -133,12 +133,8 @@ func Unguarded(root string) ([]string, error) {
 	return offences, nil
 }
 
-// writerPackage is the import path of the one package whose Write Unguarded leaves out: the writer
-// every other place calls.
 const writerPackage = "github.com/sjawhar/envoy/programfile"
 
-// modulePath is the module path the go.mod at path declares. Its error says what is wrong: no
-// go.mod is at path, the go.mod there cannot be read, or it declares no module.
 func modulePath(path string) (string, error) {
 	body, err := os.ReadFile(path)
 	switch {
@@ -159,8 +155,6 @@ func modulePath(path string) (string, error) {
 	return "", fmt.Errorf("its go.mod declares no module (it has no module line), so it is not the root of a module whose writes the check reads: %s", path)
 }
 
-// unguardedInPackage is Unguarded for the Go files of one directory. writer says the directory is
-// writerPackage's, whose function Write it leaves out.
 func unguardedInPackage(root string, writer bool, paths []string) ([]string, error) {
 	files := token.NewFileSet()
 	parsed := map[string]*ast.File{}
@@ -201,8 +195,6 @@ func unguardedInPackage(root string, writer bool, paths []string) ([]string, err
 	return offences, nil
 }
 
-// callsParallel says whether file calls a method Parallel with no arguments: testing.T's, on a
-// test or a subtest.
 func callsParallel(file *ast.File) bool {
 	found := false
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -216,14 +208,8 @@ func callsParallel(file *ast.File) bool {
 	return found
 }
 
-// osWriters are the functions of package os that open a file for writing, and os.Chmod, which can
-// give a written file an execute bit. A use of one as a value is named, since the check cannot
-// follow the file or the mode it is then called with.
 var osWriters = map[string]bool{"WriteFile": true, "OpenFile": true, "Create": true, "CreateTemp": true, "Chmod": true}
 
-// executableWrites are the lines of file that open a file for writing by package os, by whatever
-// name the file imports it, and give it an execute bit or a mode that is no constant (Unguarded
-// says how), with each line that uses one of osWriters as a value and that dot-imports os.
 func executableWrites(files *token.FileSet, file *ast.File) []int {
 	osName, lines := "", map[int]bool{}
 	for _, spec := range file.Imports {
@@ -264,27 +250,15 @@ func executableWrites(files *token.FileSet, file *ast.File) []int {
 	return slices.Sorted(maps.Keys(lines))
 }
 
-// executableOpens are the calls of one top-level declaration that open a file for writing by
-// package os and give it an execute bit or a mode that is no constant: in the call's own mode, or
-// by a Chmod the declaration makes of the same file, which Unguarded says how it knows. osFunc
-// names the function of package os an expression is, or is "". Each os function the declaration
-// calls, rather than uses as a value, joins called.
 func executableOpens(declaration ast.Decl, osFunc func(ast.Expr) string, called map[*ast.SelectorExpr]bool) []*ast.CallExpr {
 	var opens, chmods []*ast.CallExpr
-	// byPath keys the opens of each file by how the declaration names its path (pathOf): as an
-	// open or an os.Rename spells it, or <file>.Name() for each variable or field <file> that holds
-	// the file. byHandle keys the opens by each variable or field that holds the file (handleOf).
 	byPath, byHandle := map[string][]*ast.CallExpr{}, map[string][]*ast.CallExpr{}
-	// held are the opens whose file expression holds: an open, or a call that wraps one, or a
-	// variable or field the declaration has given the file so far.
 	held := func(expression ast.Expr) []*ast.CallExpr {
 		if open := fileOpen(expression, osFunc); open != nil {
 			return []*ast.CallExpr{open}
 		}
 		return byHandle[handleOf(expression)]
 	}
-	// named are the opens whose file path names: the open a call holds when path is that call's
-	// Name(), or else the opens byPath keys under path.
 	named := func(path ast.Expr) []*ast.CallExpr {
 		if file := nameOf(path); file != nil {
 			if open := fileOpen(file, osFunc); open != nil {
@@ -293,8 +267,6 @@ func executableOpens(declaration ast.Decl, osFunc func(ast.Expr) string, called 
 		}
 		return byPath[pathOf(path)]
 	}
-	// assigned gives handle the opens value holds. A keyed composite literal, or its address,
-	// gives instead each field it sets, as <handle>.<field>, the opens the field's value holds.
 	var assigned func(handle string, value ast.Expr)
 	assigned = func(handle string, value ast.Expr) {
 		if handle == "_" {
@@ -321,8 +293,6 @@ func executableOpens(declaration ast.Decl, osFunc func(ast.Expr) string, called 
 	ast.Inspect(declaration, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.AssignStmt:
-			// Each value goes to the target beside it; the values of one call go to the targets
-			// in order, so an open's file goes to the first.
 			for i := range min(len(node.Lhs), len(node.Rhs)) {
 				assigned(handleOf(node.Lhs[i]), node.Rhs[i])
 			}
@@ -346,8 +316,6 @@ func executableOpens(declaration ast.Decl, osFunc func(ast.Expr) string, called 
 				path := pathOf(node.Args[0])
 				byPath[path] = append(byPath[path], node)
 			case function == "Rename" && len(node.Args) == 2:
-				// The opens of the old path, as far as the declaration has made them, are now
-				// opens of the new one.
 				to := pathOf(node.Args[1])
 				byPath[to] = append(byPath[to], named(node.Args[0])...)
 			case function == "Chmod" && len(node.Args) == 2 && !withoutExecuteBit(node.Args[1]):
@@ -370,9 +338,6 @@ func executableOpens(declaration ast.Decl, osFunc func(ast.Expr) string, called 
 	return opens
 }
 
-// fileOpen is the call of os.Create, os.CreateTemp or os.OpenFile whose *os.File value holds: the
-// value itself, or an argument, at any depth, of calls that wrap it, as
-// must(wrap(os.CreateTemp(dir, ""))) does. It is nil for any other value.
 func fileOpen(value ast.Expr, osFunc func(ast.Expr) string) *ast.CallExpr {
 	call, ok := ast.Unparen(value).(*ast.CallExpr)
 	if !ok {
@@ -389,9 +354,6 @@ func fileOpen(value ast.Expr, osFunc func(ast.Expr) string) *ast.CallExpr {
 	return nil
 }
 
-// handleOf names the variable or field expression is, as the assignments and Chmods of a
-// declaration key it: its spelling with each parenthesis and star dropped, so (*h).f is h.f and
-// *p is p. Any other expression is its spelling.
 func handleOf(expression ast.Expr) string {
 	switch node := expression.(type) {
 	case *ast.ParenExpr:
@@ -404,8 +366,6 @@ func handleOf(expression ast.Expr) string {
 	return types.ExprString(expression)
 }
 
-// pathOf names path as byPath keys it: its spelling, with the expression whose Name() it is named
-// by handleOf, so (*h).f.Name() is h.f.Name().
 func pathOf(path ast.Expr) string {
 	if file := nameOf(path); file != nil {
 		return handleOf(file) + ".Name()"
@@ -413,8 +373,6 @@ func pathOf(path ast.Expr) string {
 	return types.ExprString(path)
 }
 
-// nameOf is the expression whose Name() path is, or nil when path is no call of a method Name
-// with no arguments.
 func nameOf(path ast.Expr) ast.Expr {
 	if call, ok := ast.Unparen(path).(*ast.CallExpr); ok && len(call.Args) == 0 {
 		if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Name" {
@@ -424,10 +382,6 @@ func nameOf(path ast.Expr) ast.Expr {
 	return nil
 }
 
-// withoutExecuteBit says whether mode holds no execute bit: a constant that holds none, or any
-// mode masked so that it cannot hold one, by & with a constant that holds none (perm&0o666) or
-// by &^ with a constant that holds all three (perm&^0o111). A writer whose callers choose its
-// mode says so with such a mask.
 func withoutExecuteBit(mode ast.Expr) bool {
 	if value, constant := modeOf(mode); constant {
 		return value&0o111 == 0
@@ -450,8 +404,6 @@ func withoutExecuteBit(mode ast.Expr) bool {
 	return false
 }
 
-// modeOf is the value of a file mode written as a constant: an integer literal, a conversion of
-// one to a FileMode, or literals joined by |, &, ^ or +. Anything else is no constant to it.
 func modeOf(expression ast.Expr) (int64, bool) {
 	switch node := expression.(type) {
 	case *ast.BasicLit:
