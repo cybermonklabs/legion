@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,3 +281,110 @@ func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 		}
 	}
 }
+
+// A reset after the cursor check must end the subscription as behind, not
+// replay rows whose IDs happen to overlap the old log.
+func TestSocketReplayRefusesResetBetweenChecks(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	gate := &socketReplayResetGate{at: make(chan string, 1), resume: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.resume) })
+	defer release()
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, gate), liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	const head = 100
+	if got := seedEvents(t, database, issue, head-int(eventHead(t, database)), 0); got != head {
+		t.Fatalf("initial event log head = %d, want %d", got, head)
+	}
+	relay := rig.served.eventRelay
+	// Keep the old relay cursor while the subscriber's independent database
+	// reads run. The normal relay reset would otherwise race the assertion.
+	relay.aroundRead = func() func() {
+		<-t.Context().Done()
+		return nil
+	}
+	_, _, published := subscribeRelay(t, relay)
+	if published != head {
+		t.Fatalf("relay cursor = %d, want %d", published, head)
+	}
+	client := rig.dialBuild(t, "dev", asUser("bob"))
+	rig.sockets(t, 1)
+	rig.served.socketAccess.Invalidate()
+	gate.armed.Store(true)
+	since := int64(90)
+	sendEventsSubscribe(t, client, "events", &since)
+	point := testwait.Receive(t, "the replay to pass its cursor check and reach the reset gate", gate.at)
+
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin reset: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+		t.Fatalf("reset event log: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select $1, value, 'replacement', '{"kind":"session","id":"seed"}'::jsonb, '{}'::jsonb, false, now() - interval '1 hour'
+		from generate_series(1, 95) as value
+	`, issue); err != nil {
+		t.Fatalf("refill event log: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit reset and refill: %v", err)
+	}
+	release()
+	switch frame := eventFeedFrame(t, client, "the replay decision after the event log reset").(type) {
+	case LiveEnded:
+		if frame.Sub != "events" || frame.Reason != liveEndedBehind {
+			t.Fatalf("reset at %s ended with %+v, want events behind", point, frame)
+		}
+	case LiveEventsStart:
+		var ids []int64
+		for range 5 {
+			ids = append(ids, nextEventID(t, client, "events"))
+		}
+		t.Fatalf("reset at %s replayed replacement log IDs %v (replay_complete=%v), want behind", point, ids, frame.ReplayComplete)
+	default:
+		t.Fatalf("reset at %s sent %+v, want events behind", point, frame)
+	}
+}
+
+type socketReplayResetGate struct {
+	armed, checkedCursor, used atomic.Bool
+	at                         chan string
+	resume                     chan struct{}
+}
+
+func (gate *socketReplayResetGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !gate.armed.Load() {
+		return ctx
+	}
+	if strings.Contains(data.SQL, "case when $2::bigint is null") {
+		gate.checkedCursor.Store(true)
+	}
+	if !gate.checkedCursor.Load() {
+		return ctx
+	}
+	// The old ordering stops inside viewer resolution. After that lookup moves
+	// earlier, stop at the replay query so removing the guard still fails.
+	var point string
+	switch {
+	case data.SQL == access.VisibleProjectsSQL:
+		point = "viewer resolution"
+	case strings.HasPrefix(data.SQL, eventSelect):
+		point = "replay query"
+	}
+	if point != "" && gate.used.CompareAndSwap(false, true) {
+		gate.at <- point
+		select {
+		case <-gate.resume:
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*socketReplayResetGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
