@@ -398,8 +398,10 @@ func approveOnlyRequest(r *http.Request) bool {
 // passed the caller gate is answered 500, and true. It answers false and writes nothing for every
 // other request. recordAnswer, recordDecline and handAskOn call it before they read anything
 // else, and putAskStateV2 before its no-op compare, so a pod's repeat of its person's own decision
-// is refused too, never answered 200. recordResolution makes its own check inside its
-// transaction, since only the close of another session's approval request is the person's.
+// is refused too, never answered 200. On the /api/v1 routes of those decisions the route's caller
+// rule (callerThePerson) refuses the pod's token first, before the body and its key are read.
+// recordResolution makes its own check inside its transaction, since only the close of another
+// session's approval request is the person's.
 func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
 	credential, ok := s.admittedCredential(w, r)
 	if !ok {

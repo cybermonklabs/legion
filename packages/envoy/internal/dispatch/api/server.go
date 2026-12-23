@@ -3137,15 +3137,14 @@ func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Ac
 }
 
 // callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the
-// question every check inside a handler asks that a person's own credential must pass as the
-// person at a browser passes it: taking a live holder's claim and releasing anyone's claim
-// (issue_claim.go), following or unfollowing an ask for any session (ask_followers.go),
-// rewording any ask (asks.go), closing another session's ask as its person (askCloser) and
-// reading any direct conversation (messages.go). None of them can read it off the actor they
-// hold: a bearer's recorded actor is the session it acts for, and recordedActor drops the
-// credential from what it hands back (model.Actor.Recorded). It reads the caller the route's caller
-// gate admitted (admittedCallerOf), the late part of the gate among its readers, where
-// isIssueDaemon asks it (gateCallerRuleLate); a request that carries none holds nothing.
+// question every check inside a handler asks that a person's own credential must pass as the person
+// at a browser passes it: taking a live holder's claim and releasing anyone's claim
+// (issue_claim.go), following or unfollowing an ask for any session (ask_followers.go), rewording
+// any ask (asks.go) and reading any direct conversation (messages.go). None of them can read it off
+// the actor they hold: a bearer's recorded actor is the session it acts for, and recordedActor
+// drops the credential from what it hands back (model.Actor.Recorded). It reads the caller the
+// route's caller gate admitted (admittedCallerOf), the late part of the gate among its readers,
+// where isIssueDaemon asks it (gateCallerRuleLate); a request that carries none holds nothing.
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
 	actor, _, ok := admittedCallerOf(r)
 	return ok && actor.Credential.Holds(scope)

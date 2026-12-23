@@ -64,7 +64,8 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
 	// Handing the ask on is the person's own decision, as an answer is: a person's pod's agent
 	// acts for the person but does not hand their question to somebody else
-	// (refusePersonPodDecision), on both routes that hand one on.
+	// (refusePersonPodDecision), refused here on /api/v2 and on /api/v1 by the route's caller rule
+	// (callerThePerson).
 	if s.refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}

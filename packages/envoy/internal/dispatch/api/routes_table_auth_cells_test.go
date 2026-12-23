@@ -178,7 +178,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 				expectAdmitted(t, route, bearer)
 				expectAdmitted(t, route, withP0)
-			case callerPerson, callerPersonApprove:
+			case callerPerson, callerPersonApprove, callerThePerson:
 				expectAdmitted(t, route, cookie)
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
 				if rule.Kind == callerPersonApprove {
@@ -221,6 +221,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				if rule.Kind == callerFollower || !patternNames(route.Pattern, "key") {
 					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
 				}
+			case callerPersonalCredential:
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectAdmitted(t, route, personal)
+				expectAdmitted(t, route, withP0)
 			case callerBrowser:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())

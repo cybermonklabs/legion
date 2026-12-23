@@ -24,7 +24,7 @@ import (
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured on, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "f819c861b6ea0dc0bb2777284c9e7155a9295e9c"
+	callerAnswersBaseCommit = "410f53415b4891da5bf2889eb1c5c0f8f35a3017"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
@@ -37,28 +37,31 @@ const (
 // that key, as the keyed layer does on every answer it judges (keyedWrites), and whether it names a
 // personal token's expiry, as the limited-token gate names it on every answer once it has resolved
 // one (nameTokenExpiry); the expiry's value is the token's, so only its presence is held.
-// strayKey is an Idempotency-Key the answer carries that is not that: another value, more than one,
-// or any value to a request that sent none. No row of the table holds one, so an answer that
-// carries one matches no row.
 type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
-	namesKey, strayKey, namesExpiry           bool
+	namesKey, namesExpiry                     bool
 }
 
-// callerReplyOf is the parts the table holds of an answer of status with header and body to a
-// request that sent the Idempotency-Key key, "" for none. header is the one the answer was written
-// with, a recorder's Result().Header, so a header a layer deletes after it wrote the status is still
-// read. A refusal's code is read off the head of its body, where every refusal writes it
+// callerReplyOf is the parts the table holds of the answer of status with header and body that
+// sent, "<method> <target>", got under the Idempotency-Key key, "" for none, both read before the
+// request was sent. header is the one the answer was written with, a recorder's Result().Header,
+// so a header a layer deletes after it wrote the status is still read. An answer that carries an
+// Idempotency-Key names the request's own back, one value, or fails the test: no row of the table
+// holds another. A refusal's code is read off the head of its body, where every refusal writes it
 // (errorBody), so the refused upgrade of a socket, of whose body the dialer keeps the first
 // kilobyte, names its code too. An answer below 400 has none: a member named code there is the
 // resource's own.
-func callerReplyOf(status int, header http.Header, body io.Reader, key string) callerReply {
+func callerReplyOf(t *testing.T, sent string, status int, header http.Header, body io.Reader, key string) callerReply {
+	t.Helper()
 	keys := header.Values(contracts.IdempotencyKeyHeader)
 	named := key != "" && len(keys) == 1 && keys[0] == key
+	if len(keys) > 0 && !named {
+		t.Errorf("%s answered %d with the Idempotency-Key values %q to a request that sent %q: an answer names the request's own key back, once, or carries none",
+			sent, status, keys, key)
+	}
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: named, strayKey: len(keys) > 0 && !named,
-		namesExpiry: header.Get(tokenExpiresHeader) != ""}
+		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(tokenExpiresHeader) != ""}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -87,9 +90,9 @@ func callerReplyOf(status int, header http.Header, body io.Reader, key string) c
 
 // String is the reply as the table writes it: its status, then its code where it carries one, then
 // each header the table holds that it carries, ", WWW-Authenticate: " and ", Connection: " before
-// each, then callerNamesKey where it names the request's key back, callerStrayKey where it carries
-// another, callerNamesExpiry where it names a personal token's expiry, then ", Cache-Control: " and
-// that header (parseCallerReply reads it back, but for callerStrayKey, which no row holds).
+// each, then callerNamesKey where it names the request's key back, callerNamesExpiry where it
+// names a personal token's expiry, then ", Cache-Control: " and that header (parseCallerReply
+// reads it back).
 func (reply callerReply) String() string {
 	text := strconv.Itoa(reply.status)
 	if reply.code != "" {
@@ -104,9 +107,6 @@ func (reply callerReply) String() string {
 	if reply.namesKey {
 		text += callerNamesKey
 	}
-	if reply.strayKey {
-		text += callerStrayKey
-	}
 	if reply.namesExpiry {
 		text += callerNamesExpiry
 	}
@@ -119,10 +119,6 @@ func (reply callerReply) String() string {
 // callerNamesKey is what the table writes of an answer that names the request's Idempotency-Key
 // back.
 const callerNamesKey = ", Idempotency-Key: named back"
-
-// callerStrayKey is what a reply writes of an Idempotency-Key it carries that is not the request's
-// own, named back once (callerReply.strayKey).
-const callerStrayKey = ", Idempotency-Key: not the request's"
 
 // callerNamesExpiry is what the table writes of an answer that names a personal token's expiry
 // (tokenExpiresHeader).

@@ -78,11 +78,7 @@ type goingGrant struct {
 	token      *string
 }
 
-func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		return goingGrant{}, err
-	}
+func (s *server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (goingGrant, error) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		return goingGrant{}, errRunNeedsPersonCredential()
 	}

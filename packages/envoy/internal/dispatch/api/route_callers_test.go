@@ -286,6 +286,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	person := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice@example.com", Credential: personCredential, Proven: true}, human: true}
 	personToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "t"}}}
 	approveToken := resolvedCaller{actor: model.Actor{Owner: new("alice@example.com"), Credential: &model.Credential{Scopes: []string{model.ScopePerson, model.ScopeApprove}, TokenID: "t"}}}
+	podToken := resolvedCaller{actor: model.Actor{Kind: "session", ID: "s-pod", Owner: new("alice@example.com"), Proven: true,
+		Credential: &model.Credential{Session: "s-pod", Scopes: []string{model.ScopePerson}, PersonPod: true}}}
 	shared := resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}
 	session := func(id string) resolvedCaller {
 		return resolvedCaller{actor: model.Actor{Kind: "session", ID: id, Credential: &model.Credential{Session: id}, Proven: true}}
@@ -349,6 +351,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"GET /api/v1/inbox", []callerCase{
 			{why: "the shared token, which holds no scope", caller: shared, refusal: apicode.OAuthScopeRequired},
 			{why: "a session's broker token, which holds no scope", caller: session("s-1"), refusal: apicode.OAuthScopeRequired},
+			{why: "a personal token that holds person", caller: personToken, admitted: true},
+			{why: "a person at a browser", caller: person, admitted: true},
+		}},
+		{"POST /api/v1/asks/{id}/answer", []callerCase{
+			{why: "a person's pod's token, which holds person and is not the person", caller: podToken, dpop: true, refusal: apicode.PersonPodToken},
+			{why: "the shared token, which holds no scope", caller: shared, refusal: apicode.OAuthScopeRequired},
 			{why: "a personal token that holds person", caller: personToken, admitted: true},
 			{why: "a person at a browser", caller: person, admitted: true},
 		}},

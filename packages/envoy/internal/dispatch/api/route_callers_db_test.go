@@ -285,6 +285,11 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	case reply.code == mount.codeName(apicode.SessionScope) && rule.Kind == callerOwnSession:
 		return "the caller rule, 403 " + reply.code, false
 	}
+	if reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.Kind == callerPersonalCredential &&
+		reply.challenge == insufficientScopeChallenge(model.ScopePerson) && credential.admission != callerAdmits {
+		// The rule's late part refuses a credential a grant names that holds no person (refuseRunGrant).
+		return "the caller rule, 403 " + reply.code + " of the person scope its late part needs", true
+	}
 	return "", false
 }
 
@@ -316,11 +321,10 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 // refused by the rule's late part as callerVary.moved allows. Or it must be a check of the server's
 // own state that callerHandlerChecks names, which the same caller passes, 2xx, on a server whose
 // state it admits (callerHandlerCheck.admit). Every refusal of a keyed write that the chain gives
-// with the handler not run, a refusal of the router's, must carry no Idempotency-Key and leave no
-// row under the key its own request sent (keyless), the valid request's, its probe's and each
-// spoiled and varied request's alike, and a base answer that named the key may name none only
-// there (pass (b), decisionKeyUnnamed). Each check that sends the request through the chain reads
-// one probe of it.
+// with the handler not run, a refusal of the router's, is keyless, the valid request's, its
+// probe's and each spoiled and varied request's alike, and a base answer that named the key may
+// name none only there (pass (b), decisionKeyUnnamed). Each check that sends the request through
+// the chain reads one probe of it.
 // For every send whose credential resolves, the head's rule must admit and refuse the caller as
 // callerRuleTable states (pass (d)).
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
@@ -341,17 +345,15 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	probe := func() (callerReply, int, string) {
 		if !probed.sent {
 			request := kind.present(t, w, built.send.rekeyed(), built.target)
-			probed.reply, probed.ran = w.probe(t, mount, request)
 			probed.sent, probed.key = true, request.Header.Get(contracts.IdempotencyKeyHeader)
+			probed.reply, probed.ran = w.probe(t, mount, request)
 		}
 		return probed.reply, probed.ran, probed.key
 	}
 	if keyedMethod(mount.route) && want.status >= http.StatusBadRequest {
 		// A refusal the router makes, which the mount's own chain gives with the handler not run,
-		// is made in front of the keyed layer: it carries no Idempotency-Key and leaves no row under
-		// the key, so a repeat under the key is judged again; and only such a refusal may name no
-		// key where the base's named it (decisionKeyUnnamed). A caller that sends no key
-		// (none-unkeyed) has no key to judge.
+		// is keyless, and only such a refusal may name no key where the base's named it
+		// (decisionKeyUnnamed). A caller that sends no key (none-unkeyed) has no key to judge.
 		reply, ran, key := probe()
 		base, _ := run.baseOf(row)(kind.id)
 		switch {
@@ -388,10 +390,11 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		missing := built.send.rekeyed()
 		missing.target = strings.Replace(missing.target, id, uuid.NewString(), 1)
 		request := kind.present(t, w, missing, built.target)
+		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		switch reply := w.send(t, mount, request); {
 		case reply != want:
 			run.fail(passGate, "%s: on an ask the caller does not see it was answered %s, and on one nobody holds (%s) %s", where, want, missing.target, reply)
-		case keyedMethod(mount.route) && !w.keyless(t, reply, request.Header.Get(contracts.IdempotencyKeyHeader)):
+		case keyedMethod(mount.route) && !w.keyless(t, reply, key):
 			run.fail(passGate, "%s: on an ask nobody holds (%s) it was answered %s and left a row under the key its request sent", where, missing.target, reply)
 		default:
 			run.count(passGate, "a hidden ask answered as a missing one, "+rule.Kind.String())
@@ -480,12 +483,13 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			continue
 		}
 		request := kind.present(t, w, spoiled, built.target)
+		key := request.Header.Get(contracts.IdempotencyKeyHeader)
 		answer, ran := w.probe(t, mount, request)
 		switch {
 		case ran > 0 || answer != want:
 			run.fail(passMalformed, "%s with %s (%s %s): answered %s and ran its handler %d times, want %s, %s",
 				where, spoil.name, spoiled.method, spoiled.target, answer, ran, want, refusal)
-		case keyedMethod(mount.route) && !w.keyless(t, answer, request.Header.Get(contracts.IdempotencyKeyHeader)):
+		case keyedMethod(mount.route) && !w.keyless(t, answer, key):
 			run.fail(passMalformed, "%s with %s (%s %s): answered %s and left a row under the key its request sent", where, spoil.name, spoiled.method, spoiled.target, answer)
 		}
 		run.count(passMalformed, spoil.name+", "+rule.Kind.String())
@@ -583,9 +587,10 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 	default:
 		mux.Handle(mount.name(), w.served.documentSocketHandler(callerProbedDocuments{documentSocket: w.deps.Docs.(documentSocket), serve: counter}))
 	}
+	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
-	return callerReplyOf(response.Code, response.Result().Header, response.Body, request.Header.Get(contracts.IdempotencyKeyHeader)), ran
+	return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key), ran
 }
 
 // keyless says whether reply, a refusal of the router's to a keyed write that sent the
@@ -594,7 +599,7 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 // leaves no row.
 func (w *callerWorld) keyless(t *testing.T, reply callerReply, key string) bool {
 	t.Helper()
-	if reply.namesKey || reply.strayKey {
+	if reply.namesKey {
 		return false
 	}
 	if key == "" {

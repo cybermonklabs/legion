@@ -55,6 +55,7 @@ const (
 	callerJobSession      = "ses_caller_job00001"
 	callerAccountSession  = "ses_caller_account1"
 	callerCreatorSession  = "ses_caller_creator1"
+	callerPodSession      = "ses_caller_pod0001"
 )
 
 // callerResultsRepo is the repository a CI job's results token names its run in: a spec check
@@ -67,6 +68,10 @@ var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /ap
 
 // callerIssueCreateMounts are the two writes Deps.IssueCreateScope decides an answer of.
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
+
+// callerPersonDecisionMounts are the three /api/v1 routes that make a person's own decision of an
+// ask, whose rule (callerThePerson) refuses a person's pod's token.
+var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/decline", "PUT /api/v1/asks/{id}/asked-of"}
 
 // callerSend is one request without its credential, which each kind of caller presents as its
 // own (capturedCaller.present).
@@ -289,6 +294,16 @@ var capturedCallers = []capturedCaller{
 		only: callerIssueCreateMounts,
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.sessionToken(callerCreatorSession, model.ScopeIssueCreate, []string{callerOtherProject})
+		})},
+	{id: "person-pod", what: "the broker token of " + callerPodSession + ", the session of a person's pod: acting for alice under the project " +
+		"scope person, listing the request's projects, and minted for her pod (PersonPod), so it holds person and is not her",
+		only: callerPersonDecisionMounts,
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+			return w.says(ciphertoken.Introspection{
+				Active: true, Session: callerPodSession, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: target.projects,
+				Scope: "dispatch.write", PersonPod: true, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID,
+				Thumbprint: w.key.jkt,
+			})
 		})},
 	{id: "daemon", what: "the broker token of the Legion daemon of the request's project: session " + legionDaemonSessionPrefix +
 		"<project>, legion-status, acting for alice, named scope [<project>]",
@@ -600,11 +615,11 @@ func (run *callerRun) baseOf(row callerAnswer) func(caller string) (callerAnswer
 // connection over.
 func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Request) callerReply {
 	t.Helper()
-	key := request.Header.Get(contracts.IdempotencyKeyHeader)
+	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.socket {
 		response := httptest.NewRecorder()
 		w.handler.ServeHTTP(response, request)
-		return callerReplyOf(response.Code, response.Result().Header, response.Body, key)
+		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key)
 	}
 	conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
@@ -613,7 +628,7 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 	if response == nil {
 		t.Fatalf("the upgrade of %s got no answer: %v", mount.name(), err)
 	}
-	return callerReplyOf(response.StatusCode, response.Header, response.Body, key)
+	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
 }
 
 // TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit holds every mount to the answer the base gives

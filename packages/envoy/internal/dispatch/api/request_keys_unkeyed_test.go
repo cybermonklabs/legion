@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // flakyIdentity fails its next `failures` lookups with a 503, as an identity read that met a
@@ -170,18 +171,20 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// no handler, under a key or with none, and its resend under the key, once the lookup works,
 	// runs it once. The lookup that fails is the sign-in's (flakyIdentity), so every row is sent as
 	// alice at a browser, and a row whose caller rule refuses a person at a browser (callerBearer,
-	// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon) is
-	// walked under callerSignedIn in the walk's own chain: this walk holds the keyed layer, and
-	// TestRoutesTableAuthCellsMatchHandlers holds each row's rule. Each row's control is the same
-	// write sent with no key once the lookup works, which runs the handler, so the runs a failed
-	// lookup holds back are the caller gate's refusal and not a refusal of the probe. The walk's
-	// chain is one it builds, so each row is also sent through the server's own mux with a
-	// malformed key, which only the keyed layer answers (400 KEY_INVALID, before any handler runs),
-	// as a caller the row's own rule admits: alice at a browser, the shared token on a bearer's row,
-	// the shared token naming the daemon of TEST-1's project on a Legion daemon's row, a CI job's
-	// results token on the results write, and the own broker token of TEST's Legion daemon on its
-	// outage. A row register mounted without that layer fails here. That every write the server
-	// mounts is a row of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
+	// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon), or a
+	// sign-in of an identity no command-bar run's grant names, as the wrapped one is
+	// (callerPersonalCredential, goingGrantOf), is walked under callerSignedIn in the walk's own
+	// chain: this walk holds the keyed layer, and TestRoutesTableAuthCellsMatchHandlers holds each
+	// row's rule. Each row's control is the same write sent with no key once the lookup works, which
+	// runs the handler, so the runs a failed lookup holds back are the caller gate's refusal and not
+	// a refusal of the probe. The walk's chain is one it builds, so each row is also sent through the
+	// server's own mux with a malformed key, which only the keyed layer answers (400 KEY_INVALID,
+	// before any handler runs), as a caller the row's own rule admits: alice at a browser, the shared
+	// token on a bearer's row, the shared token naming the daemon of TEST-1's project on a Legion
+	// daemon's row, a CI job's results token on the results write, the own broker token of TEST's
+	// Legion daemon on its outage, and alice's personal token on a command-bar run's create. A row
+	// register mounted without that layer fails here. That every write the server mounts is a row
+	// of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
 		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 		handler, served := rig.handler, rig.served
@@ -191,6 +194,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		results, daemon := newBrokerCaller(t), newBrokerCaller(t)
 		rig.broker.Says(resultsToken, resultsOnlyToken(results.jkt, resultsTokenProject))
 		rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, "TEST"))
+		personal := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
 		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
 		createArtifactIssue(t, handler)
@@ -225,6 +229,8 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			switch route.Caller.Kind {
 			case callerBearer:
 				header, value = "Authorization", "Bearer agent-token"
+			case callerPersonalCredential:
+				header, value = "Authorization", "Bearer "+personal
 			case callerLegionDaemon, callerRoleHolderDaemon:
 				// The daemon of the project of TEST-1, the issue routeProbePath puts in every
 				// /issues/{key}.
@@ -249,7 +255,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			switch route.Caller.Kind {
-			case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon:
+			case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerProjectDaemon, callerPersonalCredential:
 				walking.Caller = callerRule{Kind: callerSignedIn}
 			}
 			// On a mux of its own, as register mounts it, so the path's values reach every layer.

@@ -234,9 +234,10 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 // writes a refusal itself and answers false.
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack) (model.Ask, bool) {
 	// An agent in the person's own pod acts for them, and an answer or an approval is the person's
-	// own decision, so it is refused here on both routes that answer (refusePersonPodDecision), as
-	// recordDecline refuses a decline and recordResolution the close of another session's approval
-	// request. Everything else such a token writes stands.
+	// own decision, so it is refused (refusePersonPodDecision), as recordDecline refuses a decline
+	// and recordResolution the close of another session's approval request: here on /api/v2, where
+	// the body's state decides the answer, and on /api/v1 by the route's caller rule
+	// (callerThePerson) before the body is read. Everything else such a token writes stands.
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
@@ -438,8 +439,9 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 // (actsAsPerson) is recorded as that person with the agent beside them, as an answer and a decline
 // are, and a session closing its own ask stays that session, acting for its owner. author reads the
 // ask's author, only for a caller this could make the person; an ask's author never changes, so
-// it is read before the close's transaction opens, as the person is (rewordAsk says why). ok is
-// false once it has written the refusal.
+// it is read before the close's transaction opens: the read goes through the pool (loadAsk), which
+// refuses a second connection inside that transaction (poolguard.ErrNestedAcquire). ok is false
+// once it has written the refusal.
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
 	if actor.Kind != "session" || !actsAsPerson(r) {
 		return actor, true
@@ -596,8 +598,9 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 // itself and answers false.
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
 	// A decline is the person's own word that they will not answer, as an answer is their own
-	// decision, so an agent in the person's pod is refused it on both routes that decline, as
-	// recordAnswer refuses it an answer (refusePersonPodDecision).
+	// decision, so an agent in the person's pod is refused it, as recordAnswer refuses it an answer
+	// (refusePersonPodDecision): here on /api/v2, and on /api/v1 by the route's caller rule
+	// (callerThePerson).
 	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}

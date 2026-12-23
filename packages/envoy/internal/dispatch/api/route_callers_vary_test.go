@@ -253,9 +253,8 @@ func (mount callerMount) valueCheck(reply callerReply) (callerValueCheck, bool) 
 // moved judges moved, what the request whose value check's vary changed was answered: a 2xx; or,
 // where check.ruleAfter and the table says the rule refuses the varied request in its late part
 // (callerRuleTable), the rule's own refusal, which the varied request sent again through the
-// route's own chain must get with the handler not run, and which, on a keyed write, names no key
-// and leaves no row under the key of either request (keyless). It answers that answer in words, or
-// what it wants where it is neither.
+// route's own chain must get with the handler not run, and which, on a keyed write, is keyless for
+// either request. It answers that answer in words, or what it wants where it is neither.
 func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerReply) (string, bool) {
 	t.Helper()
 	if moved.succeeded() {
@@ -276,11 +275,12 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return wanted, false
 	}
 	request := v.kind.present(t, v.w, v.sent.send.rekeyed(), v.sent.target)
+	key := request.Header.Get(contracts.IdempotencyKeyHeader)
 	reply, ran := v.w.probe(t, v.mount, request)
 	if ran > 0 || reply.status != moved.status || reply.code != name {
 		return fmt.Sprintf("%s, and through the route's own chain it was answered %s and ran the handler %d times", wanted, reply, ran), false
 	}
-	if keyedMethod(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, request.Header.Get(contracts.IdempotencyKeyHeader))) {
+	if keyedMethod(v.mount.route) && (!v.w.keyless(t, moved, v.sent.key) || !v.w.keyless(t, reply, key)) {
 		return fmt.Sprintf("%s, naming no Idempotency-Key and leaving no row under the key its request sent; through the route's own chain it was answered %s", wanted, reply), false
 	}
 	return "the caller rule's own 403 " + name + " from its late part", true
@@ -366,8 +366,8 @@ type callerVary struct {
 }
 
 // callerSent is the request a vary sent, without its credential, and the Idempotency-Key it sent as
-// its caller presented it, or, where it sent none, unsent: why the value could not be changed to
-// one the check admits.
+// its caller presented it, or, where it sent no request, unsent: why the value could not be
+// changed to one the check admits.
 type callerSent struct {
 	send   callerSend
 	target callerTarget

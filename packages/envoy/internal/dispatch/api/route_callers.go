@@ -150,6 +150,23 @@ const (
 	// late part, once the sight gate has answered (lateRefuses). It is the rule of the read of a
 	// project's exclusion roster, which holds its members' addresses.
 	callerExclusionRosterReader
+	// callerThePerson admits the person themself: a credential that holds person and is no
+	// person's pod's token (model.Credential.IsPerson), whose agent holds the scope and acts for its
+	// person without being that person. It refuses a pod's token 403 PERSON_POD_TOKEN in the early
+	// part, before the body and the key are read, and every credential without person as
+	// callerPerson does. It is the rule of the /api/v1 routes that make a person's own decision of an
+	// ask: its answer, its decline and handing it to another person. The /api/v2 routes that make
+	// those decisions take them from a value of the body, so their handlers refuse the pod's token
+	// (refusePersonPodDecision).
+	callerThePerson
+	// callerPersonalCredential admits a person on a credential a command-bar run's grant names
+	// (goingGrantOf): their own sign-in, under a deployment sign-in a grant names, or a personal
+	// token of theirs, holding person; never a broker-issued token or the command bar's own run. It
+	// refuses every other credential 403 RUN_NEEDS_PERSON_CREDENTIAL, and a credential a grant names
+	// that holds no person 403 OAUTH_SCOPE_REQUIRED under the person scope's challenge, in the late
+	// part, once the project check has answered (refuseRunGrant). It is the rule of a command-bar
+	// run's create.
+	callerPersonalCredential
 )
 
 // callerKindFacts is everything this file states of one kind of caller rule, kept in one table
@@ -291,6 +308,13 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerSignInOrBrokerToken:
 		return callerKindFacts{name: "callerSignInOrBrokerToken", auth: "any", code: apicode.DocSocketCredentialRefused,
 			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
+	case callerThePerson:
+		return callerKindFacts{name: "callerThePerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true, code: apicode.PersonPodToken,
+			message: "this request's credential is a person's pod's token, which acts for its person but is not that person, and this route makes the person's own decision: nothing was recorded",
+			refuses: refusesAPersonsPod}
+	case callerPersonalCredential:
+		return callerKindFacts{name: "callerPersonalCredential", auth: "any", code: apicode.RunNeedsPersonCredential,
+			lateRefuses: refusesRunGrant, refuse: refuseRunGrant}
 	case callerExclusionRosterReader:
 		return callerKindFacts{name: "callerExclusionRosterReader", auth: "any", code: apicode.ServiceCallerRequired, path: exclusionRosterPath,
 			message: "only the read-only broker service configured for this project reads its exclusion roster",
@@ -318,6 +342,33 @@ func (facts callerKindFacts) lacks() string {
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	}
 	return ""
+}
+
+// refusesAPersonsPod is callerThePerson's early test of the caller its scope part admitted, which
+// holds person: a person's pod's token, so the rule admits a credential that is the person
+// (model.Credential.IsPerson) alone.
+func refusesAPersonsPod(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+	return actor.Credential != nil && actor.Credential.PersonPod
+}
+
+// refusesRunGrant is callerPersonalCredential's test of the caller its scope part admitted: a
+// credential no grant of a command-bar run names (goingGrantOf), or one that holds no person.
+func refusesRunGrant(s *server, r *http.Request, actor model.Actor, human bool) bool {
+	_, err := s.goingGrantOf(r, actor, human)
+	return err != nil || !actor.Credential.Holds(model.ScopePerson)
+}
+
+// refuseRunGrant is callerPersonalCredential's refusal, in the order the run's create made them: a
+// credential no grant names 403 RUN_NEEDS_PERSON_CREDENTIAL, then one that holds no person 403
+// OAUTH_SCOPE_REQUIRED under the person scope's challenge.
+func refuseRunGrant(s *server, w http.ResponseWriter, r *http.Request, _ callerRule) {
+	actor, human, _ := admittedCallerOf(r)
+	if _, err := s.goingGrantOf(r, actor, human); err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+		"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 }
 
 // refusesAPerson is the early test of the two Legion daemon rules: a credential that holds person,
@@ -617,10 +668,11 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     person nor issue-create 403 ISSUE_CREATE_SCOPE_REQUIRED under the challenge of the
 //     issue-create scope (refusesIssueCreator), before the body that names the project is read;
 //     with it off it holds nothing past the scope part.
+//   - callerThePerson refuses a person's pod's token, which holds person, 403 PERSON_POD_TOKEN.
 //   - callerSignedIn, callerPerson and callerPersonApprove hold nothing past the scope part, and
 //     callerResultsToken, callerFollower, callerSubscriptionRemover, callerProjectController,
-//     callerProjectDaemon and callerExclusionRosterReader give their refusal in the late part alone
-//     (callerKindFacts.lateRefuses, lateGate).
+//     callerProjectDaemon, callerExclusionRosterReader and callerPersonalCredential give their
+//     refusal in the late part alone (callerKindFacts.lateRefuses, lateGate).
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := rule.Kind.facts()

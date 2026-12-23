@@ -158,6 +158,19 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerSignedIn:      func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
 	callerPerson:        func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
 	callerPersonApprove: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	// A person's pod's token holds person and is not the person, refused before anything is read.
+	callerThePerson: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(!call.credential().PersonPod, false)
+	},
+	// A command-bar run's grant names a personal token of a person's, as no world's sign-in names
+	// one (each world's sign-in is a stand-in that no grant names: goingGrantOf), and the run needs
+	// person; the rest is refused once the project check has answered.
+	callerPersonalCredential: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential := call.credential()
+		personal := !call.human && credential.TokenID != "" && call.actor.Owner != nil &&
+			(call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
+		return callerExpect(personal && credential.Holds(model.ScopePerson), true)
+	},
 	// A person at a browser is refused a bearer's route, and every other caller a browser's.
 	callerBearer: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.human, false)

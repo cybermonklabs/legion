@@ -340,6 +340,9 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		t.Fatalf("seed alice's definition: %v", err)
 	}
 	drive.values["definition"] = definition
+	// A command-bar run of alice's own, stopped, as the seed's is P's (stoppedGoingRun): a run is
+	// read by its person alone.
+	drive.values["goingRun"] = callerStoppedGoingRun(t, drive.rig.handler, personalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	if server.hooks {
 		// The read of a live write's pause waits for a write to park at a pause armed on the spec,
 		// which only the world's hooks read, and answers that none did once its wait is out.
@@ -354,6 +357,24 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	}
 	world.equip(t, service, iap)
 	return world
+}
+
+// callerStoppedGoingRun starts a command-bar run with token, a personal token holding person, and
+// stops it, as stoppedGoingRun does P's, and answers the run's id.
+func callerStoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
+	t.Helper()
+	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+token, ""))
+		if response.Code != want {
+			t.Fatalf("seed %s %s as alice's personal token: status=%d body=%s, want %d", method, target, response.Code, cutBody(response.Body.String()), want)
+		}
+		return response
+	}
+	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the caller read?"}, http.StatusCreated))
+	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
+	return run
 }
 
 // newCallerWrites is the writes' world of server: the route tour's server (newRouteTour) on a
