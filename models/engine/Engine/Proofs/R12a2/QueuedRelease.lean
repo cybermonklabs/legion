@@ -2328,7 +2328,8 @@ private theorem actualLiveChoice (merge : OpaqueMerge.State) :
 
 private def openReleaseChoice (merge : OpaqueMerge.State) (since : Nat) : RuleRunner.State :=
   let s := connectedAtPause merge
-  { s with fleet := NativeChoice.openOwed s.fleet key 30 since 1,
+  { s with
+    fleet := NativeChoice.openOwed s.fleet key 30 since 1
     native := { s.native with choice := s.native.choice.openChoice key 30 } }
 
 private theorem opensReleaseChoice (merge : OpaqueMerge.State) :
@@ -2440,7 +2441,7 @@ theorem configuredOriginalChoiceNudge (merge : OpaqueMerge.State) :
     | zero => exact .initial
     | succ n ih => exact .next ih (livePauseTick _ _ (choiceClockFrame merge since n))
   obtain ⟨time, debt, unacted, fresh, live⟩ := choiceClockValues merge since (since + 1)
-  have dueNow : since + 1 ≤ due.fleet.now := time.ge
+  have dueNow : since + 1 ≤ due.fleet.now := Nat.le_of_eq time.symm
   exact ⟨since, due, nudgedReleaseState due due.fleet.now, opens, readsReleaseChoice merge since,
     ticks _, nudgeRelease (choiceClockFrame merge since _) debt dueNow unacted fresh live, by
       change put (world due).daemon.nudged 30 (some due.fleet.now) 30 = some (since + 1)
@@ -2526,7 +2527,8 @@ theorem configuredOriginalChoiceReplacement (merge : OpaqueMerge.State) :
   have nudge := nudgeRelease (choiceClockFrame merge since (since + 1)) debt (Nat.le_of_eq time.symm) unacted fresh live
   have steps := replaceReleaseChoice merge since
   refine ⟨u, elapsed u, _, ?_, steps.1, steps.2, rfl⟩
-  have initial := RuleRunner.Path.next (RuleRunner.Path.next .initial opened) (readsReleaseChoice merge since)
+  have initial : RuleRunner.Path Original (connectedAtPause merge) (readReleaseChoice merge since) :=
+    .next (.next .initial opened) (readsReleaseChoice merge since)
   -- Concatenate just the realized clock edges, retaining the canonical
   -- initial source sample of the obligation.
   have joined (n : Nat) : RuleRunner.Path Original (connectedAtPause merge) (steppedClock s n) := by
