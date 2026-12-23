@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The ports nats-server serves in the task: clients, cluster routes and HTTP monitoring.
 const (
 	NatsClientPort  = 4222
 	natsClusterPort = 6222
@@ -17,8 +16,6 @@ const (
 
 const tailnetLocalAddrPort = "127.0.0.1:41234"
 
-// NatsContainers holds what a NatsService task's two containers take from the component's inputs
-// and children.
 type NatsContainers struct {
 	NatsImage        string
 	Launch           Launch
@@ -32,9 +29,6 @@ type NatsContainers struct {
 	EcsExec          bool
 }
 
-// NatsContainerDefinitions returns a NatsService task's container definitions, the NATS container
-// and the Tailscale sidecar, written as json.dumps writes the reference's list: its dict order,
-// ensure_ascii on.
 func NatsContainerDefinitions(c NatsContainers) string {
 	nats := core.Object{
 		{Key: "name", Value: "nats"},
@@ -85,8 +79,6 @@ func NatsContainerDefinitions(c NatsContainers) string {
 	return core.PyJSON([]core.Object{nats, sidecar}, core.PyJSONOptions{EnsureASCII: true})
 }
 
-// Launch is how the NATS container starts: its launch fields, and the host its health check reads
-// monitoring on, which the start script decides.
 type Launch struct {
 	fields            []core.Field
 	monitorOnLoopback bool
@@ -99,11 +91,6 @@ func (l Launch) monitorHost() string {
 	return "localhost"
 }
 
-// NatsLaunch returns the NATS container's launch. Without authorization the image's own entrypoint
-// runs nats-server with serverArgs. With it, the task has no file of its own to mount, so
-// `/bin/sh -c` runs core's StartScript, which `envoy-infra render nats-start-script` prints, and
-// which binds monitoring to core.PrivateMonitorHost beside privateProjects; its refusals, each a
-// core.InputError naming its input, pass through as they are.
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
 	if authorization == nil {
 		return Launch{fields: []core.Field{{Key: "command", Value: append([]string{"nats-server"}, serverArgs...)}}}, nil

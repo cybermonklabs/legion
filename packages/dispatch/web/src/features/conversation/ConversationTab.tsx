@@ -21,7 +21,9 @@ import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
+import { firstFocusableIn } from "../../components/focus-place";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -256,14 +258,30 @@ export const ConversationTab = memo(function ConversationTab({
     onClose: phone.leave,
     open: phoneThread !== undefined,
   });
+  const threadComposerClosed = useRef(false);
+  const phoneThreadBack = useRef<HTMLButtonElement>(null);
+  const phoneThreadList = useRef<HTMLOListElement>(null);
+  const threadComposerLeft = useFocusHandOff(() => {
+    const view = phoneThreadDialog.containerRef.current;
+    if (view === null) return undefined;
+    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    if (reply !== undefined) return reply;
+    const back = phoneThreadBack.current;
+    if (back !== null && !back.disabled) return back;
+    return phoneThreadList.current;
+  }, threadComposerClosed);
   const commentActions = useCommentActionQueue({
     issue: issueKey,
     onSuccess: ({ id, kind }) => {
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-      if (kind === "reopen") return;
-      if (anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })) return;
-      setThreadOpen(id, false);
-      if (phone.id === id) phone.hide();
+      const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+      if (
+        kind !== "reopen" &&
+        !anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })
+      ) {
+        setThreadOpen(id, false);
+        if (phone.id === id) phone.hide();
+      }
+      return read;
     },
   });
   const [ownSendCount, setOwnSendCount] = useState(0);
@@ -614,13 +632,18 @@ export const ConversationTab = memo(function ConversationTab({
                   className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
                   disabled={phone.cardReplySending}
                   onClick={phone.leave}
+                  ref={phoneThreadBack}
                   type="button"
                 >
                   Back
                 </button>
               </header>
               {phoneThread === undefined ? null : (
-                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
+                <ol
+                  className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
+                  ref={phoneThreadList}
+                  tabIndex={-1}
+                >
                   <CommentTurn
                     actionFailure={
                       commentActions.actionFailure?.id === phoneThread.root.id
@@ -658,7 +681,10 @@ export const ConversationTab = memo(function ConversationTab({
                 </ol>
               )}
               {phone.replyTo === null ? null : (
-                <div hidden={!phoneReplyTargetsThread}>
+                <div
+                  hidden={!phoneReplyTargetsThread}
+                  ref={phoneReplyTargetsThread ? threadComposerLeft : undefined}
+                >
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
@@ -666,8 +692,14 @@ export const ConversationTab = memo(function ConversationTab({
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}
-                    onCancelReply={phone.cancelReply}
-                    onClose={phone.endReply}
+                    onCancelReply={(draft) => {
+                      threadComposerClosed.current = true;
+                      phone.cancelReply(draft);
+                    }}
+                    onClose={(byReader) => {
+                      threadComposerClosed.current = byReader;
+                      phone.endReply();
+                    }}
                     onSent={() => {
                       phone.endReply();
                       setOwnSendCount((count) => count + 1);

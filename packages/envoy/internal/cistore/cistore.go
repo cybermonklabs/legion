@@ -1265,6 +1265,10 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
+func (s *Store) CacheServable() bool {
+	return s.watcher.Servable() == nil
+}
+
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a

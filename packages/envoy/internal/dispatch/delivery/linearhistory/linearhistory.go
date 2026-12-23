@@ -1,13 +1,3 @@
-// Package linearhistory writes the attribution of a delivery history whose main is linear: the
-// deploys the delivery timeline records of its production applies, and each merged pull request's
-// deploy (pull_request_deploys), as the reconcile's attribution step would store them, for a
-// history written with no commits for that step to compare. ShipLinearly is the one writer of it.
-//
-// Test rigs call it (deliveryseed.Write, deliverytest.ShipAsALinearHistory) and so does a program
-// that is no test, legionbench's load, whose non-test files may import no test support
-// (internal/textcheck's TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram). So the
-// writer sits in this ordinary package, which imports no test support and is in the build of
-// legionbench's program, rather than in deliveryseed, which is test support.
 package linearhistory
 
 import (
@@ -28,35 +18,11 @@ func deployCommit(head string, runID int64) string {
 	return fmt.Sprintf("%040x", runID)
 }
 
-// Shipping is what ShipLinearly recorded: every production apply of the deploy runs on main, in
-// completion order (delivery.ProductionApplies), and the run of the apply that ships each pull
-// request it attributed, by the pull request's number.
 type Shipping struct {
 	Applies []delivery.Apply
 	Shipped map[int]int64
 }
 
-// ShipLinearly records each production apply of the deploy runs on main of settings' deploy
-// repository as the deploy the delivery timeline records of it, announced already, and attributes
-// each merged pull request of that repository to the first of them, by completion, whose run
-// GitHub created after the merge (pull_request_deploys), logging each attributed pull request's
-// change as the reconcile's attribution step does (delivery_change_log). On a history whose main is
-// linear, that is the first deploy whose commit holds the merge, which the attribution step would
-// find: a history written with no commits to compare is attributed by this rather than by that
-// step. It reads the runs, their production jobs and the pull requests from pool, and refuses a
-// history whose runs reach the read's bound (delivery.ApplyRows.ReachedBound) rather than
-// attribute part of it.
-//
-// A deploy's commit is its run's head where that is a whole commit, else the run id in hexadecimal,
-// padded to 40 (deployCommit); a pull request with no merge commit is attributed at its number in
-// hexadecimal, padded the same. An apply the timeline recorded already
-// (delivery.RecordProductionDeploys, which legionbench's load runs first) keeps its row, and its
-// pull requests are attributed to that row.
-//
-// It is the one writer of a linear history's attribution: deliveryseed.Write,
-// deliverytest.ShipAsALinearHistory and legionbench's load call it. The tests of package delivery
-// keep a copy of their own (attributeLinearHistory), since a test of that package cannot import
-// this one, which imports it.
 func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.DeliverySettings) (Shipping, error) {
 	repo := settings.DeployRepo
 	rows, err := delivery.ReadApplyRows(ctx, pool, settings, time.Unix(0, 0))

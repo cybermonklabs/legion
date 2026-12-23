@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -196,7 +197,6 @@ export function MentionField({
   body,
   className,
   describedBy,
-  disabled = false,
   fieldClassName,
   fieldRef,
   held = false,
@@ -228,7 +228,6 @@ export function MentionField({
   readonly body: string;
   readonly className?: string;
   readonly describedBy?: readonly string[];
-  readonly disabled?: boolean;
   readonly fieldClassName?: string;
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -286,7 +285,7 @@ export function MentionField({
   const picker = useRefPicker({
     caret,
     delivers: delivered,
-    enabled: !disabled && !readOnly && !held && focused,
+    enabled: !readOnly && !held && focused,
     issueKey,
     project,
     text: body,
@@ -422,14 +421,13 @@ export function MentionField({
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
           aria-describedby={describedBy?.join(" ") || undefined}
-          aria-disabled={held || undefined}
+          {...heldField(held)}
           aria-label={label}
           className={
             look === undefined
               ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
-          disabled={disabled}
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}
           onDrop={onDrop}

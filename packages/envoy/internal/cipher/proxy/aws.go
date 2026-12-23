@@ -1,19 +1,3 @@
-// packages/envoy/internal/cipher/proxy/aws.go
-// The aws kind: a stored AWS key pair, whose value is no string a header carries but a key the
-// call itself is signed with. The command signs with the grant's placeholder key id and
-// placeholder secret key; this file takes that signature off, puts the real session token in
-// place of the placeholder one, and signs the request again with the real key - AWS Signature
-// Version 4, through the official AWS SDK for Go signer - so what leaves the broker is a
-// signature the service accepts and what the command holds is a key that signs nothing
-// anywhere.
-//
-// This path is outside the Lean model, which covers the header swap alone: the model's Rewrite
-// swaps a placeholder for a value in the headers a kind names, and no signature is a
-// substitution of that shape. What is inside the model is the decision that lets this path run.
-// proxyrules.Decide runs first, on the request as it came, so the bound host, the TLS name, the
-// Host header, the kind's and the profile's allow lists and the refusal of a request that
-// already carries the real value hold here exactly as they hold for a header swap; this file adds
-// the signature, and the removal of Cipher-Repository the swap would have made, and nothing else.
 package proxy
 
 import (

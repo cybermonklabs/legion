@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// pagedListSeed writes 2,500 claims of project legion and 3,000 of project other, a retired and
-// a failed legion claim among them past the first 1,000, and two claims whose tokens differ only
-// where one holds `a-c` and the other `ab`, which Go's byte order and a database collation can put
-// in either order.
 const pagedListSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', 1000 + n), 'legion', 'LEGION-' || (1000 + n), 'LEGION-' || (1000 + n),
@@ -35,7 +31,6 @@ select format('legion-other-other-%s-implementer', n), 'other', 'OTHER-' || n, '
 	'idle', 0, 0, 0, 0 from generate_series(1, 3000) as n;
 analyze claims`
 
-// seedClaims writes each seed on h's store.
 func seedClaims(t *testing.T, h *harness, seeds ...string) {
 	t.Helper()
 	for _, seed := range seeds {
@@ -45,7 +40,6 @@ func seedClaims(t *testing.T, h *harness, seeds ...string) {
 	}
 }
 
-// listClaims answers the operator's list at query, refused where the route does not answer 200.
 func listClaims(t *testing.T, h *harness, query string) OperatorClaims {
 	t.Helper()
 	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims"+query, nil)
@@ -67,8 +61,6 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 	return tokens
 }
 
-// A page holds at most limit claims in byte order. Each nonterminal page returns its
-// last token as the cursor. The pages give the same claims as the unpaged list.
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -113,15 +105,11 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 		checkPages(t, 1000, 0, whole)
 	})
 	t.Run("one claim per page", func(t *testing.T) {
-		// The first two claims check the initial and resumed reads. The last two
-		// cross the collation-sensitive pair and check that the final page has no cursor.
 		checkPages(t, 1, 0, whole[:2])
 		checkPages(t, 1, len(whole)-2, whole[len(whole)-2:])
 	})
 }
 
-// A token or issue filter still works when reading all claims would hit a poisoned row.
-// A token from another project returns no claim, and an issue filter includes retired claims.
 func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -132,7 +120,6 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	if got := operatorTokens(listClaims(t, h, "?token=legion-other-other-1-implementer")); len(got) != 0 {
 		t.Errorf("token= of another project's claim answered %v, want none", got)
 	}
-	// LEGION-2000's retired claims sort after the 500 PoisonClaims poisons (LEGION-1000 to 1099).
 	issue := listClaims(t, h, "?issue=LEGION-2000")
 	wantIssue := []claim.Token{
 		"legion-legion-legion-2000-architect",
@@ -150,16 +137,12 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 				c.Token, c.Issue, c.State)
 		}
 	}
-	// A page reads one claim past its limit to say whether more follow, and decodes it: five claims
-	// of LEGION-1 and the first of LEGION-10 sort before the poisoned LEGION-1000.
 	page := listClaims(t, h, "?limit=5")
 	if len(page.Claims) != 5 || page.Next == "" {
 		t.Errorf("a page of 5 over the poisoned fixture answered %d claims, next %q", len(page.Claims), page.Next)
 	}
 }
 
-// A limit outside 1 to 1,000, and a token or an issue beside another parameter, is refused with
-// 400 and its reason.
 func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -178,7 +161,6 @@ func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	}
 }
 
-// An unfiltered request returns all shown claims and the sweep record, without a cursor.
 func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	t.Parallel()
 	for name, seeds := range map[string][]string{"2,500 claims": {pagedListSeed}, "the fixture": {pgplan.ClaimsFixture}} {
@@ -197,8 +179,6 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	}
 }
 
-// Closing a tree retires its live claims. A poisoned fixture prevents reading every
-// claim, and an architect in a different tree stays live.
 func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
