@@ -80,6 +80,22 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   );
 });
 
+test("a held grant says why the run stopped and offers no Continue", () => {
+  expect(
+    endWords(
+      "stopped_person",
+      "MEMBERSHIP_HELD: the person this run acts for is held by Dispatch",
+      "fast",
+      ""
+    )
+  ).toEqual({
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because Dispatch is holding your credentials · kept what it did",
+  });
+});
+
 // A run the model's provider stopped - its content filter refused a model call of the run, also
 // with every result the agent could not vouch for withheld (`filterStopped`,
 // `going/agent/run.go`) - says so in words, never its code: what the provider refused to read, as
