@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -43,7 +44,7 @@ func TestARestrictedMemberIsDeniedEveryProfileNameBeforeAnyProfileAnswer(t *test
 			}
 		}
 		want := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonRestrictedMember, Source: row.source}
-		if got, err := set.Evaluate(row.name, restricted); err != nil || got != want {
+		if got, err := set.Evaluate(row.name, restricted); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("Evaluate(%s, a restricted member) = %+v, %v; want %+v", row.name, got, err, want)
 		}
 	}

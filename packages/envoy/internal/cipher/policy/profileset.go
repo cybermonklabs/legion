@@ -20,6 +20,11 @@ const profileKeyPrefix = "profile:"
 // carries: "profile:" and the profile's name.
 func profileKey(name string) string { return profileKeyPrefix + name }
 
+// ApplyProfiles derives the served profiles without replacing the raw sources the conversion needs.
+func (l Loader) ApplyProfiles(set *Set) *Set {
+	return l.Profiles.apply(set, l.Configuration.Prefix, l.Configuration.UppercaseNamesOff)
+}
+
 // apply is set, the stored secrets a load or a reread read with the values Current refuses taken
 // out (withhold), with the profiles applied, which is the set Current makes live:
 //

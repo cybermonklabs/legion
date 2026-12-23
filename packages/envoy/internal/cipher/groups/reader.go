@@ -201,6 +201,21 @@ func (r *Reader) Membership(group, login string) (listed, fresh bool) {
 	return listed, r.fresh(g)
 }
 
+// Members returns a snapshot of a bare group address's members, with a separate freshness result
+// so a successful empty read is distinguishable from a missing or stale read.
+func (r *Reader) Members(group string) ([]string, bool) {
+	r.mu.Lock()
+	g := r.wanted[group]
+	if g == nil || !r.fresh(g) {
+		r.mu.Unlock()
+		return nil, false
+	}
+	// A refresh replaces the map; it never changes the published snapshot.
+	members := g.members
+	r.mu.Unlock()
+	return slices.Sorted(maps.Keys(members)), true
+}
+
 // GroupsOf answers every wanted group whose last good read lists login and is fresh, sorted.
 func (r *Reader) GroupsOf(login string) []string { return r.groupsListing(login, true) }
 

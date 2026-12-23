@@ -1,0 +1,121 @@
+entity Group;
+entity Person in [Group] = {
+  email: String,
+  projects: Set<String>,
+  listsPrivate: Bool,
+};
+entity WorkloadGroup;
+entity Service;
+entity Workload in [WorkloadGroup, Service, Person] = {
+  spelling: String,
+  projects: Set<String>,
+  listsPrivate: Bool,
+};
+entity Broker;
+entity TrustRules;
+entity GitHubAccount;
+entity GitHubRepository in [GitHubAccount];
+entity Credential = {
+  kind: String,
+  owner: String,
+  tier: String,
+  admin: Bool,
+  project: String,
+  projectState: String,
+  projectChannels: String,
+  proxied: Bool,
+  accounts: Set<GitHubAccount>,
+  appId: String,
+};
+entity Profile in [Credential] = {
+  credential: String,
+  kind: String,
+  owner: String,
+  tier: String,
+  admin: Bool,
+  project: String,
+  projectState: String,
+  projectChannels: String,
+  proxied: Bool,
+  accounts: Set<GitHubAccount>,
+  appId: String,
+};
+
+action use appliesTo {
+  principal: [Person, Workload],
+  resource: [Credential, Profile],
+  context: {
+    decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
+    project?: String, issue?: String,
+    target: {
+      repository?: GitHubRepository, host?: String, method?: String, path?: String,
+      requestType?: Set<String>, graphqlType?: String, graphqlFields?: Set<String>,
+      operation?: String, googleScope?: String,
+    },
+  },
+};
+action approve appliesTo {
+  principal: [Person],
+  resource: [Credential, Profile],
+  context: {
+    decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
+    project?: String, issue?: String,
+    target: {
+      repository?: GitHubRepository, host?: String, method?: String, path?: String,
+      requestType?: Set<String>, graphqlType?: String, graphqlFields?: Set<String>,
+      operation?: String, googleScope?: String,
+    },
+  },
+};
+action administer appliesTo {
+  principal: [Person],
+  resource: [Credential, Profile, Broker, TrustRules],
+  context: {
+    decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
+    project?: String, issue?: String,
+    target: {
+      repository?: GitHubRepository, host?: String, method?: String, path?: String,
+      requestType?: Set<String>, graphqlType?: String, graphqlFields?: Set<String>,
+      operation?: String, googleScope?: String,
+    },
+  },
+};
+action "app-operation" appliesTo {
+  principal: [Workload],
+  resource: [Credential, Profile],
+  context: {
+    decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
+    project?: String, issue?: String,
+    target: {
+      repository?: GitHubRepository, host?: String, method?: String, path?: String,
+      requestType?: Set<String>, graphqlType?: String, graphqlFields?: Set<String>,
+      operation?: String, googleScope?: String,
+    },
+  },
+};
+action "app-field" appliesTo {
+  principal: [Person, Workload],
+  resource: [Credential],
+  context: {
+    decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
+    project?: String, issue?: String,
+    target: {
+      repository?: GitHubRepository, host?: String, method?: String, path?: String,
+      requestType?: Set<String>, graphqlType?: String, graphqlFields?: Set<String>,
+      operation?: String, googleScope?: String,
+    },
+  },
+};
+action introspect, login, enrol, register, operate, connect appliesTo {
+  principal: [Person, Workload],
+  resource: [Broker],
+  context: {
+    decision: String, lifetime: __cedar::duration, session: Bool, withheld: Bool,
+    project?: String, issue?: String,
+    target: {
+      repository?: GitHubRepository, host?: String, method?: String, path?: String,
+      requestType?: Set<String>, graphqlType?: String, graphqlFields?: Set<String>,
+      operation?: String, googleScope?: String,
+    },
+  },
+};

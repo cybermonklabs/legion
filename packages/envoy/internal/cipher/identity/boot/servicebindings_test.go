@@ -51,3 +51,27 @@ func TestPolicyServiceBindingsNeedNoIdentityLoader(t *testing.T) {
 		t.Fatalf("a binding the provider refuses was taken: %v", err)
 	}
 }
+
+func TestServiceBindingsRecognizeOnlyListedMachineSubjects(t *testing.T) {
+	const account = "fixture-reader@fixture-project.iam.gserviceaccount.com"
+	bindings, err := boot.LoadServiceBindings(func(name string) string {
+		if name != "BROKER_VM_SERVICES" {
+			t.Fatalf("loaded unrelated setting %s", name)
+		}
+		return "worker=" + account
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ subject, service string }{
+		{account + "#key", "worker"},
+		{account + "@fixture-project/zone/123#key", "worker"},
+		{account, ""},
+		{"unlisted@fixture-project.iam.gserviceaccount.com#key", ""},
+		{"signin:ada@example.com|" + account + "#key", ""},
+	} {
+		if got := bindings.MachineService(tc.subject); got != tc.service {
+			t.Errorf("MachineService(%q) = %q, want %q", tc.subject, got, tc.service)
+		}
+	}
+}
