@@ -471,7 +471,6 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 	rig.handle(supervise.StreamTurnStart{Claim: rig.token})
 	review := api.ReviewSubmitRequest{Event: record.ReviewComment, Body: "I reviewed the assigned pull request."}
 	if replace {
-		// Re-use the earlier approval, with only the tool-provided launch head.
 		review = api.ReviewSubmitRequest{Event: record.ReviewApprove, Head: rig.machine.Claim().ReviewLaunchHead}
 	} else {
 		review.PullRequest = &api.ReviewPullRequest{Repo: repo, Number: number}
@@ -492,7 +491,6 @@ func testReviewAssignmentReturnsToOwnPullRequest(t *testing.T, replace bool) {
 	}
 	rig.handle(supervise.StreamTurnEnd{Claim: rig.token})
 	deliver("review the issue's own pull request")
-	// The tool sends LEGION_REVIEW_HEAD with its unnamed request.
 	got := submit(api.ReviewSubmitRequest{Event: record.ReviewComment, Body: "I reviewed the issue's pull request.",
 		Head: rig.machine.Claim().ReviewLaunchHead})
 	if got.Head != wantHead || got.ReviewID == 0 {

@@ -163,8 +163,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
 			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
 			strings.EqualFold(submitted.Repo, assigned.Repo) {
-			// An identical confirmed review fulfills this assignment, even if the architect
-			// recorded it after the review. Delete only the assignment selected by this request.
 			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
 		}
 		return err
@@ -217,8 +215,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
 }
 
-// completedNamedReview recovers a confirmed submission after the assignment that selected its
-// head is gone. When the request omits head, use the head of the caller's current launch.
 func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
 	head := req.Head
 	if head == "" && c.ReviewLaunchGeneration == c.Generation {
