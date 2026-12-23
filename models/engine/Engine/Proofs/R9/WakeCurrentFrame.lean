@@ -14,8 +14,7 @@ private abbrev LiveRun (w : World) (key : EscalationKey) : Prop :=
   ∃ x, w.dispatch.issues key.issue = some x ∧ key = x.key key.issue ∧ x.active
 
 private abbrev RolledRun (w : World) (key : EscalationKey) : Prop :=
-  ∃ x, w.dispatch.issues key.issue = some x ∧ (x.closed = some key ∨
-    (∃ stop, x.stopped = some stop ∧ stop.stopped = key) ∨ key ≠ x.key key.issue)
+  ∃ x, w.dispatch.issues key.issue = some x ∧ key.epoch < (x.key key.issue).epoch
 
 private def RunFrame (s t : World) : Prop :=
   ∀ key, LiveRun s key → LiveRun t key ∨ RolledRun t key
@@ -23,8 +22,7 @@ private def RunFrame (s t : World) : Prop :=
 /-- What one rewritten row does to the run it held. -/
 private def RowRun (i : IssueId) (before after : Issue) : Prop :=
   ∀ key : EscalationKey, key = before.key i → before.active →
-    (key = after.key i ∧ after.active) ∨ (after.closed = some key ∨
-      (∃ stop, after.stopped = some stop ∧ stop.stopped = key) ∨ key ≠ after.key i)
+    (key = after.key i ∧ after.active) ∨ key.epoch < (after.key i).epoch
 
 private theorem runTableUnchanged {s t : World} (same : t.dispatch.issues = s.dispatch.issues) :
     RunFrame s t := by
@@ -84,11 +82,12 @@ private theorem keptStatusEditRun {i : IssueId} {before after : Issue}
     rw [edited]
     exact active
 
-/-- A close commits a receipt for the exact run it ends. -/
-private theorem closedRun {i : IssueId} {before after : Issue} {closing : EscalationKey}
-    (epoch : closing = before.key i) (closed : after.closed = some closing) : RowRun i before after := by
+/-- Close retires the exact active run by advancing its run epoch. -/
+private theorem closedRun {i : IssueId} {before after : Issue}
+    (edited : after.row = before.row.edit .done true) : RowRun i before after := by
   intro key current _
-  exact Or.inr (Or.inl (closed.trans (congrArg some (epoch.trans current.symm))))
+  rw [current]
+  simp [Issue.key, edited, V3.IssueRow.edit]
 
 private theorem inactiveRun {i : IssueId} {before after : Issue} (inactive : ¬ before.active) :
     RowRun i before after := by
@@ -127,18 +126,16 @@ private theorem stopFamilyRolls {s : World} {key : EscalationKey} {row : Issue} 
   · rw [root, scope] at found
     have equal : x = row := Option.some.inj (found.symm.trans parent)
     rw [equal] at current
-    refine Or.inr ⟨row.withStop key actor, ?_, Or.inr (Or.inl ⟨_, rfl, ?_⟩)⟩
+    refine Or.inr ⟨row.withStop key actor, ?_, ?_⟩
     · simp [World.stopFamily, put, root]
-    · show key = k
-      calc key = row.key i := epoch
-        _ = row.key k.issue := by rw [root, scope]
-        _ = k := current.symm
+    · rw [current, equal]
+      simp [Issue.key, Issue.withStop, V3.IssueRow.edit]
   · by_cases affected : s.stopDescendant key.issue k.issue
     · by_cases done : x.row.status = .done
       · exact Or.inl ⟨x, by simp [World.stopFamily, put, root, affected, found, done], current, active⟩
       · exact Or.inr ⟨x.withStop (x.key k.issue) actor,
           by simp [World.stopFamily, put, root, affected, found, done],
-          Or.inr (Or.inl ⟨_, rfl, current.symm⟩)⟩
+          by rw [current]; simp [Issue.key, Issue.withStop, V3.IssueRow.edit]⟩
     · exact Or.inl ⟨x, by simp [World.stopFamily, put, root, affected, found], current, active⟩
 
 private theorem worldStepRun {s t : World} {p e} (move : Move s p e t) : RunFrame s t := by
@@ -158,7 +155,7 @@ private theorem worldStepRun {s t : World} {p e} (move : Move s p e t) : RunFram
     exact runPut existing rfl (sameRowRun rfl)
   case close =>
     expose_names
-    exact runPut current rfl (closedRun epoch rfl)
+    exact runPut current rfl (closedRun rfl)
   case stop =>
     expose_names
     exact stopFamilyRolls current epoch
@@ -193,7 +190,7 @@ private theorem terminalCommitRun {s t : World} {req : TerminalRequest} (commit 
   cases commit
   case close =>
     expose_names
-    exact runPut found rfl (closedRun epoch rfl)
+    exact runPut found rfl (closedRun rfl)
   case stop =>
     expose_names
     exact stopFamilyRolls found epoch
@@ -340,8 +337,19 @@ theorem currentPersistsUnlessReplaced (r : Runner Original) (n : Nat) (key : Esc
     (timed (r.state (n + 1))).current key := by
   rcases stepRunFrame r n key current with live | rolled
   · exact live
-  · exact absurd rolled notReplaced
+  · obtain ⟨row, found, strict⟩ := rolled
+    exact (notReplaced ⟨row, found, Or.inr (Or.inr fun same =>
+      Nat.ne_of_lt strict (congrArg EscalationKey.epoch same))⟩).elim
 
+/-- Once a current run is not active after an original step, that step
+advanced its epoch. Later states cannot revive that key by activity alone. -/
+theorem currentOrLaterRunEpoch (r : Runner Original) (n : Nat) (key : EscalationKey)
+    (current : (timed (r.state n)).current key) :
+    (timed (r.state (n + 1))).current key ∨
+      ∃ row, (world (r.state (n + 1))).dispatch.issues key.issue = some row ∧ key.epoch < (row.key key.issue).epoch :=
+  stepRunFrame r n key current
+
+#print axioms currentOrLaterRunEpoch
 #print axioms currentPersistsUnlessReplaced
 
 end Engine.V7.Contracts.Proofs.R9
