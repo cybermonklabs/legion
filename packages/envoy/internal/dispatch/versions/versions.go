@@ -636,6 +636,59 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	return metadata, stored, docUpdateVersion, nil
 }
 
+// Cut is one run of a document version's text, on its UTF-8 bytes: Length bytes from byte From.
+type Cut struct {
+	From, Length int
+}
+
+// TextCuts reads, in one statement, the bytes of each run cuts names of the text of version number
+// of artifactID, in the order of cuts. The text is cut on its bytes, not its characters, so a run
+// may start or end inside a character, and it is read once for all of them: a delta row's chain is
+// rebuilt once. It answers nil where no document version number exists, and wraps SQLSTATE XX001
+// in ErrCorruptVersion.
+func TextCuts(ctx context.Context, q Querier, artifactID string, number int, cuts []Cut) ([][]byte, error) {
+	if len(cuts) == 0 {
+		return nil, nil
+	}
+	froms, lengths := make([]int32, len(cuts)), make([]int32, len(cuts))
+	for at, cut := range cuts {
+		froms[at], lengths[at] = int32(cut.From), int32(cut.Length)
+	}
+	rows, err := q.Query(ctx, `
+		with version as materialized (
+			select convert_to(`+TextOf("v")+`, 'UTF8') as text
+			  from artifact_versions v
+			 where v.artifact_id = $1::uuid and v.number = $2
+		)
+		select substring(version.text from cut.from_byte + 1 for cut.length)
+		  from version, unnest($3::integer[], $4::integer[]) with ordinality as cut(from_byte, length, at)
+		 where version.text is not null
+		 order by cut.at
+	`, artifactID, number, froms, lengths)
+	if err != nil {
+		return nil, WrapReadError(err)
+	}
+	defer rows.Close()
+	out := make([][]byte, 0, len(cuts))
+	for rows.Next() {
+		var cut []byte
+		if err := rows.Scan(&cut); err != nil {
+			return nil, WrapReadError(err)
+		}
+		out = append(out, cut)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, WrapReadError(err)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if len(out) != len(cuts) {
+		return nil, fmt.Errorf("versions: version %d of %s answered %d of %d cuts", number, artifactID, len(out), len(cuts))
+	}
+	return out, nil
+}
+
 // Match reads, in one statement and so of one snapshot, the highest version number of artifactID
 // whose document text equals text (matched) and the highest version number of artifactID (newest),
 // each nil where there is none. A whole row is compared by markdown = text, and a delta row by the
