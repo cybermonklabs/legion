@@ -10,6 +10,9 @@ var (
 	MigrateThrough     = migrateThrough
 )
 
+const HealthApplicationName = healthApplicationName
+const HealthRetirementAllowance = healthRetirementAllowance
+
 // SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
 func SearchItemKindsForTest() []string {
 	kinds := make([]string, len(searchItemSources))

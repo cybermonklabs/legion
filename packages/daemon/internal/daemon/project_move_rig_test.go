@@ -64,6 +64,17 @@ var legionBuild struct {
 
 func buildLegion(t *testing.T) string {
 	t.Helper()
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		root, path := os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_BUILD_LEGION")
+		if root == "" || path == "" {
+			t.Fatal("the Bazel Legion fixture requires TEST_SRCDIR and LEGION_TEST_BUILD_LEGION")
+		}
+		binary, err := testbuild.Runfile(root, path)
+		if err != nil {
+			t.Fatalf("resolve the Bazel Legion fixture: %v", err)
+		}
+		return binary
+	}
 	built := false
 	legionBuild.once.Do(func() {
 		built = true
@@ -87,12 +98,8 @@ func buildLegion(t *testing.T) string {
 	return legionBuild.binary
 }
 
-// compileLegion builds this checkout's ./cmd/legion into binary and answers how long the build
-// ran. It builds from the checkout's daemon module (testcheckout), not from the test's working
-// directory: under Bazel that directory is in the runfiles tree, where go finds no module that
-// holds ./cmd/legion. It builds with the caches of the process's own homes (goHomes), whatever
-// homes the test that called buildLegion has set since, and links leakguardtest.NoNetworkLinked,
-// so no guard of the legion it builds reads GitHub.
+// compileLegion builds this checkout's CLI for plain Go test runs. Bazel tests
+// use the declared binary instead. Both link the no-network fixture settings.
 func compileLegion(binary string) (time.Duration, error) {
 	pkg, err := testcheckout.Find()
 	if err != nil {

@@ -9,9 +9,7 @@ const (
 	recoveryMinSuccess   = 0.99
 	recoveryMinCommitted = 0.95
 	recoveryMaxP99Ratio  = 2.0
-	// recoveryRefWindows is how many of the last windows give the reference p99 when
-	// -recovery-ref-p99 is not given.
-	recoveryRefWindows = 3
+	recoveryRefWindows   = 3
 )
 
 const (
@@ -20,33 +18,25 @@ const (
 )
 
 type recoverySummary struct {
-	Schedule string `json:"schedule"`
-	// DropS is the drop's offset into the window, in seconds. FactorBefore and FactorAfter are
-	// the factors on either side of the drop.
-	DropS        float64 `json:"drop_s"`
-	FactorBefore float64 `json:"factor_before"`
-	FactorAfter  float64 `json:"factor_after"`
-	WindowS      float64 `json:"window_s"`
-	// RefP99Ms is the reference request p99. RefSource is -recovery-ref-p99 or the last three
-	// recovery windows. RefP99Ms is null if those windows hold no request and no flag was set.
-	RefP99Ms  *float64 `json:"ref_p99_ms"`
-	RefSource string   `json:"ref_source"`
-	// RecoverySeconds is the time from the drop to the start of the first window from which every
-	// recovery window is recovered. It is null if the last window is not recovered or there are no windows.
+	Schedule        string         `json:"schedule"`
+	DropS           float64        `json:"drop_s"`
+	FactorBefore    float64        `json:"factor_before"`
+	FactorAfter     float64        `json:"factor_after"`
+	WindowS         float64        `json:"window_s"`
+	RefP99Ms        *float64       `json:"ref_p99_ms"`
+	RefSource       string         `json:"ref_source"`
 	RecoverySeconds *float64       `json:"recovery_seconds"`
 	Windows         []recoveryStep `json:"windows"`
 }
 
 type recoveryStep struct {
-	StartS     float64 `json:"start_s"` // after the drop
+	StartS     float64 `json:"start_s"`
 	Requests   int     `json:"requests"`
 	RequestsOK int     `json:"requests_2xx"`
-	ReqMs      stat    `json:"req_ms"` // request latency, failures included
+	ReqMs      stat    `json:"req_ms"`
 	Offered    int     `json:"offered"`
 	Committed  int     `json:"committed"`
-	// Recovered is set when the window meets every criterion; a criterion with nothing to measure
-	// (no request, no offered event, no reference p99) is met.
-	Recovered bool `json:"recovered"`
+	Recovered  bool    `json:"recovered"`
 }
 
 func computeRecovery(s schedule, winStart, winEnd time.Time, reqs []reqRec, writes []writeRec, commits []commitRow, refP99 *float64) *recoverySummary {

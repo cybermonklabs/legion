@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -205,8 +206,8 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 		name, app string
 		option    Option
 	}{
-		{contracts.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp)},
-		{contracts.MergeBotCheck, appsOther, WithMergeBotApp(appsOther)},
+		{checknames.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp)},
+		{checknames.MergeBotCheck, appsOther, WithMergeBotApp(appsOther)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -242,10 +243,10 @@ func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 		label string
 		opts  []Option
 	}{
-		{contracts.MergeBotCheck, appsOther, "bot configured", []Option{WithMergeBotApp(appsOther)}},
-		{contracts.MergeWindowCheck, windowApp, "window configured", []Option{WithMergeWindowApp(windowApp)}},
-		{contracts.MergeBotCheck, appsOther, "bot not configured", nil},
-		{contracts.MergeWindowCheck, windowApp, "window not configured", nil},
+		{checknames.MergeBotCheck, appsOther, "bot configured", []Option{WithMergeBotApp(appsOther)}},
+		{checknames.MergeWindowCheck, windowApp, "window configured", []Option{WithMergeWindowApp(windowApp)}},
+		{checknames.MergeBotCheck, appsOther, "bot not configured", nil},
+		{checknames.MergeWindowCheck, windowApp, "window not configured", nil},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -312,7 +313,7 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 }
 
 func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
-	const name = contracts.MergeBotCheck
+	const name = checknames.MergeBotCheck
 	older := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 100}}}
 	newer := State{Checks: map[string]Check{name: {Name: name, AppID: appsOther, CheckRunID: 200, MergeBot: true}}}
 	for _, order := range [][]State{{older, newer}, {newer, older}} {

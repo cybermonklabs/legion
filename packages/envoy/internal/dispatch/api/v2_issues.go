@@ -59,8 +59,9 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 
 // planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
+	"field, or one sent again, appends none. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
 	"notifies nobody."
@@ -273,7 +274,7 @@ type projectIssuesV2Query struct {
 
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
 	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
 	// the one read every query of this route makes: a request that asks for display trees
@@ -322,7 +323,8 @@ type issueReadV2 struct {
 	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
 	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
 	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
-	StartHoldReason string `json:"start_hold_reason,omitempty"`
+	StartHoldReason string                `json:"start_hold_reason,omitempty"`
+	BlockerEvidence *issueBlockerEvidence `json:"blocker_evidence,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -871,6 +873,13 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Legion = &state
 		answer.StartWait = state.startWait
 		answer.StartHoldReason = state.startHoldReason
+	}
+	if wants("blocker_evidence") {
+		answer.BlockerEvidence, err = s.readIssueBlockerEvidence(r.Context(), key, parts.issue.LastSeq, parts.issue.CreatedAt)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

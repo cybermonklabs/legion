@@ -382,9 +382,24 @@ const busProjects = [
 
 /** Disables Chromium partial raster on visual projects so tile redraws produce one deterministic
  * baseline rendering (e2e/README.md, "The Playwright configuration"). */
-const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
+const visualRuntime = process.env.DISPATCH_E2E_VISUAL_RUNTIME;
+const VISUAL_CAPTURE = {
+  args: ["--disable-partial-raster"],
+  ...(visualRuntime === undefined
+    ? {}
+    : {
+        env: {
+          ...process.env,
+          FONTCONFIG_FILE: "fonts.conf",
+          FONTCONFIG_PATH: "/etc/fonts",
+          FONTCONFIG_SYSROOT: visualRuntime,
+          LC_ALL: "C.UTF-8",
+          LD_LIBRARY_PATH: `${visualRuntime}/usr/lib/x86_64-linux-gnu`,
+        },
+      }),
+};
 
-/** Unconditional container visual-review projects with `workers: 1` and `retries: 0` so duplicate
+/** Both visual projects are unconditional, with `workers: 1` and `retries: 0`, so duplicate
  * checks see them and flaky shots fail (e2e/README.md, "The Playwright configuration"). */
 const visualProjects = [
   {

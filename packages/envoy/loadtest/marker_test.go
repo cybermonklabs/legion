@@ -1,0 +1,54 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
+	tag := markerTag(42, 17)
+	if tag != "lgm00000004217x" {
+		t.Fatalf("markerTag(42, 17) = %q, want lgm00000004217x", tag)
+	}
+	if n, ok := parseMarker(tag, 42); !ok || n != 17 {
+		t.Fatalf("parseMarker(%q, 42) = %d, %t; want 17", tag, n, ok)
+	}
+	for _, s := range []string{
+		markerTag(43, 17),
+		"lgm17x",
+		"lgm000000042x",
+		"lgm000000042017x",
+		"lgm000000042abcx",
+		"lgm00000004217",
+	} {
+		if _, ok := parseMarker(s, 42); ok {
+			t.Errorf("parseMarker(%q, 42) accepted it", s)
+		}
+	}
+	if n, ok := findMarker([]byte(markerTag(7, 5)+" "+tag), 42); !ok || n != 17 {
+		t.Fatalf("findMarker = %d, %t; want 17, past the other run's marker", n, ok)
+	}
+}
+
+func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
+	const first, second = 111111111, 222222222
+	const millis = int64(time.Millisecond)
+	at := time.Unix(0, 1500*millis)
+	read := []commitTagRow{
+		{EventID: 10, Type: "comment.created", Tag: markerTag(first, 1), At: &at},
+		{EventID: 11, Type: "comment.created", Tag: markerTag(first, 2), At: &at},
+		{EventID: 20, Type: "comment.created", Tag: markerTag(second, 1), At: &at},
+	}
+	commits := runCommits(read, second)
+	if len(commits) != 1 || commits[0].EventID != 20 || commits[0].Marker != 1 || commits[0].CommitNs != at.UnixNano() {
+		t.Fatalf("commits %+v, want only event 20, the second run's marker 1", commits)
+	}
+	writes := []writeRec{
+		{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 1000 * millis, Response: 1100 * millis, Status: 201},
+		{Marker: 2, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 2000 * millis, Response: 2100 * millis, Status: 201},
+	}
+	got, _ := (deliveryJoin{writes: writes, commits: commits, watchers: map[string]int{"LGA-1": 1}, durationS: 10}).join()
+	if got.Offered != 2 || got.Committed != 1 {
+		t.Fatalf("offered %d committed %d, want 2 and 1: the first run's marker 2 is not the second run's", got.Offered, got.Committed)
+	}
+}

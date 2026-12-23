@@ -1,10 +1,3 @@
-/**
- * The logic of `page-weight.ts` (`bun run measure:page-weight`), which measures what each route
- * of a `--manifest` build makes a browser download and the JSON each view receives on its first
- * load. This module holds what needs no browser: the bytes of a chunk by module, the build's
- * layout, the targets with their placeholders filled, the server's answer to each request, a
- * load's reading, and the comparison of two runs. It imports no Playwright.
- */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, sep } from "node:path";
 import { brotliCompressSync } from "node:zlib";
@@ -12,13 +5,8 @@ import { z } from "zod";
 import type { RouteEntry } from "../src/route-data";
 import { mapSources, readManifest, repoPath, routeClosures, routePageChunks } from "./route-chunks";
 
-/** The module the bytes no source map names are counted under: the bundler's helpers and glue. */
 const UNMAPPED = "[no source: bundler helpers and glue]";
-/** The module a chunk with no source map is counted under, whole. */
 const NO_MAP = "[no source map]";
-
-// ---------------------------------------------------------------------------------------------
-// Source maps: the bytes of a chunk by the module each byte comes from.
 
 const B64_INDEX = new Int8Array(128).fill(-1);
 for (const [i, ch] of [
@@ -27,8 +15,6 @@ for (const [i, ch] of [
   B64_INDEX[ch.charCodeAt(0)] = i;
 }
 
-/** Each generated line's segments of a source map's `mappings`, as [column, source index], the
- *  index -1 for a segment that names no source. */
 function decodeLines(mappings: string): Array<Array<[number, number]>> {
   const lines: Array<Array<[number, number]>> = [];
   let segments: Array<[number, number]> = [];
@@ -45,13 +31,13 @@ function decodeLines(mappings: string): Array<Array<[number, number]>> {
   let i = 0;
   while (i < mappings.length) {
     const ch = mappings.charCodeAt(i);
-    if (ch === 59 /* ; */) {
+    if (ch === 59) {
       flush();
       lines.push(segments);
       segments = [];
       column = 0;
       i++;
-    } else if (ch === 44 /* , */) {
+    } else if (ch === 44) {
       flush();
       i++;
     } else {
@@ -73,8 +59,6 @@ function decodeLines(mappings: string): Array<Array<[number, number]>> {
   return lines;
 }
 
-/** A source path as a reading names it: `npm:<path in its package>` for a dependency, the path
- *  below `packages/dispatch/` for the app, and the path below the repository otherwise. */
 export function moduleName(source: string): string {
   const path = repoPath(source);
   const at = path.lastIndexOf("/node_modules/");
@@ -83,8 +67,6 @@ export function moduleName(source: string): string {
   return path;
 }
 
-/** The package or app folder a module belongs to: `npm:<package>`, `web/src/features/<feature>`,
- *  `web/src/<folder>` or `packages/<package>`. */
 export function packageOf(name: string): string {
   if (name.startsWith("npm:")) {
     const parts = name.slice(4).split("/");
@@ -98,10 +80,6 @@ export function packageOf(name: string): string {
   return parts[0];
 }
 
-/** The raw bytes of `file` (below `outDir`) by module, by its map at `source-maps/<file>.map`:
- *  each span of a generated line belongs to the module its segment names, a span before a line's
- *  first segment and each line break to `UNMAPPED`, and a file with no map wholly to `NO_MAP`.
- *  The bytes sum to the file's size; anything else is an error. */
 export function moduleBytes(outDir: string, file: string): Map<string, number> {
   const code = readFileSync(join(outDir, file), "utf8");
   const bytes = new Map<string, number>();
@@ -137,12 +115,10 @@ export function moduleBytes(outDir: string, file: string): Map<string, number> {
   return bytes;
 }
 
-/** `bytes`' `n` largest entries, largest first. */
 export function largest(bytes: ReadonlyMap<string, number>, n: number): Array<[string, number]> {
   return [...bytes].sort((a, b) => b[1] - a[1]).slice(0, n);
 }
 
-/** `from` added into `into`, each key through `key`. */
 export function addInto(
   into: Map<string, number>,
   from: ReadonlyMap<string, number>,
@@ -151,13 +127,8 @@ export function addInto(
   for (const [name, n] of from) into.set(key(name), (into.get(key(name)) ?? 0) + n);
 }
 
-// ---------------------------------------------------------------------------------------------
-// The build's layout: the entry, and each route's own files, as `bundle-budget.ts` counts them.
-
 export interface Layout {
-  /** The files of the HTML entry chunk's static closure. */
   readonly entry: ReadonlySet<string>;
-  /** Each route's page chunk and its static closure beyond the entry, by route id. */
   readonly routes: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
@@ -179,24 +150,16 @@ export function readLayout(outDir: string, routes: readonly RouteEntry[]): Layou
   };
 }
 
-/** A chunk's name without its content hash (`Margin-BYujw68y.js` is `Margin`), which two builds
- *  share where the chunk's content differs. */
 export function chunkStem(file: string): string {
   return basename(file).replace(/-[A-Za-z0-9_-]{8}\.js$/, "");
 }
 
-// ---------------------------------------------------------------------------------------------
-// Targets: the URL of each load, with its placeholders filled.
-
-/** One load of `browse`: its id, the route of `ROUTES` whose files are its own, and its path,
- *  which may hold placeholders. */
 export interface Target {
   readonly id: string;
   readonly route: string;
   readonly path: string;
 }
 
-/** The placeholders a target's path may hold, each filled from the option of its name. */
 export const PLACEHOLDERS = [
   "issue",
   "project",
@@ -210,8 +173,6 @@ export const PLACEHOLDERS = [
 
 export type Placeholder = (typeof PLACEHOLDERS)[number];
 
-/** `targets` with each placeholder of their paths filled from `values`, URL-encoded; a target
- *  whose path names a placeholder `values` holds none for keeps its path and says which. */
 export function fillTargets(
   targets: readonly Target[],
   values: Partial<Record<Placeholder, string>>
@@ -230,10 +191,6 @@ export function fillTargets(
   });
 }
 
-// ---------------------------------------------------------------------------------------------
-// The server: what it answers each request of a load, and what it counts.
-
-/** One answer the server sent, or one request it refused. */
 export interface Sent {
   readonly kind:
     | "js"
@@ -274,24 +231,10 @@ function kindOfFile(path: string): Sent["kind"] {
   return "other";
 }
 
-/** Sends a read to Dispatch: the path with its query, and the request's headers to send on. */
 export type Forward = (pathAndQuery: string, headers: Record<string, string>) => Promise<Response>;
 
-/** The name of the cookie that carries a run's key to its server. */
 export const KEY_COOKIE = "page-weight-key";
 
-/**
- * The server's answer to `request`, recorded with `record`: the build's files from `outDir`, and
- * `index.html` for any other path that is no file; `/auth/whoami` as a person signed in as `login`;
- * each `GET /api/...` through `forward`, with its `accept` and `dispatch-*` headers; nothing on
- * `/ws/` or any other `/auth/` path; and a 405 for any method but GET and HEAD, which it sends
- * nowhere, so a run writes nothing.
- *
- * It answers only its own browser, since `forward` reads Dispatch as this session: a request for
- * any host but `host` (a page whose name a DNS rebinding points at 127.0.0.1) and an `/api/` read
- * whose `page-weight-key` cookie is not the run's `key` (any other process on the host) get 403,
- * and are neither recorded nor sent.
- */
 export async function answer(
   request: Request,
   {
@@ -362,16 +305,9 @@ export async function answer(
   return new Response(index, { headers: { "content-type": "text/html" } });
 }
 
-// ---------------------------------------------------------------------------------------------
-// A load's reading.
-
-/** What one load of a target received. */
 export interface PageWeightReading {
   readonly target: Target;
-  /** Why the load did not run, where it did not: a placeholder with no value. */
   readonly unknown?: string;
-  /** How the load ended: settled, how long it took, the navigation's error, and the headings of
-   *  the error boundary and the errors the page threw (`broken`). */
   readonly load: {
     readonly settled: boolean;
     readonly ms: number;
@@ -379,20 +315,17 @@ export interface PageWeightReading {
     readonly broken: readonly string[];
   };
   readonly js: {
-    /** Null where the load fetched no JavaScript: UNKNOWN. */
     readonly total: number | null;
     readonly entry: number;
     readonly route: number;
     readonly other: number;
     readonly brotli: number;
     readonly files: ReadonlyArray<{ readonly file: string; readonly bytes: number }>;
-    /** Every module of every file the load fetched, with its bytes. */
     readonly modules: Readonly<Record<string, number>>;
     readonly topModules: ReadonlyArray<[string, number]>;
     readonly topPackages: ReadonlyArray<[string, number]>;
   };
   readonly json: {
-    /** Null where the load received no 2xx `/api/` answer: UNKNOWN. */
     readonly bytes: number | null;
     readonly reads: readonly Sent[];
   };
@@ -400,7 +333,6 @@ export interface PageWeightReading {
   readonly refused: readonly string[];
 }
 
-/** A target that did not load, and why. */
 export function unknownReading(target: Target, why: string): PageWeightReading {
   return {
     css: 0,
@@ -423,9 +355,6 @@ export function unknownReading(target: Target, why: string): PageWeightReading {
   };
 }
 
-/** What a load of `target` received, from what the server sent it (`sent`): its JavaScript split
- *  into the entry, the route's own files and the rest, with its modules by `modulesOf`; its JSON,
- *  every `/api/` and `/auth/` answer counted each time it came. */
 export function readingOf(
   target: Target,
   sent: readonly Sent[],
@@ -464,7 +393,6 @@ export function readingOf(
   };
 }
 
-/** The brotli bytes of `file`: the build's own `.br` copy where it wrote one. */
 export function brotliBytes(outDir: string, file: string): number {
   const copy = join(outDir, `${file}.br`);
   return existsSync(copy)
@@ -472,15 +400,10 @@ export function brotliBytes(outDir: string, file: string): number {
     : brotliCompressSync(readFileSync(join(outDir, file))).length;
 }
 
-/** A count as the tables print it, or UNKNOWN. */
 export function shown(n: number | null): string {
   return n === null ? "UNKNOWN" : n.toLocaleString("en-US");
 }
 
-// ---------------------------------------------------------------------------------------------
-// Compare: two runs, target by target.
-
-/** A regular expression's source, refused where `RegExp` refuses it. */
 const pattern = z
   .string()
   .min(1)
@@ -493,18 +416,10 @@ const pattern = z
     }
   }, "is no regular expression");
 
-/** A range a change must fall in: at least one finite bound, either end open. */
 const range = z
   .strictObject({ max: z.number().optional(), min: z.number().optional() })
   .refine(({ min, max }) => min !== undefined || max !== undefined, "names no bound");
 
-/** One expectation of `compareReadings`, over each target it names. Each check it holds must
- *  hold: the change of the target's JavaScript or JSON bytes from the base run to the head run
- *  falls in its range; no file of the head run, by its name with its hash
- *  (`Margin-BYujw68y.js`), no module and no read path matches the regular expression; the head
- *  run's reads whose path matches hold at most `max` bytes together. A key that names no check,
- *  a check of the wrong shape, and an expectation with no check are refused: each would pass on
- *  any run. */
 const expectationSchema = z
   .strictObject({
     absent_files: pattern.optional(),
@@ -520,8 +435,6 @@ const expectationSchema = z
 export type DeltaRange = z.infer<typeof range>;
 export type PageWeightExpectation = z.infer<typeof expectationSchema>;
 
-/** `value`, a parsed expectation file, as expectations; or what is wrong with it. A file with no
- *  expectation is refused too, since it checks nothing. */
 export function parseExpectations(
   value: unknown
 ): { readonly expectations: PageWeightExpectation[] } | { readonly error: string } {
@@ -532,35 +445,25 @@ export function parseExpectations(
   return parsed.success ? { expectations: parsed.data } : { error: z.prettifyError(parsed.error) };
 }
 
-/** One target of both runs: its bytes before and after, what came and went, and its verdict. */
 export interface PageWeightTargetComparison {
   readonly id: string;
   readonly js: { readonly base: number | null; readonly head: number | null };
   readonly json: { readonly base: number | null; readonly head: number | null };
-  /** The files (by name without hash) one run fetched and the other did not, with bytes; and
-   *  those both fetched a different number of times, as a reload does, with the head's bytes. */
   readonly files: {
     readonly added: readonly Came[];
     readonly dropped: readonly Came[];
     readonly recounted: ReadonlyArray<{ readonly base: Came; readonly head: Came }>;
   };
-  /** The read paths, query kept, one run made and the other did not, with count and bytes. */
   readonly reads: { readonly added: readonly Came[]; readonly dropped: readonly Came[] };
   readonly verdict: "PASS" | "FAIL" | "UNKNOWN";
-  /** Each expectation on this target that failed, or could not be read. */
   readonly findings: readonly string[];
 }
 
 export interface PageWeightComparison {
   readonly targets: readonly PageWeightTargetComparison[];
-  /** 0 every expectation holds; 1 one fails; 2 a target reloaded in one run (it fetched a file
-   *  more times there), or an expectation names a target missing or UNKNOWN in a run. */
   readonly code: 0 | 1 | 2;
 }
 
-/** Why a reading cannot be judged: missing, not loaded, one that read nothing, or a load that
- *  broke (its navigation failed, its page showed the error boundary or threw), which downloads and
- *  reads less than the page does. */
 function unreadable(reading: PageWeightReading | undefined, run: "base" | "head"): string | null {
   if (reading === undefined) return `missing from the ${run} run`;
   if (reading.unknown !== undefined) return `UNKNOWN in the ${run} run: ${reading.unknown}`;
@@ -573,10 +476,6 @@ function unreadable(reading: PageWeightReading | undefined, run: "base" | "head"
   return null;
 }
 
-/** A read the head run was refused (not 2xx) on a route the base run read with a 2xx answer, by
- *  path with its query dropped, since a change may add a query to a read: the head's page lost
- *  data the base's had, so its smaller JSON says nothing of the change. A refusal the base run had
- *  too, the same read with the same status, does not count: production refused it on both sides. */
 function refusedInHead(base: PageWeightReading, head: PageWeightReading): string | null {
   const route = (path: string) => path.split("?")[0];
   const answered = new Set(
@@ -596,21 +495,18 @@ function refusedInHead(base: PageWeightReading, head: PageWeightReading): string
     : `the head run was refused a read the base run answered: ${refused.status} ${refused.path}`;
 }
 
-/** A file or a read path that one run has and the other lacks: how often it came, and its bytes. */
 export interface Came {
   readonly name: string;
   readonly count: number;
   readonly bytes: number;
 }
 
-/** Each of `from` that `other` lacks, largest first. */
 function onlyIn(from: ReadonlyMap<string, Came>, other: ReadonlyMap<string, Came>): Came[] {
   return [...from.values()]
     .filter(({ name }) => !other.has(name))
     .sort((a, b) => b.bytes - a.bytes);
 }
 
-/** `items` by `name`, each with its count and summed bytes. */
 function tally(items: Iterable<{ name: string; bytes: number }>): Map<string, Came> {
   const out = new Map<string, Came>();
   for (const { bytes, name } of items) {
@@ -630,7 +526,6 @@ function readsOf(reading: PageWeightReading | undefined): Map<string, Came> {
   return tally((reading?.json.reads ?? []).map(({ bytes, path }) => ({ bytes, name: path })));
 }
 
-/** Each check of `expectation` that fails on the head run's `head` against `base`. */
 function failuresOf(
   expectation: PageWeightExpectation,
   base: PageWeightReading,
@@ -674,7 +569,6 @@ function failuresOf(
   return failures;
 }
 
-/** Each target of `base` and `head`, by id, with its change and the verdict of `expectations`. */
 export function compareReadings(
   base: readonly PageWeightReading[],
   head: readonly PageWeightReading[],
@@ -700,8 +594,6 @@ export function compareReadings(
         return base !== undefined && base.count !== head.count ? [{ base, head }] : [];
       }),
     };
-    // A run that fetched a file more times than the other reloaded: its bytes say nothing of the
-    // change until both sides are browsed again to a pair that fetched each file alike.
     const why =
       unreadable(before, "base") ??
       unreadable(after, "head") ??
@@ -741,15 +633,12 @@ export function compareReadings(
   return { code, targets };
 }
 
-/** A change as `formatComparison` prints it. */
 function change(base: number | null, head: number | null): string {
   if (base === null || head === null) return "UNKNOWN";
   const n = head - base;
   return `${n > 0 ? "+" : ""}${n}`;
 }
 
-/** `comparison` as lines: one `page-weight target=…` line for each target, the files and reads
- *  that only one run has under it, and each finding. */
 export function formatComparison(comparison: PageWeightComparison): string[] {
   const lines: string[] = [];
   for (const target of comparison.targets) {

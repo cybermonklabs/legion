@@ -5,6 +5,7 @@ import { type LegionRole, type LegionStepRole, roleToken } from "@legion/contrac
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LEGION_PHASES,
+  LEGION_POD_RELEASE_WARNING_HEADER,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
   LegionPodReleaseConfirmationRequest,
@@ -212,7 +213,16 @@ function daemonFixture(name: string): Record<string, unknown> {
  * and states this build's own contract, as the extension's client does (`extensions/legion.ts`). */
 function goldenDaemon(
   answers: Readonly<
-    Record<string, string | readonly string[] | { readonly status: number; readonly body: unknown }>
+    Record<
+      string,
+      | string
+      | readonly string[]
+      | {
+          readonly status: number;
+          readonly body: unknown;
+          readonly headers?: Readonly<Record<string, string>>;
+        }
+    >
   >,
   status = 200
 ) {
@@ -225,7 +235,7 @@ function goldenDaemon(
     calls.set(route, call + 1);
     const answer = answers[route];
     if (answer !== undefined && typeof answer === "object" && "body" in answer) {
-      return Response.json(answer.body, { status: answer.status });
+      return Response.json(answer.body, { status: answer.status, headers: answer.headers ?? {} });
     }
     const golden = typeof answer === "string" ? answer : answer?.[call];
     return golden === undefined
@@ -944,7 +954,7 @@ test("read_release_records reads the window with this session's claim, and repor
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
 // field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment or of the issue's plan, are not held: the description names them in other
+// role of the issue's plan, are not held: the description names them in other
 // sentences too, so a check of them could not fail. The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
@@ -1919,7 +1929,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
 test("register_plan passes on the daemon's refusal of a plan with its code and every reason", async () => {
   const refusal = Object.assign(
     new Error(
-      "POST /legion/v1/plans/register failed with 409 PLAN_REFUSED: Legion refused this plan and recorded nothing: task a names the step prober, and the deployment defines no role prober."
+      "POST /legion/v1/plans/register failed with 409 PLAN_REFUSED: Legion refused this plan and recorded nothing: step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."
     ),
     { code: "PLAN_REFUSED" }
   );
@@ -1947,7 +1957,7 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
   );
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("409 PLAN_REFUSED");
-  expect(JSON.stringify(result.content)).toContain("task a names the step prober");
+  expect(JSON.stringify(result.content)).toContain("step 2 of task a names the role prober");
 });
 
 test("stop_task stops the task its block names, and is the architect's alone", async () => {
@@ -3512,8 +3522,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     "compact",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
   ]);
-  // A claim of a role of the deployment (the deployment roles' contract entry) is recovered as
-  // Legion's own roles' are.
+  // A claim of a role of the issue's plan is recovered as Legion's own roles' are.
   await run({ op: "fresh_session", issue: "LEGION-209", role: "checker" });
   expect(calls.at(-1)).toEqual([
     "freshSession",
@@ -3576,9 +3585,9 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
 });
 
-// The summary lists each worker of an issue's map, a role of the deployment's after Legion's own in
+// The summary lists each worker of an issue's map, a role of the issue's plan after Legion's own in
 // the order of the default steps, so the controller sees the claim that works a step.
-test("read_state's summary lists the claim of a role of the deployment under its issue", async () => {
+test("read_state's summary lists the claim of a role of the issue's plan under its issue", async () => {
   const state = stateOf92Issues(1);
   const running = state.issues["INFRA-100"];
   const merger = running?.workers?.merger;
@@ -3904,6 +3913,9 @@ test("confirm pod release uses the controller identity", async () => {
   const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
   expect(confirmed.isError).toBeUndefined();
   expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
+  expect(confirmed.content).toEqual([
+    { type: "text", text: JSON.stringify(daemonFixture("pod-release-confirmation.json")) },
+  ]);
   expect(posted).toEqual([
     [
       route,
@@ -3962,6 +3974,9 @@ test("confirm pod release uses the controller identity", async () => {
   const refusing = goldenDaemon({
     [route]: {
       status: 409,
+      headers: {
+        [LEGION_POD_RELEASE_WARNING_HEADER]: "This warning must not replace the refusal.",
+      },
       body: {
         code: "POD_NOT_NO_READER",
         error:
@@ -3980,6 +3995,45 @@ test("confirm pod release uses the controller identity", async () => {
   expect(refused.content).toEqual([
     { type: "text", text: expect.stringContaining("POD_NOT_NO_READER") },
   ]);
+  expect(refused.content).not.toEqual([
+    { type: "text", text: expect.stringContaining("This warning must not replace the refusal.") },
+  ]);
+  expect(refusing.posted).toHaveLength(1);
+});
+
+test("confirm pod release succeeds with the original records and a visible pause-stop warning on repeats", async () => {
+  const route = "/legion/v1/issues/pod-release-confirmation";
+  const records = daemonFixture("pod-release-confirmation.json");
+  const warning =
+    "A recorded pause stop covers the pod pod-a of LEGION-208 while the workflow or a retro keeps it live. " +
+    "Idle release, an update round and a launch cannot use this confirmation. " +
+    "Only a later left-pod close may use it once LEGION-208 has left the workflow and no retro holds the pod. " +
+    'To preserve work on the disk, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, "Carrying unpushed work out of an issue\'s pod".';
+  const { posted, daemon } = goldenDaemon({
+    [route]: {
+      status: 200,
+      body: records,
+      headers: { [LEGION_POD_RELEASE_WARNING_HEADER]: warning },
+    },
+  });
+  const tool = controllerTool(daemon, []);
+  const input = {
+    op: "confirm_pod_release",
+    issue: "LEGION-208",
+    pod_uid: "pod-a",
+    reason: "The person answered the ask and lets the workspace go.",
+    confirmed_by: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await tool.execute("", input, undefined, undefined, context("ses_controller"));
+    expect(result.isError).toBeUndefined();
+    expect(result.details).toEqual(records);
+    expect(result.content).toEqual([
+      { type: "text", text: `Warning: ${warning}\n\n${JSON.stringify(records)}` },
+    ]);
+    expect(posted).toHaveLength(attempt + 1);
+  }
 });
 
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
