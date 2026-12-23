@@ -69,9 +69,11 @@ func (e *Engine) olderPluginTask(ctx context.Context, tx pgx.Tx, fact intake.Old
 }
 
 // olderPluginOwnerStep queues the issue's own architect, when it owes an owner step
-// (ownersOwedStep) and holds no task (the boot's own check: a held task gets the floor at the
-// daemon instead), a start carrying that step's text with the floor: the task the Legion plugin's
-// ask answers that architect. The start names the exact run of that acceptance
+// (ownersOwedStep) and holds no task, a start carrying that step's text with the floor: the task
+// the Legion plugin's ask answers that architect. A held task no turn confirmed gets the floor at
+// the daemon instead (supervise's RaisePluginFloor); a held task a turn confirmed gets nothing here
+// or there, and is left to the relaunch of the stale-plugin lane, whose ready's catch-up tells the
+// step. The start names the exact run of that acceptance
 // (record.SuperviseRequest.OwnerStep), so the outbox finishes it unsent once that run no longer
 // stands open, as it finishes an owner-step notice of that run, even where a later acceptance of
 // the same generation has opened meanwhile.

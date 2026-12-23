@@ -26,7 +26,11 @@ import (
 //     pending task (an operator's, or news alone) is left to go to the older plugin as it would;
 //   - a claim holding no task is queued, with the floor, the task the plugin's ask would answer it,
 //     the resume task of the phase it owes or the owner step of the acceptance it owes
-//     (intake.OlderPluginTask, applied by olderPluginTasks).
+//     (intake.OlderPluginTask, applied by olderPluginTasks);
+//   - a claim holding a task a turn confirmed goes to that same fact, which queues it nothing
+//     (the workflow's olderPluginTask passes over a claim that holds a task): its task is retired
+//     when its turn ends, and the stale-plugin lane's relaunch, whose ready's catch-up tells an
+//     owed owner step, moves its plugin.
 //
 // The floor itself then holds the task back from the older plugin and the restart brings it
 // (supervise's gatePluginTask). A claim in a turn is left for that turn's end; a claim that has not

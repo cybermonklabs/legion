@@ -113,16 +113,18 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 // that asks, and the catch-up of that relaunch's ready would otherwise tell the step again. A held
 // task of another run of the acceptance does not count: a later acceptance of the same
 // generation is told, and the send drops the earlier run's task (internal/daemon's stepStands).
+// Only the owner's claim is read (record.Store.RoleClaims), after the queue (OwnerStepPending):
+// the guard needs the task the claim holds, and no row the outbox queues for the role.
 func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.NoticeStep) (bool, error) {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
 		return false, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
-	if err != nil || run.Claim == nil {
+	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{owner})
+	if err != nil || held[owner] == nil {
 		return false, err
 	}
-	p := run.Claim.Pending
+	p := held[owner].Pending
 	return p != nil && p.ConfirmedAt.IsZero() && p.OwnerStep != nil && record.NoticeStep(*p.OwnerStep) == step, nil
 }
 
