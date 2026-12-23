@@ -139,6 +139,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSplit(t, splitGuideMap(tc.settle...), tc.onMain, tc.removeOnMain, tc.onBranch)
 			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 			if tc.rule == "" {

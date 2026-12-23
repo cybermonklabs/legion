@@ -56,9 +56,7 @@ resolved, and fails when the largest process of the inner's tree passes the cap,
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
 
-go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
-go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
-loops over the tag sets; go_analysis_test runs the tests of one analyzer package.
+go_analysis_test runs the tests of one analyzer package.
 
 A wrapped go_test: a test with services, tools, a memory cap, a deadline, a check or a tag, and
 go_tagged_test.
@@ -105,6 +103,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
@@ -225,11 +224,28 @@ def all_files(include_sleep_rule = True):
             name = "go_tree_srcs",
             visibility = ["//visibility:public"],
         )
+        _vet_package_inputs()
     if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     envoy_source_checks()
     if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
         tools_source_checks()
+
+def _vet_package_inputs():
+    package = native.package_name()
+    module = vet_module(package)
+    if not module:
+        return
+    nested = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
+    vet_targets(
+        name = "vet_inputs",
+        children = [
+            "//" + package + "/" + sub + ":vet_inputs_tree"
+            for sub in native.subpackages(include = ["**"], allow_empty = True)
+            if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in nested])
+        ],
+        visibility = ["//" + module + ":__subpackages__"],
+    )
 
 def _go_tree_srcs_impl(name, visibility):
     rules = native.existing_rules().values()
@@ -283,6 +299,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
     all_files()
+    vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
@@ -360,6 +377,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
+            # List the same architecture's race binary that the shards run.
+            tags = [tag for tag in tags if tag == "x86_64"],
             target_compatible_with = attrs.get("target_compatible_with"),
         )
 
@@ -477,8 +496,9 @@ def anchored(names):
     `^(A|B)$`; the `$` is written `$$`, since Bazel expands make variables in a test's args."""
     return "^(" + "|".join(names) + ")$$"
 
-BENCH_ONCE = ["-test.run", "^$$", "-test.bench", ".", "-test.benchtime", "1x"]
-
+# Parts inherit user env and build attributes from the inner, and run attributes from the public
+# test. The public test's env also holds generated tool variables: inheriting those would give a
+# part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags", "target_compatible_with"]
 _BUILD_INHERITS = ["env", "x_defs", "gc_goopts"]
 
@@ -667,7 +687,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         target_compatible_with = target_compatible_with,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -686,6 +706,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       deadline: the hard outer deadline, in whole seconds.
       check: the label of an executable run over the inner's output once it passes.
       images: the images it loads, `of`'s unless it names its own ([] for none; go_test_part).
+      shards: the count of its shards, as go_test's shards.
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
@@ -708,7 +729,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
 def go_tagged_inner(name, of, tag, data = None, visibility = None):
     """Build the inner executable of a tagged wrapper: `of`'s sources, dependencies, embedded

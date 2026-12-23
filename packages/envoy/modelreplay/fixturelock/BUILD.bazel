@@ -1,7 +1,8 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 workspace_sources(name = "tree")
 
@@ -12,12 +13,11 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
-# The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
-# Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
-# holding its pinned evaluator, both runfiles, so their bytes key the result. block-network: Quint
-# fetches an evaluator it cannot find, and that read must fail here rather than pass.
+# The declared Quint tool sets PATH, QUINT_HOME and the CLI and evaluator pin rows.
+# block-network: Quint must not fetch an evaluator it cannot find.
 go_test(
     name = "fixturelock_test",
+    size = "medium",
     srcs = ["lock_test.go"],
     data = [
         "//tests/models:fixture/fixture.qnt",  # keep
@@ -31,18 +31,8 @@ go_test(
     ],
 )
 
-# The rows of .github/ci-tools.yaml that the two models targets below, stall-notice-envoy's two
-# (packages/envoy/internal/mergestate) and role-epoch's (packages/envoy/modelreplay/roleepoch)
-# read, with the manifest's registry: line. Each runs
-# .github/actions/install-model-tools/install.sh, which reads Quint, its evaluator and, with Java,
-# the Temurin JRE, each from the row of the machine it runs on (the -aarch64 row on arm64), checks
-# the release pairing of both machines' Quint and evaluator rows with Apalache's, reads Apalache
-# with Java, and takes the registry as the package of a row's ghcr-mirror copy; the models command
-# reads Apalache's version too, and the replays' go tests the Quint rows. Each reads the checkout's
-# whole manifest, or a scratch tree's copy of it, as a step does: no program reads this excerpt.
-# The targets hold it, beside the helper the install sources (.github/scripts/ci-tools.sh), so
-# that their keys cover those rows, and an edit to any other row, or to a comment line, re-keys
-# none of them.
+# The role-epoch installer reads the tool manifest in the checkout. Its test declares this
+# excerpt so the tool rows and registry affect the result without including unrelated rows.
 ci_tools_excerpt(
     name = "model_tools_rows",
     ci_tools = "//:.github/ci-tools.yaml",
@@ -56,24 +46,23 @@ ci_tools_excerpt(
         "temurin-jre",
         "temurin-jre-aarch64",
     ],
-    visibility = [
-        "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/roleepoch:__pkg__",
-    ],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
 )
 
 # Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture
 # --depth ci --enforce-limit` with the settings `models select` gives (Java among them), from the
-# root: Quint's tests, simulation and exhaustive check, the replay of the model against this
-# package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
-# data are fixturelock_test, the manifest and models under tests/models, the models command, and
-# the model tools' install script, its helper and the excerpt of the rows it reads
-# (:model_tools_rows). The installer uses the declared PyYAML. The test is exclusive-if-local
-# with a 25-minute deadline.
+# root of the tree of its declared files (source_tree): Quint's tests, simulation and exhaustive
+# check, the replay of the model against this package's lock, and the fault patch, which must break
+# its property, in a copy of the tree. Every tool is a declared input: go on the declared module
+# proxy with caches of the test's own (the go tool), and Quint, its evaluator, Apalache and Java
+# (the model_tools tool), which the models command reads in place of running its installer. So it
+# reads no network and no runner cache. The exhaustive check configures a 4 GiB Java heap.
 # keep
-tool_step_test(
+with_tools_test(
     name = "formal_model_fixture",
-    command = [
+    size = "medium",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -81,36 +70,67 @@ tool_step_test(
         "fixture",
     ],
     data = [
-        ":fixturelock_test",
-        ":model_tools_rows",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
-        "//:go_work",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 300,
     tags = [
+        "block-network",
         "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:6000",
     ],
-    tools = ["pyyaml"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
 )
 
-# Job test-arm64: the fixture simulation as in a pod, run from the root:
-# `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a
-# directory of the test's own (MODELS_TOOLS_DIR), installed as formal_model_fixture's are.
-# `env` runs the command by its runfiles path, which checkout.sh expands.
+# The fixture's deeper simulation and exhaustive checks run before every merge.
 # keep
-tool_step_test(
+with_tools_test(
+    name = "formal_model_fixture_deep",
+    size = "medium",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "fixture",
+        "deep",
+    ],
+    data = [
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:6000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# Job test-arm64: the fixture simulation as in a pod, run from the root of the tree of its declared
+# files: `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, on the declared
+# tools as formal_model_fixture runs them, in the sandbox. `env` runs the command by its runfiles
+# path, which checkout.sh expands.
+# keep
+with_tools_test(
     name = "formal_model_fixture_sim",
-    timeout = "long",
-    command = [
+    size = "medium",
+    args = [
+        "--",
         "env",
-        "MODELS_TOOLS_DIR=$${TEST_TMPDIR}/model-tools",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "run",
         "fixture",
@@ -124,17 +144,29 @@ tool_step_test(
         "12",
     ],
     data = [
-        ":fixturelock_test",
-        ":model_tools_rows",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
-        "//:go_work",
-        "//tests/models:tree",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "block-network",
+        "cpu:2",
+        "resources:memory:2000",
     ],
-    tools = ["pyyaml"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# The source files of the packages the fixture model's Go tests compile and of every package of
+# this repository they import, for the tree of the models targets' declared files
+# (//tests/models:model_reads).
+# keep
+go_srcs(
+    name = "fixture_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":fixturelock_test"],
 )

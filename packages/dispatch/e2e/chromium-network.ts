@@ -62,7 +62,7 @@ function runLibrary(): string {
 }
 
 /** Where this run's library is, built by the global setup alone where this run made the name. */
-export const chromiumNetlinkLibrary = runLibrary();
+const chromiumNetlinkLibrary = runLibrary();
 
 /** Whether this run made the library's name, and so builds and removes it. */
 function libraryOwned(): boolean {
