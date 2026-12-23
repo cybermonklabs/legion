@@ -61,6 +61,7 @@ static_binaries(
 # keep
 harness_test(
     name = "e2e_refill",
+    size = "medium",
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -71,8 +72,8 @@ harness_test(
         "lib/nats-host.sh",
         ":e2e_refill_binaries",
     ],
-    deadline = 3600,
-    shard_count = 2,
+    deadline = 300,
+    shard_count = 7,
     target_compatible_with = ["@platforms//os:linux"],
 )
 

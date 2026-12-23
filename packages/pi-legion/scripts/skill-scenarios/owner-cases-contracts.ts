@@ -132,7 +132,7 @@ export const OwnerCases = z
 /** The rule of B3's roles and fact, which three readers hold a case to, each refusing in words of
  * its own: the stage, which reads a world of no set (rebuild-case.ts CaseWorld), a run's launcher
  * (owner-cases-run.ts rolesRefusal) and a run's record (OwnerCasesRun). A case of B3 changes one
- * fact, that its deployment defines roles beyond Legion's own, so it gives those roles and the fact
+ * fact, that its repository defines roles beyond Legion's own, so it gives those roles and the fact
  * that names them; a case of another set gives no role; and a world whose set is not known gives
  * the fact wherever it gives roles. It answers what of the two a case lacks, in that order, and
  * whether it gives roles its set refuses. */
@@ -244,7 +244,7 @@ export type JoinedPlanCheck = z.infer<typeof JoinedPlanCheck>;
  * features and the original source head's record before any control, from which alone the sets
  * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
  * label-features-contracts.ts RunFeatures), the one fact the rebuilt case changed
- * (`world.fact`), null for a case that changed none, the roles the deployment defines beyond
+ * (`world.fact`), null for a case that changed none, the roles the issues' plans define beyond
  * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact,
  * each issue the fact of a case of split turned into a task (`tasks`, TurnedTask, empty where it
  * turned none) and each end of the turn's own links that the turn filed (`filed`, its key, empty
@@ -289,13 +289,13 @@ export const OwnerCasesRun = z
       context.addIssue({
         code: "custom",
         path: ["roles"],
-        message: "a run of a case of b3 names the deployment's roles and the fact the case changed",
+        message: "a run of a case of b3 names the repository roles and the fact the case changed",
       });
     if (faults.refusedRoles)
       context.addIssue({
         code: "custom",
         path: ["roles"],
-        message: `a run of a case of ${run.set} names no role of the deployment`,
+        message: `a run of a case of ${run.set} names no repository role`,
       });
     if (
       run.set === "split"
