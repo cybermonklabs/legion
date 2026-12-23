@@ -3297,6 +3297,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const work = context?.pendingWork?.();
     const agents = pi.agents;
     if (work === undefined || agents === undefined) return undefined;
+    const earliestWakeup = work.earliestWakeup === null ? null : Date.parse(work.earliestWakeup);
+    if (earliestWakeup !== null && !Number.isFinite(earliestWakeup)) return undefined;
     const childRunning = agents
       .list()
       .some((agent) => agent.kind !== "main" && agent.status === "running");
@@ -3305,7 +3307,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A frame admitted before close may still be preparing its host turn.
       turn_running: work.turnRunning || childRunning || heldSessions.size > 0 || askCheckInFlight,
       background_jobs: work.backgroundJobs,
-      earliest_wakeup: work.earliestWakeup === null ? null : Date.parse(work.earliestWakeup),
+      earliest_wakeup: earliestWakeup,
       mailbox_attached:
         owner !== undefined &&
         relayOpen(owner) &&

@@ -311,10 +311,14 @@ export async function bootConsumer(
   const housekeeping =
     process.env.AGENT_ADMISSION_SOCKET === undefined
       ? undefined
-      : spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
+      : spyOn(globalThis, "setInterval").mockImplementation(((
+          callback: (...args: unknown[]) => void,
+          delay?: number,
+          ...args: unknown[]
+        ) => {
           intervals.push(() => callback(...args));
           return startInterval(callback, delay, ...args);
-        });
+        }) as typeof setInterval);
   try {
     const started = fixture.handlers.get("session_start")?.({}, context);
     if (options.clock === undefined) await started;

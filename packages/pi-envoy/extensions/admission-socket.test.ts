@@ -583,3 +583,17 @@ test(
     await expect(request(socket, "close")).rejects.toThrow();
   })
 );
+
+test(
+  "admission does not turn an unreadable timer into no wake deadline",
+  withAdmissionSocket(async (socket) => {
+    let earliestWakeup: string | null = null;
+    await bootConsumer("admission-unreadable-timer", {
+      pendingWork: () => ({ ...idleWork(), earliestWakeup }),
+    });
+    expect((await request(socket, "status")).earliest_wakeup).toBeNull();
+    earliestWakeup = "not a timestamp";
+    await expect(request(socket, "status")).rejects.toBeInstanceOf(SyntaxError);
+    await expect(request(socket, "close")).rejects.toBeInstanceOf(SyntaxError);
+  })
+);
