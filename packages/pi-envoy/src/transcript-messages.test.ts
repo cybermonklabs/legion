@@ -112,8 +112,6 @@ test("a user turn the transcript holds with no time reaches the live view a mill
   expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
 });
 
-// The first watch's walk of a long session's whole transcript reads this projection in slices of
-// the event loop, so the projection of an entry must wait until the walk reaches it.
 test("a branch projected a message at a time reads an entry's message only once its reader reaches it, and gives what the one-call projection gives", () => {
   let reads = 0;
   const branch = Array.from({ length: 50 }, (_, index) => {

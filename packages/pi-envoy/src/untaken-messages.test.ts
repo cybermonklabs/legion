@@ -100,8 +100,6 @@ test("a typed turn's tag, a card's details, a skill prompt's tag and a recorded 
   expect([...sessionTakes(entries, "ses_parent").taken]).toContain("m-parent");
 });
 
-/** A card as Oh My Pi keeps an older entry: its details are read back from the session store on
- *  each access (a cold entry), and `reads` counts those reads. */
 function coldCard(id: string, messageId: string, reads: { count: number }, cost = 0): object {
   const entry = { type: "custom_message", id, customType: card.customType, content: card.content };
   Object.defineProperty(entry, "details", {
@@ -151,7 +149,6 @@ test("a prepared read of a session that grew walks only the entries it gained si
   );
   await readTakesAhead(entries);
   expect(reads.count).toBe(300);
-  // Each request hands a new array of the same entries and those it gained; count what it reads.
   const touched = new Set<number>();
   const grown = new Proxy([...entries, coldCard("g300", "m-g300", reads)], {
     get(target, key, receiver) {

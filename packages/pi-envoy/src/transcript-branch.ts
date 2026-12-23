@@ -29,13 +29,10 @@ type TranscriptBranchDecision =
 
 export const AGENT_STREAM_BRANCH_ENTRY = "envoy-stream-branch";
 
-/** A `/clear` cuts the current branch even when a later compaction points farther back. */
 export function transcriptHistoryStart(branch: readonly unknown[]): number {
   return historyStarts(branch).start;
 }
 
-/** How many entries of a branch the walk read, and the place after its last reset, walked once as
- *  the branch grows: a page read and a branch decision read it on a branch of a long session. */
 const historyStarts = grownFold(
   () => ({ read: 0, start: 0 }),
   (walked, entry) => {
@@ -49,7 +46,6 @@ function transcriptResetId(branch: readonly unknown[], start: number): string | 
   return id === undefined ? undefined : `reset:${id}`;
 }
 
-/** Read only extension metadata after the latest reset; a marker before it is abandoned. */
 export function transcriptBranchId(branch: readonly unknown[], start: number): string | undefined {
   for (let index = branch.length - 1; index >= start; index -= 1) {
     const entry = fields(branch[index]);
@@ -60,7 +56,6 @@ export function transcriptBranchId(branch: readonly unknown[], start: number): s
   return undefined;
 }
 
-/** Identify a compaction's hidden records without reading cold message bodies. */
 export function transcriptMayHaveHistory(
   branch: readonly unknown[],
   start: number,
@@ -94,7 +89,6 @@ export function transcriptBranchLeaf(branch: readonly unknown[]): string | null 
   return transcriptEntryId(branch.at(-1));
 }
 
-/** Inspect only entries appended since the last observation. */
 function transcriptContinues(
   manager: SessionManager,
   previous: string | null,
@@ -111,7 +105,6 @@ function transcriptContinues(
   return true;
 }
 
-/** Older hosts expose only the branch. Walk its metadata backward to the old leaf or a reset. */
 function branchContinues(branch: readonly unknown[], previous: string | null): boolean {
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = fields(branch[index]);
@@ -121,7 +114,6 @@ function branchContinues(branch: readonly unknown[], previous: string | null): b
   return previous === null;
 }
 
-/** Classify the branch without touching message bodies or changing the observed position. */
 export function transcriptBranchDecision(
   manager: SessionManager,
   previous: TranscriptBranchPosition | undefined,
