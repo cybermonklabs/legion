@@ -21,6 +21,8 @@ const (
 	heldReconnectSessions = 32
 )
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // Keep the measured reconnect separate from unrelated cases. The three runs below each own a broker, listener and hold.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
 	began := time.Now()
