@@ -819,6 +819,7 @@ bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
 bun_install(
     name = "bun_deps",
     bun = "@bun//:bun",
+    export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
 )
 
