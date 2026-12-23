@@ -176,16 +176,23 @@ def settledWorkerPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Or
 
 private abbrev cycleBase (merge : OpaqueMerge.State) := (settledWorkerPrefix merge).state 25
 
-private def cycleCursor (merge : OpaqueMerge.State) (k p : Nat) : GapControls.Cursor :=
-  let s := cycleBase merge
-  let c := s.gap.get (by rfl)
+private def cycleCursorAt (f : TimedFleet.State) (c : GapControls.Cursor) (k p : Nat) : GapControls.Cursor :=
   { c with
     connected := decide (p = 2 ∨ p = 3)
     published := c.published + 2*k + (if p = 0 then 0 else 1)
     acknowledged := if p < 2 then
       match k with | 0 => c.acknowledged | j+1 => c.published + 2*j + 1
       else c.published + 2*k + 1
-    observed := if k = 0 ∧ p < 2 then c.observed else GapControls.Snapshot.read s.fleet }
+    observed := if k = 0 ∧ p < 2 then c.observed else GapControls.Snapshot.read f }
+
+private abbrev cycleCursor (merge : OpaqueMerge.State) (k p : Nat) : GapControls.Cursor :=
+  let s := cycleBase merge
+  cycleCursorAt s.fleet (s.gap.get (by rfl)) k p
+
+private theorem nextCycleCursor (f : TimedFleet.State) (c : GapControls.Cursor) (k : Nat) :
+    { cycleCursorAt f c k 4 with published := (cycleCursorAt f c k 4).published + 1 } =
+      cycleCursorAt f c (k+1) 0 := by
+  simp [cycleCursorAt, Nat.mul_add, Nat.add_assoc]
 
 private def cycleState (merge : OpaqueMerge.State) (k p : Nat) : RuleRunner.State :=
   let s := cycleBase merge
@@ -235,15 +242,18 @@ private theorem cycleNoPendingRelease (merge : OpaqueMerge.State) (k p : Nat) :
 private theorem stableAfterFleet {s : RuleRunner.NativeState} {f t : TimedFleet.State}
     (configured : s.limits.isSome = true) (noRelease : s.pendingRelease = none)
     (meters : NativeTiming.meters f s.spent t.now = s.spent) : s.afterFleet f t = s := by
-  simp only [RuleRunner.NativeState.afterFleet, configured, ite_true, meters, noRelease, Option.bind] <;> rfl
+  cases s
+  simp_all [RuleRunner.NativeState.afterFleet]
 
 private theorem tickKeepsNative {s : RuleRunner.NativeState} {f t : TimedFleet.State} {limits : Limits}
     (cfg : s.limits = some limits) (base : s.afterFleet f t = s) :
     s.captureFleet f .tick t = s := by
-  simp only [RuleRunner.NativeState.captureFleet, base, cfg, Option.isSome, ite_true,
-    RuleRunner.NativeState.captureWorkerEndTick, RuleRunner.NativeState.captureReleasePendingTick,
-    RuleRunner.NativeState.captureReleaseDebtTick, NativeChoice.observesFleet, Bool.and_false,
-    ite_false, cycleTickDrain, NativeDuties.State.captureFleet] <;> rfl
+  unfold RuleRunner.NativeState.captureFleet
+  rw [base]
+  cases s
+  simp_all [RuleRunner.NativeState.captureWorkerEndTick, RuleRunner.NativeState.captureReleasePendingTick,
+    RuleRunner.NativeState.captureReleaseDebtTick, NativeChoice.observesFleet,
+    cycleTickDrain, NativeDuties.State.captureFleet]
 
 private theorem cycleTickNative (merge : OpaqueMerge.State) (k : Nat) :
     let s := cycleState merge k 2
@@ -271,14 +281,57 @@ private theorem cycleRepairNative (merge : OpaqueMerge.State) (k p : Nat) {e}
   have base : s.native.afterFleet s.fleet s.fleet = s.native :=
     stableAfterFleet (congrArg Option.isSome cfg) (cycleNoPendingRelease merge k p) (cycleMeterStill merge k p _)
   rcases repair with rfl | ⟨_, rfl⟩ <;>
-    change (cycleState merge k p).native.captureGap _ _ _ = _ <;>
-    simp only [RuleRunner.NativeState.captureGap, cfg, base]
+    change s.native.captureGap s.fleet _ s.fleet = s.native <;>
+    rw [RuleRunner.NativeState.captureGap, cfg] <;> exact base
+
+private theorem overrideDrainProcess (s : NativeDrain.State) (f t : TimedFleet.State)
+    (before after : OpaqueModeDrain.Process) :
+    let set := s.setControl 0 { (s.ledger f 0).toControl with process := before }
+    set.setControl 0 { (set.ledger t 0).toControl with process := after } =
+      s.setControl 0 { (s.ledger f 0).toControl with process := after } := by
+  let control := (s.ledger f 0).toControl
+  let written := { control with process := before }
+  have field : ((s.setControl 0 written).ledger t 0).toControl = written := by
+    simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+  change (s.setControl 0 written).setControl 0
+    { ((s.setControl 0 written).ledger t 0).toControl with process := after } = _
+  rw [field]
+  have shadow : put (put s.control 0 (some written)) 0
+      (some { control with process := after }) = put s.control 0 (some { control with process := after }) := by
+    funext i
+    by_cases root : i = 0 <;> simp [put, root]
+  exact congrArg (fun rows => { s with control := rows }) shadow
+
+private theorem recoveredCycleNative (merge : OpaqueMerge.State) (k : Nat) :
+    (putProcess (cycleState merge k 4) .recovered).native = (cycleBase merge).native := by
+  let s := cycleBase merge
+  have drain : (putProcess (cycleState merge k 4) .recovered).native.drain =
+      (putProcess s .recovered).native.drain :=
+    overrideDrainProcess s.native.drain s.fleet (cycleState merge k 4).fleet .crashed .recovered
+  let d := putProcess (departedOffline merge) .crashed
+  have stable : (putProcess s .recovered).native.drain = s.native.drain :=
+    overrideDrainProcess d.native.drain d.fleet s.fleet .recovered .recovered
+  exact congrArg (fun drain => { s.native with drain }) (drain.trans stable)
+
+private theorem cycleBootUpdate (merge : OpaqueMerge.State) (k : Nat) :
+    putProcess (cycleState merge k 4) .recovered = cycleState merge (k+1) 0 := by
+  let s := cycleBase merge
+  have gap : (putProcess (cycleState merge k 4) .recovered).gap = some (cycleCursor merge (k+1) 0) :=
+    congrArg some (nextCycleCursor s.fleet (s.gap.get (by rfl)) k)
+  have native := recoveredCycleNative merge k
+  rw [show putProcess (cycleState merge k 4) .recovered =
+      { s with
+        fleet := { s.fleet with now := k+1 }
+        gap := (putProcess (cycleState merge k 4) .recovered).gap
+        native := (putProcess (cycleState merge k 4) .recovered).native } from rfl, gap, native]
+  rfl
 
 private theorem cycleValid (merge : OpaqueMerge.State) (k p : Nat) (within : p < 5) :
     RuleRunner.Step Original (cycleState merge k p) (cycleOwner p) (cycleEvent merge k p)
       (if p + 1 = 5 then cycleState merge (k+1) 0 else cycleState merge k (p+1)) := by
   rcases p with _ | _ | _ | _ | _ | rest
-  · exact cycleCrash _ rfl (by decide)
+  · exact cycleCrash (cycleState merge k 0) rfl
+      (show OpaqueModeDrain.Process.recovered ≠ .crashed by decide)
   · have step := reconnectForCycle (s := cycleState merge k 1) (cursor := cycleCursor merge k 1) rfl rfl rfl
     have native := cycleRepairNative merge k 1 (Or.inr ⟨_, rfl⟩)
     simpa only [cycleEvent, cycleOwner, Nat.reduceAdd, Nat.reduceEqDiff, ite_false,
@@ -295,15 +348,21 @@ private theorem cycleValid (merge : OpaqueMerge.State) (k p : Nat) (within : p <
       .gap s (cursor := cycleCursor merge k 2) rfl (.native _ (.tick _) (Or.inr rfl) (Or.inl trivial))
         (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ impossible; cases impossible))
         (Or.inl rfl) ⟨trivial, trivial⟩ drain
-    simpa only [cycleTickNative merge k] using step
+    have native : s.native.captureFleet s.fleet .tick f = s.native := cycleTickNative merge k
+    rw [native] at step
+    exact step
   · have step := disconnectForCycle (s := cycleState merge k 3) (cursor := cycleCursor merge k 3) rfl rfl rfl
     have native := cycleRepairNative merge k 3 (Or.inl rfl)
-    simpa only [cycleEvent, cycleOwner, Nat.reduceAdd, Nat.reduceEqDiff, ite_false,
-      repairState, GapControls.State.cursor, native] using step
+    change RuleRunner.Step Original (cycleState merge k 3) .daemon (.gap .disconnect)
+      { (cycleState merge k 3) with
+        gap := some (cycleCursor merge k 4)
+        native := (cycleState merge k 3).native.captureGap (cycleState merge k 3).fleet .disconnect (cycleState merge k 3).fleet }
+      at step
+    rw [native] at step
+    exact step
   · have step := cycleBoot (cycleState merge k 4) rfl rfl
-    -- Both published and acknowledged counters advance by two per round.
-    simpa [cycleState, cycleCursor, cycleEvent, cycleOwner, putProcess, Nat.mul_add,
-      Nat.add_assoc, NativeDrain.State.ledger, NativeDrain.State.setControl, put] using step
+    rw [cycleBootUpdate] at step
+    exact step
   · omega
 
 def settledWorkerTail (merge : OpaqueMerge.State) : Runner Original where
@@ -344,7 +403,9 @@ theorem settledWorkerNeverJoint (merge : OpaqueMerge.State) (n : Nat) :
     let s := (settledWorkerTail merge).state n
     ¬ ((∀ cursor, s.gap = some cursor → cursor.connected = true) ∧
       (s.native.drain.ledger s.fleet 0).process ≠ .crashed) := by
-  change ¬ ((∀ cursor, (cycleState merge (n/5) (n%5)).gap = some cursor → cursor.connected = true) ∧ _)
+  let state := cycleState merge (n/5)
+  change ¬ ((∀ cursor, (state (n%5)).gap = some cursor → cursor.connected = true) ∧
+    ((state (n%5)).native.drain.ledger (state (n%5)).fleet 0).process ≠ .crashed)
   rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p]
   · exact fun joint => Bool.noConfusion (joint.1 (cycleCursor merge (n/5) 0) rfl)
   · exact fun joint => Bool.noConfusion (joint.1 (cycleCursor merge (n/5) 1) rfl)
@@ -357,9 +418,14 @@ theorem settledWorkerStillOwed (merge : OpaqueMerge.State) (n : Nat) :
     (fleet ((settledWorkerTail merge).state n)).startsOpen := by
   let s := (settledWorkerTail merge).state n
   have authorized : RuleRunner.currentWorkerAuthorization s.native.drain s.fleet workerRoot 4 := by
-    change RuleRunner.currentWorkerAuthorization (cycleState merge (n/5) (n%5)).native.drain _ workerRoot 4
-    rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;>
-      exact R12a.workerTapeNativeAuthorization merge
+    let req : V3.RequestKey := ⟨0, 0⟩
+    let work : V3.WorkRequest := ⟨0, 4⟩
+    let authored : AuthoredDecision := ⟨0, 3, workerRoot, 0, req, work⟩
+    refine ⟨req, work, rfl, rfl, rfl, workerRow, 4, authored, rfl, rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
+    · change ((cycleState merge (n/5) (n%5)).native.drain.rows 0).effects (.workDecision, 4) = _
+      cases (n%5) <;> rfl
+    · change ((cycleState merge (n/5) (n%5)).native.drain.rows 0).receipts (.workDecision, 4) = _
+      cases (n%5) <;> rfl
   have native : RuleRunner.nativeDeciderOwns s.native.drain s.fleet workerRoot := by
     change RuleRunner.nativeDeciderOwns (cycleState merge (n/5) (n%5)).native.drain _ workerRoot
     rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;>
@@ -807,8 +873,16 @@ private theorem tailLedgerOutside (merge : OpaqueMerge.State) (n i : Nat) (other
   let s := TailState merge n
   have blank : s.native.drain.control i = none := by
     change (cycleState merge (n/5) (n%5)).native.drain.control i = none
-    rcases cyclePhaseRange n with p | p | p | p | p <;> rw [p] <;>
-      change put _ 0 _ i = none <;> simp [put, other]
+    have departed : (departedOffline merge).native.drain.control i = none := rfl
+    have keep (s : RuleRunner.State) (process : OpaqueModeDrain.Process) :
+        (putProcess s process).native.drain.control i = s.native.drain.control i := by
+      simp [putProcess, NativeDrain.State.setControl, put, other]
+    unfold cycleState
+    split
+    · change (putProcess (putProcess (departedOffline merge) .crashed) .recovered).native.drain.control i = none
+      rw [keep, keep, departed]
+    · change (putProcess (putProcess (putProcess (departedOffline merge) .crashed) .recovered) .crashed).native.drain.control i = none
+      rw [keep, keep, keep, departed]
   have absent : (world s).dispatch.issues i = none := by
     change put (put (fun _ => none) 0 _) 0 _ i = none
     simp [put, other]
@@ -960,9 +1034,9 @@ private theorem settledWorkerNativeNeeds (merge : OpaqueMerge.State) {p label}
     apply noRecurringWorkerService merge
     intro n label next chosen move
     subst label
-    cases move
-    have found : (world (TailState merge n)).daemon.attempts id = some _ := by assumption
-    exact (by assumption : _ ≠ .ended) (tailAttemptEnded merge n id _ found)
+    cases move with
+    | retireOlder attempt row found current older live =>
+      exact live (tailAttemptEnded merge n id attempt found)
   | recoverReady id =>
     apply noRecurringWorkerService merge
     intro n label next chosen move
