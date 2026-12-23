@@ -222,11 +222,16 @@ func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 
 // rateLimitAt is RateLimit with the wait read against now.
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
+	limited, _ := classifyLimitAt(status, header, body, now)
+	return limited
+}
+
+func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
-		return nil
+		return nil, kind
 	}
-	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}
+	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
@@ -315,7 +320,7 @@ type graphQLLimitEvidence struct {
 // Decode only when there is a possible rate-limit marker, and classify only the provider's
 // error envelope. A repository can name those same markers under data.
 func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidence {
-	if !bytes.Contains(body, []byte(graphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) {
+	if !bytes.Contains(body, []byte(githubrate.GraphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) {
 		return graphQLLimitEvidence{}
 	}
 	var envelope struct {
@@ -337,15 +342,11 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		}
 	}
 	for _, entry := range envelope.Errors {
-		secondary := githubrate.NamesSecondaryLimit([]byte(entry.Message))
-		spent := entry.Type == graphQLRateLimitedType
-		switch {
-		case secondary:
-			evidence.kind = githubrate.SecondaryLimit
-		case spent && evidence.kind == githubrate.NoLimit:
-			evidence.kind = githubrate.PrimaryLimit
+		kind := githubrate.ClassifyGraphQLError(entry.Type, entry.Message)
+		if kind == githubrate.SecondaryLimit || evidence.kind == githubrate.NoLimit {
+			evidence.kind = kind
 		}
-		if !keepWording || (!spent && !secondary) {
+		if !keepWording || kind == githubrate.NoLimit {
 			continue
 		}
 		switch {
@@ -377,8 +378,6 @@ func (e graphQLLimitEvidence) limitWording(header http.Header) string {
 // limitHeaders are the headers GitHub names a GraphQL limit with, as its documentation spells
 // them.
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
-
-const graphQLRateLimitedType = "RATE_LIMITED"
 
 // limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's
 // reading.

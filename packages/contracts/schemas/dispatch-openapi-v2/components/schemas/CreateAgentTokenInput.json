@@ -1,7 +1,23 @@
 {
   "properties": {
+    "expires_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "name": {
       "type": "string"
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "scopes": {
       "items": {
@@ -9,6 +25,7 @@
           "person",
           "approve",
           "p0",
+          "settings",
           "issue-create",
           "read"
         ],

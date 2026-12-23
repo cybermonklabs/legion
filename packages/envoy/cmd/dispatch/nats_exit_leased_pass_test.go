@@ -21,15 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A leased pass holds its lease's database connection for the whole pass (duty.Exclusive), and the
-// CI reconcile pass first binds its CI record writer on the publisher's own connection
-// (ciReconciler's open, cistore.OpenWriter), a KV bind that waits for nats.go's connection lock. A
-// pass that starts while a socket write of the publisher takes no byte waits behind that write with
-// the lease connection held, and the pool's close at shutdown (closePool) waits for every
-// connection in use for as long as the database answers. The shutdown must still end by its exit
-// deadline, so the two NATS closes fit inside stopGrace.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher(t *testing.T) {
-	// Not parallel: it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 	testnats.RequireSocketQueues(t)
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
@@ -49,7 +44,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		return
 	}
 
-	// The signal's context: main runs its leased loops and its serving on one.
 	ctx, signal := context.WithCancel(t.Context())
 	defer signal()
 	logger := logging.New("ci-reconcile")
@@ -58,22 +52,10 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		defer close(passed)
 		duty.Exclusive(ctx, nil, ciReconcileLeases, cireconcile.Lease, time.Now(), time.Minute, func(context.Context) {
 			passes <- goroutinetest.ID()
-			// What ciReconciler's open does at the start of every pass.
 			_, _ = cistore.OpenWriter(publisher.Connection(), publisher.JS(), logger, cistore.NewVerifyWatch(logger))
 		})
 	}()
 	pass := testwait.Receive(t, "the CI reconcile pass to start under its lease", passes)
-	// Read where this pass waits: only its call of OpenWriter parked in the bind's wait, while the
-	// bind's own refusal read waits for its request, shows that the bind is still in flight.
-	// OpenWriter's bind (bus.OpenKeyValue under context.Background, which bus.Bounded runs on the
-	// caller's goroutine) is a request on a connection a client owns, so bus.boundedBeside waits on
-	// this goroutine, with no bound of its own, for the call it runs on a goroutine it starts
-	// (bus.startBounded). There the refusal read (bus.refusedByRecord) sends the request on a
-	// goroutine of its own and waits for the answer. That refusal read is this bind's only when its
-	// trace names this pass's goroutine as the one that started it, read from the same dump.
-	// RequireLockHeld below then shows that the stalled write holds the connection lock that send
-	// needs, so the pass waits behind that write and does not merely start slowly. Each reading
-	// dumps every goroutine, so it is asked every 100 ms rather than at the package's pace.
 	started := fmt.Sprintf("internal/bus.startBounded[...] in goroutine %d\n", pass)
 	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the CI reconcile pass to wait in its bind behind the stalled publisher", func() (string, bool) {
 		select {
@@ -116,13 +98,11 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
+		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		returned <- stopped{deadline, err, time.Now()}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)
-	// The shutdown's result has no bound of the test's own; got.at still measures the product's
-	// exit deadline.
 	select {
 	case got := <-returned:
 		if got.err != nil {
@@ -137,8 +117,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 }
 
-// traceOf is the trace in traces, one dump of every goroutine (goroutinetest.Traces), of the
-// goroutine whose id is id (goroutinetest.ID), or "" once it has returned.
 func traceOf(traces []string, id uint64) string {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range traces {

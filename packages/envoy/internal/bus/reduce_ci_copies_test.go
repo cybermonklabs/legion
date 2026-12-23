@@ -8,15 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// takesACICopy reports whether one of filters takes a CI delivery's copy of some repository.
 func takesACICopy(filters []string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool {
 		return SubjectsOverlap(filter, "notifications.github.*.*."+contracts.GithubCIKind+".>")
 	})
 }
 
-// Reduction preserves the GitHub kind where overlapping filters both name it. It never broadens
-// two non-CI GitHub filters to include the CI subtree.
 func TestAReductionTakesNoCICopyItsPairDidNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

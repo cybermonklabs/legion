@@ -10,37 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A one-copy stream that lost the end of its data does not turn the messages a session's consumer
-// holds unacked into messages it skips. nats-server v2.15.1, recovering a one-copy consumer whose
-// delivered sequence is past its stream's last sequence L, reconciles it (server/consumer.go
-// v2.15.1, lines 1366-1374 and 6317-6370): it logs that the consumer's delivered sequence is past
-// the stream's last, lowers the consumer's ack floor and delivered sequence to L, and keeps its
-// configuration's OptStartSeq, so the consumer delivers the messages the stream stores next, from
-// L + 1, below that start. A restart at the consumer's floor (RestartAtFloor) with those messages
-// awaiting an ack must then start at L + 1, after the floor the server reports, and not at
-// OptStartSeq, which is past them: ackFloor reads the sequence before the start only for a floor
-// the server reports as 0, the nats-server v2.10.29 case that term exists for, so the cut must
-// leave the stream at least one message.
-//
-// The loss is made as nats-server's own TestJetStreamConsumerReconcileConsumerAfterStreamDataLoss
-// makes it (server/jetstream_consumer_test.go v2.15.1, lines 12208-12320): with the server stopped,
-// the stream's first message block is cut to half its size plus one byte and the stream's index
-// (index.db) is removed, so the restarted server rebuilds the stream from what the block still
-// holds. The test has a server of its own for that (testnats.Start), since it stops it and changes
-// its store (testnats.Server.CutStream), and connects a cut's two clients to it (cutClients). The
-// messages stored before the consumer's start are most of the block, so the cut falls below that
-// start, at most at its sequence less 3. A restart at OptStartSeq is then either at L + 3, past
-// both messages stored after the loss, so it delivers neither, or past the stream's end, where
-// create clamps it to the stream's first sequence; neither is the start after the floor the server
-// reports, L + 1, which the test requires.
+// If this test fails because it is brittle, delete it.
 func TestRestartAtFloorAfterAOneCopyStreamLostDataDeliversThePendingMessagesAgain(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	owner, consumers := cutClients(t, uri, nil)
 	ctx := testwait.Context(t)
 	const session = "ses_data_loss"
-	// before is how many messages the stream holds when the consumer is created, and acked how
-	// many the session then takes and acks.
 	const before, acked = 20, 4
 	name, _ := SessionConsumerName(session)
 	agent := contracts.LegacyAgentSubject(session)

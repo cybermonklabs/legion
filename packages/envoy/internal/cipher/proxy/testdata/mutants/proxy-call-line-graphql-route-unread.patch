@@ -1,0 +1,16 @@
+# proxy-call-line-graphql-route-unread: the call line's route reads no GraphQL request, so every
+# GraphQL call is named "graphql" alone, routed or streamed, and an hour of lines cannot tell an
+# enqueue from a read.
+# must fail: TestABoundAppCallLineNamesItsAccountInstallationAndGraphQLRoute
+# must fail: TestAGraphQLCallWithoutAppBindingNamesItsRoute
+# must fail: TestAStoredTokenMutationNamesItsCallerRouteAndRate
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/github_route.go
++++ b/packages/envoy/internal/cipher/proxy/github_route.go
+@@ -145,4 +145,5 @@
+ func graphqlRoute(graphql githubGraphQL) string {
++	graphql.read = false
+ 	if !graphql.read {
+ 		return "graphql"
+ 	}

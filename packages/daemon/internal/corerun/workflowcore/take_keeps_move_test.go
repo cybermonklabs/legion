@@ -13,26 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A move into the merge over a pull request GitHub already merged as the issue's own takes that
-// merge through the engine's move also where the step emits, before the take, a carrier that runs
-// the apply's queued starts: here the ancestry read the core asks of a passed task (finishAttested,
-// at the head of the merge's gate), whose carrier is not early and so runs the queued starts first
-// (Core.Carry). Save leaves the move into the merge to the take (save.go's deferMove); the take
-// finds that move still left to it, so no merger starts, the merge step's record is written whole
-// once, and the task stands at its merge.
-//
-// The fault it catches is the queued starts writing every move Save left (runStarts), the take's
-// move among them, before the take's carrier claims it: the take then finds no move left and the
-// apply fails ("the step moved the task into its merge place in no move Save left", Core.takeMerge).
-// TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging is the same step with the take alone.
 func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)
@@ -62,12 +50,6 @@ func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testin
 	}
 }
 
-// heldAtItsMerge is the rig of an issue whose one task, default, is held for its children at its
-// merge on the line of the retro beside the merge (an attesting run), in a tree the workflow runs,
-// with nothing beneath it and its own pull request #42 merged to main, so a settle releases the task
-// into its merge, which takes that merge (the core's releaseHeldRetro). Where overRun, a run of the
-// reviewer at its step stands open, over since the task stands in no step, so the same settle ends
-// it (endOverRuns).
 func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted, nil)
@@ -75,7 +57,7 @@ func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), r.facts, "open the tree lifecycle", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := treelifecycle.Open(ctx, tx, project, issueKey, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
@@ -121,17 +103,6 @@ func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 	return r
 }
 
-// A task held for its children at its merge, on the line of the retro beside the merge, whose own
-// pull request merged to main, is released by the settle once nothing holds it, and the release
-// takes that merge: no merger starts and the task stands at its merge, verifying or done. Save
-// leaves the release, a move into verifying, to the take (deferRelease), which claims it.
-//
-// The fault it catches is the queued starts making that release before the take's carrier claims
-// it: the settle ends an over run first (endOverRuns), whose carrier runs the queued starts
-// (Core.endOverRun), and a release kept as a move into running is made there, so the take finds no
-// move left and the apply fails ("the step moved the task into its merge place in no move Save
-// left", Core.takeMerge). The control settles the same task with no over run, where nothing runs the
-// queued starts ahead of the take.
 func TestAHeldTasksReleaseTakesItsMergeBehindTheEndOfAnOverRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -174,11 +145,6 @@ func TestAHeldTasksReleaseTakesItsMergeBehindTheEndOfAnOverRun(t *testing.T) {
 	}
 }
 
-// The release of the task held at its merge takes the merge also behind a carrier that is not early:
-// here an ancestry read (read_inputs) the step emits ahead of the take, whose carrier runs the
-// queued starts first (Core.Carry). The release Save left to the take is still there for it, so no
-// merger starts and the task stands at its merge. Without deferRelease's state the queued starts
-// make the release first and the take fails, as behind the end of an over run.
 func TestAHeldTasksReleaseTakesItsMergeBehindARead(t *testing.T) {
 	t.Parallel()
 	r := heldAtItsMerge(t, false)
@@ -198,10 +164,6 @@ func TestAHeldTasksReleaseTakesItsMergeBehindARead(t *testing.T) {
 	}
 }
 
-// A move into verifying that no take of a merge claims fails the apply, naming the task and its
-// place: runStarts leaves such a move for the take's claim, so where no take claims it the move is
-// written by no one, and the apply must not commit as though it were. The step here moves the task
-// from the owner's acceptance into its merge, verifying, and emits no take_merge.
 func TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)

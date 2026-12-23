@@ -16,8 +16,9 @@
 // Legion takes. So a write never refuses for its order, and makes the node when none exists. A
 // run's write sets each field the node does not hold yet, but returned_to, which only the write
 // that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact,
-// which a write of a higher version replaces whole and any other write leaves (PutPlan). The reads
+// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// A higher version replaces it whole. The same version of the same source and document can fill
+// missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
@@ -30,9 +31,10 @@
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
 // made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
-// verdict one testing or review step gave on the work of one task, as one node of kind
-// KindAttestation, whose newer attempt replaces the older one's fact whole (PutAttestation,
-// IssueAttestations).
+// verdict one testing or review step gave on the work of one task, as one KindAttestation node.
+// Writes compare attempt first, then entry, and replace the fact only within that node's key
+// (PutAttestation). A read uses the registered plan of each generation to select the visible
+// evidence (IssueAttestations).
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -40,6 +42,7 @@ package workflowstore
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -80,9 +83,11 @@ const (
 	StateLive         = "live"
 )
 
-// NoEvent is the source_event of every row this store writes: a step write appends no event, since
-// an event would feed the daemon's intake with facts it caused. `events.id` is a bigserial, so no
-// event ever carries 0.
+// NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
+// write here, since the Legion daemon makes each one through the steps and plans routes. The event
+// of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
+// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
 // The three kinds of a run. StepKindStep is a step a plan names, at its place from 1; the retro and
@@ -157,6 +162,13 @@ const (
 	AttributeTasks      = "tasks"
 )
 
+// RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
+// record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
+// but AttributeProject, which only the node holds.
+func RecordFields(set []string) []string {
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+}
+
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
 // gave none, or whose experiment's group takes none from its owner.
 const (
@@ -202,6 +214,8 @@ var (
 // the node (workflow_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
+// MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
+// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -213,14 +227,8 @@ type Step struct {
 	PullRequest                                                                                          *StepPullRequest
 	Answers                                                                                              *[]StepAnswer
 	StartedAt, EndedAt                                                                                   *time.Time
+	MadeAt                                                                                               time.Time
 	MadeBy                                                                                               model.Actor
-}
-
-// MadeBySession says whether the session named made the run: its write made the node, which the
-// row's made_by names. The caller names the session, so this package needs no spelling of the
-// Legion daemon's own (api's legionDaemonSessionOf).
-func (step Step) MadeBySession(session string) bool {
-	return session != "" && step.MadeBy.Kind == "session" && step.MadeBy.ID == session
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -251,7 +259,8 @@ type StepExperiment struct {
 // StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
 // it, and its number. They are one value, so a run never holds or is written a repository without
 // its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
-// that half, which the write refuses.
+// that half, which the write refuses. The Legion daemon names the pull request the run worked on
+// from its step record.
 type StepPullRequest struct {
 	Repo   string
 	Number int
@@ -292,8 +301,9 @@ type StepRead struct {
 // the fields of model.PlanTask and of the plan write's body, which the route converts between, so
 // a field added to one alone fails the build.
 type PlanTask struct {
-	ID    string   `json:"id"`
-	Steps []string `json:"steps"`
+	ID      string   `json:"id"`
+	BlockID string   `json:"block_id,omitempty"`
+	Steps   []string `json:"steps"`
 	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
 	// them when it took the plan; [] for a task that needs none, and nil where the write carried
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
@@ -301,9 +311,8 @@ type PlanTask struct {
 	Needs *[]string `json:"needs,omitempty"`
 	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
 	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of (its task attestations off), and nil where the write
-	// carried none (a daemon of the release before), which stores no member and reads as not
-	// recorded, so a reader that needs them refuses rather than read none required.
+	// task the plan requires no attestation of, and nil where the daemon does not record
+	// attesters. A reader that needs attesters must not treat an omitted list as none required.
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
 }
 

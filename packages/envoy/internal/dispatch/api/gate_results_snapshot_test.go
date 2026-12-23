@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// gateHeadOf is the head of pull request number of acme/widgets in the twelve-head rig: #70's is
-// headCommit, the head newGateRig stores, and each other's a commit of its own.
 func gateHeadOf(number int) string {
 	if number == 70 {
 		return headCommit
@@ -27,12 +25,8 @@ func gateHeadOf(number int) string {
 	return fmt.Sprintf("7%039d", number)
 }
 
-// gateTwelveHeads are the open pull requests of the twelve-head rig, #70 to #81.
 var gateTwelveHeads = []int{70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81}
 
-// newTwelveHeadGateRig is newGateRig with c1, a check CI proves (ciEachHeadVerification), on an
-// issue whose twelve pull requests are open, each at a head of its own whose go-checks run GitHub
-// lists as a success: a listing read of the check lists all twelve.
 func newTwelveHeadGateRig(t *testing.T) gateRig {
 	t.Helper()
 	r := newGateRig(t, ciEachHeadVerification)
@@ -45,8 +39,6 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 	return r
 }
 
-// listed is how many times the rig's GitHub listed the check runs of each of numbers' heads in
-// acme/widgets, by number.
 func (r gateRig) listed(numbers ...int) map[int]int {
 	counts := make(map[int]int, len(numbers))
 	for _, number := range numbers {
@@ -55,7 +47,6 @@ func (r gateRig) listed(numbers ...int) map[int]int {
 	return counts
 }
 
-// listings is how many listings of the twelve heads the rig's GitHub answered in all.
 func (r gateRig) listings() int {
 	total := 0
 	for _, count := range r.listed(gateTwelveHeads...) {
@@ -170,6 +161,7 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.evidence = mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 	results, ready := r.readinessAt(t, headCommit, 70)
 	if !results.Read || len(results.Failing) != 0 || !ready.Ready {
 		t.Fatalf("the passing branchless check of the body claim did not stand: results=%+v readiness=%+v", results, ready)
@@ -326,36 +318,17 @@ func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
 	}
 }
 
-// TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone: on the part rig
-// (newPartCIGateRig), whose checks name branches, the gate's read at #70's head selects c1's three
-// open heads, and the ordinary read then places the checks. Each step of the ordinary read that can
-// fail, failed in turn (GateReader.faults), answers an error that carries the planted one, in the
-// step's own words, with CIHeads 3 and nothing else, as the failed carry of the owner's acceptance
-// does (TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails): the read itself, its comparison, the
-// resolve of the issue's repository and the issue's attributed heads.
-func TestTheGateAnswersEachFailedStepOfItsOrdinaryReadWithTheHeadsAlone(t *testing.T) {
+func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithTheHeadsAlone(t *testing.T) {
 	t.Parallel()
-	r := newPartCIGateRig(t)
+	r := newGateRig(t, ciEachHeadVerification)
 	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
-	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks); err != nil || !got.Read || got.CIHeads != 3 {
-		t.Fatalf("with no step failed the gate answers %+v (%v); want a read with CIHeads 3", got, err)
+	if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks); err != nil || !got.Read || got.CIHeads != 1 {
+		t.Fatalf("without a failed read the gate answers %+v (%v); want a read with CIHeads 1", got, err)
 	}
-	for _, row := range []struct {
-		step string
-		// says is what the step's error says: the planted error's words, and the step's own where it
-		// has an error of its own.
-		says string
-	}{
-		{step: "ordinary read", says: "the planted failure of the ordinary read"},
-		{step: "comparison", says: "read the checks of " + r.issue + ": the ordinary read answered no comparison\nthe planted failure of the comparison"},
-		{step: "resolve", says: "read the repository of " + r.issue + ": the resolve did not answer\nthe planted failure of the resolve"},
-		{step: "attributed heads", says: "the planted failure of the attributed heads"},
-	} {
-		planted := errors.New("the planted failure of the " + row.step)
-		r.gate.faults = map[string]error{row.step: planted}
-		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks)
-		if want := (mergebot.IssueResults{CIHeads: 3}); !errors.Is(err, planted) || err.Error() != row.says || !reflect.DeepEqual(got, want) {
-			t.Errorf("with the %s failed the gate answers %+v (%v); want an error that says %q, with %+v", row.step, got, err, row.says, want)
-		}
+	planted := errors.New("the stored heads read failed")
+	r.gate.faults = map[string]error{"stored heads": planted}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, checks)
+	if want := (mergebot.IssueResults{CIHeads: 1}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
+		t.Errorf("with the stored heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
 	}
 }
