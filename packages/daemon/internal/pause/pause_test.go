@@ -164,10 +164,9 @@ func rigOn(t *testing.T, st *store.Store, clock *testClock, cfg config.Config) *
 }
 
 // capable is a configuration that can hold a pause: runtime: kubernetes with the idle release on
-// and a wake pacing of 8 a minute, as every production project runs.
+// regardless of the wake rate.
 func capable() config.Config {
-	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 }
 
 // seedClaims is project legion as a pause finds it, as the store's own test seeds it
@@ -661,7 +660,7 @@ func TestAPauseWithNoReasonIsRefused(t *testing.T) {
 	}
 }
 
-// A daemon under runtime: tmux, with the idle release off or with the wake pacing off refuses a
+// A daemon under runtime: tmux or with idle release off refuses a
 // pause with an *UnavailableError naming the setting as legion.yaml spells it, and writes nothing.
 // Such a daemon still ends a pause another daemon of the project made.
 func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
@@ -672,10 +671,8 @@ func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
 
 	idleOff := capable()
 	idleOff.Runtime.Kubernetes = &config.Kubernetes{IdleRelease: config.IdleReleaseConfig{IdleMinutes: 0, BackstopMinutes: 60}}
-	pacingOff := capable()
-	pacingOff.WorkerWakesPerMinute = 0
 	var refusing []*rig
-	for _, tc := range []struct {
+	cases := []struct {
 		name string
 		cfg  config.Config
 		want Setting
@@ -683,8 +680,8 @@ func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
 	}{
 		{"tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, SettingTmux, "runtime: tmux"},
 		{"the idle release off", idleOff, SettingIdleReleaseOff, "runtime.kubernetes.idle_release.idle_minutes: 0"},
-		{"the wake pacing off", pacingOff, SettingWakePacingOff, "worker_wakes_per_minute: 0"},
-	} {
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if setting, unavailable := Unavailable(tc.cfg); !unavailable || setting != tc.want || string(setting) != tc.yaml {
 				t.Fatalf("Unavailable = %q, %t; want %q", setting, unavailable, tc.yaml)
@@ -714,8 +711,8 @@ func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a capable daemon's pause: %v", err)
 	}
-	if len(refusing) != 3 {
-		t.Fatalf("refusing daemons = %d, want 3", len(refusing))
+	if len(refusing) != len(cases) {
+		t.Fatalf("refusing daemons = %d, want %d", len(refusing), len(cases))
 	}
 	ended, _, err := refusing[0].svc.Resume(ctx, operator)
 	if err != nil || ended.ID != pause.ID {

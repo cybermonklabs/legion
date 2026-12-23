@@ -1086,7 +1086,7 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
-	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing"`
+	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role"`
 	r := newPauseRig(t, claim.RoleArchitect)
 	sup, rt := r.supervisor()
 	machine := releasedClaim(t, sup, claim.RoleArchitect)

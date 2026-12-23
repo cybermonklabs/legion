@@ -19,13 +19,13 @@ import (
 // operator project route (internal/api/pause.go and internal/api/p0_bound.go), but release, which
 // starts the project release and reads it through its two routes
 // (internal/api/project_release.go). pause stops every role of the project but the controller and
-// holds every launch, task and admission until resume lets the held work out through the wake
-// pacing; set-p0-bound and clear-p0-bound change how many P0 issues may hold a slot outside the
+// holds every launch, task and admission until resume releases the held work.
+// set-p0-bound and clear-p0-bound change how many P0 issues may hold a slot outside the
 // admission cap while the daemon runs. The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, release every pod of it for a move to another cluster, or change its P0 bound"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
-		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
+		projectCommand("resume", "end the project's pause and release held work", projectResume, stdout, stderr),
 		newProjectReleaseCommand(stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
@@ -87,8 +87,7 @@ func projectPause(c *projectCall) action {
 }
 
 // projectResume is `legion project resume`: the daemon ends its project's pause, whoever made it,
-// records the operator as who ended it, tells the controller, and lets the held work out through
-// the wake pacing.
+// records the operator as who ended it, tells the controller, and releases the held work.
 func projectResume(c *projectCall) action {
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file"); !ok {
