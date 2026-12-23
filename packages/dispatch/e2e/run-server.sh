@@ -490,10 +490,17 @@ pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
 # caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
-# inside its window) gets passes at that interval instead.
+# inside its window) gets passes at that interval instead. Beside it, and the same way,
+# DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: how long a pass leaves an open pull request of a
+# fork's parent after its last read before it reads it again, unset the server's own hour
+# (delivery.ParentPullRequestReadEvery), which e2e/acceptance/parent-pull-requests.sh shortens to
+# read such a row within its polls.
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
+fi
+if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
+  delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
 fi
 
 # How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
@@ -611,9 +618,9 @@ fi
 # starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
 # NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
 # of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
-# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it: natsd with
-# -envoy-stream once it logs `natsd: provisioned ENVOY_NOTIFICATIONS`, or the bus of a shared Envoy
-# listener once that listener's /readyz answers 200.
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it.
+# A fixture whose private-projects writer must run also provisions the private-projects topology
+# row, as natsd's -private-projects does before it reports ENVOY_NOTIFICATIONS ready.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell

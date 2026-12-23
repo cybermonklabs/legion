@@ -28,8 +28,8 @@ func everyFieldRun(id int64) cievidence.CheckRun {
 		StartedAt: observedAt, CompletedAt: observedAt.Add(7 * time.Minute),
 		URL: "https://github.com/cybermonklabs/legion/actions/runs/1/job/2", CheckSuiteID: 41200330001,
 		WorkflowEvent: "pull_request", Output: cievidence.CutOutput("The legs passed", "312 packages ran."),
-		Unresolved: true, Read: &cievidence.ReadPoint{Boundary: 1765100000000001, ReadAt: observedAt.Add(time.Hour)},
-		Seq: 1765100000000002,
+		Unresolved: true, Read: &cievidence.ReadPoint{Boundary: 1765100000000001, BoundaryEpoch: 1766000000123456, ReadAt: observedAt.Add(time.Hour)},
+		Seq: 1765100000000002, Epoch: 1766000000123456,
 	}
 }
 
@@ -203,7 +203,7 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	completed.Unresolved, completed.Read, completed.Seq = false, nil, 0
 	answer := cievidence.ReadAnswer{
 		Head:      testHead,
-		Read:      cievidence.ReadPoint{Boundary: 1765100000000040, ReadAt: observedAt.Add(2 * time.Hour)},
+		Read:      cievidence.ReadPoint{Boundary: 1765100000000040, BoundaryEpoch: 1766000000123456, ReadAt: observedAt.Add(2 * time.Hour)},
 		CheckRuns: []cievidence.CheckRun{queued, completed},
 		Statuses:  []cievidence.Status{everyFieldStatus("ci/preview", 7002, cievidence.StatePending)},
 	}
