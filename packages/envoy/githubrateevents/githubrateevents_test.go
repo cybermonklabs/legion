@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // A process restarted under the same name, as a container restarts as pid 1, starts its seq at 1
 // again but never repeats an id: the id names the
@@ -197,8 +200,7 @@ func notificationStream(t *testing.T) (*natsgo.Conn, natsgo.JetStreamContext) {
 	if Stream != bus.Stream {
 		t.Fatalf("Stream = %q, want the notification stream %q", Stream, bus.Stream)
 	}
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
+	conn := testnats.Connect(t, testnats.URL(t))
 	legacy, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
@@ -218,8 +220,7 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 	if ClickHouseDurable != bus.ClickHouseDurable {
 		t.Fatalf("ClickHouseDurable = %q, want ClickHouse's durable %q", ClickHouseDurable, bus.ClickHouseDurable)
 	}
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
+	conn := testnats.Connect(t, testnats.URL(t))
 	legacy, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)

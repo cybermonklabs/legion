@@ -210,7 +210,8 @@ func startHoldingRelay(t *testing.T, target, trigger string) *holdingRelay {
 	if err != nil {
 		t.Fatalf("listen for the holding relay: %v", err)
 	}
-	r := &holdingRelay{trigger: trigger, url: "nats://" + listener.Addr().String(), listener: listener,
+	endpoint := url.URL{Scheme: "nats", User: server.User, Host: listener.Addr().String()}
+	r := &holdingRelay{trigger: trigger, url: endpoint.String(), listener: listener,
 		held: make(chan struct{}), release: make(chan struct{})}
 	r.end = sync.OnceFunc(func() { close(r.release) })
 	t.Cleanup(func() {
