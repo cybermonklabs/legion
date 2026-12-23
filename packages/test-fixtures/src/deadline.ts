@@ -74,8 +74,6 @@ export function useRowGuard(ms: number): void {
     throw new Error(`useRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`);
   }
   rowGuardMs = ms;
-  // Set under the fake clock, this alarm counts from the fake clock's reading, which is why
-  // realTimeDeadline also races the budget's alarm, which was armed in real time.
   if (newestMark !== undefined) armGuardAlarm(performance.now());
 }
 
@@ -145,10 +143,6 @@ interface Budget {
   readonly alarm: Alarm;
 }
 
-/**
- * Read once, at this module's load, so its alarm is armed in real time: no row holds the fake
- * clock yet, which would hold `performance.now()` too.
- */
 const budget: Budget | undefined = (() => {
   const raw = process.env[BUDGET_VARIABLE];
   if (raw === undefined || raw === "") return undefined;
@@ -181,8 +175,6 @@ let rowsRunning = 0;
 
 if (budget !== undefined) {
   const { end } = budget;
-  // A throw in this callback fails the row Bun is running, by its name, and Bun goes on to the next
-  // row; measured on Bun 1.4.4, also under `jest.useFakeTimers()`.
   void alarmAfter(budget.at + ROW_GRACE_MS - performance.now()).reached.then(() => {
     if (rowsRunning > 0) {
       throw new Error(

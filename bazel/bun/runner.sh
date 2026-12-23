@@ -1,19 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The end of the Bazel test's budget, LEGION_BUN_BUDGET_END_MS in epoch milliseconds, which every
-# wait of @legion/test-fixtures/deadline under `bun test` ends by where its row's guard ends later:
-# a run still going at Bazel's TERM is a TIMEOUT that names no wait. It is the end of the test's
-# Bazel timeout, LEGION_TEST_END (bazel/sh/test-path.sh), less the margin, since a service test's
-# servers, this copy, the install and $BUN_RUNNER_BEFORE all spend the budget before `bun test`
-# starts, and the TEST_TIMEOUT this script reads may already be lowered by them; from this script's
-# start plus TEST_TIMEOUT where that end is missing. It is exported once, so `bun test`, a script's
-# `bun test` and each `--parallel` worker read one moment rather than count from their own starts.
-# deadline.sh's LEGION_DEADLINE_END wins where it is earlier: a target with a deadline gets
-# deadline.sh's TERM before Bazel's. Only Bazel, deadline.sh and test-path.sh write TEST_TIMEOUT,
-# LEGION_DEADLINE_END and LEGION_TEST_END, so a value of one that is not whole digits is refused.
-# The margin is deadline.sh's 5 s lead. It covers Bazel's start of the test to its first line, a
-# wait's throw to this script's exit, and the whole seconds of LEGION_TEST_END, rounded down.
 budget_margin_ms=5000
 if [ -n "${TEST_TIMEOUT:-}" ]; then
   for name in TEST_TIMEOUT LEGION_DEADLINE_END LEGION_TEST_END; do
@@ -26,7 +13,6 @@ if [ -n "${TEST_TIMEOUT:-}" ]; then
   if [ -n "${LEGION_TEST_END:-}" ]; then
     budget_end=$((10#$LEGION_TEST_END * 1000 - budget_margin_ms))
   else
-    # Whole seconds: macOS's date has no %N.
     budget_end=$((($(date +%s) + 10#$TEST_TIMEOUT) * 1000 - budget_margin_ms))
   fi
   if [ -n "${LEGION_DEADLINE_END:-}" ] && ((10#$LEGION_DEADLINE_END * 1000 < budget_end)); then
