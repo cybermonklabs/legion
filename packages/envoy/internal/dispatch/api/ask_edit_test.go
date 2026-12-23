@@ -31,7 +31,7 @@ func createEditableAsk(t *testing.T, handler http.Handler, issueKey string) edit
 
 func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Edit ask", "A spec")
 	ask := createEditableAsk(t, handler, issue.Key)
 

@@ -135,8 +135,6 @@ class PageDataTest(unittest.TestCase):
         self.assertFalse(changes.reopened)
 
     def test_a_review_removes_its_kind_from_frozen_predictions_only(self):
-        # The frozen rule counts named predictions, a cited proposal or a missing citation. A signed
-        # disagreement removes only the kind of the proposal it reviewed.
         import labels
         import report
         frozen = {**proposal(0), 'named_predictions': ['bad_count', 'wrong_scope'], 'unresolved_kinds': [],
@@ -187,9 +185,6 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(answer['content'], '[Source line 4]\nI will fix the failed check.')
 
     def assertViewerShowsEveryResult(self, messages):
-        # Inspect's viewer (log-viewer 0.3.291) groups the tool results after a message under that
-        # message, takes the first call of an ID and the first result of a call, and shows a failed
-        # call's error message in place of its output.
         ids = [call['id'] for m in messages for call in m.get('tool_calls', [])]
         self.assertEqual(len(ids), len(set(ids)), 'a call ID repeats')
         holder, answered = None, set()
@@ -216,8 +211,6 @@ class PageDataTest(unittest.TestCase):
         self.assertViewerShowsEveryResult(sample['messages'])
 
     def test_export_puts_each_tool_result_after_the_message_holding_its_call(self):
-        # The episode builder splits one assistant message into a row per part, all on its source
-        # line, a call sometimes before the text after it.
         from export import build_packet
         item = episode(1)
         item['before'] = [

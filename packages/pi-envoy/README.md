@@ -219,8 +219,7 @@ After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
-`packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
-(its "Session consumers" item).
+`sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side for every host.
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -332,11 +331,11 @@ so they do not return as cards, and writes one private `envoy-stop-withdrawn` tr
 with the turn id, message ids and time. That entry reaches neither the model nor a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
-A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
-the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
-warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
-Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
-returned by abort.
+A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
+the initial five-second deadline plus sixty seconds, so a turn whose abort outlasts the five
+seconds still reports that it stopped. Past that cutoff the reply expires, and its warning names
+each withdrawn message id, since those messages neither run nor show as **Not run**.
+Neither path waits on the promise returned by abort.
 Automatic reference context also excludes those message ids, including fresh reads, cached lists
 and lists rebuilt after a restart.
 A subagent's inherited list uses its parent's withdrawal records.
@@ -646,20 +645,21 @@ tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs
 the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
-Actions they never skip. The two package scripts run them as CI does, each in a process of its
-own, under the one `--timeout 266000` and the row-deadline preload:
+Actions they never skip. `bun run test:omp` runs them in one process, under the one
+`--timeout 266000` and the row-deadline preload:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:delivery-omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
 ```
 
-`bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
-needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
-and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
-for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
-lanes on another machine.
+Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
+`//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
+target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
+starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Bazel declares the `omp` tool for linux x86_64
+alone (the pinned release's only Linux archive is linux-x64), so Bazel skips these targets on
+another machine. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
+`bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
 

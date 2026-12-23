@@ -20,14 +20,10 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The captured shapes, tools/bazelci/testdata/bazel/<shape>; tools/bazelci/testdata/README.md
-// has the commands. A shape under bazel9 is a run of Bazel 9.3.3
-// (tools/bazelci/testdata/bazel-9.3.3/<shape>).
 func fixture(shape string) string {
 	return filepath.Join("..", "testdata", "bazel", shape, "execution-log.binpb.zst")
 }
 
-// bazel9 prefixes a shape of Bazel 9.3.3's captures.
 const bazel9 = "../bazel-9.3.3/"
 
 func readFixture(t *testing.T, shape string) *execlog.Log {
@@ -39,7 +35,6 @@ func readFixture(t *testing.T, shape string) *execlog.Log {
 	return log
 }
 
-// bepUUID is BuildStarted.uuid of the shape's build-event stream.
 func bepUUID(t *testing.T, shape string) string {
 	t.Helper()
 	f, err := os.Open(filepath.Join("..", "testdata", "bazel", shape, "bep.json"))
@@ -75,7 +70,6 @@ func envValue(s *execlog.Spawn, name string) string {
 	return ""
 }
 
-// testSpawn is what a shape's test spawn must show.
 type testSpawn struct {
 	label     string
 	exitCode  int32
@@ -83,7 +77,7 @@ type testSpawn struct {
 	cacheHit  bool
 	runner    string
 	hasDigest bool
-	shard     string // TEST_SHARD_INDEX, "" for an unsharded test
+	shard     string
 }
 
 func TestReadEachFixture(t *testing.T) {
@@ -94,28 +88,19 @@ func TestReadEachFixture(t *testing.T) {
 	served := func(label, runner string) testSpawn {
 		return testSpawn{label: label, cacheHit: true, runner: runner, hasDigest: true}
 	}
-	// uncached is a test spawn of a run with no cache for tests: Bazel computes no action digest.
 	uncached := func(label string) testSpawn {
 		return testSpawn{label: label, runner: "linux-sandbox"}
 	}
 	const ext = "@@ext+//:ext_test"
 	rows := []struct {
-		shape string
-		// uuidOf is the shape whose build-event stream holds the log's invocation (the cut log's is
-		// the cold run's).
-		uuidOf string
-		tests  []testSpawn
-		// noTestSpawn are the labels the shape runs that have no test spawn in the log.
-		noTestSpawn []string
-		// genrule is whether the log has //:gen's Genrule spawn, and genruleHit its cache_hit.
+		shape               string
+		uuidOf              string
+		tests               []testSpawn
+		noTestSpawn         []string
 		genrule, genruleHit bool
 		cut                 bool
-		// diskCacheAC says the shape kept its disk cache (disk-cache/), and each executed spawn's
-		// ActionResult is at disk-cache/ac/<D> for its digest D although the run had
-		// --remote_upload_local_results=false.
-		diskCacheAC bool
-		// spawnsOfCold says which spawns the log holds depends on the cold run's spawn order.
-		spawnsOfCold bool
+		diskCacheAC         bool
+		spawnsOfCold        bool
 	}{
 		{shape: "cold", tests: []testSpawn{executed("//:pass_test"), executed("//:reports_test"), executed(ext)}, genrule: true, diskCacheAC: true},
 		{shape: "disk-hit", tests: []testSpawn{served("//:pass_test", "disk cache hit"), served("//:reports_test", "disk cache hit"), served(ext, "disk cache hit")}, genrule: true, genruleHit: true},
@@ -130,8 +115,6 @@ func TestReadEachFixture(t *testing.T) {
 			{label: "//:flaky_test", exitCode: 1, status: "NON_ZERO_EXIT", runner: "linux-sandbox", hasDigest: true},
 			{label: "//:flaky_test", runner: "linux-sandbox", hasDigest: true},
 		}},
-		// --nocache_test_results leaves the test spawns uncached, with no action digest;
-		// --noremote_accept_cached still lets the disk cache serve the genrule.
 		{shape: "audit", tests: []testSpawn{uncached("//:pass_test"), uncached("//:reports_test"), uncached(ext)}, genrule: true, genruleHit: true},
 		{shape: "action-cache-hit", noTestSpawn: []string{"//:pass_test", "//:reports_test", ext}},
 		{shape: "expanded", tests: []testSpawn{
@@ -141,8 +124,6 @@ func TestReadEachFixture(t *testing.T) {
 			{label: "//:sharded_test", runner: "linux-sandbox", shard: "0"},
 			{label: "//:sharded_test", runner: "linux-sandbox", shard: "1"},
 		}, genrule: true},
-		// The cut is inside the cold log's last spawn entry; TestCutLogReadsWhatItHolds holds the
-		// spawns before it to the cold log's.
 		{shape: "cut", uuidOf: "cold", cut: true, spawnsOfCold: true},
 		{shape: bazel9 + "cold", tests: []testSpawn{executed("//:pass_test"), executed("//:reports_test"), executed(ext)}, genrule: true, diskCacheAC: true},
 		{shape: bazel9 + "disk-hit", tests: []testSpawn{served("//:pass_test", "disk cache hit"), served("//:reports_test", "disk cache hit"), served(ext, "disk cache hit")}, genrule: true, genruleHit: true},
@@ -233,7 +214,6 @@ func TestReadEachFixture(t *testing.T) {
 	}
 }
 
-// pb builds protobuf wire bytes.
 type pb []byte
 
 func (b pb) str(n protowire.Number, s string) pb {
@@ -256,7 +236,6 @@ func (b pb) packed(n protowire.Number, vs ...uint64) pb {
 	return protowire.AppendBytes(protowire.AppendTag(b, n, protowire.BytesType), p)
 }
 
-// encodeLog writes entries as Bazel does: each length-delimited, the whole zstd-compressed.
 func encodeLog(t *testing.T, entries ...pb) []byte {
 	t.Helper()
 	var raw []byte
@@ -308,8 +287,6 @@ func spawnEntry(label string, inputSet, toolSet uint64) pb {
 	return pb{}.msg(7, s)
 }
 
-// expanded is one typed input as a test compares it: value is a file's digest ("" where the log
-// omits it), a symlink's or a runfiles mapping's target, and "" for a directory or a tree.
 type expanded struct {
 	kind        execlog.InputKind
 	path, value string
@@ -328,7 +305,6 @@ func inputsOf(log *execlog.Log, s *execlog.Spawn) []expanded {
 	return out
 }
 
-// sortedExpanded sorts inputs as the key does: by path, then kind, then value.
 func sortedExpanded(in []expanded) []expanded {
 	out := slices.Clone(in)
 	slices.SortFunc(out, func(a, b expanded) int {
@@ -349,11 +325,9 @@ func TestExpandNestedInputSets(t *testing.T) {
 			pb{}.uint(1, 3).msg(4, pb{}.str(1, "d").msg(2, pb{}.str(1, "x").msg(2, digestMsg(hexOf("c")))).msg(2, pb{}.str(1, "y/z").msg(2, digestMsg(hexOf("d"))))),
 			inputSetEntry(4, []uint64{1}, nil),
 			inputSetEntry(5, []uint64{2, 1}, []uint64{4}),
-			// Set 4 is reached twice: directly and through set 5.
 			inputSetEntry(6, []uint64{3}, []uint64{4, 5}),
 			inputSetEntry(7, []uint64{2}, nil),
 			spawnEntry("//:nested", 6, 7),
-			// A second entry for path a, after set 6 in postorder, so it wins.
 			fileEntry(8, "a", hexOf("e")),
 			inputSetEntry(9, []uint64{8}, []uint64{6}),
 			spawnEntry("//:last_wins", 9, 0),
@@ -368,7 +342,6 @@ func TestExpandNestedInputSets(t *testing.T) {
 			pb{}.uint(1, 17).msg(10, pb{}.str(1, "out/ext.runfiles").uint(2, 16)),
 			inputSetEntry(18, []uint64{17}, nil),
 			spawnEntry("//:external_only", 18, 0),
-			// An unresolved symlink and an empty directory.
 			pb{}.uint(1, 19).msg(5, pb{}.str(1, "s").str(2, "t")),
 			pb{}.uint(1, 20).msg(4, pb{}.str(1, "e")),
 			inputSetEntry(21, []uint64{19, 20}, nil),
@@ -433,9 +406,6 @@ func TestExpandNestedInputSets(t *testing.T) {
 			}
 		}
 	})
-	// Bazel's own expanded JSON log of the same spawns, from a second run of the same targets
-	// (tools/bazelci/testdata/bazel*/expanded/command.txt): its inputs are the files and
-	// unresolved symlinks the typed inputs materialize.
 	for _, shape := range []string{"expanded", bazel9 + "expanded"} {
 		t.Run("bazel's own expansion "+shape, func(t *testing.T) {
 			t.Parallel()
@@ -524,12 +494,9 @@ func TestExpandNestedInputSets(t *testing.T) {
 	}
 }
 
-// control is one pair of structured inputs from the key's controls.
 type control struct {
-	name          string
-	first, second execlog.KeyParts
-	// firstKey and secondKey are the keys the encoding gives first and second. An environment
-	// entry's value enters the key as its SHA-256, so the key's form holds no raw value.
+	name                string
+	first, second       execlog.KeyParts
 	firstKey, secondKey string
 	equal               bool
 }
@@ -603,10 +570,6 @@ func TestInputKeyGolden(t *testing.T) {
 			}
 		})
 	}
-	// The key of each test spawn of the real logs, which every other reader of the input key must
-	// compute from the same logs. A spawn's key is the same in each shape that runs it with the
-	// same inputs, served or not, with or without a cache; the two attempts of the flaky test have
-	// one key, and each shard its own.
 	const (
 		pass    = "4c61ed773506cf981b7a22d2be97be76dafed1bd13c0e6fc747cc80df79f31ba"
 		reports = "5fafcbf5ab744863e60e6e0eb193f5d444aff5b1c4e37097ab5eed90a136d6ee"
@@ -617,9 +580,8 @@ func TestInputKeyGolden(t *testing.T) {
 	)
 	goldens := []struct {
 		shape, label, shard string
-		// attempt is the spawn's place among the label's test spawns (and shard's), from 0.
-		attempt int
-		key     string
+		attempt             int
+		key                 string
 	}{
 		{shape: "cold", label: "//:pass_test", key: pass},
 		{shape: "cold", label: "//:reports_test", key: reports},
@@ -668,7 +630,6 @@ func TestInputKeyGolden(t *testing.T) {
 	}
 }
 
-// onlyKey returns the key of the label's one test spawn.
 func onlyKey(t *testing.T, log *execlog.Log, label string) string {
 	t.Helper()
 	spawns := log.TestSpawns(label)
@@ -700,9 +661,6 @@ func TestInputKeyShardsDiffer(t *testing.T) {
 	if len(keys) != 2 || keys["0"] == "" || keys["1"] == "" || keys["0"] == keys["1"] {
 		t.Fatalf("keys by shard index: %v, want two that differ", keys)
 	}
-	// Their arguments, platform and inputs are the same; their environments differ in the shard
-	// index, in each shard's own temporary directory, and in the paths of each shard's own testlogs
-	// directory.
 	a, b := log.KeyParts(spawns[0]), log.KeyParts(spawns[1])
 	if !slices.Equal(a.Args, b.Args) || !slices.Equal(a.Platform, b.Platform) || !slices.Equal(a.Inputs, b.Inputs) {
 		t.Errorf("the shards differ outside their environments")
@@ -728,8 +686,6 @@ func TestInputKeyShardsDiffer(t *testing.T) {
 
 func TestInputKeyMissingDigestIsTheEmptyFile(t *testing.T) {
 	t.Parallel()
-	// The runfiles tree of capture-ext's test holds no file of capture-ws, so Bazel's log gives it
-	// <tree>/_main/.runfile, an empty file with no digest (SpawnLogReconstructor).
 	log := readFixture(t, "cold")
 	spawns := log.TestSpawns("@@ext+//:ext_test")
 	if len(spawns) != 1 {
@@ -864,8 +820,7 @@ func TestOutputFilesCarryTheirDigests(t *testing.T) {
 	want := map[string][]file{
 		"datadir":  {{"bazel-out/k8-fastbuild/bin/datadir/one.txt", 8}},
 		"test.xml": {{"bazel-out/k8-fastbuild/testlogs/inputs_test/test.xml", 549}},
-		// The test spawn lists its outputs by path alone (Bazel moves them after the spawn).
-		"test": nil,
+		"test":     nil,
 	}
 	for name, got := range map[string][]file{"datadir": datadir, "test.xml": xml, "test": test} {
 		if !slices.Equal(got, want[name]) {
@@ -874,8 +829,6 @@ func TestOutputFilesCarryTheirDigests(t *testing.T) {
 	}
 }
 
-// variant reads //:inputs_test's test spawn from the variant's real run
-// (tools/bazelci/testdata/bazel/variants/<name>, `bazel-capture bazel`), with its log and key.
 func variant(t *testing.T, name string) (*execlog.Log, *execlog.Spawn, string) {
 	t.Helper()
 	log := readFixture(t, "variants/"+name)
@@ -892,7 +845,6 @@ func variant(t *testing.T, name string) (*execlog.Log, *execlog.Spawn, string) {
 
 func TestInputKeySameForCachedAndUncachedRun(t *testing.T) {
 	t.Parallel()
-	// One test, run cold, served by the disk cache after bazel clean, and in the daily audit mode.
 	_, _, cold := variant(t, "baseline")
 	_, cached, cachedKey := variant(t, "cached")
 	_, audit, auditKey := variant(t, "audit")
@@ -902,7 +854,6 @@ func TestInputKeySameForCachedAndUncachedRun(t *testing.T) {
 	if cachedKey != cold || auditKey != cold {
 		t.Errorf("keys: cold %s, cached %s, audit %s; want one key", cold, cachedKey, auditKey)
 	}
-	// The same holds for Bazel 9.3.3's runs of the capture workspace.
 	for _, label := range []string{"//:pass_test", "//:reports_test", "@@ext+//:ext_test"} {
 		keys := map[string]string{}
 		for _, shape := range []string{"cold", "disk-hit", "audit"} {
@@ -918,9 +869,6 @@ func TestInputKeyChangesWithEachInput(t *testing.T) {
 	t.Parallel()
 	baseLog, base, baseKey := variant(t, "baseline")
 	baseParts := baseLog.KeyParts(base)
-	// Each row is one real run that changes one input of //:inputs_test from the baseline's
-	// (testdata/capture-ws/variant.bzl, inputs_test.sh, --test_env): section names the one part of
-	// the key that differs, and for an input, the kind and path suffix of a record that changed.
 	rows := []struct {
 		name, section string
 		kind          execlog.InputKind
@@ -1012,7 +960,6 @@ func TestInputKeyRefusesWhatItDoesNotKnow(t *testing.T) {
 	rows := []struct {
 		name    string
 		entries []pb
-		// unknown is what the reader must name; "" for a log it knows whole.
 		unknown string
 	}{
 		{"a log it knows", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(2, []uint64{1}, nil), spawnEntry("//:t", 2, 0)}, ""},
@@ -1073,7 +1020,6 @@ func TestExecutedDurationUsesCapturedMetricsNotCacheLookup(t *testing.T) {
 			t.Fatalf("%s has no genrule", tc.shape)
 		}
 	}
-	// No metrics is not an executed zero; presence of an empty Duration is.
 	for _, measured := range []bool{false, true} {
 		spawn := pb{}.str(7, "//:t").str(8, "Synthetic")
 		if measured {
@@ -1092,8 +1038,6 @@ func TestExecutedDurationUsesCapturedMetricsNotCacheLookup(t *testing.T) {
 func TestRunfilesInputsKeepWinningSourceExecPaths(t *testing.T) {
 	t.Parallel()
 	const tree = "bazel-out/k8-fastbuild/bin/tool.runfiles"
-	// Equal bytes cannot identify the winning source. Artifacts replace symlinks, root symlinks
-	// replace artifacts, and a directory symlink preserves each child's original exec path.
 	data := encodeLog(t,
 		pb{}.msg(2, pb{}.str(1, "SHA-256").str(2, "_main").str(4, "sources")),
 		fileEntry(1, "symlink-source", hexOf("a")),

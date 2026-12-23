@@ -375,7 +375,11 @@ func stepRevisions(t *testing.T, h *hub) {
 	inbox := revisionsInbox + ".pull"
 	sub, err := writer.conn.SubscribeSync(inbox)
 	require.NoError(t, err)
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the revision pull's inbox %s: %v", inbox, err)
+		}
+	}()
 	require.NoError(t, writer.conn.FlushWithContext(testnats.Context(t)))
 	writer.publish(t, pullSubject, body(t, map[string]any{"batch": 10, "expires": int64(time.Minute)}), inbox)
 	for range 10 {
