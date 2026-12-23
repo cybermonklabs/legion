@@ -346,6 +346,7 @@ func main() {
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
+		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)
@@ -1490,6 +1491,9 @@ func settingsNamed(cfg config.Config) map[string]string {
 	named := map[string]string{}
 	for account, service := range cfg.ServicesByAccount {
 		named[account] = "BROKER_SERVICES binds it to the service " + service
+		if cfg.PodEnrollmentRegistrars[account] != "" {
+			named[account] = "BROKER_RESTRICTED_POD_SERVICES binds it to the service " + service
+		}
 	}
 	for account := range cfg.ServiceLogins {
 		named[account] = "BROKER_SERVICE_LOGINS names it, as a service's account"

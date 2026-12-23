@@ -1046,6 +1046,8 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+		{Name: "service_account", Default: "the endpoint serves the federated token", RequiredBy: "no",
+			Description: "Google service account email. The launcher uses the exchanged token to mint an access token for this account. Its policy must authorize the pod's workload identity."},
 	}},
 	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
 		{Name: "issues", Default: "`[]`", RequiredBy: "no",

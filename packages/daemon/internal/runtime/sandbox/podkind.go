@@ -375,7 +375,7 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 		}
 		extra = append(extra, corev1.VolumeMount{Name: testPGVolume, MountPath: TestPGDir})
 	}
-	microVMFlags, tokenMounts := microVMLauncher(l, WorkloadIdentityDir)
+	microVMFlags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
@@ -459,17 +459,33 @@ func (r *Runtime) sandboxRoles(s *sandbox) []claim.Role {
 	return roles
 }
 
-func microVMLauncher(l launch, tokenDir string) (flags []string, mounts []corev1.VolumeMount) {
+func microVMLauncher(r *Runtime, l launch, tokenDir string) (flags []string, mounts []corev1.VolumeMount) {
 	if l.microVM == nil {
 		return nil, nil
 	}
 	flags = []string{"--" + launcher.MicroVMFlag}
-	endpoint := l.microVM.Metadata
+	endpoint := metadataEndpointForPod(r, l.kind, l.microVM)
 	if endpoint == nil {
 		return flags, nil
 	}
 	flags = append(flags, "--metadata-workload-pool", endpoint.WorkloadPool, "--metadata-identity-provider", endpoint.IdentityProvider)
+	if endpoint.ServiceAccount != "" {
+		flags = append(flags, "--metadata-service-account", endpoint.ServiceAccount)
+	}
 	return flags, []corev1.VolumeMount{{Name: workloadIdentityTokenVolume, MountPath: tokenDir, ReadOnly: true}}
+}
+
+func metadataEndpointForPod(r *Runtime, kind podKind, vm *MicroVM) *MetadataEndpoint {
+	if vm == nil || vm.Metadata == nil {
+		return nil
+	}
+	if _, controller := kind.(controllerPod); controller && vm.Metadata.ServiceAccount != "" &&
+		(controllerPod{}).serviceAccount(r) != r.pod.ServiceAccount {
+		separate := *vm.Metadata
+		separate.ServiceAccount = ""
+		return &separate
+	}
+	return vm.Metadata
 }
 
 func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
@@ -628,7 +644,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 		{Name: configVolume, MountPath: xdgConfigHome},
 		{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: GHConfigDir, ReadOnly: true},
 	}
-	flags, tokenMounts := microVMLauncher(l, ControllerWorkloadIdentityDir)
+	flags, tokenMounts := microVMLauncher(r, l, ControllerWorkloadIdentityDir)
 	command = append(command, flags...)
 	mounts = append(mounts, tokenMounts...)
 	return corev1.Container{
@@ -644,7 +660,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 }
 
 func (k controllerPod) rolesDirContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
-	flags, tokenMounts := microVMLauncher(l, WorkloadIdentityDir)
+	flags, tokenMounts := microVMLauncher(r, l, WorkloadIdentityDir)
 	return r.rolesDirLauncher(k, l, resolved, providersMounts, []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},

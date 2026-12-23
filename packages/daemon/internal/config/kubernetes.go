@@ -165,6 +165,7 @@ type MicroVMConfig struct {
 type MetadataConfig struct {
 	WorkloadPool     string
 	IdentityProvider string
+	ServiceAccount   string
 }
 
 type VirtualConfig struct {
@@ -1023,6 +1024,16 @@ func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 			return nil, fmt.Errorf("%s must be %s, %s", wordNamed(key, *member.into), member.what, member.form)
 		}
 	}
+	if node := fields["service_account"]; node != nil {
+		const key = metadataKey + ".service_account"
+		block.ServiceAccount, err = requiredString(node, key, ": a Google service account email")
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := ompsessions.ServiceAccountLogin(block.ServiceAccount); !ok {
+			return nil, fmt.Errorf("%s must be a Google service account email", key)
+		}
+	}
 	return block, nil
 }
 
@@ -1042,6 +1053,10 @@ func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 	}
 	if sandbox.MicroVM == nil || sandbox.MicroVM.Metadata == nil {
 		return nil
+	}
+	if sandbox.MicroVM.Metadata.ServiceAccount != "" && block.SessionStore.Kind == ompsessions.StoreCloudSQLIAM &&
+		block.SessionStore.Database.WriterAudience == "" {
+		return fmt.Errorf("%s.service_account requires %s.writer_audience when using a Cloud SQL session store", metadataKey, sessionDatabaseKey)
 	}
 	for _, name := range metadataVariables {
 		if _, set := block.Pod.Env[name]; set {

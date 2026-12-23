@@ -153,6 +153,10 @@ type Service struct {
 	Subjects          identity.Subjects
 	Policy            *exchange.Set
 
+	// PodEnrollmentRegistrars restricts selected pod accounts to one launcher subject and
+	// the single issuer in their exchange entry, instead of any launcher of the same service.
+	PodEnrollmentRegistrars map[string]string
+
 	jtiPruneMu    sync.Mutex
 	jtiPruneAfter time.Time
 
@@ -1191,6 +1195,15 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 	if in.Claim != "" && cred.Subject == nil {
 		return fmt.Errorf("%w: only a launcher whose own token proved its login states a claim", ErrInvalidClaim)
 	}
+	if _, restricted := s.PodEnrollmentRegistrars[claims.Subject]; restricted {
+		registrar := ""
+		if cred.Subject != nil && cred.Operator == nil {
+			registrar = *cred.Subject
+		}
+		if err := s.AuthorizeRestrictedPod(registrar, claims.Subject, claims.Issuer); err != nil {
+			return fmt.Errorf("%w: %v", ErrPodNotLaunched, err)
+		}
+	}
 	person := s.PersonPodLogin(cred)
 	if cred.Subject == nil || (cred.Operator != nil && !person) {
 		return nil
@@ -1217,6 +1230,26 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 			service = *cred.Service
 		}
 		return fmt.Errorf("%w: BROKER_SERVICES does not bind %s to %q, the service %s logs in as, nor to a service BROKER_SERVICE_ENROLLERS lists for it", ErrPodNotLaunched, claims.Subject, service, *cred.Subject)
+	}
+	return nil
+}
+
+// AuthorizeRestrictedPod holds the enrollment and registration routes to the same exact pair
+// and issuer. The caller supplies claims from the verified pod token, never the request body.
+func (s *Service) AuthorizeRestrictedPod(registrar, subject, issuer string) error {
+	expected, restricted := s.PodEnrollmentRegistrars[subject]
+	if !restricted {
+		return nil
+	}
+	if registrar == "" || registrar != expected {
+		return fmt.Errorf("%w: %s is not the registrar for %s", ErrPodNotLaunched, registrar, subject)
+	}
+	entry, listed := s.Policy.Listed(s.Subjects.PodPrincipal(subject))
+	if !listed || len(entry.Issuers) != 1 || entry.Issuers[0] != issuer {
+		return fmt.Errorf("%w: the restricted pod account %s does not name %q as its sole issuer", exchange.ErrIssuerNotNamed, subject, issuer)
+	}
+	if _, ok := s.IssuerURL(issuer); !ok {
+		return fmt.Errorf("%w: the verified issuer %q has no configured URL", exchange.ErrIssuerNotNamed, issuer)
 	}
 	return nil
 }
@@ -1249,6 +1282,9 @@ func (s *Service) sameLauncher(cred Credential, enrolledLoginSubject, enrolledLo
 		return false
 	}
 	if cred.Service == nil || enrolledLoginService == nil || *enrolledLoginService != *cred.Service {
+		return false
+	}
+	if registrar, restricted := s.PodEnrollmentRegistrars[*enrolledPodAccount]; restricted && registrar != *cred.Subject {
 		return false
 	}
 	return s.launches(cred.Service, *enrolledPodAccount)
