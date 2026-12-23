@@ -304,10 +304,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// live document (lost), whether a reply route posted nothing (duplicate), and which people the write reached. A recovery replay
 // keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
 // from any, as none of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
@@ -376,9 +376,10 @@ func keyedMethod(route apiRoute) bool {
 }
 
 // answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
+// never keeps such an answer: request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+// where the route's own table holds only its hash. The request is released as a 5xx's is, so a
+// write it committed answers a repeat with 409 KEY_COMMITTED - made, and not shown again - and one
+// it did not runs again.
 var answerHoldsSecret = map[string]bool{
 	http.MethodPost + " /api/v1/me/agent-tokens": true,
 }

@@ -18,8 +18,9 @@
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
-# runs `legion gh` beside it; the
+# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves), its pinned
+# buildozer and buildifier, and the `gh` that runs `legion gh` beside it; the pinned Bazelisk
+# launcher as `bazel` and `bazelisk` at /usr/local/bin, with its warm Bazel cache; the
 # pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
@@ -841,15 +842,16 @@ ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
+# stockgit, the daemon's one module of this repository beside Envoy, requires nothing: no go.sum.
+COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
 COPY tools/go.mod tools/go.sum tools/
 # go.work also uses packages/envoy/infra, which no stage of this image copies or compiles
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
 # command refuses a work file whose module it cannot read. tools stays in it, so the download
-# below fetches the modules legion-carry links with the daemon's and Envoy's. The three still
-# build with the versions the four-module workspace resolves: the test job's
-# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
-# so each go.mod holds that resolution.
+# below fetches the modules legion-carry links with the daemon's and Envoy's. The four still
+# build with the versions the five-module workspace resolves: //bazel/go:check_go_work_sum
+# fails when go work sync would change any module's go.mod.
 RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
@@ -862,7 +864,7 @@ RUN go work edit -dropuse=./packages/envoy/infra
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
 # The root go.work.sum and the three modules' go.sum files hold every checksum this download needs.
-# The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
+# //bazel/go:check_go_work_sum checks that they stay complete. The download
 # asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
 # the check has not yet run on, a missing checksum can make the download fetch into that directory
 # tiles and lookups that differ with the hour they are read, so the RUN still deletes it: the
@@ -878,9 +880,18 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     && rm -rf /gomodcache/cache/download/sumdb
 
 # ------------------------------------------------------------------------------------------------
-# go-source: this checkout's daemon and Envoy modules and the carry command's tools source on
-# go-modules, which the go and go-notices stages build from, beside each other. No tools registry,
-# documentation or other tools command enters the build.
+# go-tools: buildozer and buildifier, which tools/go.mod's tool directives require, under the
+# image's go.work, named by package: in workspace mode `tool` builds every module's tools, the
+# nats-server too. Only module inputs reach this stage, so a source or revision change reuses its
+# tools.
+FROM go-modules AS go-tools
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
+    github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
+
+# ------------------------------------------------------------------------------------------------
+# go-source: this checkout's daemon (including stockgit), Envoy and the carry command's tools
+# source on go-modules, which the go and go-notices stages build from, beside each other. No tools
+# registry, documentation or other tools command enters the build.
 FROM go-modules AS go-source
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
@@ -889,11 +900,11 @@ COPY tools/moves/internal tools/moves/internal
 WORKDIR /src/packages/daemon
 
 # ------------------------------------------------------------------------------------------------
-# go-notices: the licenses of the Go modules `legion`, `agent-secrets` and `legion-carry` compile
-# in, with the build's CGO_ENABLED (which decides them, with the GOARCH the go stage builds for);
-# fails the build when one's license cannot be determined. Each binary's notices are read in the
-# directory the go stage builds it in, `legion` in packages/daemon, `agent-secrets` in
-# packages/envoy and `legion-carry` in tools, all three under the root go.work this image copies,
+# go-notices: the licenses of the Go modules `legion`, `agent-secrets`, `legion-carry`, buildozer
+# and buildifier compile in, with the build's CGO_ENABLED and GOARCH; fails the build when one's
+# license cannot be determined. Each binary's notices are read in its build directory:
+# `legion` in packages/daemon, `agent-secrets` in packages/envoy, and the carry and buildtools
+# in tools, all under the root go.work this image copies,
 # so each list names the module versions its binary links (github.com/gorilla/websocket among them
 # at the version that go.work's replace holds, the one the pinned ygo fork requires).
 # go-licenses comes built from the go-licenses stage, at the path go-third-party-notices.sh
@@ -908,7 +919,8 @@ RUN mkdir -p /out \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
+        github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
 
 # ------------------------------------------------------------------------------------------------
 # go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
@@ -1936,7 +1948,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pg_textsearch for PostgreSQL 18: upstream LICENSE from the source built in textsearch-build" /in/pg_textsearch-LICENSE \
       "Go modules compiled into /opt/legion/bin/legion" /in/go-notices-legion \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
-      "Go modules compiled into /opt/legion/bin/legion-carry" /in/go-notices-legion-carry \
+      "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
       "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
@@ -2550,6 +2562,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 # legion-carry (tools/moves): carries a branch across structural moves with the transforms of
 # this image's own commit, so every worker can follow a repository's move maps from PATH.
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
+COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 # A narrow kubectl fallback for timeout calls with no explicit config or connection flags. The
 # wrapper selects the read-only in-cluster config only for those calls; /usr/local/bin/kubectl
 # remains the original binary and explicit targets and credentials pass through unchanged.
