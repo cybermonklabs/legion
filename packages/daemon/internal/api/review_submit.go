@@ -26,10 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ReviewSubmitRequest is the body of `POST /legion/v1/reviews/submit`: the grant of the role that
-// submits the review, its event (record.ReviewApprove, ReviewRequestChanges or ReviewComment), its
-// body, required for every event but an approval, its inline findings, and the pull request it is
-// of, where it is not the grant's task's own.
 type ReviewSubmitRequest struct {
 	GrantID     string             `json:"grantId"`
 	Head        string             `json:"head,omitempty"`
@@ -39,9 +35,6 @@ type ReviewSubmitRequest struct {
 	PullRequest *ReviewPullRequest `json:"pullRequest,omitempty"`
 }
 
-// ReviewComment is one inline finding of a submitted review, passed to GitHub's create of the
-// review as one of its comments: the file, the line of the diff, its side (LEFT or RIGHT, GitHub's
-// RIGHT where it names none) and what it says.
 type ReviewComment struct {
 	Path string `json:"path"`
 	Line int    `json:"line"`
@@ -49,22 +42,16 @@ type ReviewComment struct {
 	Body string `json:"body"`
 }
 
-// ReviewPullRequest names the pull request a submitted review is of, by its repository
-// (`owner/name`) and number.
 type ReviewPullRequest struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 }
 
-// ReviewSubmitResponse is the review GitHub took: its id and the head the daemon posted it at.
 type ReviewSubmitResponse struct {
 	ReviewID int64  `json:"reviewId"`
 	Head     string `json:"head"`
 }
 
-// ReviewSubmitCaller is the caller kind of the review submission's GitHub calls
-// (githubrate.WithCaller), which the daemon's rate reading and its github_rate messages count its
-// calls on each installation by.
 const ReviewSubmitCaller = "review_submit"
 
 var githubReviewEvents = map[record.ReviewEvent]string{
