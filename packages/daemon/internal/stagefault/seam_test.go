@@ -320,6 +320,46 @@ func TestThePinReplacesThePluginPairOfItsOwnClaimAlone(t *testing.T) {
 	}
 }
 
+// A pin may name an agent of a key in place of a plan task (`agent`, plan.Agent.ID's
+// `key:<key>`): such an agent's claim works each task of its key and names none at its launch, so a
+// plan task names no launch of it. The pin replaces the pair on that claim's launch alone, which
+// it names whatever task the claim holds; a pin naming the plan task of a keyed claim with nothing
+// pending names no launch, which is why the agent form exists.
+func TestAPinNamingAKeyedAgentPinsThatAgentsLaunch(t *testing.T) {
+	t.Parallel()
+	log := &logged{}
+	seam := stagefault.New(faultsFile(t, `{"plugin_pins": [{"issue": "`+issue+`", "agent": "key:n", "pi_legion": "noask2", "pi_envoy": "noask2", "contract": 398, "omp_profile": "noask2"}]}`),
+		log.logger())
+	a := newAgents(t)
+	keyed, _ := a.lookup(implementerToken(t, 2))
+	keyed.SessionAgent = "key:n"
+	other, _ := a.lookup(implementerToken(t, 1))
+	specs := seam.Specs(listing{})
+
+	spec, err := specs.SpawnSpec(context.Background(), keyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Env[stagefault.OMPProfileVariable]; got != "noask2" || spec.Plugins == nil || spec.Plugins.PiLegion != "noask2" {
+		t.Errorf("the keyed agent's launch runs under %q installing %+v, want the pin's profile and pair", got, spec.Plugins)
+	}
+	spec, err = specs.SpawnSpec(context.Background(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, set := spec.Env[stagefault.OMPProfileVariable]; set {
+		t.Errorf("another agent's launch runs under %q, want the daemon's own", got)
+	}
+	if !seam.Pinned(keyed) || seam.Pinned(other) {
+		t.Errorf("pinned: the keyed agent %t, another %t, want the keyed agent alone", seam.Pinned(keyed), seam.Pinned(other))
+	}
+	byTask := stagefault.New(faultsFile(t, `{"plugin_pins": [{"issue": "`+issue+`", "plan_task": "n1", "pi_legion": "noask2", "pi_envoy": "noask2", "contract": 398}]}`),
+		log.logger())
+	if byTask.Pinned(keyed) {
+		t.Errorf("a pin naming plan task n1 pinned a keyed claim with nothing pending, which names no plan task")
+	}
+}
+
 // A file the seam cannot read as faults is refused whole, naming why, and a daemon whose file is
 // refused applies no fault and says so.
 func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
@@ -329,6 +369,9 @@ func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
 		{"a target with no plan task", `{"drop_first_task": [{"issue": "STAGE-41"}]}`, "plan_task"},
 		{"a pin with no pi-envoy", `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "contract": 230}]}`, "pi_envoy"},
 		{"a pin with no contract", `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "pi_envoy": "19.4.0"}]}`, "contract"},
+		{"a pin naming no claim", `{"plugin_pins": [{"issue": "STAGE-41", "pi_legion": "27.31.0", "pi_envoy": "19.4.0", "contract": 230}]}`, "exactly one of plan_task and agent"},
+		{"a pin naming a plan task and an agent", `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "agent": "key:n", "pi_legion": "27.31.0", "pi_envoy": "19.4.0", "contract": 230}]}`,
+			"exactly one of plan_task and agent"},
 		{"two objects", dropBandC + dropBandC, "one JSON object"},
 		{"a target in both lists", `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-next"}], "lose_task": [{"issue": "STAGE-41", "plan_task": "t-next"}]}`,
 			"drop_first_task too"},
