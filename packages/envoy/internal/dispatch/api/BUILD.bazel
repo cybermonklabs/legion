@@ -180,9 +180,12 @@ NORACE_COUNTED = [
 # countedWalkPackages in spec_form_terms_counted_test.go.
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
+    "github.com/sjawhar/envoy/internal/dispatch/text",
     "slices",
     "sort",
     "maps",
+    "strings",
+    "regexp",
 ]
 
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
