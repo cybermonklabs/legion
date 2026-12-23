@@ -381,7 +381,11 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	replies := make(chan *nats.Msg, 1)
 	sub, err := p.conn.ChanSubscribe(inbox, replies)
 	require.NoError(t, err)
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the probe's inbox %s: %v", inbox, err)
+		}
+	}()
 	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	data := body(t, value)
 	t.Logf("$ NATS request as %s, inbox %s: %s %s", p.id, p.inbox, subject, data)

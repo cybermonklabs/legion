@@ -244,7 +244,7 @@ func (h *Hub) StopCallout(t *testing.T) {
 
 // Monitor reads member i's loopback-only HTTP monitoring endpoint path into into, without an
 // environment proxy.
-func (h *Hub) Monitor(i int, path string, into any) error {
+func (h *Hub) Monitor(i int, path string, into any) (err error) {
 	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.Monitors[i]+path, nil)
 	if err != nil {
 		return err
@@ -253,7 +253,7 @@ func (h *Hub) Monitor(i int, path string, into any) error {
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { err = errors.Join(err, response.Body.Close()) }()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("monitor returned %s", response.Status)
 	}
