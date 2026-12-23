@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func commentBatchCheck(t *testing.T, database *store.Store) storetest.CheckCase 
 
 // orphanCheck: the orphan sweep of ORPH-1/notes-md, whose document was removed, waits for ORPH-1's
 // owner lock, whose holder writes a document at that address again meanwhile. The sweep reads the
-// address under the lock and leaves the node standing.
+// address under the lock, refuses the node as no orphan's (ErrNotOrphaned) and leaves it standing.
 func orphanCheck(t *testing.T, database *store.Store) storetest.CheckCase {
 	seedOrphan(t, database, "notes-md")
 	return storetest.CheckCase{
@@ -85,15 +86,19 @@ func orphanCheck(t *testing.T, database *store.Store) storetest.CheckCase {
 		Lock: storetest.HeldOwner(store.IssueOwner(orphanIssue), store.OwnerHoldStatement),
 		Write: func(ctx context.Context) string {
 			err := StateOrphanedGone(poolguard.WithTransactionTracking(ctx), database, orphanIssue+"/notes-md")
+			answer := storetest.CheckErr(err)
+			if errors.Is(err, ErrNotOrphaned) {
+				answer = "not-orphaned"
+			}
 			node, _, readErr := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, orphanIssue+"/notes-md")
 			if readErr != nil {
-				return fmt.Sprintf("err=%s node=%s", storetest.CheckErr(err), storetest.CheckErr(readErr))
+				return fmt.Sprintf("err=%s node=%s", answer, storetest.CheckErr(readErr))
 			}
-			return fmt.Sprintf("err=%s gone=%t", storetest.CheckErr(err), node.State == graphstore.StateGone)
+			return fmt.Sprintf("err=%s gone=%t", answer, node.State == graphstore.StateGone)
 		},
 		Change: changing(`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ($1, 'ORPH', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')`, orphanIssue),
-		Want: "err=nil gone=false",
+		Want: "err=not-orphaned gone=false",
 	}
 }
 
