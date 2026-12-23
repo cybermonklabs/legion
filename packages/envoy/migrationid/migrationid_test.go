@@ -177,6 +177,7 @@ func TestCheckFindsTheSeriesByItsClosingFile(t *testing.T) {
 		files []string
 	}{
 		{"unknown series", []string{"0001_a.up.sql", "0002_b.up.sql"}},
+		{"wrong file at closing number", []string{"0067_unrelated.up.sql"}},
 		{"ambiguous series", []string{"0067_phase_assignment.up.sql", "0161_delivery_run_warnings.up.sql"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

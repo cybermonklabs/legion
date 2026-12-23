@@ -36,6 +36,19 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 	return issues, nil
 }
 
+// ProjectIssues is every record of project, by key, done ones too. The filter is in the query, so
+// the read decodes no record of another project that shares the database.
+func (s *Postgres) ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	issues, err := queryIssues(ctx, tx, string(projectIssuesSQL), project)
+	if err != nil {
+		return nil, fmt.Errorf("list issues: %w", err)
+	}
+	return issues, nil
+}
+
 // LiveIssues is every record of project that is not finished, by key: each not in phase done, each
 // set back to todo (a done root a person re-admits, a parked child of a live tree), and each done
 // one that still holds a slot, which the next release of slots frees. The first two are the
