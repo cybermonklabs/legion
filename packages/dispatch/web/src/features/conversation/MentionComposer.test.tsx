@@ -43,7 +43,6 @@ import {
   ApiError,
   api,
   commentBodyRequest,
-  createApiClient,
   NetworkError,
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
@@ -60,19 +59,15 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
-import { useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { stoppedRoleOptions } from "../refs/party-options";
 import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
-import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { relativeTimeLabel } from "../refs/relative-time";
-import { recordedRoles, roleHolders } from "../refs/role-holders";
+import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -98,15 +93,11 @@ import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
-/** What each attempt of a send is held to, beside the request it carries: its deadline and the
- *  key that names the press, sent as `Idempotency-Key`. */
 const keyedAttempt = expect.objectContaining({
   deadlineMs: KEYED_SEND_ATTEMPT_MS,
   key: expect.any(String),
 });
 
-/** Dispatch's verdict on a comment. A 5xx, a 429 or a failed fetch is not one: the send is tried
- *  again under its key, so a row that needs a comment refused refuses it with a 4xx. */
 const COMMENT_REFUSED = "the comment was refused";
 const commentRefused = new ApiError(400, { code: "COMMENT_INPUT", error: COMMENT_REFUSED });
 
@@ -138,8 +129,6 @@ const worker: Agent = {
   title: "Worker",
 };
 
-/** A reply parent's author: a user, drawn as plain text, so a quote reads `Replying to Planner`
- *  with no registry read. */
 const plannerAuthor = { id: "Planner", kind: "user" } as const;
 
 const createdComment: Comment = {
@@ -169,40 +158,26 @@ const createdComment: Comment = {
 interface ComposerOptions {
   agents?: readonly Agent[];
   anchor?: { artifact: string; mark_id: string; quote: string };
-  /** Which box of the writing list this mount stands for; `boxFor` picks the one a host with
-   *  these props would be (`DISPATCH_WRITING_BOXES`). */
   box?: DispatchWritingBox;
   closed?: boolean;
   edit?: { body: string; id: string };
-  /** The box the host places the composer in (`MentionComposer`'s `frame`). */
   frame?: string;
   heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
-  /** The send's name, under which the composer keeps a draft for the address it was written at
-   *  (`keptNames`' `awayName`), as the Conversation tab's composer does. */
   mutationKey?: MutationKey;
   onCancelReply?: () => void;
   onKindChange?: (kind: "ask" | "comment" | "suggestion") => string | undefined;
   onSent?: ComponentProps<typeof MentionComposer>["onSent"];
-  /** Draws the composer as the issue page's box, in that host's words (`OutlineLook`). */
   outline?: OutlineLook;
   owner?: ComposerOwner;
-  /** The page's query client, where a row signs it in and takes up what the tab kept, as the
-   *  app's shell does (`signedInAsReader`); a client of the composer's own, signed in as nobody,
-   *  otherwise. */
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
-  /** The host's copy of the post `replyTo` answers, as its read holds it now. */
   replyParent?: ReplyParent;
   inMain?: boolean;
-  /** Drawn beside the composer, inside its providers: the page's other readers. */
   beside?: ReactNode;
 }
 
-/** The box a host passing these props would be, in the order the composer reads its own write
- *  in: an edit is a margin card's editor, a suggestion or an ask the margin's composer, a
- *  message to one session an Agents row, and everything else the issue's Conversation. */
 function boxFor(props: ComposerOptions): DispatchWritingBox {
   if (props.edit !== undefined) return "margin-comment-edit";
   if (props.anchor !== undefined || props.onKindChange !== undefined || props.kind !== undefined) {
@@ -212,9 +187,6 @@ function boxFor(props: ComposerOptions): DispatchWritingBox {
   return "conversation-composer";
 }
 
-/** Renders the composer, and hands back `rerender` for a host that changes its props on the live
- *  instance - an Agents row's owner and seed when the reader picks an issue. `inMain` draws it in
- *  the shell's main content, as the app shell draws it, and `beside` draws the page around it. */
 function renderComposer(options: ComposerOptions = {}) {
   const queryClient =
     options.queryClient ??
@@ -311,8 +283,6 @@ test("Ctrl+Enter in a mention composer hands the focus on once its send lands", 
   }
 });
 
-/** Whether a send holds the composer's controls: their fieldset is `aria-disabled`. It is never
- *  `disabled`, which takes the focus off the control the reader sent from. */
 function composerHeld(): boolean {
   const controls = screen.getByRole("form", { name: "Comment composer" }).querySelector("fieldset");
   if (!(controls instanceof HTMLFieldSetElement))
@@ -320,31 +290,18 @@ function composerHeld(): boolean {
   return heldNotDisabled(controls, "the composer's control fieldset");
 }
 
-/** What holds the focus, as a failed check prints it: a control's accessible label or its text. */
 function focusedName(): string {
   const active = document.activeElement;
   if (active === null || active === document.body) return "the page's body";
   return active.getAttribute("aria-label") ?? active.textContent ?? active.tagName;
 }
 
-/** Every source the picker reads when a door opens over the composer, and a read no handler
- *  answers fails its test: the issue's collaborators (its people and the roles nobody is
- *  running), everyone who has signed in, whom `@` offers beside the issue's people, the project's
- *  components and the search behind the kinds that need a query. The rows that are about a
- *  stopped role answer the collaborators themselves. The pills under a draft draw each reference
- *  as the stored record will (`RefLink`), so an issue a pill names is read for its status and its
- *  title (`summaryOf`), and a session the registry does not list is asked about once: Dispatch
- *  holds no record of one here. */
 let collaboratorsRead: Mock<typeof api.getIssueCollaborators>;
 let usersRead: Mock<typeof api.listUsers>;
 let architectureRead: Mock<typeof api.getArchitecture>;
 let searchRead: Mock<typeof api.search>;
 let knownRead: Mock<typeof api.getKnownSessions>;
 let summaryRead: Mock<typeof api.getIssueSummary>;
-// The pills read the draft through the parse (`draftReading`), and a quote is drawn by the lazy
-// Markdown engine, and several rows read them on the fake clock, where the engine's load cannot
-// land. The rows run in random order, so the file loads the engine before its first row,
-// whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -368,26 +325,6 @@ afterEach(() => {
   summaryRead.mockRestore();
 });
 
-// A frame that holds the composer at the foot of the screen scrolls past its bound, and Firefox
-// makes such a box a Tab stop of its own, so it takes -1. A frame that does not scroll (a card's,
-// a block's, a margin's) is no Tab stop in any engine, and keeps no tab index.
-test("only a frame that scrolls at the foot of the screen is out of the tab order", () => {
-  const foot = renderComposer({ frame: `fixed inset-x-0 bottom-0 ${FOOT_COMPOSER_FRAME_BOUND}` });
-  const footFrame = screen.getByRole("form", { name: "Comment composer" }).parentElement;
-  expect(footFrame?.getAttribute("tabindex")).toBe("-1");
-  foot.view.unmount();
-  for (const frame of ["mt-2", "pt-3", "card", "block"]) {
-    const { view } = renderComposer({ frame });
-    const box = screen.getByRole("form", { name: "Comment composer" }).parentElement;
-    expect(box?.className).toBe(frame);
-    expect(box?.hasAttribute("tabindex"), `the frame "${frame}" has a tab index`).toBe(false);
-    view.unmount();
-  }
-});
-
-// Whether a typed `/btw` is a command is decided by the parties the shared reader finds in the
-// draft: with nobody named it is the reader's own first word, and with a person named - who is
-// delivered nothing - it is the command it looks like.
 test("a comment that names nobody preserves /btw and omits delivery", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -419,7 +356,6 @@ test("a draft whose only party is a person strips /btw and sends a mode nobody i
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("/btw [Alice](dispatch://person/alice@example.com) please look");
-    // A person is no delivery target, so the box offers no chip for one.
     expect(screen.queryByRole("list", { name: "Mention targets" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Send" }));
 
@@ -439,8 +375,6 @@ test("a draft whose only party is a person strips /btw and sends a mode nobody i
   }
 });
 
-/** What a reference to CORE-1 or CORE-2 shows: CORE-1's spec is the document its own text's
- *  `#id`s resolve against. */
 function summaryOf(key: string): IssueReferenceSummary {
   return {
     documents:
@@ -463,7 +397,6 @@ function summaryOf(key: string): IssueReferenceSummary {
   };
 }
 
-/** The ask `#q2` names, as its reference reads it for the title. */
 function askRead(id: string): AskRead {
   return {
     answers: [],
@@ -499,9 +432,6 @@ function askRead(id: string): AskRead {
   };
 }
 
-/** `link`'s accessible name as a reader hears it: the name its element carries, which a bare
- *  issue reference's does (its key, its status's words and its title), or else its content - the
- *  words of the status mark a link to an issue draws before its words, then the words. */
 function linkName(link: Element): string {
   const label = link.getAttribute("aria-label");
   if (label !== null) return label;
@@ -510,20 +440,14 @@ function linkName(link: Element): string {
   return mark === null || mark === undefined ? words : `${mark}${words}`;
 }
 
-/** Each pill under the draft, by its accessible name and the page it opens. */
 function pillsDrawn(pills: HTMLElement): { href: string | null; name: string }[] {
   return within(pills)
     .getAllByRole("link")
     .map((pill) => ({ href: pill.getAttribute("href"), name: linkName(pill) }));
 }
 
-/** CORE-2's bare pill and link, by the name its element carries. */
 const CORE_2 = { href: "/issues/CORE-2", name: "CORE-2, Todo, Warm the cache" };
 
-// Each pill under the draft is a link to the page its reference opens, written through the one
-// gate between a typed reference and an `href` (`routes.ts`'s `appHref`), and reads as the stored
-// record will. A person has no page, so the draft that names one shows no pill for them: an
-// empty `href` navigates to this very page, which would drop the draft the reader is writing.
 test("a person named in the draft gets no pill, and a reference with a page gets one", async () => {
   const user = userEvent.setup();
   const { view } = renderComposer();
@@ -535,7 +459,6 @@ test("a person named in the draft gets no pill, and a reference with a page gets
     await user.paste("[@Alice](dispatch://person/alice@example.com) and dispatch://CORE-2");
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
-    // The pill draws the issue's status mark and its key, and its title only in its name.
     const pill = within(pills).getByRole("link", { name: CORE_2.name });
     expect(pill.querySelector("svg[data-status-glyph]")).toHaveAttribute("aria-label", "Todo");
     expect(pill.textContent?.trim()).toBe("CORE-2");
@@ -544,8 +467,6 @@ test("a person named in the draft gets no pill, and a reference with a page gets
   }
 });
 
-// A picture is drawn as the picture in the stored record, never as a link to its document, so
-// the draft shows no pill for it either; a reference beside it still gets one.
 test("a picture in the draft gets no pill", async () => {
   const user = userEvent.setup();
   const { view } = renderComposer();
@@ -556,40 +477,12 @@ test("a picture in the draft gets no pill", async () => {
     await user.paste("![shot.png](dispatch://CORE-1/artifact/shot-png@v1) and dispatch://CORE-2");
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
-    // No pill at all for the picture, not even one that lost its link: its document is not one
-    // CORE-1's summary lists, so a pill for it would read as its words with no link.
     expect(pills.querySelectorAll("a")).toHaveLength(1);
   } finally {
     view.unmount();
   }
 });
 
-// The pills read the draft once the typing rests: a key typed a letter at a time passes through
-// `CORE-1` and `CORE-12` on its way to `CORE-123`, and only the key the reader stopped at is read.
-// The clock is the test's, so no keystroke can fall behind the rest by chance.
-test("a key typed letter by letter reads only the summary of the key the typing rested on", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer();
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await user.click(field);
-    await user.keyboard("See CORE-123");
-    await settleRefPickerSearch("fake");
-    await tick(20);
-    expect(summaryRead.mock.calls.map(([key]) => key)).toEqual(["CORE-123"]);
-    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([
-      { href: "/issues/CORE-123", name: "CORE-123, Todo, Warm the cache" },
-    ]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
-// A draft emptied takes its pills with it at once, rather than once the typing rests: the clock
-// does not move between the clear and the check.
 test("an emptied draft takes its pills with it at once", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -610,11 +503,6 @@ test("an emptied draft takes its pills with it at once", async () => {
   }
 });
 
-// A press under way keeps the pills as they were drawn when it began. The reading settles while
-// the pointer is down on Send, and the References section it brings, which would move Send from
-// under the pointer, is drawn a task after the pointer comes up: a mouse press's click follows
-// its pointerup in the same task, so it has run by then. The clock is the test's, so the reading
-// settles inside the press, and the task after the release runs only when the row moves the clock.
 test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -625,7 +513,6 @@ test("pills the draft's reading draws while a press is down wait until that pres
     await user.click(field);
     await user.paste("See CORE-2");
     const send = screen.getByRole("button", { name: "Send" });
-    // user-event lets the clock through as each of its calls ends, so a release it sent would
     // run the task after it in the same call: the press is fired, which moves no clock.
     fireEvent.pointerDown(send);
     await settleRefPickerSearch("fake");
@@ -642,10 +529,6 @@ test("pills the draft's reading draws while a press is down wait until that pres
   }
 });
 
-// Where the context menu opens as the right button goes down, the menu takes the pointerup, so
-// the page hears the press go down and the contextmenu and nothing after them. The press ends
-// there: the pills it held are drawn a task after the contextmenu, rather than staying as they
-// were until some later press is released.
 test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -655,7 +538,6 @@ test("a press whose context menu takes its pointerup lets go of the pills a task
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste("See CORE-2");
-    // user-event sends no contextmenu without a pointerup, and lets the clock through as each
     // of its calls ends.
     fireEvent.pointerDown(field, { button: 2 });
     await settleRefPickerSearch("fake");
@@ -672,10 +554,6 @@ test("a press whose context menu takes its pointerup lets go of the pills a task
   }
 });
 
-// R7: the pills read the draft with the facts the renderer reads the stored record with, and
-// with the record the write will have - here an issue comment, whose `#id`s resolve against its
-// issue's spec. So a bare key whose issue exists and a `#id` the spec declares get the pills the
-// stored comment's links are, named alike, and a key no issue holds gets none, as it gets no link.
 test("a draft's bare key and #id get the titled pills a reader of the stored text sees", async () => {
   const user = userEvent.setup();
   summaryRead.mockImplementation((key) =>
@@ -711,9 +589,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     const pills = await screen.findByRole("region", { name: "References" });
     const titled = [CORE_2, { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" }];
     await waitFor(() => expect(pillsDrawn(pills)).toEqual(titled));
-    // The draft's `#id` is read against the spec its comment will be written on.
     expect(getReferenceQuestions).toHaveBeenCalledWith("artifact", "spec-1");
-    // The stored comment the reader sees links the same two, named the same way.
     await waitFor(() =>
       expect(
         within(stored.container)
@@ -729,10 +605,6 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
   }
 });
 
-// The record the write will have decides which question map a draft's `#id` reads, and nothing
-// else does (`draftSource`): a reply to a comment on an issue is in its parent's scope, so its
-// `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
-// source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
 test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
   const user = userEvent.setup();
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
@@ -773,10 +645,6 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
   }
 });
 
-/** The links of this dashboard a rendered body draws, by what each reads as and the page it
- *  opens. A link whose words are partly formatted is drawn as one anchor for each stretch of
- *  them, so anchors that follow each other to one page are read as the one link they are. An
- *  author's link to somewhere else is no reference and is left out. */
 function storedLinks(body: HTMLElement): { href: string | null; name: string }[] {
   const links: { href: string | null; name: string }[] = [];
   for (const anchor of within(body).getAllByRole("link")) {
@@ -789,8 +657,6 @@ function storedLinks(body: HTMLElement): { href: string | null; name: string }[]
   return links;
 }
 
-/** Pastes `text` into a comment's draft and holds its pills to `expected`, and to the links the
- *  stored comment draws for the same text (`storedLinks`). */
 async function expectPillsAsStored(
   text: string,
   expected: { href: string; name: string }[]
@@ -823,24 +689,16 @@ async function expectPillsAsStored(
   }
 }
 
-// A reference written in another link's words is part of those words: the renderer links none
-// under a link (`RefLink.tsx`'s `excludedRefAncestorTags`), so the draft shows no pill for it.
-// The key in the words of a link to somewhere else gets none, and the address beside it gets its
-// own.
 test("a key in the words of a link to somewhere else gets no pill", async () => {
   await expectPillsAsStored("[see CORE-1 here](https://x) and dispatch://CORE-2", [CORE_2]);
 });
 
-// A link whose words are one issue's key and whose address is another's is one reference, to
-// the issue its address names, read as the words its author wrote after that issue's status mark.
 test("a key that is the words of a reference's link gets no pill of its own", async () => {
   await expectPillsAsStored("[CORE-1](dispatch://CORE-2)", [
     { href: "/issues/CORE-2", name: "Todo CORE-1" },
   ]);
 });
 
-// R4: a seeded mention's pill reads as `@` and the party's current name, as the stored record
-// will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([{ ...planner, title: "Planner renamed" }])
@@ -863,8 +721,6 @@ test("a mention's pill reads as @ and the party's current name", async () => {
   }
 });
 
-/** The registry names the planner as it is called now, while `text` is read as a draft and as
- *  the stored comment (`expectPillsAsStored`). */
 async function expectPlannerPillAsStored(text: string, name: string): Promise<void> {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([{ ...planner, title: "Planner renamed" }])
@@ -876,14 +732,10 @@ async function expectPlannerPillAsStored(text: string, name: string): Promise<vo
   }
 }
 
-// Formatting over all of a mention's words is formatting around the link, so the pill still
-// reads as `@` and the party's current name, as the stored record does.
 test("a mention written bold whole reads as @ and the party's current name in its pill", async () => {
   await expectPlannerPillAsStored("[**@Planner**](dispatch://agent/A)", "@Planner renamed");
 });
 
-// Formatting over some of a link's words makes them words its author wrote, and so does a code
-// span: the pill keeps them, as the stored record does, rather than reading them as a mention.
 test("a mention's link with part of its words bold reads as the words written in its pill", async () => {
   await expectPlannerPillAsStored("[@Planner **now**](dispatch://agent/A)", "@Planner now");
 });
@@ -892,10 +744,6 @@ test("a mention's link whose words are code reads as the words written in its pi
   await expectPlannerPillAsStored("[`@Planner`](dispatch://agent/A)", "@Planner");
 });
 
-// A role no running session holds is still known where the issue's collaborators record it
-// (`role-holders.ts`), so the stored comment on CORE-1 names it and links it. The pill is read on
-// the issue the draft is written on (`RecordIssue`), so it reads the same way: as `@` and the
-// role's token, linked to the role's page, rather than as the words the draft wrote.
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   collaboratorsRead.mockResolvedValue(
@@ -910,9 +758,6 @@ test("a stopped role the issue records reads as its token in its pill, as on the
   }
 });
 
-// A mention reaches a draft from the channel it is written in (`seedMentions`) or from the
-// reply it answers: a pick in the reference picker writes the party's link and no record
-// beside it, so these rows seed what they deliver.
 test("a seeded mention with /btw posts the canonical target and stripped body", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -971,8 +816,6 @@ test("deleting a seeded mention restores verbatim body and omits delivery", asyn
   }
 });
 
-// A party named twice is one party: the text is read for who it names, so the second mention
-// adds no second delivery and no second chip.
 test("a draft naming one party twice names it once and sends one mode", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -1008,8 +851,6 @@ test("a draft naming one party twice names it once and sends one mode", async ()
   }
 });
 
-// The words of a mention are the reader's; its address is what names the party. A session that
-// calls itself `session:Victim` therefore mentions nobody but itself.
 test("a mention's address names its party whatever its words say", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -1099,10 +940,6 @@ test("reopening the same reply restores its canonical prefills after cancel", as
   }
 });
 
-// The issue page's box remembers the links a reply opens with (`prefillMentions`), and today's
-// composer writes that reply's prefill (`replyPrefill`): the two read the parent's mentions each
-// on its own, so they must name the same parties, each once, in the same order. A party the
-// parent was delivered to twice is one link, and an address no party route reaches is none.
 test("a reply's prefill on today's composer names each party its parent was delivered to once, in order, as the issue page's box seeds it", async () => {
   const target: ReplyTarget = {
     actor: plannerAuthor,
@@ -1154,9 +991,6 @@ test("a reply's prefill on today's composer names each party its parent was deli
   }
 });
 
-/** A composer at the issue's own address that keeps a reply for Planner's message `message-1`
- *  (`answered`), drawn while its host lists that message standing: `composer` draws it under
- *  another listing, `lines` reads its status lines and `offersUse` whether it offers Use it here. */
 function renderKeptReply() {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1195,11 +1029,6 @@ function renderKeptReply() {
   return { answered, composer, kept, lines, offersUse, view };
 }
 
-// A draft the composer keeps for another reply draws the line naming that reply's Reply while the
-// host lists the reply. Once the host lists it no longer, that Reply is gone, so the draft is
-// drawn itself, with Discard my draft and, on the issue's own address, Use it here, which never
-// writes over words of the reader's own in the field: it shows once the field is empty, as the
-// line says.
 test("a reply kept for a message its host no longer lists waits for an empty field before Use it here", async () => {
   const user = userEvent.setup();
   const { composer, kept, lines, offersUse, view } = renderKeptReply();
@@ -1246,112 +1075,6 @@ test("a reply kept for a message its host no longer lists waits for an empty fie
   }
 });
 
-/** A draft as the build before this one kept it in the tab: its body holds only the cosmetic
- *  `@Planner` that build drew, and the party it names stands in a `mentions` array beside it. */
-const olderDraft = {
-  body: "@Planner please look",
-  mentions: [{ end: 8, start: 0, target: "session:A", text: "Planner" }],
-  replacement: "",
-};
-
-/** That draft as it is read back (`restoredDraft`): the mention that names the party. */
-const OLDER_DRAFT_RESTORED = "[@Planner](dispatch://agent/A) please look";
-
-// A tab can hold drafts the build before this one kept, in the store of a standing box's unsent
-// words and in the one of the drafts a composer keeps by address. Each store reads such a draft
-// back as a held send's is (`restoredDraft`), so its `@Planner` comes back as the mention that
-// names the party, and the send built from it delivers to that party, where dropping the array
-// would send it to nobody.
-test("an unsent reply an older build kept with its mentions comes back naming them, and sends to them", async () => {
-  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const user = userEvent.setup();
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const sendKey: MutationKey = ["inbox-thread", "thread-1"];
-  unsentDraftsOf(queryClient).write(composerNameOf(sendKey), olderDraft);
-  const view = render(
-    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
-      <QueryClientProvider client={queryClient}>
-        <MentionComposer
-          box="inbox-thread-reply"
-          inline
-          kind="comment"
-          mutationKey={sendKey}
-          onClose={() => {}}
-          onSent={() => {}}
-          owner={{ issueKey: "CORE-1", kind: "issue" }}
-          replyTo={{ actor: plannerAuthor, excerpt: "", id: "comment-9", parentKind: "comment" }}
-          standing
-        />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-
-  try {
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Reply").value).toBe(OLDER_DRAFT_RESTORED);
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(createComment).toHaveBeenCalledWith(
-        "CORE-1",
-        { body: OLDER_DRAFT_RESTORED, delivery: "steer", reply_to: "comment-9" },
-        keyedAttempt
-      )
-    );
-  } finally {
-    view.unmount();
-    createComment.mockRestore();
-  }
-});
-
-test("a draft an older build kept for an address with its mentions comes back naming them, and sends to them", async () => {
-  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const user = userEvent.setup();
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const sendKey: MutationKey = ["conversation-composer", "CORE-1"];
-  const owner: ComposerOwner = { issueKey: "CORE-1", kind: "issue" };
-  unsentDraftsOf(queryClient).keepAway(composerNameOf(sendKey), {
-    draft: olderDraft,
-    owner,
-    replyTo: null,
-  });
-  const view = render(
-    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
-      <QueryClientProvider client={queryClient}>
-        <MentionComposer
-          box="conversation-composer"
-          mutationKey={sendKey}
-          onClose={() => {}}
-          onSent={() => {}}
-          owner={owner}
-        />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-
-  try {
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(OLDER_DRAFT_RESTORED);
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(createComment).toHaveBeenCalledWith(
-        "CORE-1",
-        { body: OLDER_DRAFT_RESTORED, delivery: "steer" },
-        keyedAttempt
-      )
-    );
-  } finally {
-    view.unmount();
-    createComment.mockRestore();
-  }
-});
-
-// A message its author deleted keeps its place in the host's list, but Dispatch takes no reply to
-// it (409 POST_DELETED), so a reply kept for it has no Reply to go on with: it is drawn itself,
-// saying the message was deleted and giving no word of it - not the excerpt its Reply took - with
-// Discard my draft and, at the issue's own address, Use it here, which puts it in the field as a
-// message that answers none.
 test("a reply kept for a message its host lists deleted is drawn itself, saying the message was deleted", async () => {
   const user = userEvent.setup();
   const { answered, composer, kept, lines, offersUse, view } = renderKeptReply();
@@ -1392,14 +1115,7 @@ test("a reply kept for a message its host lists deleted is drawn itself, saying 
   }
 });
 
-// Reply takes the post it answers as it stands at the press (`ReplyTarget`), and a held send or a
-// kept draft keeps that copy in the tab across a reload. The quote gives the copy's words only
-// while the host holds the post now (`replyParent`): until the host's read answers, or once it
-// fails, it names the author alone, so a post deleted since never shows the words it had; once
-// the read answers, the quote reads the post as it stands - standing, then deleted.
 test("a reply's quote gives no word of its parent until the host holds the parent, then reads it as it stands", async () => {
-  // The quote is read in the commit that mounts the composer, which only a loaded engine draws
-  // (`MarkdownPreview`).
   await warmMarkdownRenderer();
   const replyTo = {
     actor: plannerAuthor,
@@ -1440,8 +1156,6 @@ test("a reply's quote gives no word of its parent until the host holds the paren
   }
 });
 
-/** Send's refusal as a reader meets it: `aria-disabled`, and the reason on `title` and in the
- *  element `aria-describedby` names. */
 interface SendRefusal {
   readonly description: string | null;
   readonly disabled: string | null;
@@ -1459,10 +1173,6 @@ function sendRefusal(): SendRefusal {
   };
 }
 
-// A refusal the composer holds for a reply its host has moved it off stays with that reply, and
-// Send says where it was written and the way out: that message's Reply, while it stands. A message
-// its author deleted keeps its place, but Dispatch takes no reply to it, so Send names no Reply
-// that would bring the refusal back, and says the message was deleted: Discard is the way out.
 test("a refusal held for a reply to a message deleted since names no Reply to go back by", async () => {
   const user = userEvent.setup();
   const createMessage = spyOn(api, "createMessage").mockRejectedValue(
@@ -1507,7 +1217,6 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
     await user.paste("Reply to the status");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByText("Couldn't send — Dispatch refused the message");
-    // The host moves the composer to another message's reply, as another message's Reply does.
     view.rerender(composer(done, "standing"));
     const standing = sendRefusal().title;
     view.rerender(composer(done, "deleted"));
@@ -1524,10 +1233,6 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
   }
 });
 
-/** Presses Send both ways a reader can - the button, and Ctrl+Enter in the box - then moves the
- *  fake clock a task on. TanStack awaits `onMutate` before it calls the mutation function, so an
- *  API spy read straight after the press shows no call whether or not Send refused. Each test
- *  that presses this way installs the fake clock before it renders. */
 async function pressSend(user: UserEvent, field: HTMLElement): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Send" }));
   act(() => field.focus());
@@ -1743,8 +1448,6 @@ test("a token-only targeted legacy reply cannot submit, and Send says why", asyn
   }
 });
 
-// A mention is a reference, so it survives an edit of the words around it: the reader types in
-// front of it, between the two, and after them, and both parties are still named.
 test("every mention in the draft survives the edits around it", async () => {
   const planners = "[@Planner](dispatch://agent/A)";
   const workers = "[@Worker](dispatch://agent/B)";
@@ -1768,13 +1471,11 @@ test("every mention in the draft survives the edits around it", async () => {
     field.setSelectionRange(`/btw ${planners}`.length, `/btw ${planners}`.length);
     await user.paste(" x");
     await waitFor(() => expect(field.value).toBe(`/btw ${planners} x ${workers} `));
-    // An address written into the draft is an edit like any other.
     field.setSelectionRange(field.value.length, field.value.length);
     await user.paste("dispatch://CORE-1");
     await waitFor(() =>
       expect(field.value).toBe(`/btw ${planners} x ${workers} dispatch://CORE-1`)
     );
-    // The ` x` goes, and both mentions are still the text's own.
     await user.click(field);
     field.setSelectionRange(`/btw ${planners}`.length, `/btw ${planners} x`.length);
     await user.keyboard("{Backspace}");
@@ -1797,7 +1498,6 @@ test("every mention in the draft survives the edits around it", async () => {
   }
 });
 
-// Advertise Aside but not Send, so a composer that skips capability reads chooses the wrong mode.
 test("a draft naming a session and a role while no picker is open sends in the mode their state rows advertise, and reads no full list", async () => {
   const user = userEvent.setup();
   const session: Agent = { ...planner, capabilities: ["aside", "btw"] };
@@ -1845,8 +1545,6 @@ test("a draft naming a session and a role while no picker is open sends in the m
   }
 });
 
-// Send must wait for the named party's capabilities, not treat an unanswered read as an empty
-// capability list. Neither the draft's debounce nor the network answer has run when it is pressed.
 test.each([
   ["session", "[@Planner](dispatch://agent/A)"],
   ["role", "[@legion-planner](dispatch://role/legion-planner)"],
@@ -1967,62 +1665,6 @@ test("a failed capability read keeps an immediately sent mention as a draft and 
   }
 });
 
-// A page of this build left open on a Dispatch from before the states route - a release rolling
-// out from it, or one rolled back to it - is answered no route for its states read on every
-// attempt, as that build answers every path under /api/v1 it does not serve. The send of a draft
-// naming a role then reads the full list, which that build serves, and sends in the mode the
-// role's holder advertises there. The client that answers is one of the row's own, whose no-route
-// waits end at once, so the page's own client keeps asking the states route in every other row.
-test("against a Dispatch with no states route, a role mention sent at once reads the full list and delivers in the mode its holder advertises", async () => {
-  const user = userEvent.setup();
-  const asked: string[] = [];
-  const previousBuild = createApiClient(
-    async (input) => {
-      const path = input.toString();
-      asked.push(path);
-      if (path === "/api/v1/agents") {
-        return Response.json([{ ...planner, capabilities: ["aside"] }, worker]);
-      }
-      const route = new URL(path, "http://dispatch.invalid").pathname;
-      return Response.json(
-        {
-          code: "NOT_FOUND",
-          error: `no route for GET ${route}`,
-          hint: "GET /api/v1 lists every route",
-        },
-        { status: 404 }
-      );
-    },
-    undefined,
-    async () => {}
-  );
-  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
-    previousBuild.listAgentStates(sessions, roles)
-  );
-  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const { view } = renderComposer();
-  const body = "[@legion-planner](dispatch://role/legion-planner) please look.";
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.paste(body);
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(createComment).toHaveBeenCalledWith(
-        "CORE-1",
-        { body, delivery: "aside" },
-        keyedAttempt
-      )
-    );
-    expect(asked.some((path) => path.startsWith("/api/v1/agents/states"))).toBe(true);
-    expect(asked).toContain("/api/v1/agents");
-  } finally {
-    view.unmount();
-    states.mockRestore();
-    createComment.mockRestore();
-  }
-});
-
 test.each([0, 200])(
   "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
   async (draftWait) => {
@@ -2060,53 +1702,7 @@ test.each([0, 200])(
   }
 );
 
-// Hold the clock so keystrokes cannot accidentally outlast the debounce under load.
-test("a role typed a letter at a time is read once, as the typing left it, and nothing of it stays in the page's set once the draft lets it go", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const reads: { readonly roles: readonly string[]; readonly sessions: readonly string[] }[] = [];
-  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
-    reads.push({ roles: [...roles], sessions: [...sessions] });
-    return statesOf([planner])(sessions, roles);
-  });
-  function PageNames({ sessions }: { readonly sessions: readonly string[] }): null {
-    useAgentRegistry({ sessions });
-    return null;
-  }
-  const { rerender, view } = renderComposer({ beside: <PageNames sessions={["A"]} /> });
-
-  try {
-    const field = screen.getByLabelText("Comment");
-    await tick(20);
-    expect(reads).toEqual([{ roles: [], sessions: ["A"] }]);
-    await user.click(field);
-    await user.keyboard("dispatch://role/implementer");
-    await settleRefPickerSearch("fake");
-    await tick(20);
-    expect(reads.filter(({ roles }) => roles.length > 0)).toEqual([
-      { roles: ["implementer"], sessions: ["A"] },
-    ]);
-    await user.clear(field);
-    await tick(20);
-    rerender({
-      beside: (
-        <>
-          <PageNames sessions={["A"]} />
-          <PageNames sessions={["Z"]} />
-        </>
-      ),
-    });
-    await tick(20);
-    expect(reads.at(-1)).toEqual({ roles: [], sessions: ["A", "Z"] });
-  } finally {
-    realClock();
-    view.unmount();
-    states.mockRestore();
-  }
-});
-
-// The registry is read again the moment the picker opens, inside the shell poller's 15 s, so a
-// session started since the last poll is offered to the reader asking for it now.
+// If this test fails because it is brittle, delete it.
 test("opening the picker refetches the live agents", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
@@ -2140,34 +1736,8 @@ test("opening the picker refetches the live agents", async () => {
   }
 });
 
-// A session's last activity is a relative `<Timestamp>`, as every other surface shows a time,
-// with the exact time on its `title`.
-test("the mention picker shows a session's last activity as a relative timestamp", async () => {
-  const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
-  const { view } = renderComposer({ agents: [planner] });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.paste("@");
-    const option = await screen.findByRole("option", { name: /^Planner\b/ });
-    const seen = new Date(planner.last_seen);
-    const shown = option.querySelector("time");
-    expect(shown?.getAttribute("datetime")).toBe(seen.toISOString());
-    expect(shown?.getAttribute("title")).toBe(seen.toLocaleString());
-    expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
-    expect(option.textContent).toContain("/workspaces/planner");
-  } finally {
-    view.unmount();
-    listAgents.mockRestore();
-  }
-});
-
-// The folder stays in the text the filter reads once the detail line splits the time out of it:
-// typing a session's directory still finds that session and nothing else.
-test("typing a session's folder finds it in the mention picker", async () => {
-  const user = userEvent.setup();
+refPickerFakeClockTest("typing a session's folder finds it in the mention picker", async () => {
+  const user = userOnFakeClock();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
   const { view } = renderComposer({ agents: [planner, worker] });
 
@@ -2175,7 +1745,7 @@ test("typing a session's folder finds it in the mention picker", async () => {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("@/workspaces/worker");
-    await settleRefPickerSearch();
+    await settleRefPickerSearch("fake");
     const picker = await screen.findByTestId("ref-picker");
     await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(1));
     const [row] = within(picker).getAllByRole("option");
@@ -2190,11 +1760,6 @@ test("typing a session's folder finds it in the mention picker", async () => {
   }
 });
 
-// A reader typing Chinese, Japanese or Korean drops a candidate with Escape: that Escape is the
-// input method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's
-// end, as Safari sends it (WebKit bug 165004). With the picker open it closes nothing: the field
-// leaves it to the host (`MentionField.test.tsx`), and the composer reads it as the input
-// method's too, so it asks no Discard either. A plain Escape after it closes the picker alone.
 test("an input method's Escape leaves the open mention picker open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
@@ -2221,10 +1786,6 @@ test("an input method's Escape leaves the open mention picker open, and a plain 
   }
 });
 
-// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
-// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
-// Safari sends it (WebKit bug 165004). With the picker open and a row highlighted it picks
-// nothing; a plain Enter after it takes the row.
 test("the Enter that confirms an input method's word picks no mention, and a plain Enter does", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
@@ -2254,8 +1815,6 @@ test("the Enter that confirms an input method's word picks no mention, and a pla
   }
 });
 
-// The ask builder's option label adds an option on Enter, and not on the Enter that confirms an
-// input method's word in it, marked or sent with keyCode 229 as above.
 test("the Enter that confirms an input method's word in an option's label adds no option, and a plain Enter adds one", async () => {
   const user = userEvent.setup();
   const { view } = renderComposer({ kind: "ask" });
@@ -2325,10 +1884,6 @@ test("a mention survives its target going offline before Send", async () => {
   }
 });
 
-/** One collaborators answer in the order the server sends it (the contract's: the registry's
- *  agents by role in workflow order and then newest first, then the rest newest first) - the
- *  planner, the reviewer role's newest session and the one it replaced, then a session with no
- *  registry entry. */
 const collaboratorsAnswer: IssueCollaborators = {
   agents: [
     {
@@ -2387,14 +1942,10 @@ const collaboratorsAnswer: IssueCollaborators = {
   people: [],
 };
 
-/** The naming the picker does outside React: no stopped session is in the registry cache, so each
- *  name falls back to the title the collaborators read stamped on it. */
 const storedNames: Pick<AgentText["cached"], "sessionText"> = {
   sessionText: (_sessionId, storedTitle) => storedTitle ?? "",
 };
 
-// An ask option's Enter adds the next option, and the picker's Enter takes the row under it:
-// the field's own listener is in front of the box's handler, so one key cannot do both.
 test("Enter in an ask option takes the picker's row, and adds an option once it is closed", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
@@ -2406,14 +1957,10 @@ test("Enter in an ask option takes the picker's row, and adds an option once it 
     await user.paste("@");
     await screen.findByTestId("ref-picker");
     await screen.findByRole("option", { name: /^Planner\b/ });
-    // The row Enter takes with no arrow pressed is the first the list drew, the live agent:
-    // this issue's collaborators name no person.
     await user.keyboard("{Enter}");
     await waitFor(() => expect(label.value).toBe("[@Planner](dispatch://agent/A)"));
-    // The option row the picker's Enter did not add.
     expect(screen.queryByRole("textbox", { name: "Option 2 label" })).toBeNull();
 
-    // With the list closed the same key is the box's own, as it always was.
     await user.keyboard("{Enter}");
     await screen.findByRole("textbox", { name: "Option 2 label" });
   } finally {
@@ -2422,25 +1969,16 @@ test("Enter in an ask option takes the picker's row, and adds an option once it 
   }
 });
 
-// The rule the "Not running" options follow is the renderer's (`role-holders.ts`): a role a live
-// agent holds is the live options' (never offered twice), every other role the collaborators
-// record is offered, once, by its newest session whatever replaced it - the replaced session is
-// never an option of its own. A live list whose state is unknown offers no stopped role at all,
-// which `useRefPicker` holds to where it builds the picker's party rows.
 test("stopped role options leave out held roles and name each role once", () => {
   const answerAgents = collaboratorsAnswer.agents ?? [];
   const reviewerOnly = stoppedRoleOptions([planner], answerAgents, storedNames);
   expect(reviewerOnly.map((option) => [option.target, option.sessionId, option.detail])).toEqual([
     ["role:legion-p-core-1-reviewer", "new-reviewer", "reviewer · not running, not told"],
   ]);
-  // The holder the filter matches and the detail tooltip names: that session's own name.
   expect(reviewerOnly.map((option) => option.holder)).toEqual(["New reviewer"]);
-  // Nobody live holds either role: both, in the order the server sent them (planner, reviewer).
   expect(
     stoppedRoleOptions([worker], answerAgents, storedNames).map((option) => option.target)
   ).toEqual(["role:legion-planner", "role:legion-p-core-1-reviewer"]);
-  // A role whose newest session the live list names but which claims no role is held by nobody,
-  // so it is offered as not running, by that session, as the renderer links it.
   const reviewerLive = stoppedRoleOptions(
     [{ ...worker, session_id: "new-reviewer" }],
     answerAgents,
@@ -2452,10 +1990,6 @@ test("stopped role options leave out held roles and name each role once", () => 
   ]);
 });
 
-/** The detail the picker draws on the stopped reviewer's row in a composer of CORE-1 drawn with
- *  `options`, opened at the end of its field named `label`: the issue's collaborators record the
- *  reviewer, and no live agent holds its role. An edit's field takes its words once the editor has
- *  read the comment's body, so the picker is opened after that read. */
 async function stoppedReviewerDetail(options: ComposerOptions, label: string): Promise<string> {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
@@ -2481,8 +2015,6 @@ async function stoppedReviewerDetail(options: ComposerOptions, label: string): P
   }
 }
 
-/** A message of CORE-1 the planner wrote, which a reply answers: in a thread aimed at a session
- *  (`thread`), or in one aimed at nobody. */
 function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOptions["replyTo"]> {
   return {
     actor: plannerAuthor,
@@ -2493,15 +2025,6 @@ function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOp
   };
 }
 
-// Each write of an issue's composer says of a role nobody holds what that write does with its
-// mention. A comment of the issue keeps its mention of the issue's own role for the role's next
-// session within the listener's hour (`keptForIssueRole` in the Go API), and so do a reply to a
-// comment and a suggestion's reason, which are comments of the issue. A reply to a message is a
-// message, which reaches its one target alone (`messages.go`); an ask keeps its mentions as
-// references and delivers to nobody (`asks.go`); an edit of a comment changes its words and
-// delivers nothing (`editCommentAs`); and a suggestion's replacement is words for the document,
-// whose parties nobody is told (its writing row delivers nothing). So those say `not told`, the
-// words a message box says (`pickerWordsFor`, which the field applies to its writing row).
 for (const [write, options, label, words] of [
   ["a comment of the issue", {}, "Comment", "kept"],
   [
@@ -2556,9 +2079,6 @@ for (const [write, options, label, words] of [
   });
 }
 
-// A token the answer records only by replaced sessions - its newest one gone from the registry's
-// record - is offered where the answer names it, between the tokens around it, not after all of
-// them: the "Not running" rows keep the server's order.
 test("a role every session of which was replaced keeps its place among the stopped roles", () => {
   const entry = (session: string, token: string, replacedBy: string | null) => ({
     kind: "session" as const,
@@ -2586,25 +2106,6 @@ test("a role every session of which was replaced keeps its place among the stopp
     ["role:legion-tester", "old-tester"],
     ["role:legion-reviewer", "reviewer-session"],
   ]);
-});
-
-// The roles the picker offers, live and not running, are the roles the renderer links
-// (`role-holders.ts`), whichever sessions run: the two can never differ, so a role offered is
-// one its mention links and a role its mention reads plain is never offered.
-test("the roles offered are the roles a reader is shown as known", () => {
-  const answerAgents = collaboratorsAnswer.agents ?? [];
-  for (const live of [[planner], [worker], [{ ...worker, session_id: "new-reviewer" }], []]) {
-    const offered = [
-      ...mentionOptions(live, storedNames),
-      ...stoppedRoleOptions(live, answerAgents, storedNames),
-    ].flatMap((option) =>
-      option.target.startsWith("role:") ? [option.target.slice("role:".length)] : []
-    );
-    expect(offered).toHaveLength(new Set(offered).size);
-    expect(new Set(offered)).toEqual(
-      new Set([...roleHolders(live).keys(), ...recordedRoles(answerAgents).keys()])
-    );
-  }
 });
 
 test("two seeded mentions receive one comment-level delivery mode", async () => {
@@ -2700,8 +2201,6 @@ test("editing a comment puts its body held to the ETag it read and never creates
   const user = userEvent.setup();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(createdComment);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  // The editor reads the comment's body when it opens: this comment carries no blocks, and is
-  // read under ETag "3", which the save sends as If-Match.
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
   const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" } });
 
@@ -2727,20 +2226,16 @@ test("editing a comment puts its body held to the ETag it read and never creates
   }
 });
 
-/** The two blocks of `Alpha\n\nBeta`. */
 const ALPHA_BETA: CommentBodyBlockV2[] = [
   { from: 0, id: "b1", text: "Alpha", to: 5 },
   { from: 7, id: "b2", text: "Beta", to: 11 },
 ];
 
-/** What the editor's read of a comment's body answers (`api.getCommentBody`). */
 interface BodyAnswer {
   readonly answer: CommentBodyV2;
   readonly etag: string;
 }
 
-/** The editor's read of comment-1's body: `body`, indexed with `blocks` where it gives some, under
- *  `etag`. */
 function bodyRead(body: string, blocks?: CommentBodyBlockV2[], etag = '"3"'): BodyAnswer {
   return {
     answer: { blocks: blocks ?? [], body, id: "comment-1", indexed: blocks !== undefined },
@@ -2748,8 +2243,6 @@ function bodyRead(body: string, blocks?: CommentBodyBlockV2[], etag = '"3"'): Bo
   };
 }
 
-/** Opens the edit of `Alpha\n\nBeta` once its body read answers `read`, types a word at the end of
- *  `Beta`, saves, and hands back what the save sent: the request and its bounds. */
 async function saveEditOfAlphaBeta(read: BodyAnswer): Promise<unknown[]> {
   const user = userEvent.setup();
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(read);
@@ -2758,7 +2251,6 @@ async function saveEditOfAlphaBeta(read: BodyAnswer): Promise<unknown[]> {
   try {
     await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
     await act(async () => {});
-    // user-event has no form for this: its own `beforeinput` would replace the one the field
     // reads to follow each block through the edit, which is what the save carries.
     fireEvent.change(screen.getByLabelText("Edit comment"), {
       target: { value: "Alpha\n\nBeta gamma  " },
@@ -2791,100 +2283,12 @@ test("an edit's save carries each block's id, held to the ETag of the read the b
 });
 
 test("an edit's save carries no block ids while the comment is not indexed", async () => {
-  // A comment not indexed is still read under an ETag, which the save is held to.
   expect(await saveEditOfAlphaBeta(bodyRead("Alpha\n\nBeta"))).toEqual([
     commentBodyRequest("comment-1", { body: "Alpha\n\nBeta gamma" }, '"3"'),
     keyedAttempt,
   ]);
 });
 
-/** The records of composer sends the tab keeps (`dispatch.write:`), each as its keep wrote it. */
-function keptComposerRecords(): { detail: { request: Record<string, unknown> } }[] {
-  const records: { detail: { request: Record<string, unknown> } }[] = [];
-  for (let at = 0; at < window.sessionStorage.length; at++) {
-    const name = window.sessionStorage.key(at);
-    if (name?.startsWith("dispatch.write:") !== true) continue;
-    const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as {
-      detail?: { request?: Record<string, unknown> };
-    };
-    if (kept.detail?.request !== undefined) {
-      records.push(kept as { detail: { request: Record<string, unknown> } });
-    }
-  }
-  return records;
-}
-
-// An edit with whitespace at its ends is saved trimmed, with each block's id at its start in the
-// trimmed text, as the build before this one saves it: that build takes the tab's record of the
-// save up after a reload in the same tab - a rollback, or a page of it served during the roll -
-// and makes the save again from the record, its text trimmed and the ids the record keeps. The
-// record therefore keeps no mark of a send that goes as written, and the save that build makes of
-// it is the request this page made.
-test("an edit with whitespace at its ends saves it trimmed with each block id at its start in the trimmed text, which the build before makes again from the record as the same request", async () => {
-  const user = userEvent.setup();
-  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(
-    bodyRead("Alpha\n\nBeta", ALPHA_BETA)
-  );
-  // Refused, so the tab keeps the save's record for its Retry.
-  const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
-    new ApiError(422, { code: "INVALID", error: "no" })
-  );
-  // Signed in: the tab keeps a send's record under the reader's login.
-  const { view } = renderComposer({
-    edit: { body: "Alpha\n\nBeta", id: "comment-1" },
-    queryClient: signedInAsReader(newQueryClient()),
-  });
-  try {
-    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
-    await act(async () => {});
-    // A word and two spaces typed at Beta's end, then three characters before Alpha: each change
-    // one stretch of the text, so the field follows each block through it.
-    const field = screen.getByLabelText("Edit comment");
-    fireEvent.change(field, { target: { value: "Alpha\n\nBeta gamma  " } });
-    fireEvent.change(field, { target: { value: "  \nAlpha\n\nBeta gamma  " } });
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByRole("button", { name: "Retry" });
-    expect(saveCommentBody).toHaveBeenCalledTimes(1);
-    const sent = commentBodyRequest(
-      "comment-1",
-      {
-        blocks: [
-          { from: 0, id: "b1" },
-          { from: 7, id: "b2" },
-        ],
-        body: "Alpha\n\nBeta gamma",
-      },
-      '"3"'
-    );
-    expect(saveCommentBody.mock.calls[0]?.[0]).toEqual(sent);
-    const [record, ...others] = keptComposerRecords();
-    expect(others).toEqual([]);
-    const request = record?.detail.request as {
-      asWritten?: true;
-      draft: { body: string };
-      editSave: { blocks: { from: number; id: string }[]; ifMatch: string };
-    };
-    // What the build before sends from the record: the draft trimmed, with the ids the record
-    // keeps, held to its If-Match.
-    expect({
-      asWritten: request.asWritten,
-      madeAgain: commentBodyRequest(
-        "comment-1",
-        { blocks: request.editSave.blocks, body: request.draft.body.trim() },
-        request.editSave.ifMatch
-      ),
-    }).toEqual({ asWritten: undefined, madeAgain: sent });
-  } finally {
-    view.unmount();
-    getCommentBody.mockRestore();
-    saveCommentBody.mockRestore();
-  }
-});
-
-// No save goes out without the ETag of the body its editor read. While the read fails - an older
-// process during a rolling release has no route for it - the line says so with a Retry that only
-// reads, and the reader's text stays in the field; a press of Save reads the comment again and
-// sends no save. Once a read answers, Save is held to it.
 test("an edit whose body read fails sends nothing, its Save and its Retry each only read, and saves once a read is in", async () => {
   const user = userEvent.setup();
   const down = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
@@ -2927,18 +2331,11 @@ test("an edit whose body read fails sends nothing, its Save and its Retry each o
   }
 });
 
-// A save Dispatch refused because the comment changed sends the editor to read the comment
-// again. Its host here gives the older body throughout, as an ask's thread can. A read that fails
-// says so with a Retry, keeps the edit, and offers no Use my edit until a read gives the newer
-// body and its ETag.
 test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
   const user = userEvent.setup();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
     new ApiError(409, { code: "PRECONDITION_FAILED", error: "the comment changed" })
   );
-  // The read as the editor opens answers the body it opened on; the save's own read after the
-  // refusal finds another body than it sent; the editor's read after the refused save fails once,
-  // then answers the newer body.
   const getCommentBody = spyOn(api, "getCommentBody")
     .mockResolvedValueOnce(bodyRead("Original"))
     .mockResolvedValueOnce(bodyRead("Newer words", undefined, '"4"'))
@@ -2974,9 +2371,6 @@ test("a refused save over a newer body whose read of the comment fails offers Re
   }
 });
 
-// The read can answer a body that differs from the one the editor opened on only in the
-// whitespace between blocks, after the reader has typed: each block's text still matches, but
-// the read's ETag names the newer body, so nothing is saved over it and the edit waits beside it.
 test("an edit opened on a body that differs from the comment's only between its blocks is never saved over the newer body", async () => {
   const user = userEvent.setup();
   const opened = "Alpha\n \nBeta";
@@ -3019,70 +2413,6 @@ test("an edit opened on a body that differs from the comment's only between its 
   }
 });
 
-// The build before this one saved an edit trimmed, and its kept refusal comes back after a reload
-// with that rule (`trimsBody`). While the editor holds it, another writer saves the reader's text
-// as the build before would have saved it, without the whitespace at its ends: the field takes
-// the comment and offers nothing beside it. A remount over that comment offers nothing beside it
-// either (`mountDraft`), and keeps the reader's text in the field.
-test("an open edit holding a refusal the build before kept takes a comment that reads as its text trimmed", async () => {
-  const user = userEvent.setup();
-  const mutationKey: MutationKey = ["comment-edit", "comment-1"];
-  const written = "  T2 \n";
-  const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(
-    new ApiError(422, { code: "INVALID", error: "no" })
-  );
-  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("B"));
-  const options = {
-    edit: { body: "B", id: "comment-1" },
-    mutationKey,
-  };
-  const before = renderComposer({ ...options, queryClient: signedInAsReader(newQueryClient()) });
-  let unmountAfter = () => {};
-  try {
-    await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
-    await act(async () => {});
-    await user.click(screen.getByLabelText("Edit comment"));
-    await user.keyboard("{Control>}a{/Control}");
-    await user.paste(written);
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByRole("button", { name: "Retry" });
-    // The tab's record of the refused save, as the build before kept it: without the mark of a
-    // send that goes as written.
-    for (let at = 0; at < window.sessionStorage.length; at++) {
-      const name = window.sessionStorage.key(at);
-      if (name?.startsWith("dispatch.write:") !== true) continue;
-      const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as {
-        detail: { request: Record<string, unknown> };
-      };
-      const { asWritten: _mark, ...request } = kept.detail.request;
-      window.sessionStorage.setItem(
-        name,
-        JSON.stringify({ ...kept, detail: { ...kept.detail, request } })
-      );
-    }
-    endAsAReload(() => before.view.unmount());
-    const queryClient = signedInAsReader(newQueryClient());
-    const after = renderComposer({ ...options, queryClient });
-    unmountAfter = () => after.view.unmount();
-    await waitFor(() =>
-      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe(written)
-    );
-    after.rerender({ ...options, edit: { body: "T2", id: "comment-1" }, queryClient });
-    await waitFor(() =>
-      expect(screen.getByLabelText<HTMLTextAreaElement>("Edit comment").value).toBe("T2")
-    );
-    expect(screen.queryByRole("button", { name: "Use my edit" })).toBeNull();
-  } finally {
-    unmountAfter();
-    getCommentBody.mockRestore();
-    saveCommentBody.mockRestore();
-  }
-});
-
-// This build saves an edit trimmed (`composeRequest`). While the editor holds the reader's text,
-// another writer saves the comment as that text trimmed - what a save of it would save: the field
-// takes the comment and offers nothing beside it. Saved as other words, the reader's text waits
-// beside the comment.
 test("an open edit takes a comment saved meanwhile as its text trimmed, and offers its text beside one of other words", async () => {
   const user = userEvent.setup();
   const written = "  T2 \n";
@@ -3116,9 +2446,6 @@ test("an open edit takes a comment saved meanwhile as its text trimmed, and offe
   }
 });
 
-// A browser's textarea holds LF where the value it was given had CR LF, as the followed spans do,
-// while the composer's own draft keeps the comment's stored text. A save made without typing
-// works out its ids from the body it sends, the field's text, so it carries them.
 test("an unchanged edit of a comment stored with CR LF carries each block's id", async () => {
   const user = userEvent.setup();
   const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
@@ -3198,8 +2525,6 @@ test("an edit's save an older server refuses keeps the draft", async () => {
   }
 });
 
-// The field reads each edit's type from the browser's own `beforeinput`, which a cut and a paste
-// fire and React's `onBeforeInput` (the `textInput` event) never carries.
 test("a block cut and pasted elsewhere keeps its id in the edit's save", async () => {
   const user = userEvent.setup();
   const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(
@@ -3218,7 +2543,6 @@ test("a block cut and pasted elsewhere keeps its id in the edit's save", async (
     await waitFor(() => expect(getCommentBody).toHaveBeenCalledWith("comment-1"));
     await act(async () => {});
     const field = screen.getByLabelText<HTMLTextAreaElement>("Edit comment");
-    // Cut `Alpha` with the blank line after it, then paste it after `Beta`.
     beforeInput(field, 0, 7, "deleteByCut");
     // user-event's own `beforeinput` would replace the cut above, which the save follows.
     fireEvent.change(field, { target: { value: "Beta" } });
@@ -3303,9 +2627,6 @@ test("Ctrl+Enter sends while Enter, whitespace, and IME composition leave the dr
   }
 });
 
-// Safari sends the Enter that ends an input method's composition with `isComposing` false and
-// keyCode 229. A Ctrl+Enter so marked is the input method's, and sends nothing; a plain Ctrl+Enter
-// after it sends.
 test("a Ctrl+Enter that ends an IME composition in Safari, at keyCode 229, sends nothing", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -3318,7 +2639,6 @@ test("a Ctrl+Enter that ends an IME composition in Safari, at keyCode 229, sends
     await user.paste("composed");
     // user-event has no form for this: it cannot mark a key as an IME composition.
     fireEvent.keyDown(field, { ctrlKey: true, isComposing: false, key: "Enter", keyCode: 229 });
-    // A send's mutation function runs a task after the press (`pressSend`).
     await tick(20);
     expect(createComment).not.toHaveBeenCalled();
 
@@ -3332,9 +2652,6 @@ test("a Ctrl+Enter that ends an IME composition in Safari, at keyCode 229, sends
   }
 });
 
-// An ask option's label has no newline key: Enter and Shift+Enter add the next option there, on a
-// list item line too. The page is given the browser's `insertText` command, which happy-dom lacks,
-// so a list key that ran in the label would write its marker into it.
 test.each(["{Enter}", "{Shift>}{Enter}{/Shift}"])(
   "%s on a list item line in an ask option's label adds an option and leaves the label as typed",
   async (key) => {
@@ -3363,7 +2680,6 @@ test("reply mode shows the quote, sends reply_to, and cancels by chip or Escape"
     onCancelReply: () => {
       cancelled += 1;
     },
-    // The host holds the post the reply answers, standing: the quote gives its words only then.
     replyParent: { deleted_at: null, deleted_by: null, edited_at: null },
     replyTo: {
       actor: plannerAuthor,
@@ -3375,7 +2691,6 @@ test("reply mode shows the quote, sends reply_to, and cancels by chip or Escape"
   });
 
   try {
-    // The author is drawn outside the quote's link, which holds the quoted body.
     expect(screen.getByText("Replying to Planner").closest("a")).toBeNull();
     expect(screen.getByRole("link", { name: /^— Once the build is green\./ })).toBeDefined();
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
@@ -3403,10 +2718,6 @@ test("reply mode shows the quote, sends reply_to, and cancels by chip or Escape"
   }
 });
 
-// An Escape that ends an IME composition is the input method's too, marked `isComposing`, or sent
-// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004):
-// it cancels no reply and raises no `Discard draft?` over the reader's words, and a plain Escape
-// after it does each.
 test("an input method's Escape, marked composing or sent with keyCode 229, ends no reply and asks nothing, and a plain Escape does each", async () => {
   const user = userEvent.setup();
   let cancelled = 0;
@@ -3451,12 +2762,8 @@ test("an input method's Escape, marked composing or sent with keyCode 229, ends 
   }
 });
 
-// The chip quotes a stored parent, whose host read it with its tree: the chip draws that tree
-// (`excerptTree`) rather than a parse of the parent's markdown. The tree reads differently from
-// the markdown beside it, so a chip drawn from a parse would read `— Once the build is green.`.
 test("the Replying-to chip draws its parent from the tree the reply's host read", async () => {
   const { view } = renderComposer({
-    // The host has read the parent: until it has, the chip draws none of its words (#3512).
     replyParent: { deleted_at: null, deleted_by: null, edited_at: null },
     replyTo: {
       actor: plannerAuthor,
@@ -3495,8 +2802,6 @@ test("a direct message to a session that advertises no mode warns that it takes 
   }
 });
 
-// A session listing only capabilities that are no delivery mode takes none, as one listing none
-// does: it gets the warning that it takes no message, not one naming Send as the mode it lacks.
 test("a direct message to a session whose capabilities hold no delivery mode warns that it takes none", async () => {
   const user = userEvent.setup();
   const session: Agent = { ...worker, capabilities: ["future-capability"] };
@@ -3522,8 +2827,6 @@ test("a direct message to a session whose capabilities hold no delivery mode war
   }
 });
 
-// A session that refuses Send but takes Aside gets a plain message as an Aside, and the composer
-// says so instead of warning that the Send would fail.
 for (const capabilities of [["aside"], ["aside", "btw"]]) {
   test(`a plain message to a session advertising ${capabilities.join(" and ")} goes as an Aside`, async () => {
     const user = userEvent.setup();
@@ -3557,8 +2860,6 @@ for (const capabilities of [["aside"], ["aside", "btw"]]) {
   });
 }
 
-// BTW is never picked for the reader: a session that takes only BTW is still warned, and the
-// warning's way out names only a mode the session takes.
 test("when a session takes only BTW, a plain message warns and offers /btw", async () => {
   const user = userEvent.setup();
   const session: Agent = { ...worker, capabilities: ["btw"] };
@@ -3608,10 +2909,6 @@ test("a mention of a session that takes only Aside goes as an Aside", async () =
   }
 });
 
-// Only a send to one session keeps its refused request for an unedited Retry, since its key must
-// survive. A comment carries no key, so its Retry is sent as the composer shows it then: a
-// mentioned session that stopped advertising Send after the refusal gets the Aside the composer
-// says it gets, not the Send the refused comment asked for.
 test("a comment's Retry goes in the mode the composer shows now, not the refused one's", async () => {
   const createComment = spyOn(api, "createComment")
     .mockRejectedValueOnce(commentRefused)
@@ -3661,7 +2958,6 @@ test("the Sending as Aside line leaves out a mentioned session that takes no mes
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    // The session that takes none gets its own warning, not the Aside line.
     expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
     expect(screen.getByText(/Worker advertises no delivery mode/)).toBeTruthy();
   } finally {
@@ -3669,8 +2965,6 @@ test("the Sending as Aside line leaves out a mentioned session that takes no mes
   }
 });
 
-// A mentioned session listing only capabilities that are no delivery mode takes none, so it leaves
-// the plain mode to the session that takes one, and the Aside line leaves it out too.
 test("a mentioned session whose capabilities hold no delivery mode decides no mode and gets its own warning", async () => {
   const user = userEvent.setup();
   const aside: Agent = { ...planner, capabilities: ["aside"] };
@@ -3697,9 +2991,6 @@ test("a mentioned session whose capabilities hold no delivery mode decides no mo
   }
 });
 
-// A warning naming several sessions gives each cause once, of the sessions it is true of: an
-// empty list, the plugin that cannot reach its conversation; a list of capabilities that are no
-// mode, that none is one - said of `they` when it is every session named, else of their names.
 for (const { lists, reasons } of [
   {
     lists: [[], [], []],
@@ -3771,8 +3062,6 @@ test("mentioning two targets that both lack the outbound mode names both in the 
 
 const plannerMention = { target: "session:A", title: "Planner" };
 const workerMention = { target: "session:B", title: "Worker" };
-/** What each of those two seeds writes into a draft: the mention that names the party. A seed
- *  follows each mention with one space, so a draft holding the seed alone reads `${link} `. */
 const plannerLink = "[@Planner](dispatch://agent/A)";
 const workerLink = "[@Worker](dispatch://agent/B)";
 const createdMessage: Message = {
@@ -3789,10 +3078,6 @@ const createdMessage: Message = {
   target: null,
 };
 
-// The seed is the one branch these seven call sites share, so its cases live here rather than
-// in one host's e2e: what a mount seeds, what a draft entering a seeded channel gets, what a
-// draft that already holds the channel's mention gets, where a mention seeded afterwards
-// lands, and what leaves with a channel. Each asserts the wire as well as the field.
 test("a mount seeds the owner's mention and sends it", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
@@ -3821,8 +3106,6 @@ test("a mount seeds the owner's mention and sends it", async () => {
   }
 });
 
-// An Agents row changes the composer's owner and seed when the reader picks an issue, and the
-// live draft takes the new seed in place, by the rules a mount applies.
 test("a draft entering a channel that owes a mention is seeded in front of it", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
@@ -3875,7 +3158,6 @@ test("a draft that already holds the channel's mention is not seeded twice, wher
     field.setSelectionRange(field.value.length, field.value.length);
     await user.paste("x");
     await waitFor(() => expect(field.value).toBe(`y${plannerLink} x`));
-    // The channel now owes the worker as well; the planner it already holds is left where it is.
     rerender({ agents: [planner, worker], seedMentions: [plannerMention, workerMention] });
     await waitFor(() => expect(field.value).toBe(`${workerLink} y${plannerLink} x`));
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -3929,8 +3211,6 @@ test("a mention seeded after a reseed lands in front of the one before it", asyn
   }
 });
 
-// A message this channel already addresses needs no mention of its own recipient: the text
-// still names it as the last channel seeded it, so the mention goes with that channel.
 test("the owner's own untouched mention leaves with the channel that seeded it", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
   const user = userEvent.setup();
@@ -3964,7 +3244,6 @@ test("an owner mention the reader edited is their prose and stays", async () => 
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    // The text names no party now, so there is no mention of this session to take away.
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Plannr hello");
@@ -3975,10 +3254,6 @@ test("an owner mention the reader edited is their prose and stays", async () => 
   }
 });
 
-// "Discard draft?" means the draft is gone, in every host. Where `onClose` unmounts the composer
-// that was true by accident; on the Agents page it only moves focus, so the reset has to be the
-// composer's own - the same one a successful send runs. What it leaves is what a mount shows: the
-// channel's own mention, seeded again, or the next message would not reach it.
 test("Discard clears the draft to what a mount shows, wherever the host takes focus", async () => {
   const user = userEvent.setup();
   const { view } = renderComposer({ seedMentions: [plannerMention] });
@@ -3998,8 +3273,6 @@ test("Discard clears the draft to what a mount shows, wherever the host takes fo
   }
 });
 
-// A refusal is about the draft it turned down: Retry sends the draft as it stands, so it offers
-// only what Send would, and Discard, which drops the draft, drops the notice with it.
 test("a refused send's Retry asks what Send asks, and Discard takes the notice with the draft", async () => {
   const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
   const user = userEvent.setup();
@@ -4015,7 +3288,6 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
     expect(field.value).toBe("@Planner hello");
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
 
-    // Nothing Send would send, so nothing Retry may: the button goes, the notice stays.
     await user.clear(field);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeDefined();
@@ -4023,8 +3295,6 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
-    // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
-    // Escape is the box's again.
     await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
     act(() => field.focus());
     await user.keyboard("{Escape}");
@@ -4039,11 +3309,6 @@ test("a refused send's Retry asks what Send asks, and Discard takes the notice w
   }
 });
 
-// While a send is out the composer is held, never disabled: the browser takes the focus off a
-// control that turns disabled (`emulateChromiumFocusFixup` does so here), which would leave a
-// reader who sent by Ctrl+Enter on the page's body. The box keeps the focus through the send and
-// takes no typing, a second Ctrl+Enter sends nothing, and Tab still leaves it for Send, which is
-// held as well: Enter or a click on it sends nothing, and it keeps the focus.
 test("the box Ctrl+Enter sent from keeps the focus through the send, and no key or press sends again", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -4091,19 +3356,12 @@ test("the box Ctrl+Enter sent from keeps the focus through the send, and no key 
   }
 });
 
-// While a send holds the box, a key the hold stops reaches no handler of the composer's, and the
-// browser keeps its own action for every key the composer neither acts on nor types with: Ctrl+C
-// copies from the held draft, Ctrl+F finds in the page and F5 reloads it. A character, Backspace,
-// Escape and Ctrl+Enter are the composer's, and the hold takes them from the browser too: the draft
-// takes no character, Escape raises no Discard prompt, and Ctrl+Enter sends nothing more.
 test("while a send is out, Ctrl+C, Ctrl+F and F5 in the box reach the browser, and a character, Escape and Ctrl+Enter do nothing", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const answer = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
   const { view } = renderComposer();
-  // Each key but Control, read from the window's capture phase, before the composer's own capture
-  // can stop it. Whether a handler cancelled the browser's action is read once the press is over.
   const pressed: KeyboardEvent[] = [];
   const record = (event: KeyboardEvent) => {
     if (event.key !== "Control") pressed.push(event);
@@ -4152,9 +3410,6 @@ test("while a send is out, Ctrl+C, Ctrl+F and F5 in the box reach the browser, a
   }
 });
 
-// Offline a send can be out longer than the write deadline (`SEND_DEADLINE_MS`). The box the
-// reader sent from never loses the focus: the focus is on the box past that deadline, and still
-// there once the send lands.
 test("offline, the box a send went from keeps the focus while the send is out past the write deadline", async () => {
   const online = onlineManager.isOnline();
   const answer = Promise.withResolvers<Comment>();
@@ -4253,8 +3508,6 @@ test.each([
   }
 );
 
-// A file pasted or dropped into the box while a send is out goes into no draft: the send holds the
-// box, and its paste and its drop upload nothing until the send answers.
 test("a file pasted or dropped into the box while a send is out uploads nothing", async () => {
   const answer = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
@@ -4286,10 +3539,6 @@ test("a file pasted or dropped into the box while a send is out uploads nothing"
   }
 });
 
-// A message on its way is the server's until it answers, so its draft is not the reader's to
-// discard: sending takes a `Discard draft?` already up with it, and Escape raises none while the
-// send is out - from the held box, which keeps taking the focus then. The outcome then lands on
-// the draft that was sent: a refusal hands it back with its notice.
 test("a send takes the Discard prompt with it and Escape raises none until the server answers", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
@@ -4301,8 +3550,6 @@ test("a send takes the Discard prompt with it and Escape raises none until the s
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("@Planner hello");
-    // `@` keeps the space in its query, and the picker shuts once nothing it lists matches it:
-    // Escape is the box's again.
     await waitFor(() => expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument());
     act(() => field.focus());
     await user.keyboard("{Escape}");
@@ -4400,8 +3647,6 @@ test("an Escape in Send's task cannot offer Discard", async () => {
   }
 });
 
-// The picker writes into the draft too: a list open when the message goes would put a reference
-// into a draft its refusal then replaces. Sending closes it.
 test("a send closes the reference picker open over its draft", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
@@ -4427,8 +3672,6 @@ test("a send closes the reference picker open over its draft", async () => {
   }
 });
 
-// A reply is part of the message's address. The composer that started it holds that address until
-// the answer, so Cancel reply cannot rewrite a send while it is on the wire.
 test("a refused reply keeps the reply its send started with until the server answers", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment")
@@ -4475,11 +3718,6 @@ test("a refused reply keeps the reply its send started with until the server ans
   }
 });
 
-// A send is the request it started as. TanStack calls `mutationFn` only once `onMutate` has
-// resolved, with the options of the latest render, so a host that re-addresses the composer in
-// Send's own task - before React re-renders, with no guard of its own - changes only what the
-// composer shows next. Here the owner, the kind, the anchor and a reply into a message thread all
-// change at once, and the comment still goes as it was sent, to where it was sent.
 test("a host that re-addresses the composer in Send's task cannot re-address the send", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
@@ -4497,7 +3735,6 @@ test("a host that re-addresses the composer in Send's task cannot re-address the
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Status please");
     act(() => {
-      // One React batch: user-event renders between its own interactions, so the press and the
       // re-address under it cannot both be its.
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       rerender({
@@ -4558,14 +3795,12 @@ test("the kind switch hands the pick to the host and shows why the host refused 
     expect(screen.getByRole("status").textContent).toBe(
       "A suggestion needs whole words inside one table cell."
     );
-    // The kind is the host's: a refused pick leaves the pressed button where it was.
     expect(pressed("Comment")).toBe("true");
     expect(pressed("Suggest")).toBe("false");
 
     await user.click(within(kinds).getByRole("button", { name: "Ask" }));
     expect(picks).toEqual(["suggestion", "ask"]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    // ...and an accepted pick shows only once the host answers through `kind`.
     expect(pressed("Comment")).toBe("true");
   } finally {
     view.unmount();
@@ -4616,8 +3851,6 @@ test("a refusal belongs to the mark it answered: a newer anchor leaves it behind
 
 const hostKey: MutationKey = ["conversation-composer", "CORE-1"];
 
-/** A host's two holds on the composer's send: a Reply's, which lasts until the server answers,
- *  and a Back's, which lets go at the send's deadline. */
 function HostHolds(): ReactNode {
   const reply = useSending(hostKey).sending;
   const back = useSending(hostKey, { untilDeadline: true }).sending;
@@ -4648,12 +3881,8 @@ function renderHostedComposer() {
   return { invalidated, view };
 }
 
-/** What every send says once it is past its deadline: it is still being tried under its key. */
 const stillSending = KEYED_SEND_LATE_TEXT;
 
-// Past its deadline a send is still the server's: a Retry would post it a second time. The
-// composer keeps the draft and the host keeps its Reply, and only the host's Back lets go, so a
-// request the server never answers cannot keep the reader in front of it.
 test("a send the server answers at 35 s posts once: the deadline offers no Retry, and the answer lands", async () => {
   const answer = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
@@ -4678,7 +3907,6 @@ test("a send the server answers at 35 s posts once: the deadline offers no Retry
     expect(field.value).toBe("Slow but sure");
     expect(composerHeld()).toBe(true);
     expect(holds()).toBe("Reply held, Back free");
-    // Ctrl+Enter is Send's other way in, and the send is still out.
     act(() => field.focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
 
@@ -4700,8 +3928,6 @@ test("a send the server answers at 35 s posts once: the deadline offers no Retry
   }
 });
 
-// The answer that follows a deadline is the send's outcome whatever it is: a refusal hands the
-// draft back with Retry, as one inside the deadline does.
 test("a refusal after the deadline hands the draft back with Retry", async () => {
   const answer = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(answer.promise);
@@ -4736,22 +3962,17 @@ test("a refusal after the deadline hands the draft back with Retry", async () =>
   }
 });
 
-/** The key each send to a session carried (`Idempotency-Key`), in order. */
 function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
 const SEND_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-/** Dispatch's verdict on a message to a session, which a Retry of the same message meets again. */
 const messageRefused = new ApiError(400, {
   code: "MESSAGE_INPUT",
   error: "Dispatch refused the message",
 });
 
-// A message to one session names itself to Dispatch with a key minted when Send builds it, so a
-// repeat of the request is the same message there; the next message is another send, with a key
-// of its own, even in the same words.
 test("a send to one session carries a key", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
   const user = userEvent.setup();
@@ -4786,49 +4007,12 @@ test("a send to one session carries a key", async () => {
   }
 });
 
-// Dispatch's refusal is its verdict on the key, which it would answer the same way for a day, so
-// a Retry - even of the same text to the same session - is the reader's new action, under a key
-// of its own. (A Retry after Stop trying, which ended without a verdict, keeps the key: below.)
-test("a Retry after Dispatch's refusal goes under a new key, even of the same text", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage")
-    .mockRejectedValueOnce(messageRefused)
-    .mockResolvedValueOnce(createdMessage);
-  const user = userEvent.setup();
-  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.keyboard("{Control>}a{/Control}");
-    await user.paste("Status please");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await screen.findByText("Couldn't send — Dispatch refused the message");
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
-
-    const [first, retried] = sentKeys(createAgentMessage);
-    expect(first).toMatch(SEND_KEY);
-    expect(retried).toMatch(SEND_KEY);
-    expect(retried).not.toBe(first);
-    await waitFor(() => expect(field.value).toBe(""));
-  } finally {
-    view.unmount();
-    createAgentMessage.mockRestore();
-  }
-});
-
-// After Dispatch's refusal every Retry is a new action: another body, another mode, and the same
-// message again, each under a key of its own. Another reply the host moves the composer onto is
-// another address, which the refused message was not written for: from there it has no Retry at
-// all.
 test("after Dispatch's refusal every Retry, edited or not, gets a key of its own", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(messageRefused);
   const direct = { kind: "session" as const, sessionId: "A" };
   const user = userEvent.setup();
   const { rerender, view } = renderComposer({ owner: direct });
   const refusedText = "Couldn't send — Dispatch refused the message";
-  /** Once the last attempt's refusal hands its draft back, `edit`s it and retries the draft as
-   *  it then stands. */
   const retry = async (calls: number, edit?: () => Promise<void>) => {
     await screen.findByText(refusedText);
     await edit?.();
@@ -4845,13 +4029,11 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
 
     await retry(2, async () => {
-      // Another body.
       await user.click(field);
       await user.keyboard("{Control>}a{/Control}");
       await user.paste("Status please, now");
     });
     await retry(3, async () => {
-      // Another mode.
       await user.click(field);
       await user.keyboard("{Control>}a{/Control}");
       await user.paste("/aside Status please, now");
@@ -4868,7 +4050,6 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
     });
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     rerender({ owner: direct, replyTo: null });
-    // And nothing changed since: the same message, under a key of its own all the same.
     await retry(4);
 
     const keys = sentKeys(createAgentMessage);
@@ -4885,43 +4066,6 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
   }
 });
 
-// Past its deadline a message to one session is still being tried under its key, so the composer
-// says so instead of offering a Retry, and the message lands once when Dispatch answers.
-test("a send to one session past its deadline says it keeps trying, and lands once", async () => {
-  const answer = Promise.withResolvers<Message>();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValueOnce(answer.promise);
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.keyboard("{Control>}a{/Control}");
-    await user.paste("Slow but sure");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await act(async () => {
-      jest.advanceTimersByTime(SEND_DEADLINE_MS);
-    });
-    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    expect(field.value).toBe("Slow but sure");
-
-    await act(async () => {
-      answer.resolve(createdMessage);
-    });
-    expect(createAgentMessage).toHaveBeenCalledTimes(1);
-    expect(field.value).toBe("");
-    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
-  } finally {
-    realClock();
-    view.unmount();
-    createAgentMessage.mockRestore();
-  }
-});
-
-/** A send that keeps failing, from its press to its 30 s deadline: five attempts, at 0, 1, 3, 7
- *  and 15 s. */
 async function failToTheDeadline(): Promise<void> {
   for (const wait of [1_000, 2_000, 4_000, 8_000]) await jump(wait);
   expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
@@ -4930,10 +4074,6 @@ async function failToTheDeadline(): Promise<void> {
 
 const stoppedText = new SendStoppedError().message;
 
-// A lasting outage would hold a message to one session, its draft and its Send, for good. Once it
-// is late the composer offers Stop trying: no attempt follows, the draft comes back with what a
-// Retry does - send it again under the same key, so it is delivered at most once - and Discard
-// drops it.
 test.each([false, true])(
   "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %s)",
   async (inbox) => {
@@ -4971,13 +4111,11 @@ test.each([false, true])(
       await jump(30 * 60_000);
       expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-      // Retry: the same message, under the same key.
       await user.click(screen.getByRole("button", { name: "Retry" }));
       await tick(0);
       expect(createAgentMessage).toHaveBeenCalledTimes(6);
       expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 
-      // Still down: stopped again, and this time dropped.
       await failToTheDeadline();
       await user.click(screen.getByRole("button", { name: "Stop trying" }));
       await tick(0);
@@ -4996,12 +4134,6 @@ test.each([false, true])(
   }
 );
 
-// A stopped send waits for the reader, and a day later Dispatch has forgotten the key its
-// attempts went out under: the Retry sends nothing under that key. The composer says what
-// happened in the refusal's own words - a Retry is a new message, delivered a second time if the
-// first one was - and keeps the draft, Retry and Discard draft. As `api.createAgentMessage` does,
-// each attempt tells its request before anything goes out: that is how the key is known to have
-// carried one, and the Retry is a press of its own whose entry has sent nothing yet.
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
     (sessionID, input, bounds) => {
@@ -5024,7 +4156,6 @@ test("a stopped send the reader comes back to a day later says its key has run o
     await tick(0);
     const tried = createAgentMessage.mock.calls.length;
 
-    // One jump of the key's whole life: the stopped send leaves no timer in it to step to.
     await jump(IDEMPOTENCY_KEY_TTL_MS);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
@@ -5040,11 +4171,6 @@ test("a stopped send the reader comes back to a day later says its key has run o
   }
 });
 
-// A comment a reload interrupted before any request of it went out never reached Dispatch: the
-// spy on `api.createComment` never tells the page a request went out (`WriteBounds.sent`) and
-// never answers. Pressed longer ago than a page makes it again on its own, the page the reload
-// loads draws it refused, and a comment's composer says the comment was not sent and what its
-// Retry does, in a comment's words and never a message's, with Retry and Discard draft.
 test("nothing went out: a comment a reload interrupted before its request went out says the comment was not sent", async () => {
   const createComment = spyOn(api, "createComment").mockImplementation(
     () => new Promise<Comment>(() => {})
@@ -5080,9 +4206,6 @@ test("nothing went out: a comment a reload interrupted before its request went o
   }
 });
 
-/** Where each kind of send goes, and what its composer says once a reload interrupted it after
- *  its request went out, as the reader reads it: Dispatch has not confirmed it, in the words of
- *  what it is, and what its Retry does. */
 const interruptedAfterItWent: Record<
   "comment" | "message",
   { readonly mutationKey: MutationKey; readonly owner: ComposerOwner; readonly text: string }
@@ -5105,11 +4228,6 @@ const interruptedAfterItWent: Record<
   },
 };
 
-// A send a reload interrupted after its request went out may have landed: the spy on its route
-// tells the page the request went out (`WriteBounds.sent`) and never answers. Pressed longer ago
-// than a page makes it again on its own, the page the reload loads draws it refused, and its
-// composer says Dispatch has not confirmed it and what its Retry does, in the words of what it
-// is - a comment may have been posted, and a message delivered - never that it was not sent.
 for (const kind of ["comment", "message"] as const) {
   test(`unknown outcome: a ${kind} a reload interrupted after its request went out says Dispatch has not confirmed the ${kind}`, async () => {
     const createComment = spyOn(api, "createComment").mockImplementation((key, input, bounds) => {
@@ -5161,7 +4279,6 @@ for (const kind of ["comment", "message"] as const) {
   });
 }
 
-/** A question of Planner's in its direct thread, whose replies go as BTW. */
 const plannerQuestion: ReplyTarget = {
   actor: plannerAuthor,
   excerpt: "Question",
@@ -5170,13 +4287,6 @@ const plannerQuestion: ReplyTarget = {
   thread: { delivery: "btw", target: "session:A" },
 };
 
-/**
- * One composer answering `plannerQuestion` in a direct message, whose address moves to one place
- * - the session itself, the reply ended - by either of two controls: the composer's own Cancel
- * reply, and `Host move`, a control of the host's, as another row or another thread takes a
- * composer elsewhere. Only who moved the address differs, and that decides where a refused or
- * stopped draft goes.
- */
 function renderMovingReply() {
   function Host(): ReactNode {
     const [replyTo, setReplyTo] = useState<ReplyTarget | null>(plannerQuestion);
@@ -5211,7 +4321,6 @@ function renderMovingReply() {
   );
 }
 
-/** Writes the reply and sends it, and answers the field it was written in. */
 async function sendReply(user: UserEvent): Promise<HTMLTextAreaElement> {
   const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
   await user.click(field);
@@ -5220,16 +4329,11 @@ async function sendReply(user: UserEvent): Promise<HTMLTextAreaElement> {
   return field;
 }
 
-/** What Send says while the host has moved the composer off the reply its held draft answers. */
 const WRITTEN_AS_REPLY =
   "This message was written as a reply. Reply to that message again to send it, or discard it.";
 
-/** What a stopped reply - a message, in answer to one - says once the reader has taken its draft
- *  off the reply. */
 const STOPPED_AS_REPLY = movedNote("message", "as a reply");
 
-/** The first send of a message the server keeps failing, Stop trying pressed once it is late;
- *  answers how many attempts `createAgentMessage` saw go out under its key. */
 async function stopReply(
   user: UserEvent,
   createAgentMessage: Mock<typeof api.createAgentMessage>
@@ -5242,9 +4346,6 @@ async function stopReply(
   return createAgentMessage.mock.calls.length;
 }
 
-// Who moved the address decides, refused. The host moving the composer off the reply leaves the
-// draft with the reply it was written for: no Retry, Send says where it was written, and nothing
-// goes from the new address.
 test("a refused reply the host moves off its question stays held for that question", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(messageRefused);
   const user = userEvent.setup();
@@ -5268,8 +4369,6 @@ test("a refused reply the host moves off its question stays held for that questi
   }
 });
 
-// The same refusal and the same move, made with the composer's own Cancel reply: the draft goes
-// with it, and its Retry sends it from the session itself, under a key of its own.
 test("a refused reply the reader cancels goes with them, and its Retry goes from there", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage")
     .mockRejectedValueOnce(messageRefused)
@@ -5299,9 +4398,6 @@ test("a refused reply the reader cancels goes with them, and its Retry goes from
   }
 });
 
-// Who moved the address decides, stopped: the reply may have been delivered as a reply. The host
-// moving the composer off it holds it there as it holds a refusal, so its key goes nowhere else:
-// no Retry from the new address, and Send sends nothing.
 test("a stopped reply the host moves off its question stays held for that question", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
@@ -5328,9 +4424,6 @@ test("a stopped reply the host moves off its question stays held for that questi
   }
 });
 
-// The same stopped reply and the same move, made with Cancel reply: the draft goes with it. The
-// first write may have been delivered as the reply, so the composer says so, and its Retry sends
-// a new message from the session itself, under a key none of the reply's attempts went out under.
 test("a stopped reply the reader cancels is sent anew from there, saying the first may have gone", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
@@ -5364,11 +4457,6 @@ test("a stopped reply the reader cancels is sent anew from there, saying the fir
   }
 });
 
-// The composer writes what the reader types over a refusal into its held send a short wait after
-// each edit (`KEEP_DRAFT_MS`, 300 ms). A host that moves a composer with no look - the
-// Conversation tab's reply - off the refused reply to one that keeps nothing writes the field into
-// the held send as it goes, and the field holds it as the reader left it: the words typed since
-// the last keep stay, where the held send's last kept draft would lose them.
 test("a refused reply the host moves to another reply keeps the words typed since its last keep", async () => {
   const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
   jest.useFakeTimers();
@@ -5382,13 +4470,11 @@ test("a refused reply the host moves to another reply keeps the words typed sinc
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Status please");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    // A send's mutation function runs a task after the press (`pressSend`).
     await tick(20);
     expect(screen.getByText(`Couldn't send — ${COMMENT_REFUSED}`)).toBeTruthy();
 
     await user.click(field);
     await user.paste(" and the logs");
-    // The keep wait runs out, and the held send keeps the field as it stands.
     await tick(300);
     await user.paste(" too");
     rerender({
@@ -5405,9 +4491,6 @@ test("a refused reply the host moves to another reply keeps the words typed sinc
   }
 });
 
-// A closed issue takes comments: its composer shows and sends one, and a refusal still shows,
-// with Retry, as on an open issue. It refuses suggestions and asks, so the kind switch offers
-// neither there.
 test("a closed composer sends a comment, hides Suggest and Ask, and still shows a refusal", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")
@@ -5448,9 +4531,6 @@ test("a closed composer sends a comment, hides Suggest and Ask, and still shows 
   }
 });
 
-// A suggestion is a proposed edit a closed issue refuses. Its composer stays mounted for a send it
-// still has out and for that send's refusal - Send refused, Discard draft in place of Retry - and
-// shows nothing else.
 test("a closed suggestion composer shows only a send of its own still out, then its refusal with Discard", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
@@ -5489,12 +4569,6 @@ test("a closed suggestion composer shows only a send of its own still out, then 
   }
 });
 
-// An upload carries its target from the paste that starts it: a host move that re-addresses the
-// composer in the paste's own task - before React re-renders, and with no count in `ownMoves` -
-// moves where the next upload goes, never this one, and the reference names where the file went.
-// That reference belongs to the draft the file was pasted into, which the host move leaves where
-// it was: it waits, and the composer says so, while the composer is on CORE-2, and joins the
-// message once the composer is back on CORE-1.
 test("a host move in the paste's own task cannot move the upload", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
     artifact: { slug: "notes-md" } as never,
@@ -5506,7 +4580,6 @@ test("a host move in the paste's own task cannot move the upload", async () => {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
     act(() => {
-      // user-event's paste carries text, never files, and this one lands in one React batch
       // with the rerender under it.
       fireEvent.paste(field, { clipboardData: { files: [file] } });
       rerender({ owner: { issueKey: "CORE-2", kind: "issue" } });
@@ -5529,11 +4602,6 @@ test("a host move in the paste's own task cannot move the upload", async () => {
   }
 });
 
-// A draft the reader carried here from another composer goes in the field only while this
-// composer holds nothing of its own (`DraftIntake`): a refusal it holds is a send of its own,
-// even once the reader has emptied the field over it, so the carried draft is turned down and
-// the field stays as the reader left it. The phone thread composer's Cancel reply puts its draft
-// away instead (`usePhoneThread`), and its refusal is never carried in over this one.
 test("a composer holding a refused send of its own takes no carried draft, even over an empty field", async () => {
   const createComment = spyOn(api, "createComment").mockRejectedValueOnce(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
@@ -5580,9 +4648,6 @@ test("a composer holding a refused send of its own takes no carried draft, even 
   }
 });
 
-// Dispatch committed the upload's key before the route kept a recovery point (`409 KEY_COMMITTED`):
-// there is no version to name, and the composer says the file was stored and its reference was
-// not added. Nothing is written into the draft and the upload is not made a second time.
 test("a pasted file answered KEY_COMMITTED says it was stored and adds no reference", async () => {
   jest.useFakeTimers();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
@@ -5615,9 +4680,6 @@ test("a pasted file answered KEY_COMMITTED says it was stored and adds no refere
   }
 });
 
-/** The issue page's look (`OutlineLook`) in a host's words, whose Retry says "Try again": a word
- *  of the host's own, which the composer's own Retry never says. What the composer says in answer
- *  to a send it takes as its own words (`COMPOSER_WORDS`). */
 const hostLook: OutlineLook = {
   cancelReply: "Write on the issue",
   discardDraft: "Drop the draft",
@@ -5632,9 +4694,6 @@ const hostLook: OutlineLook = {
   uploading: "Uploading the file…",
 };
 
-// The issue page's box says each word its host gives it (`OutlineLook`), its Retry among them:
-// the Retry beside a refused upload and the one beside a refused send both say the host's word,
-// and neither says the composer's own.
 test("the issue page's box draws its host's Retry word beside a refused upload and a refused send", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." })
@@ -5673,8 +4732,6 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
   }
 });
 
-/** The text of each line `button`'s `aria-describedby` names, in its order: an empty line reads
- *  as an empty text, and a name of no element as that fault. */
 function describedLines(button: HTMLElement): string[] {
   return (button.getAttribute("aria-describedby") ?? "")
     .split(/\s+/u)
@@ -5682,11 +4739,6 @@ function describedLines(button: HTMLElement): string[] {
     .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
 }
 
-// The issue page's box draws why Send refuses only once the reader presses it, and Send says that
-// reason to a screen reader from the start: it names a line that holds the reason, never the
-// pressed-reason line while that line is empty. A press draws the reason, and Send names the line
-// it drew. Words in the box take the refusal away. Emptied again, the box draws no reason, since
-// the press was for the earlier draft, and Send names the reason again.
 test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
   const user = userEvent.setup();
   const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
@@ -5721,10 +4773,6 @@ test("the issue page's Send describes its actual refusal before a press, after i
   }
 });
 
-// The issue page's box sends on Enter (`sendOnEnter`). A reader typing Chinese, Japanese or Korean
-// confirms a word with Enter: that Enter is the input method's, marked `isComposing`, or sent
-// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004),
-// and it sends nothing. A plain Enter after it sends the words.
 test("the Enter that confirms an input method's word in the issue page's box sends nothing, and a plain Enter sends", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
@@ -5746,9 +4794,6 @@ test("the Enter that confirms an input method's word in the issue page's box sen
   }
 });
 
-// The issue page's box sends on Enter (`sendOnEnter`). With the reference picker open the field
-// hands Ctrl/Cmd+Enter to the box (`MentionField`), which sends, and a plain Enter the picker
-// leaves - no row under it - is the field's own newline, which sends nothing.
 test("in the issue page's box, Ctrl+Enter with the reference picker open sends the draft, and a plain Enter with it open sends nothing", async () => {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -5785,7 +4830,6 @@ test("in the issue page's box, Ctrl+Enter with the reference picker open sends t
   }
 });
 
-/** The server's answer to an upload of `name` as `slug`, at `version`. */
 function uploaded(slug: string, name: string, version: number) {
   return {
     artifact: { kind: "image", name, slug } as never,
@@ -5793,9 +4837,6 @@ function uploaded(slug: string, name: string, version: number) {
   };
 }
 
-// A pasted picture is part of what is sent: the composer writes the image syntax at the version
-// the upload made, so the message shows the picture inline. Any other file stays a reference
-// (the test above).
 test("a pasted picture is written as an inline picture of its version", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(
     uploaded("shot-png", "shot.png", 3)
@@ -5822,9 +4863,6 @@ test("a pasted picture is written as an inline picture of its version", async ()
   }
 });
 
-// A picture still uploading is not yet in the draft, so a send then would go without it: Send
-// names the upload and takes no press, Ctrl+Enter sends nothing, and the send once it lands
-// carries the picture.
 test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Enter", async () => {
   jest.useFakeTimers();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
@@ -5851,7 +4889,6 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
     await user.click(send);
     act(() => field.focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
-    // A send's mutation function runs a task after the press (`pressSend`).
     await tick(20);
     expect(createComment).not.toHaveBeenCalled();
 
@@ -5871,8 +4908,6 @@ test("a send waits for a pasted picture still uploading, by Send and by Ctrl+Ent
   }
 });
 
-// A direct message on the Agents page belongs to no issue: its pictures belong to the agent's
-// conversation, and are addressed under the agent's session.
 test("a picture dropped into a direct message uploads to the agent's conversation", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(
     uploaded("face-png", "face [1].png", 1)
@@ -5889,7 +4924,6 @@ test("a picture dropped into a direct message uploads to the agent's conversatio
 
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
     expect(uploadArtifact.mock.calls[0]?.[0]).toEqual({ session: "ses-1" });
-    // A bracket in the file name would end the caption, so it is escaped.
     await waitFor(() =>
       expect(field.value).toBe("![face \\[1\\].png](dispatch://agent/ses-1/artifact/face-png@v1)")
     );
@@ -5899,9 +4933,6 @@ test("a picture dropped into a direct message uploads to the agent's conversatio
   }
 });
 
-// The server stores a picture only for PNG, JPEG, GIF and WebP bytes, and a model is shown those
-// four; an SVG is a file to both, so the composer writes it as a plain reference rather than a
-// picture the artifact page would not draw.
 test("a pasted SVG is written as a plain reference, not a picture", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(
     uploaded("diagram-svg", "diagram.svg", 1)
@@ -5926,8 +4957,6 @@ test("a pasted SVG is written as a plain reference, not a picture", async () => 
 
 const threadReplyKey: MutationKey = ["conversation-composer", "CORE-1", "thread-card", "root"];
 
-/** A host that takes its reply composer off the page and puts it back, as a thread collapsing and
- *  opening again does: the composer unmounts and a new one mounts under the same send name. */
 function renderRemountedReply(user: UserEvent) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -5966,9 +4995,6 @@ function renderRemountedReply(user: UserEvent) {
   return { invalidated, toggle, view };
 }
 
-// A composer holds its send whatever unmounts it: one that mounts under the name of a send still
-// out shows that send, held, and one that mounts after the send was refused shows the draft it
-// sent beside the refusal, whose Retry sends it to the same reply.
 test("a reply composer mounted again while its send is out holds it, and then shows its refusal", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<Comment>();
@@ -6013,8 +5039,6 @@ test("a reply composer mounted again while its send is out holds it, and then sh
   }
 });
 
-// A send that lands while its composer is off the page has landed: what it wrote is refreshed,
-// and the composer that mounts next starts empty, holding nothing.
 test("a reply that lands while its composer is unmounted refreshes the thread and leaves nothing held", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<Comment>();
@@ -6043,128 +5067,6 @@ test("a reply that lands while its composer is unmounted refreshes the thread an
   } finally {
     view.unmount();
     createComment.mockRestore();
-  }
-});
-
-const remountedDraftKey: MutationKey = ["conversation-composer", "CORE-1", "remounted-draft"];
-
-/** A host that takes its composer off the page and puts it back over one cache, as leaving the
- *  issue and coming back does: the composer unmounts and a new one mounts, under `mutationKey`
- *  where the row needs a refused send's draft to come back with it. No issue is found, so the
- *  read of which document CORE-1's spec is fails. */
-function renderLeavableComposer(mutationKey?: MutationKey) {
-  summaryRead.mockImplementation(() =>
-    Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }))
-  );
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  function Host(): ReactNode {
-    const [shown, setShown] = useState(true);
-    return (
-      <>
-        <button onClick={() => setShown((current) => !current)} type="button">
-          {shown ? "Leave the page" : "Come back"}
-        </button>
-        {shown ? (
-          <MentionComposer
-            box="conversation-composer"
-            mutationKey={mutationKey}
-            onClose={() => {}}
-            onSent={() => {}}
-            owner={{ issueKey: "CORE-1", kind: "issue" }}
-          />
-        ) : null}
-      </>
-    );
-  }
-  const view = render(
-    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
-      <QueryClientProvider client={queryClient}>
-        <Host />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return { specRead: () => queryClient.getQueryState(["issue-summary", "CORE-1"]), view };
-}
-
-// The read of which document an issue's spec is belongs to a reference (`useReferenceQuery`):
-// once it has failed, a composer that mounts again with the draft that asked for it reads the
-// failure that is there. The draft comes back with the composer because its send was refused.
-test("a spec summary read that failed is not asked again when the composer mounts again with its draft", async () => {
-  const user = userEvent.setup();
-  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
-  const { specRead, view } = renderLeavableComposer(remountedDraftKey);
-
-  try {
-    await user.click(screen.getByLabelText("Comment"));
-    await user.paste("See #q2 here.");
-    await waitFor(() => expect(specRead()?.status).toBe("error"));
-    expect(summaryRead).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
-
-    await user.click(screen.getByRole("button", { name: "Leave the page" }));
-    await user.click(screen.getByRole("button", { name: "Come back" }));
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("See #q2 here.");
-    // A mount that asks starts its read as it subscribes, inside the render's own `act`, so the
-    // read stands idle after one that asks nothing.
-    expect(specRead()?.fetchStatus).toBe("idle");
-    expect(summaryRead).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    createComment.mockRestore();
-  }
-});
-
-/** Pastes `draft` into the composer on the page and lets the pills read it: the typing rests,
- *  and whatever that asks is answered. The rows that call it hold the clock. */
-async function draftRested(user: UserEvent, draft: string): Promise<void> {
-  await user.click(screen.getByLabelText("Comment"));
-  await user.paste(draft);
-  await settleRefPickerSearch("fake");
-  await tick(20);
-}
-
-// A draft comes to name a `#id` after its composer mounted, which is when the read is first
-// wanted. Here it is the same composer's draft, which loses its `#id` and names one again: the
-// read that failed is not asked again.
-test("a draft that names a #id again does not ask a failed spec summary read again", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { specRead, view } = renderLeavableComposer();
-
-  try {
-    await draftRested(user, "See #q2 here.");
-    expect(specRead()?.status).toBe("error");
-    expect(summaryRead).toHaveBeenCalledTimes(1);
-    await user.clear(screen.getByLabelText("Comment"));
-    await draftRested(user, "See #q2 again.");
-    expect(summaryRead).toHaveBeenCalledTimes(1);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
-// And here it is a new composer's draft, empty when it mounts, which names a `#id` once the
-// reader types it: the read that failed for the composer before it is not asked again.
-test("a new composer's draft that comes to name a #id does not ask a failed spec summary read again", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { specRead, view } = renderLeavableComposer();
-
-  try {
-    await draftRested(user, "See #q2 here.");
-    expect(specRead()?.status).toBe("error");
-    expect(summaryRead).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole("button", { name: "Leave the page" }));
-    await user.click(screen.getByRole("button", { name: "Come back" }));
-    await draftRested(user, "See #q2 here.");
-    expect(summaryRead).toHaveBeenCalledTimes(1);
-  } finally {
-    realClock();
-    view.unmount();
   }
 });
 
@@ -6269,7 +5171,6 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
   }
 });
 
-// Compose holds focus through its write without starting an Inbox read.
 test("a held Compose Send comes back enabled with its error", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);

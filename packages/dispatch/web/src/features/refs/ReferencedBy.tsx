@@ -31,25 +31,14 @@ import { Timestamp } from "./Timestamp";
 import { EMPTY_CUT } from "./task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "./text-references";
 
-/** Every node kind a read of the graph answers, which `GraphNode.kind` names, each with the
- *  word the panel reads it under. A kind a newer build adds is skipped where it is met, since no
- *  read answers a node of a kind its own build does not resolve. */
 const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   artifact: "Artifact",
   ask: "Ask",
-  // A part of an ask, and a block of a comment or a message, read as the item that holds it, as
-  // the `block` below does (`blockItem`); the server answers each as a node of kind `block`.
   ask_block: "Ask",
-  // A block of a document that cites a node shows as the document holding it, linked to the
-  // block; a part of an ask, or a block of a comment or message, shows as its item
-  // (`blockItem`).
   block: "Artifact",
   comment: "Comment",
   comment_block: "Comment",
   component: "Component",
-  // A constraint, a run of the command bar, a kind of the lens catalogue, a lens, a finding of a
-  // lens and a risk read under the kind's own name until cybermonklabs/legion#2813 gives them the
-  // words a person reads.
   constraint: "constraint",
   interaction: "interaction",
   issue: "Issue",
@@ -58,13 +47,10 @@ const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   lens_kind: "lens_kind",
   message: "Message",
   message_block: "Message",
-  // The page of a role, or of a session that claimed none: it reads as whose page it is,
-  // because a reader opens the agent and not the page.
   page: "Agent page",
   person: "Person",
   result: "Result",
   risk: "risk",
-  // A role is the agent Dispatch keeps across a restart, and a session is one run of one.
   role: "Agent",
   session: "Session",
 };
@@ -76,16 +62,12 @@ const STRUCTURAL_LABELS: Partial<Record<GraphEdge["kind"], string>> = {
   blocked_by: "Blocked issue",
   child_of: "Child issue",
   followed_by: "Follower",
-  // The two kinds a typed block's `block[]` attributes make (`blocks.json`): a check or a plan
-  // task that names a requirement in `serves`, and a plan task that names another in `needs`.
-  // Read from the named block, the edge says what the citing block does for it.
   needs: "needed by",
   owned_by: "Owned item",
   replies_to: "Reply",
   serves: "served by",
 };
 
-/** Every structural edge kind the page renders: all the ones `GraphEdgeKind` names. */
 const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
   affects: true,
   anchored_to: true,
@@ -107,10 +89,6 @@ const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {
   triggered_by: true,
 };
 
-/** The other kinds the page renders: the edge kinds the `block[]` attributes of the manifest
- *  this page was built with make, each such attribute's name, as Go's `pmdoc.LinkKinds` reads
- *  them. A kind only a newer build's manifest declares is not among them, so the page leaves it
- *  out rather than draw it under another edge's label. */
 const MANIFEST_EDGE_KINDS = new Set(
   compiledBlockSchema.types.flatMap((type) =>
     Object.entries(type.attributes)
@@ -119,10 +97,6 @@ const MANIFEST_EDGE_KINDS = new Set(
   )
 );
 
-/** Whether a list of what references a node draws `edge`. During a release a newer Dispatch can
- *  answer with an edge kind, or a node kind at the other end, that this page does not know; every
- *  such list - this panel, and a focused row's in Details (`NodeReferences.tsx`) - leaves that
- *  edge out rather than draw it under another edge's label. */
 export function drawsEdge(edge: GraphEdge): boolean {
   return (
     (Object.hasOwn(RENDERED_EDGE_KINDS, edge.kind) || MANIFEST_EDGE_KINDS.has(edge.kind)) &&
@@ -130,12 +104,6 @@ export function drawsEdge(edge: GraphEdge): boolean {
   );
 }
 
-/** The edges a list of what references `reference` shows of a read's `edges`: those it draws
- *  (`drawsEdge`), and with `page` none whose citing item - the node, or the ask, comment or
- *  message a block of one belongs to (`blockItem`) - is an ask, comment or message of the issue
- *  `reference` names, since the new page's outline is that issue's conversation. One function, so
- *  a control that counts the list counts the rows the list shows. Undefined while there is no
- *  read. */
 export function listedEdges<E extends GraphEdge>(
   edges: readonly E[] | null | undefined,
   reference: string,
@@ -153,10 +121,6 @@ export function listedEdges<E extends GraphEdge>(
   );
 }
 
-/** The colours of the list's heading, its lines, its rows, its excerpts and its links: the
- *  application's, and with `page` the new page's own tokens (`PAGE_COLORS`), as every colour of
- *  Details is - a link in the page's ink, underlined under the pointer as the page's row controls
- *  are, and an excerpt in its muted grey. Its words are the application's on both. */
 const LIST_TOKENS = {
   app: {
     excerpt: textSecondaryOnSurface,
@@ -174,16 +138,9 @@ const LIST_TOKENS = {
   },
 } as const;
 
-/** Beyond this the row clamps the excerpt and offers to expand it. The real clamp is CSS, so
- *  this is the text shape that makes a clamp likely rather than a measurement. */
 const CLAMP_LINES = 3;
 const CLAMP_CHARACTERS = 240;
 
-/** The ask, comment or message a graph node is a block of: its parent, for a block node naming
- *  no document (`ask/<uuid>#b2`, `comment/<uuid>#b2`, `message/<uuid>#b1`); null for any
- *  other node, as the read itself carries null for a node with no parent. A part of an ask reads
- *  as its ask, as a block of a comment reads as its comment: one set of item kinds says which
- *  (`isBlockItemKind`). */
 function blockItem(
   node: GraphEdge["node"]
 ): (NonNullable<GraphEdge["node"]["parent"]> & { kind: BlockItemKind }) | null {
@@ -210,10 +167,6 @@ interface SourcePath {
   readonly route: DispatchReferenceRoute;
 }
 
-/** Where `reference`, a node's own reference as the graph returned it, opens - whatever the length
- *  of its name - with `block` (the block of a document that holds the mention) as its `#b-`
- *  fragment when the reference names no block of its own. Undefined where it opens nothing: a
- *  reference that does not parse, and a party the graph records no node for (R5). */
 function referencePath(reference: string | undefined, block?: string): SourcePath | undefined {
   const route = reference === undefined ? undefined : parseNodeReference(reference);
   const href = route === undefined ? undefined : referenceHref(route);
@@ -230,25 +183,16 @@ function referencePath(reference: string | undefined, block?: string): SourcePat
   };
 }
 
-/** An edge as the references read answers it, with its excerpt's tree (`GraphEdgeWithTrees`). */
 type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
 
 interface SourceGroup {
   readonly edges: ReadEdge[];
   readonly key: string;
   readonly label: string;
-  /** How many citing nodes the group holds: more than one only when blocks of one document, or of
-   *  one comment or message, cite the node, each then shown as a row linked to its own block. */
   readonly nodes: number;
   readonly path: SourcePath | undefined;
 }
 
-/** One entry per citing source, in the server's newest-first order: a document that both holds
- *  an ask's anchor and mentions it is one source with two rows, not two cards, and the blocks of
- *  one document, or the parts or blocks of one ask, comment or message, that cite the node are
- *  that document's or item's rows. A source of one node links to that node (a block at the
- *  block); a document or item whose blocks are its rows links to itself, and each row to its own
- *  block. */
 function groupBySource(edges: readonly ReadEdge[]): SourceGroup[] {
   const groups = new Map<string, { edges: ReadEdge[]; nodes: Set<string> }>();
   for (const edge of edges) {
@@ -277,23 +221,12 @@ function groupBySource(edges: readonly ReadEdge[]): SourceGroup[] {
   });
 }
 
-/** The citing nodes whose excerpt is the head of their own stored text. */
 const BODY_NODE_KINDS: readonly string[] = ["ask", "block", "comment", "message"];
 
-/** Whether `edge`'s excerpt is the head of a stored body rather than a title or a name. A citing
- *  block, ask, comment or message is listed by the head of its own text, and a document's
- *  mention by the block that holds it (`excerpt.block_id`): each is a bounded head the server
- *  cuts, which the renderer draws. A citing issue, document, component or session is listed by
- *  its title or name, which is one line of text already. */
 function excerptIsBody(edge: GraphEdge): boolean {
   return edge.excerpt?.block_id !== undefined || BODY_NODE_KINDS.includes(edge.node.kind);
 }
 
-/** Whether `edge`'s excerpt is a whole text read from its start, as the server reads it
- *  (`registerGraphText` in `packages/envoy/internal/dispatch/api/display_trees.go`): the opening
- *  of an ask's, a comment's or a message's own text, a part of an ask, or a name. An excerpt cut
- *  at a document's block, and the text of a block of a document, a comment or a message, is a
- *  piece cut from inside its holder's text, whose leading U+FEFF is its first character. */
 function excerptIsWholeText(edge: GraphEdge): boolean {
   const { kind, parent } = edge.node;
   if (kind === "artifact") return (edge.excerpt?.block_id ?? "") === "";
@@ -301,11 +234,6 @@ function excerptIsWholeText(edge: GraphEdge): boolean {
   return parent?.kind !== "artifact" && parent?.kind !== "comment" && parent?.kind !== "message";
 }
 
-/** The record a body excerpt is the head of, where the citing node is one a `TextSource` names:
- *  an ask, a comment or a message, or a document. A citing block is a block of its holder - a
- *  comment, an ask, a message or a document - which the node carries as its `parent`
- *  (`refs/graph.go`), so its excerpt is the holder's text and a `#id` in it names a question of
- *  the holder's document. */
 function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
   const holder = node.kind === "block" ? node.parent : node;
   return holder === null
@@ -322,22 +250,12 @@ function Excerpt({
   whole = false,
   wholeText,
 }: {
-  /** Whether the text is the head of a stored body, which the renderer draws (`excerptIsBody`). */
   rendered: boolean;
   source: TextSource | undefined;
   text: string;
   tokens: { readonly excerpt: string; readonly link: string };
-  /** The server's reading of the head as it cut it, so the page parses none of it. The head is a
-   *  cut of its text, so each mount draws it with the cut's scope: the server reads the tree with
-   *  the task form's comment already left out where it can tell, and names none to hide, so the
-   *  page hides none of its own (`EMPTY_CUT`). */
   tree: DisplayTree | undefined;
-  /** Whether the excerpt is drawn whole, as the new page's Details draws each one (`page`): with
-   *  no clamp and no Show more, a long word broken where it must be rather than run past its row.
-   *  Every other page passes nothing, and the excerpt clamps as it always has. */
   whole?: boolean;
-  /** Whether the text is a whole text read from its start (`excerptIsWholeText`), whose leading
-   *  U+FEFF the renderer's reading drops, rather than a piece cut from inside its holder's text. */
   wholeText: boolean;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
@@ -355,7 +273,7 @@ function Excerpt({
       </div>
     ) : (
       <p className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}>
-        {/* A title or a name, as the line it is: the reading list's `referenced-by-title`. */}
+        {}
         {text}
       </p>
     );
@@ -366,10 +284,6 @@ function Excerpt({
   return (
     <>
       {rendered ? (
-        // The head of a stored body, drawn by the renderer from the reading the server made of
-        // it: one clamped run until the reader opens it, the whole of it after.
-        // The type is on the element around the renderer in both, as `.dispatch-markdown` takes
-        // it from there (styles.css).
         clamped ? (
           <div className={`mt-1 text-sm ${tokens.excerpt}`}>
             <MarkdownPreview
@@ -398,7 +312,7 @@ function Excerpt({
         <p
           className={`mt-1 whitespace-pre-wrap text-sm ${clamped ? "line-clamp-3" : ""} ${tokens.excerpt}`}
         >
-          {/* A title or a name, as the line it is: the reading list's `referenced-by-title`. */}
+          {}
           {text}
         </p>
       )}
@@ -416,14 +330,6 @@ function Excerpt({
   );
 }
 
-/** The control every host uses: the count comes from the list response the page already read,
- *  so a card or a header costs no graph request until the reader opens its panel. A count of
- *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
- *  nothing references the node. `controls` names the panel the host renders when expanded.
- *
- *  A block of a document has no such count - no listing the tabs read carries one - so `count`
- *  is left out there and the control offers itself without one, the panel's own read being the
- *  first thing that knows. */
 export function ReferencedByToggle({
   controls,
   count,
@@ -458,9 +364,6 @@ export function ReferencedByToggle({
   );
 }
 
-/** The panel: one list of what references a node, read the first time a host renders it. Its
- *  host owns disclosure — `ReferencedByToggle` beside it, or nothing at all where the page shows
- *  the list outright — so this component has one behaviour. */
 export function ReferencedBy({
   className,
   page = false,
@@ -471,14 +374,7 @@ export function ReferencedBy({
   toggle,
 }: {
   className?: string;
-  /** Whether the list is drawn in the new page's Details: in the page's colours, and without the
-   *  issue's own asks, comments and messages, which that page's outline holds (`listedEdges`). */
   page?: boolean;
-  /** With `page`, the pages its rows are drawn in, which Details holds (`useListPages`): how
-   *  many rows the list draws, and the control under them that draws the next ones, which says
-   *  the page's words. The control is handed how many rows the whole list holds and the element
-   *  of each row by its place, which its press moves the focus to. Without it every row is
-   *  drawn. */
   pages?: {
     readonly drawn: number;
     readonly more: (
@@ -491,12 +387,7 @@ export function ReferencedBy({
    *  It is set when the reader presses Retry, and cleared if the read fails and the line stays.
    *  Details passes it and keeps the list without a failure line if a refresh fails. */
   retried?: RefObject<boolean>;
-  /** Takes Retry, so the host can hand the focus it holds on as it goes (`useFocusHandOff`). */
   retryRef?: Ref<HTMLButtonElement>;
-  /** The control that discloses this panel: its `id` (which the control names in
-   *  `aria-controls`) and the fact that it already reads `Referenced by (N)`, so the panel
-   *  carries no heading of its own under it. Absent where the page shows the list outright,
-   *  and then the panel is its own heading. */
   toggle?: { id: string };
 }): ReactNode {
   const freshness = useNewIssuePageFreshness();
@@ -504,13 +395,6 @@ export function ReferencedBy({
   const edges = listedEdges(query.data?.edges, reference, page);
   const groups = groupBySource(edges ?? []);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
-  // With `page` and `pages`, the list's rows are one sequence, each source's rows in the order
-  // its card draws them, of which the list draws the first `pages.drawn`. Each source draws
-  // those of its rows that fit in what is left of that number (`rowsLeft`), in its place in the
-  // sequence, and counts every one of its rows in the list's (`rowCount`), the count the
-  // control under the list is handed. Another source of rows drawn after these takes and counts
-  // its rows the same way, and shares the list's pages, its control and its count. A card the
-  // cut falls in draws the rows before the cut, and a card after the cut is not drawn.
   const paged = page ? pages : undefined;
   let rowCount = 0;
   if (paged !== undefined) {
@@ -523,10 +407,6 @@ export function ReferencedBy({
     });
     groups.splice(0, groups.length, ...drawnGroups);
   }
-  // Each row drawn in pages carries the list's own mark, and each card its card mark
-  // (`data-reference-card`), by which the press of the control finds the first row it drew, by
-  // its place in the sequence: the row's card where the row is its card's first, whose link
-  // names the source, and else the row itself.
   const rowsMark = useId();
   const rowAt = (index: number) => {
     const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
@@ -534,8 +414,6 @@ export function ReferencedBy({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
-  // Retry's press. Where the host notes it (`retried`), the press is noted, and forgotten again
-  // where the read it sent ends failed.
   const retry = () => {
     if (retried !== undefined) retried.current = true;
     void query.refetch({ cancelRefetch: false }).then((answer) => {
@@ -559,8 +437,7 @@ export function ReferencedBy({
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
-          {/* Held while a read of the list is out (`heldPress`), never disabled: it keeps the
-              focus and its Tab stop, and a press of it sends nothing then. */}
+          {}
           <button
             className={`font-medium underline ${tokens.link}`}
             {...heldPress(query.isFetching, retry)}
@@ -601,11 +478,7 @@ export function ReferencedBy({
                     group.nodes === 1
                       ? undefined
                       : referencePath(edge.node.ref, edge.excerpt?.block_id);
-                  // On a document's read, the block of the document the edge meets: one source
-                  // citing two of its blocks is two rows, each naming and keyed by its block.
                   const cited = referencePath(edge.block?.ref);
-                  // A citing comment or message, or a block of one, carries its post's marks: a
-                  // deleted one has no excerpt left, and the deleted line takes its place.
                   const deleted = postDeletion(edge.node);
                   return (
                     <li
@@ -644,9 +517,7 @@ export function ReferencedBy({
                           </>
                         )}
                       </div>
-                      {/* A block whose text opens with a reference longer than the server's cut
-                          has an empty excerpt that still names the block it links to: the row
-                          then draws no excerpt rather than an empty paragraph. */}
+                      {}
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
                       ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
@@ -673,10 +544,6 @@ export function ReferencedBy({
   );
 }
 
-/** The Referenced-by disclosure a typed block carries on the Spec, Verification and Plan tabs:
- *  the control, and under it, once the reader opens it, the panel that reads what points at that
- *  block. No listing those tabs read carries the block's reference count, so the control shows
- *  none and nothing is read until it is opened. */
 export function BlockReferences({ reference }: { reference: string }): ReactNode {
   const panelId = useId();
   const [open, setOpen] = useState(false);

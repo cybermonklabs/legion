@@ -12,8 +12,6 @@ import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-req
 type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
 
 interface PreparingSend {
-  /** The press Send began under, which the write keeps once the read is done (`pressOfWrite`):
-   *  the reader may have pressed again while it was out. */
   readonly focus: WritePress;
   readonly mutationKey: MutationKey;
   readonly prepare: PrepareSend;
@@ -21,46 +19,24 @@ interface PreparingSend {
   readonly visibleDraft: SentDraft | undefined;
 }
 
-/** A composer's send, read and written through the held-send store (`held-sends.ts`). */
 export interface ComposerSend {
-  /** The send its target holds - out, or refused - which a composer mounting now shows. */
   readonly held: HeldSend | undefined;
   readonly inboxThreadId: string | undefined;
-  /** The Inbox Send control alone stays held through its bounded read after success. */
   readonly readHeld: boolean;
-  /** The press of a send still reading what it needs before its write (`prepare`), which the
-   *  Inbox keeps as it keeps a held send's press; undefined once the write holds it. */
   readonly preparingFocus: WritePress | undefined;
   readonly unsettled: string | undefined;
-  /** Builds the request and sends it, unless a send under the composer's name is out, or the
-   *  refusal it holds lives at another address than the request's (`HeldSends.send`); `build`
-   *  runs only when no send is out, handed the refused send it replaces, if any - its request and
-   *  what refused it. `visibleDraft` is the text to give back if the request adds an address.
-   *  `prepare` awaits a read the request needs before it can be sent; the frozen request and
-   *  every host's controls stay held from this press through that read and the write after it. */
   readonly send: (
     build: (refused: HeldSend | undefined) => SentRequest,
     visibleDraft?: SentDraft,
     prepare?: PrepareSend
   ) => void;
-  /** Whether a send is preparing or out, past its deadline included, as of the last render. */
   readonly sending: boolean;
-  /** What refused preparation or the write: a deadline is not a refusal, and the answer that
-   *  follows one is. */
   readonly refusal: Error | undefined;
-  /** Whether a send is out now, from Send's own task on, before React has rendered it. */
   readonly sendingNow: () => boolean;
-  /** Drops a refusal, its draft with it. */
   readonly discard: () => void;
-  /** Stops trying a late send (Stop trying; `HeldSends.stop`). */
   readonly stop: () => void;
-  /** Keeps what the reader wrote over a refusal, for the composer that mounts next. */
   readonly keep: (draft: HeldDraft) => void;
-  /** Sends the refused send again as the store holds it, whatever the field shows now
-   *  (`HeldSends.retry`): Check again of an edit an older build kept, which reads the comment. */
   readonly retry: () => void;
-  /** Takes a refusal that lives at `from`, the address the composer showed, to where the reader
-   *  moved the composer with its own controls (`HeldSends.carry`). */
   readonly carry: (from: Address, to: CarriedAddress) => void;
 }
 
@@ -79,10 +55,8 @@ export function useComposerSend(
     landed,
     refused,
   }: {
-    /** Inbox Compose selects a refusal by the request's address as well as its send name. */
     readonly composeAddress?: Address;
     readonly landed: (sent: SentRequest, answer: unknown, press: WritePress) => void;
-    /** A refusal hands back exactly the draft the request turned down, not a later edit. */
     readonly refused: (held: HeldSend) => void;
   }
 ): ComposerSend {
@@ -99,7 +73,6 @@ export function useComposerSend(
       store.send(mutationKey, ready, visibleDraft, focus);
     },
     mutationKey: preparationKey,
-    // Preparation must reject offline, not pause while every host's controls stay held.
     networkMode: "always",
     retry: false,
   });
@@ -136,7 +109,6 @@ export function useComposerSend(
     retry: () => store.retry(key),
     send: (build, visibleDraft, prepare) => {
       if (store.sendingNow(key) || pending.sendingNow()) return;
-      // Freeze every field before awaiting capabilities: a host's next render cannot retarget it.
       const request = build(store.get(key, composeAddress));
       if (prepare === undefined) {
         if (preparation.error !== null) preparation.reset();

@@ -11,8 +11,6 @@ import {
 import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
-/** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
- *  `aria-disabled` alike, so a look states its cannot-press state once. */
 const LOOKS = {
   "page-send": pageSend,
   primary: primaryButton,
@@ -20,11 +18,6 @@ const LOOKS = {
   "secondary-compact": secondaryButtonCompact,
 } as const;
 
-/** Each look inside `NoTooltips`, in the new issue page's colours, on the same shape as
- *  `LOOKS`: the primary is filled with the page's ink, and refused is the page's own refused
- *  send, muted words on the hairline grey; each secondary is the page's header control, its
- *  rule and muted words on the paper, with quiet words while refused. The issue page's own
- *  send is drawn in its colours already, so it reads the same inside it. */
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
   "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
@@ -63,32 +56,18 @@ export function RefusableButton({
   type = "button",
   wordsMark,
 }: {
-  /** The label while a press is in flight, which holds the button: `aria-disabled`, and a press
-   *  that does nothing. */
   readonly busy?: string;
   readonly children: ReactNode;
-  /** Placement only: the button's look, refused or not, is this component's. */
   readonly className?: string;
-  /** The id of a line on screen that bears on the press, read after the reason. */
   readonly describedBy?: string;
-  /** `aria-disabled`, with the focus and the button's own label kept: a press does not reach
-   *  `onPress`. A press of a button that is also refused is still a refused press, which
-   *  `onRefusedPress` hears, as it does not hear a busy one. */
   readonly held?: boolean;
   readonly look?: keyof typeof LOOKS;
-  /** Told of the press as it starts, before the browser moves the focus; a host that keeps the
-   *  focus where it is prevents the event's default. */
   readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: MouseEventHandler<HTMLButtonElement>;
-  /** Told of a press the refusal swallowed, for a host whose line reads nothing until then. */
   readonly onRefusedPress?: () => void;
-  /** Why the button cannot be pressed, or null while it can. */
   readonly refusal: string | null;
-  /** The id of the line on screen that already says `refusal`. */
   readonly refusalShownBy?: string;
   readonly type?: "button" | "submit";
-  /** The mark of the words the button holds, where its host divides its own words from an
-   *  author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`). */
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -134,5 +113,4 @@ export function RefusableButton({
   );
 }
 
-// The page's looks, which the decision card's own buttons draw too (`DecisionCard.tsx`'s `TONES`).
 export { PAGE_LOOKS };

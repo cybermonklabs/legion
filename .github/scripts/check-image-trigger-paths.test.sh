@@ -1401,24 +1401,25 @@ allowlist() {
 plumbing_reason="the fixture pins it as plumbing of the image build"
 
 echo "case: every build shape is refused, and only a listed step is excused"
-# A table, not single literals: every row is a real invocation, asserting the refusal, that the
-# step is named and that the matched text is printed, so no row can pass on the zero-build
-# guard. `\n` in a body is a newline: a build under a wrapper, or after an inspecting command,
-# is the shape that hid an escape hatch in every pattern-based veto this replaced.
+# Put each shape in a separately named step so one checker run can exercise the entire table.
+# A refusal for one step cannot satisfy another step's assertions. Escaped newlines still make
+# multi-line run bodies, including builds after a command that only inspects.
+root=$(fixture build-shapes)
+declare -a build_labels=()
+declare -A build_kinds=() build_diagnostics=()
 while IFS='|' read -r label certain body; do
   [ -n "$label" ] || continue
-  root=$(fixture "build-$label")
-  run_step "$root" "$body"
-  run_check "$root"
-  check "build shape $label is refused" "$(is "$status" 1)"
-  check "  and names the step" "$(contains "$out" "Build builds an image in a run step")"
-  check "  and prints the whole command" "$(contains "$out" "builds an image in a run step ('")"
-  if [ "$certain" = "yes" ]; then
-    check "  and the list is not offered for a certain build" "$(contains "$out" "This shape cannot be listed in NOT_A_BUILD_STEPS")"
-  else
-    check "  and the last remedy asks for an id and an entry" "$(contains "$out" "give the step an \`id:\` and add")"
+  if [[ -v 'build_kinds[$label]' ]]; then
+    echo "duplicate build shape: $label" >&2
+    exit 1
   fi
-done <<'BUILDS'
+  build_labels+=("$label")
+  build_kinds[$label]=$certain
+  printf '      - name: Build %s\n        run: |\n' "$label"
+  while IFS= read -r line; do
+    printf '          %s\n' "$line"
+  done <<<"${body//\\n/$'\n'}"
+done >> "$root/.github/workflows/image.yaml" <<'BUILDS'
 docker-build-f-docker|yes|docker build -f docker/Dockerfile .
 docker-buildx-build-load|yes|docker buildx build --load -f docker/Dockerfile .
 docker-buildx-b-load|yes|docker buildx b --load -f docker/Dockerfile .
@@ -1547,6 +1548,25 @@ docker-compose-f-x-2|yes|docker compose -f x.yml run app true
 docker-compose-f-x-3|yes|docker compose -f x.yml watch
 docker-compose-f-x-4|yes|docker compose -f x.yml up -d -e X=--no-build
 BUILDS
+run_check "$root"
+prefix='::error file=.github/workflows/image.yaml::.github/workflows/image.yaml: Build '
+while IFS= read -r line; do
+  [[ $line == "$prefix"* ]] || continue
+  diagnostic=${line#"$prefix"}
+  label=${diagnostic%% *}
+  build_diagnostics[$label]=$diagnostic
+done <<< "$out"
+for label in "${build_labels[@]}"; do
+  diagnostic=${build_diagnostics[$label]-}
+  check "build shape $label is refused" "$([[ $status == 1 && -n $diagnostic ]] && echo true || echo false)"
+  check "  and names the step" "$(contains "$diagnostic" "^$label builds an image in a run step")"
+  check "  and prints the whole command" "$(contains "$diagnostic" "builds an image in a run step ('")"
+  if [ "${build_kinds[$label]}" = "yes" ]; then
+    check "  and the list is not offered for a certain build" "$(contains "$diagnostic" "This shape cannot be listed in NOT_A_BUILD_STEPS")"
+  else
+    check "  and the last remedy asks for an id and an entry" "$(contains "$diagnostic" "give the step an \`id:\` and add")"
+  fi
+done
 
 # The continuation form cannot go in the table: its body spans two lines.
 root=$(fixture build-continuation)
