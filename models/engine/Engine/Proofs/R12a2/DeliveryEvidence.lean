@@ -312,8 +312,14 @@ private def afterDenial (merge : OpaqueMerge.State) (outside : Bool) : RuleRunne
 private def afterWrongClose (merge : OpaqueMerge.State) (outside : Bool) : RuleRunner.State :=
   let s := submittedBoth merge outside
   let row := bearing (observed outside)
-  let f := withIssue s.fleet { row with row := row.row.edit .done true, closed := some close.key }
-  after s answer { f with fleet := { f.fleet with finalReplies := put f.fleet.finalReplies 2 (some .committed) } }
+  let f := s.fleet.fleet
+  let w := world s
+  let changed : Issue := { row with row := row.row.edit .done true, closed := some close.key }
+  let d := { w.dispatch with issues := put w.dispatch.issues 0 (some changed) }
+  let newFleet := { f with
+    engine := { f.engine with world := { w with dispatch := d } }
+    finalReplies := put f.finalReplies 2 (some .committed) }
+  after s answer { s.fleet with fleet := newFleet }
 
 private theorem closeEdges (merge : OpaqueMerge.State) (outside : Bool) :
     RuleRunner.Step Original (submittedBoth merge outside) .dispatch (.fleet answer) (afterDenial merge outside) ∧
@@ -485,7 +491,7 @@ private theorem genuineStopAfterRefusal (merge : OpaqueMerge.State) (outside : B
     have atId : id = 8 := by
       by_cases same : id = 8
       · exact same
-      · simp [NativeDrain.captureCommit, e, Ne.symm same] at written
+      · simp [NativeDrain.captureCommit, Ne.symm same] at written
     subst id
     have atIssue : i = 0 := by
       cases outside <;> change decide (0 = i) = true at written <;>
@@ -530,7 +536,7 @@ private theorem staleStopAfterCommit (merge : OpaqueMerge.State) (outside : Bool
     by_cases same : id = 8
     · subst id
       cases outside <;> cases written
-    · simp [NativeDrain.captureCommit, e, Ne.symm same] at written
+    · simp [NativeDrain.captureCommit, Ne.symm same] at written
 
 /-- A common, previously authenticated stop commits after the proper
 refusal and is obsolete after the mutant closes. No later agent command is
@@ -607,7 +613,7 @@ private theorem deliveredRetireRelease (merge : OpaqueMerge.State) (outside wron
     (by cases wrong <;> rfl) (by cases outside <;> cases wrong <;> rfl)
     (by cases outside <;> cases wrong <;> rfl) (by cases outside <;> cases wrong <;> rfl)
     (by cases outside <;> cases wrong <;> rfl) (by cases outside <;> cases wrong <;> rfl)
-    (Nat.zero_lt_succ _) (by cases outside <;> cases wrong <;> rfl)
+    (by cases outside <;> cases wrong <;> exact Nat.zero_lt_succ _) (by cases outside <;> cases wrong <;> rfl)
     (by cases outside <;> cases wrong <;> rfl) (by cases outside <;> cases wrong <;> rfl)
 
 /-- The two close outcomes retain their exact replies after they both retire
@@ -647,6 +653,13 @@ noncomputable def undeliveredReplyPrefix (merge : OpaqueMerge.State) (outside wr
 
 #print axioms undeliveredReplyPrefix
 
+private theorem deliveryCutElsewhere (merge : OpaqueMerge.State) (outside : Bool) (i : IssueId) (same : i ≠ 0) :
+    (world (submittedBoth merge outside)).dispatch.issues i = none := by
+  cases outside <;>
+    change put (put (put (put (put (put (fun _ : IssueId => none) 0 (some _)) 0 (some active))
+      0 (some unchecked)) 0 (some checked)) 0 (some selected)) 0 (some _) i = none <;>
+    simp only [put, ite_eq_right same]
+
 private theorem deliveredCleanIssue (merge : OpaqueMerge.State) (outside wrong : Bool) (i : IssueId) :
     (world (deliveredClean merge outside wrong)).dispatch.issues i =
       if i = 0 then some (terminalRow outside wrong) else none := by
@@ -654,11 +667,14 @@ private theorem deliveredCleanIssue (merge : OpaqueMerge.State) (outside wrong :
   · subst i
     cases outside <;> cases wrong <;> rfl
   · rw [ite_eq_right same]
-    cases outside <;> cases wrong <;>
-      simp [deliveredClean, deliveredRetired, deliveredStopAnswer, deliveredCloseAnswer,
-        CloseCleanup.released, CloseCleanup.retired, afterStop, afterWrongClose, afterDenial,
-        World.stopFamily, TimedFleet.State.afterBase, Fleet.State.applyTerminal,
-        NativeTiming.retireOlder, withIssue, after, put, same]
+    have absent := deliveryCutElsewhere merge outside i same
+    cases wrong
+    · change ((world (submittedBoth merge outside)).stopFamily close.key (bearing (observed outside))
+        (.person 0)).dispatch.issues i = none
+      simp [World.stopFamily, put, close, same, absent]
+    · change put (world (submittedBoth merge outside)).dispatch.issues 0 (some (terminalRow outside true)) i = none
+      rw [put, ite_eq_right same]
+      exact absent
 
 private theorem deliveredNoCandidate (merge : OpaqueMerge.State) (outside wrong : Bool) (i : IssueId)
     (row : Issue) (route : Admission.Route) :
@@ -727,14 +743,15 @@ private theorem deliveredTrainSettled (merge : OpaqueMerge.State) (outside wrong
     (∀ result, train.outcomes id = some result → train.recorded id ≠ none) ∧
     (∀ result, train.recorded id = some result → train.published id ≠ none) := by
   cases outside
-  · cases wrong <;> exact ⟨fun _ impossible => by cases impossible, fun _ impossible => by cases impossible⟩
-  · cases wrong <;>
-      change (∀ result, put (fun _ => none) key (some .landedOutsideProtected) id = some result →
-          put (fun _ => none) key (some .landedOutsideProtected) id ≠ none) ∧
-        (∀ result, put (fun _ => none) key (some .landedOutsideProtected) id = some result →
-          put (fun _ => none) key (some .landedOutsideProtected) id ≠ none) <;>
-      exact ⟨fun _ found absent => by rw [absent] at found; cases found,
-        fun _ found absent => by rw [absent] at found; cases found⟩
+  · cases wrong <;> exact
+      ⟨(fun _ impossible => by cases impossible), (fun _ impossible => by cases impossible)⟩
+  · let outcome := NativeFinalization.Result.landedOutsideProtected
+    let recorded := put (fun _ : NativeFinalization.DeliveryKey => none) key (some outcome) id
+    have known : ∀ result, recorded = some result → recorded ≠ none := by
+      intro _ found absent
+      rw [absent] at found
+      cases found
+    cases wrong <;> exact ⟨known, known⟩
 
 private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bool) :
     SettledTail.Settled (deliveredClean merge outside wrong) (CloseReceiptTail.done (deliveredReplies merge outside wrong)) := by
@@ -1354,7 +1371,13 @@ private theorem undeliveredSharedStates (outside : Bool) :
   obtain ⟨stateB, mailB⟩ := (undeliveredBefore deliveryMerge outside true).1 n within
   refine ⟨stateG.trans (?_ : deliveryTape deliveryMerge outside false n = _), mailG.trans mailB.symm⟩
   rw [stateB]
-  delivery_index n <;> cases outside <;> first | rfl | (simp [forkIndex, Nat.add_assoc] at before; omega)
+  by_cases boot : n ≤ 6
+  · simp only [deliveryTape, boot, ite_true]
+  · have small : n ≤ 16 := by cases outside <;> simp [forkIndex] at before <;> omega
+    have phases : n = 7 ∨ n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨
+        n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 := by omega
+    rcases phases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      cases outside <;> first | rfl | (simp [forkIndex] at before)
 
 private theorem undeliveredSharedEvents (outside : Bool) :
     ∀ n < forkIndex outside,
