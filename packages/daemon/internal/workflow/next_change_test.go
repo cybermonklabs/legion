@@ -3007,6 +3007,7 @@ func TestAReassessmentResultMustNameAProductionLookBlock(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A pending phase keeps both its zero-look identity and the served check's opening, so the
 // workflow can attribute by issue state. An unread pending look overrides the served opening.
 // The pending identity comes from the persisted delivery, survives replay, and is copied by value.

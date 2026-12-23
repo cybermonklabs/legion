@@ -1,9 +1,3 @@
-// How the GCP writer words a Secret Manager call that failed: one gRPC interceptor every call goes
-// through, which names the call and the code Secret Manager answered, and the permission it says is
-// missing, never the rest of its message, which whoever answers writes, or the class of the
-// failure of a call that did not reach Secret Manager; and the token source the client signs with,
-// which keeps its last failure for an Unauthenticated it caused.
-
 package gcp
 
 import (

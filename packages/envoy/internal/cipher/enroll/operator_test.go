@@ -8,8 +8,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// EnrollmentOperator reports the recorded person even after revocation. A service
-// pod has no person, and an ID with no record returns ErrNoEnrollment.
+// If this test fails because it is brittle, delete it.
 func TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

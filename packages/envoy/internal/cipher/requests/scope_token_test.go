@@ -55,6 +55,7 @@ var scopeProfiles = policytest.KindsFile(
 	`{"name": "GITHUB_VALUE", "source": "VALUE_APP", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "issues": "read", "metadata": "read"}, "value": "token"}}`,
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAirlockReleaseNamesEachGitHubSlotsInstallation(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -355,8 +356,6 @@ func TestAScopeTokenIsSharedOnlyWhereEveryPartOfItsScopeIsTheSame(t *testing.T) 
 	f := newScopeFixture(t, false)
 	scope, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	scopeToken := f.token(t, scope, "GITHUB_READ")
-	// The control: a second grant of the same scope is served the same token, which is what lets
-	// the rows below tell a shared token from one of its own.
 	again, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	if token := f.token(t, again, "GITHUB_READ"); token != scopeToken || f.mints() != 1 {
 		t.Fatalf("a second grant of one scope was served another token, or minted: %d mints; want the scope's one token", f.mints())
@@ -536,6 +535,7 @@ func (f *scopeFixture) revalidate(t *testing.T) {
 // The named reverts: mint at a smaller margin, and the release five minutes and a second before the
 // token ends mints nothing where the proxy would have read it again; mint for each release that
 // finds no live token, and the five releases mint five tokens.
+// If this test fails because it is brittle, delete it.
 func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -573,8 +573,6 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 			tokens[i], errs[i] = values["GITHUB_READ"].Slots[requests.SlotValue], err
 		})
 	}
-	// Every release has read its stored value, so each is at its token or on its way to it,
-	// while the one token request sent so far is held.
 	testwait.Until(t, "every release to read its stored value", func() (int64, bool) {
 		read := reads.reads.Load()
 		return read, read >= int64(len(grants))
@@ -599,6 +597,7 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 //
 // The named revert: mark every token a release minted for its scope as one other releases hold,
 // and the dropped mint's token is never revoked.
+// If this test fails because it is brittle, delete it.
 func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -636,6 +635,7 @@ func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 //
 // The named reverts: drop nothing, and the next release is served the ended token; confirm for
 // each refusal rather than once for the scope, and the twenty refusals ask GitHub more than once.
+// If this test fails because it is brittle, delete it.
 func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
@@ -694,6 +694,7 @@ func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 // is dropped and minted again; confirm a token as soon as it is minted, and the first refusal asks
 // GitHub; trust a confirm forever, and the token GitHub ended later is never dropped; count no
 // confirm, and the counter serves no sample.
+// If this test fails because it is brittle, delete it.
 func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)

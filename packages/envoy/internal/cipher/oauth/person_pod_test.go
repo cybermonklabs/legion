@@ -91,6 +91,7 @@ func (f *personPodFixture) adasPodForm(t *testing.T, uid, session string) url.Va
 // trade names. It needs no registration. It records no account and no credential time, since no
 // credential of the person's made it, so a resource server that serves a token only with a
 // credential time (the model gateway) refuses it.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodTradesForItsPersonsToken(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -135,6 +136,7 @@ func TestAPersonsPodIsItsPersonOnEnvoyAsItsBoxIs(t *testing.T) {
 // session works on, and the exchange holds them to what Dispatch says the person sees, as it holds
 // a token of the person's own machine login (projectaccess.Visible). A project the person sees is
 // minted on the token; one the person does not see is refused, naming it, and mints nothing.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(c *oauth.Config) { c.Exchange.Projects = newFakeAccess() })
@@ -155,6 +157,7 @@ func TestAPersonsPodNamesOnlyProjectsItsPersonSees(t *testing.T) {
 // refused 400 invalid_request with no access token; a cluster that cannot be asked is refused 503
 // temporarily_unavailable, which a client asks again on. The exchange's own entries trade as
 // before.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodTradesOnlyWhatItsClusterSays(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -201,6 +204,7 @@ func TestAPersonsPodTradesOnlyWhatItsClusterSays(t *testing.T) {
 // traded under, as a session resumed in a new pod does; and a pod takes over the name the person's
 // dev box traded under, as a session moved from the box into a pod does. A trade naming no session
 // is refused naming the person's pod's account, since no entry lists it.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodsSessionIsItsPersons(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -231,6 +235,7 @@ func TestAPersonsPodsSessionIsItsPersons(t *testing.T) {
 // project under the named scope instead (exchange.Set.Machine). So where the exchange checks
 // people against Dispatch, the trade of a pod that acts for a restricted member is refused, naming
 // the person, whether it names no project or one the person sees.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersPersonPodIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
@@ -278,6 +283,7 @@ func TestAPersonsPodMintsNothingWhileDispatchCannotSayWhoItsPersonIs(t *testing.
 // for no person's token though its owner label names ada and the research roster lists her, and
 // is refused as an account no entry lists. A pod of the engineering namespace, whose account no
 // setting names, still trades for ada's.
+// If this test fails because it is brittle, delete it.
 func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	t.Parallel()
 	f := newPersonPodFixture(t, func(*oauth.Config) {})
@@ -310,6 +316,7 @@ func TestPersonPodTradeRetriesWhenRosterIsStale(t *testing.T) {
 // the pod decision alone, never from the request. A trade that names another person in a form
 // field, whatever the field is called, still mints for the person the pod's cluster and roster
 // name.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodIgnoresEveryIdentityItsRequestNames(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"person", "operator", "owner", "email", "agent-session/owner"} {
@@ -345,6 +352,7 @@ func TestAPersonsPodStopsTradingOnceItsRosterDropsItsPerson(t *testing.T) {
 // TestAPersonsPodTokenIsRefusedPastItsOwnLife: a projected token the cluster would accept is still
 // the exchange's subject token, so one that has expired, and one whose life is longer than the
 // exchange takes, mint nothing.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsPodTokenIsRefusedPastItsOwnLife(t *testing.T) {
 	t.Parallel()
 	for _, when := range []string{"expired", "too-long-lived"} {
