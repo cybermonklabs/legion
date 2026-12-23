@@ -182,7 +182,7 @@ theorem submittedStartLeavesQueue (r : Runner Original) (input : InputTrace) (bo
       refine ⟨row, read, a2, ?_, ?_, wasOpen.2, wasOpen.1.2.2.1, fresh⟩
       · rw [sameEpoch]; exact wasOpen.1.1
       · intro live
-        exact ⟨live, phase, activeEpoch.trans sameEpoch, sameEpoch, by simp [NativeDrain.issueMode, a2]⟩)
+        exact ⟨live, phase, activeEpoch, rfl, by simp [NativeDrain.issueMode, a2]⟩)
     cases (pending (m+1) (by omega)).2.1.symm.trans sent.2.1
 
 #print axioms submittedStartLeavesQueue
