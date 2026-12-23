@@ -84,6 +84,10 @@ func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
 }
 
+func WithKeeperStepGuardUntil(end time.Time) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{end: end} })
+}
+
 func (c *Client) ReconnectWorkDone() bool {
 	c.reconnectQueueMu.Lock()
 	defer c.reconnectQueueMu.Unlock()

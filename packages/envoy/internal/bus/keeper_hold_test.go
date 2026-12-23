@@ -82,7 +82,7 @@ func holdKeeperUpdates(t *testing.T, keepers ...*Client) func() {
 
 func heldKeeperStepGuard(t *testing.T) ConnectOption {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return withKeeperStepGuard(time.Until(end))
+		return WithKeeperStepGuardUntil(end)
 	}
 	return withKeeperStepGuard(24 * time.Hour)
 }

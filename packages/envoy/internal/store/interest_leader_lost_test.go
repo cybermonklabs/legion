@@ -27,7 +27,11 @@ const lostReconnectWait = 20 * time.Millisecond
 func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *natsgo.Conn, *Registry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWait(untilGiveUp(t)))
+	requests := bus.WithRequestWait(untilGiveUp(t))
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		requests = bus.WithRequestWaitUntil(end)
+	}
+	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), requests)
 	conn := bustest.Fixture(client.Connection())
 	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }

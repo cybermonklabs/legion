@@ -56,7 +56,7 @@ func sessionRegistryThroughRelay(t *testing.T, sessionID string, options ...bus.
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
 	options = append([]bus.ConnectOption{bus.StartDeadline(t)}, options...)
 	if end, bounded := testwait.GiveUpAt(t); bounded {
-		options = append(options, bus.WithBucketReadTimeout(time.Until(end)))
+		options = append(options, bus.WithBucketReadTimeoutUntil(end))
 	}
 	client, err := bus.Connect([]string{relay.URL()}, options...)
 	if err != nil {

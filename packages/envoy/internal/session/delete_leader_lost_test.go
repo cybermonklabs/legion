@@ -17,9 +17,9 @@ import (
 // the registry on that client's connection, and registers sessionID with entry, the record each
 // row's read reads before the cut and again after it. It returns the relay, the client's
 // connection and the registry. The client's reads from the bucket stream's leader
-// (bus.WithBucketReadTimeout) and its JetStream requests (bus.WithRequestWait, which the
-// delete-marker read and each write's and delete's acknowledgement wait), and the registry's reads
-// (WithSessionRequestWait), wait until the test's give-up (untilGiveUp) rather than their 10 s
+// (bucketReadsUntilGiveUp) and its JetStream requests (requestsUntilGiveUp, which the delete-marker
+// read and each write's and delete's acknowledgement wait) end at the test's give-up, and the
+// registry's reads (WithSessionRequestWait) wait until it (untilGiveUp), rather than their 10 s
 // defaults, which a loaded runner can pass: a call made with no deadline of its own, as each row's
 // call made again after the reconnect is under -timeout 0, would otherwise end there. The cut call
 // must fail at the drop, before any reconnect (testnats' RequireLost). The registry is opened with
@@ -28,7 +28,7 @@ import (
 func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry) (*testnats.UnansweredRelay, *natsgo.Conn, *SessionRegistry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithRequestWait(untilGiveUp(t)))
+	client, err := bus.Connect([]string{relay.URL()}, bucketReadsUntilGiveUp(t), requestsUntilGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -39,6 +39,28 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	return relay, client.Connection(), registry
+}
+
+// requestsUntilGiveUp is the request wait of a bus client (bus.WithRequestWait's doc names each wait
+// it bounds) whose answers a row needs, ending at t's give-up (bus.WithRequestWaitUntil): each wait
+// takes the time left to the give-up as the bus arms it, so a request sent long after the client
+// connected still ends there. Under -timeout 0 it is untilGiveUp's span.
+func requestsUntilGiveUp(t testing.TB) bus.ConnectOption {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return bus.WithRequestWaitUntil(end)
+	}
+	return bus.WithRequestWait(untilGiveUp(t))
+}
+
+// bucketReadsUntilGiveUp is the bound a bus client arms itself for each read from a bucket stream's
+// leader whose caller holds no deadline of its own, ending at t's give-up
+// (bus.WithBucketReadTimeoutUntil) in place of bus.RequestTimeout's 10 s. Under -timeout 0 it is
+// untilGiveUp's span.
+func bucketReadsUntilGiveUp(t testing.TB) bus.ConnectOption {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return bus.WithBucketReadTimeoutUntil(end)
+	}
+	return bus.WithBucketReadTimeout(untilGiveUp(t))
 }
 
 // requireDeleted requires the leader of the session bucket's stream to hold a delete marker as
