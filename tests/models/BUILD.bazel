@@ -69,10 +69,17 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _MANIFEST_READS + [":quint_pin_row", "matrix-leg.sh"],
+    data = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        ":quint_pin_row",
+    ],
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
-    tools = ["git", "go", "source_tree"],
+    tools = [
+        "git",
+        "go",
+        "source_tree",
+    ],
 )
 
 # keep

@@ -527,7 +527,6 @@ filegroup(
     ],
 )
 
-
 # keep
 go_srcs(
     name = "listener_go_srcs",

@@ -4,7 +4,6 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _GOFMT_TAG = "envoy-gofmt"
 
-
 def envoy_source_checks():
     """Register formatting for this package and a suite for its descendants."""
     package = native.package_name()

@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-
 filegroup(
     name = "files",
     srcs = glob(
