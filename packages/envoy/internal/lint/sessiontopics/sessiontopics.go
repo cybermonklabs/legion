@@ -36,10 +36,18 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && allowed(name, fn.Name.Name) {
-				continue
+			var allowance string
+			var remaining int
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				allowance, remaining = allowedArgument(name, fn.Name.Name)
 			}
 			ast.Inspect(decl, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok && remaining > 0 &&
+					functionNamed(pass, call.Fun, contractsPath, "LegacyAgentSubject") &&
+					len(call.Args) == 1 && selectorPath(call.Args[0]) == allowance {
+					remaining--
+					return false
+				}
 				if buildsAgentSubject(pass, node) {
 					report.Reportf(pass, node.Pos(), "build direct agent subjects through addDirectSession")
 					return false
@@ -51,21 +59,59 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func allowed(file, function string) bool {
+func allowedArgument(file, function string) (string, int) {
 	switch file + ":" + function {
-	case "publisher.go:addDirectSession", "mentions.go:routeTopic", "mentions.go:ofASessionsOwnTopic",
-		"batch.go:key", "role.go:forward":
-		return true
+	case "publisher.go:addDirectSession":
+		return "sessionID", 2
+	case "mentions.go:routeTopic":
+		return "parsed.ID", 1
+	case "mentions.go:ofASessionsOwnTopic":
+		return "c.key", 1
+	case "batch.go:key":
+		return "d.forward.holder", 1
+	case "role.go:forward":
+		return "f.holder", 1
 	}
-	return false
+	return "", 0
+}
+
+func selectorPath(expr ast.Expr) string {
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		if parent := selectorPath(x.X); parent != "" {
+			return parent + "." + x.Sel.Name
+		}
+	}
+	return ""
+}
+
+func functionNamed(pass *analysis.Pass, expr ast.Expr, pkg, name string) bool {
+	var id *ast.Ident
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+	}
+	obj := pass.TypesInfo.Uses[id]
+	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == pkg && obj.Name() == name
 }
 
 func buildsAgentSubject(pass *analysis.Pass, node ast.Node) bool {
 	switch expr := node.(type) {
 	case *ast.Ident:
-		obj := pass.TypesInfo.Uses[expr]
-		return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == contractsPath &&
-			(obj.Name() == "AgentSubject" || obj.Name() == "LegacyAgentSubject")
+		return functionNamed(pass, expr, contractsPath, "AgentSubject") ||
+			functionNamed(pass, expr, contractsPath, "LegacyAgentSubject")
+	case *ast.CallExpr:
+		if functionNamed(pass, expr.Fun, "fmt", "Sprintf") {
+			for _, arg := range expr.Args {
+				if constantStartsWithPrefix(pass, arg) {
+					return true
+				}
+			}
+		}
 	case *ast.BinaryExpr:
 		return expr.Op == token.ADD && constantStartsWithPrefix(pass, expr.X)
 	case *ast.BasicLit:

@@ -648,8 +648,9 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every permanent refusal, including invalid direct addresses, with its reason.
-	reached []string
-	refused []refusedDestination
+	reached          []string
+	refused          []refusedDestination
+	logDirectRefusal bool
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -758,15 +759,12 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		}
 	}
 	if len(result.refused) != 0 {
-		alreadyLogged := false
+		result.logDirectRefusal = true
 		for _, reason := range event.refused {
 			if reason == invalidDirectSubject {
-				alreadyLogged = true
+				result.logDirectRefusal = false
 				break
 			}
-		}
-		if !alreadyLogged {
-			d.log().Warn("dispatch outbox: invalid direct session destination", "event_id", event.event.ID)
 		}
 	}
 	var failures []error
@@ -1002,6 +1000,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
+	var warnIDs []int64
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1033,13 +1032,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			refusedSubjects = append(refusedSubjects, destination.subject)
 			refusedErrors = append(refusedErrors, destination.err)
 		}
+		if result.logDirectRefusal {
+			warnIDs = append(warnIDs, result.id)
+		}
 	}
 	// The store's arms are numbered after this statement's own parameters and bound after
 	// them, so the first arm's number is read off the list rather than written out: a column
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, warnIDs}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1049,6 +1051,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	args = append(args, stored...)
 	var holds bool
+	var recordedWarnings []int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
 		with hold as (
@@ -1106,11 +1109,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			returning e.id
 		)`+arms+`
-		select mine from hold
-	`, args...).Scan(&holds)
+		select mine, (select array_agg(id) from recorded where id = any($18::bigint[])) from hold
+	`, args...).Scan(&holds, &recordedWarnings)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
+	}
+	for _, id := range recordedWarnings {
+		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
 	return holds, nil
 }
