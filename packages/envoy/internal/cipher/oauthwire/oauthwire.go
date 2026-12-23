@@ -362,6 +362,9 @@ type Introspection struct {
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
 	PersonPod bool `json:"person_pod,omitempty"`
+	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
+	// under the session the session watch recorded on that Sandbox.
+	SandboxUID string `json:"sandbox_uid,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no

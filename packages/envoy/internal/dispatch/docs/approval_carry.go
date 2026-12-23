@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 
@@ -138,6 +139,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		return nil
 	}
 	var input carryInput
+	var approvedAsks func() map[string]*pmdoc.Node
 	if steps.restore || steps.conversion || rendered.layout == nil {
 		approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
 		if err != nil || !readable {
@@ -150,6 +152,10 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		input = carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, answered: answered}
 		if steps.restore {
 			input.restored = restoredAskBlocks(approved, tree, steps.restored, steps.restoredShaped)
+		}
+		approvedAsks = func() map[string]*pmdoc.Node {
+			nodes, _ := askNodes(approved)
+			return nodes
 		}
 	} else {
 		var readable bool
@@ -165,6 +171,10 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		if err != nil {
 			return err
 		}
+		approvedAsks = func() map[string]*pmdoc.Node {
+			nodes, _ := approved.layout.CarryAskNodes()
+			return nodes
+		}
 	}
 	input.version, input.approverAnswered = tree, approverAnswers(shown, newest)
 	input.decided, input.steps = decidedAskBlocks(shown), steps
@@ -179,6 +189,9 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	}
 	if !carried {
 		return nil
+	}
+	if actors := copiedCarryActors(shown, approvedAsks); len(actors) != 0 {
+		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, actors)
 	}
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
 }
@@ -241,6 +254,48 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 		}
 	}
 	return versionAsks{nodes: nodes, rows: read.rows, answers: answers, sources: read.sources}, true, nil
+}
+
+type copiedCarryActorsKey struct{}
+
+// CopiedCarryActors names the people whose decisions a carry is applying to a copy.
+// These are not document authors. The caller must not modify the slice.
+func CopiedCarryActors(ctx context.Context) []model.Actor {
+	actors, _ := ctx.Value(copiedCarryActorsKey{}).([]model.Actor)
+	return actors
+}
+
+// copiedCarryActors reads the approved version's asks (approvedAsks) only where the new version
+// holds a copied ask.
+func copiedCarryActors(shown versionAsks, approvedAsks func() map[string]*pmdoc.Node) []model.Actor {
+	if len(shown.sources) == 0 {
+		return nil
+	}
+	before := approvedAsks()
+	var actors []model.Actor
+	for id, source := range shown.sources {
+		current := shown.nodes[id]
+		if old := before[id]; old != nil && !copiedStateChanged(old, current) {
+			continue
+		}
+		ask := onItsNode(source.ask, shown.answers)
+		switch {
+		case ask.Answer != nil:
+			actors = append(actors, model.Actor{Kind: "user", ID: ask.Answer.User})
+		case ask.Resolution != nil:
+			actors = append(actors, ask.Resolution.Actor)
+		}
+	}
+	return actors
+}
+
+func copiedStateChanged(old, current *pmdoc.Node) bool {
+	for _, key := range pmdoc.ServerAttributesInMarkdown(current.Type) {
+		if !reflect.DeepEqual(old.Attrs.Block[key], current.Attrs.Block[key]) {
+			return true
+		}
+	}
+	return false
 }
 
 func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]bool {
