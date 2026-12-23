@@ -54,6 +54,7 @@ export function useDrawnCount(cards: readonly { readonly id: string }[], resetKe
   const pace = useRef<{ size: number; out?: { added: number; askedAt: number } }>({
     size: FIRST_STEP,
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `count` is the trigger: the commit that draws a step's cards ends that step's measure, which reads only `pace`
   useLayoutEffect(() => {
     const step = pace.current.out;
     if (step === undefined) return;

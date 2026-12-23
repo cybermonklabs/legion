@@ -15,6 +15,7 @@ import {
   type SubmitEvent,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -1104,11 +1105,8 @@ export function MentionComposer({
     [owner.kind, seedMentions]
   );
   const seededFor = useRef(seedKey);
-  // `seedKey` is the trigger; the draft, the seed and the owner are read as they stand at the
-  // change.
-  useLayoutEffect(() => {
-    if (seededFor.current === seedKey) return;
-    seededFor.current = seedKey;
+  // The draft, the seed and the owner as they stand when `seedKey` changes.
+  const takeSeed = useEffectEvent(() => {
     if (hostDraft === undefined) {
       replaceDraft({ body: seededDraft(seedMentions, body, owner) });
     } else {
@@ -1116,6 +1114,11 @@ export function MentionComposer({
       hostSeeds.current = seed.seeds;
       replaceDraft({ body: seed.body });
     }
+  });
+  useLayoutEffect(() => {
+    if (seededFor.current === seedKey) return;
+    seededFor.current = seedKey;
+    takeSeed();
   }, [seedKey]);
   // An edit's save Dispatch refused because another save, or an index of its blocks, changed the
   // comment after this editor read it (409 `PRECONDITION_FAILED`) is no refusal to show or to try
@@ -1132,10 +1135,13 @@ export function MentionComposer({
     waitsBesideComment(outgoing.held.refusal)
       ? outgoing.held.id
       : undefined;
-  // The refused save is the trigger; the owner is read as it stands.
-  useEffect(() => {
-    if (changedSave === undefined || owner.kind === "session") return;
+  // The owner's comment list, as the owner stands when the refused save changes.
+  const rereadCommentList = useEffectEvent(() => {
+    if (owner.kind === "session") return;
     void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
+  });
+  useEffect(() => {
+    if (changedSave !== undefined) rereadCommentList();
   }, [changedSave]);
   // The read of the edited comment's body a save is held to: as the edit opens, after a refused
   // save, and on Retry. A read of another body than the field shows is the newer, which stands
@@ -1346,9 +1352,7 @@ export function MentionComposer({
   // typed (`keepDraft` in `useKeptDrafts`), so the margin asks for it first: this is what answers.
   // A composer with no name of its own holds no send another surface can send again, so it
   // registers nothing.
-  // The name's hash (`composerName`) is its identity: some hosts rebuild the key array itself on
-  // every render, so with `mutationKey` among its dependencies the composer would register again
-  // on every render of such a host.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });

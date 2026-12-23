@@ -43,6 +43,7 @@ export function MarginColumn(props: MarginProps): ReactNode {
   const addressActs = useRef<AbortController | undefined>(undefined);
   // Starts the margin's address watch before its lazy code loads; see the module doc of
   // `components/focus-place.ts`.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the address (`key`) is the trigger: each address starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useLayoutEffect(() => {
     const acts = abortOnReaderAct();
     addressActs.current = acts;

@@ -417,8 +417,7 @@ function useNamedActorsAuthor(
       ]),
     [cached, cited, deleted]
   );
-  // `author` is kept while its generation, `cited`, `deleted` and `actors` stand: `actors` is
-  // everything `author` is read for here, and `generation` is the set `author` names in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while its generation, `cited`, `deleted` and `actors` stand: `actors` is everything `author` is read for here, and `generation` is the set `author` names in
   return useMemo(() => author, [actors, cited, deleted, generation]);
 }
 

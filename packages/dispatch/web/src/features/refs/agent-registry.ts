@@ -576,11 +576,13 @@ export function AgentRegistryPoller(): null {
   // render queued (`TextNames`): so the page cuts no set from the commit to the restart, and no
   // read names the route before's set beside the new route's names.
   const restarting = useRef<(() => void) | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger: each route change holds the page's set until the restart below, and the hold reads nothing of it
   useLayoutEffect(() => {
     const release = page.awaitHold();
     restarting.current = release;
     return release;
   }, [page, pathname]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger: each route change restarts the page's set, and the restart reads nothing of it
   useEffect(() => {
     page.restart();
     restarting.current?.();

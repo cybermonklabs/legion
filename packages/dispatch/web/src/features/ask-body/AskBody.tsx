@@ -367,7 +367,7 @@ export function AskBody({
       answerFieldRef.current?.textarea()?.focus();
     }
     focusReasonOnShow.current = false;
-  }, [reasonRequired, reasonFieldShownBefore]);
+  }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
   // Where the focus goes as the form changes under it: off a vanishing form or a control that
   // disables itself under the reader's focus, and back to the pressed control after a refusal of
   // the form (`useAnswerFormFocus`). A close of the reader's own keeps its landing

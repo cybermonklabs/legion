@@ -323,8 +323,7 @@ export function moduleClosure(
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
-  while (pending.length) {
-    const path = pending.pop()!;
+  for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
     if (seen.has(path)) continue;
     let direct = cache.get(path);
     if (direct === undefined) {

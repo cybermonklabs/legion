@@ -153,9 +153,10 @@ bun_test(
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds
-# what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts copies biome.json
-# into each tree it lints; manifest-resolution.test.ts reads pmdoc's generator's tsconfig.json as
-# tsc does. stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
+# what the checkout's does, with the root's .gitignore; editor-import-rule.test.ts and
+# react-lint-rules.test.ts copy biome.json into each tree they lint; manifest-resolution.test.ts
+# reads pmdoc's generator's tsconfig.json as tsc does. stub-recordings.test.ts and
+# visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy holds it (API_GENERATED).
 _BLACKHOLE_TESTS = [
