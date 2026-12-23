@@ -135,6 +135,7 @@ func proveV87EarlyCohort(t *testing.T) {
 	r, board, plans := bootV87Candidate(t, db, db.daemon, db.dispatch, false)
 	booted := snapshotV87(t, db.daemon, db.project)
 	assertV87ClaimContinuity(t, before.Claims, booted.Claims, "first candidate boot")
+	assertV87NoRecordDeleted(t, before, booted, "first candidate boot", v87EvidenceTables...)
 	composedCapture(t, "v87-first-boot.json", booted)
 	verifyV87ParentWait(t, r, board, db)
 	for _, old := range db.issues {
@@ -273,7 +274,7 @@ func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87S
 		}
 		t.Fatal("v87 migration added an unexpected project claim before boot")
 	}
-	assertV87NoRecordDeleted(t, before, out)
+	assertV87NoRecordDeleted(t, before, out, "migration", slices.Sorted(maps.Keys(v87RecordKeys))...)
 	if n, err := st.Migrate(t.Context()); err != nil || n != 0 {
 		t.Fatalf("v87 second migration ran %d migrations, want zero: %v", n, err)
 	}
@@ -294,7 +295,17 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	s := v87Snapshot{Rows: map[string]json.RawMessage{}}
-	for _, tab := range []string{"issues", "claims", "issue_plans", "plan_tasks", "step_starts", "phases", "project_pauses"} {
+	for _, tab := range slices.Sorted(maps.Keys(v87RecordKeys)) {
+		// An evidence table a later migration creates is absent from an earlier release's
+		// database: it holds no record there.
+		var exists bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, tab).Scan(&exists); err != nil {
+			t.Fatalf("look for the v87 %s table: %v", tab, err)
+		}
+		if !exists {
+			s.Rows[tab] = json.RawMessage(`[]`)
+			continue
+		}
 		where := "x.issue in (select key from issues where project = $1)"
 		value := "to_jsonb(x)"
 		switch tab {
@@ -328,25 +339,38 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 // row is: the primary key where no migration of this release rewrites it. A step start keeps its
 // issue alone, since 20261207052831 rekeys step_starts by generation, task, kind, place and
 // starts, gives a no-plan issue's starts its default task and place, and 20261215102522 folds a
-// generation-0 copy of a run into its generation-1 twin; a phase keeps its issue and role.
+// generation-0 copy of a run into its generation-1 twin; a phase keeps its issue and role. Each
+// table of v87EvidenceTables is keyed by its primary key, the same columns in the earlier
+// releases' schema as in this one's where the table is in both.
 var v87RecordKeys = map[string][]string{
 	"issues": {"key"}, "claims": {"token"}, "project_pauses": {"id"},
 	"issue_plans": {"issue", "generation", "version"}, "plan_tasks": {"issue", "generation", "task"},
 	"step_starts": {"issue"}, "phases": {"issue", "role"},
+	"task_attestations": {"issue", "generation", "task", "attester", "position"}, "defects": {"id"},
+	"check_states": {"issue", "repo", "head", "check_id"}, "check_state_sets": {"issue", "repo", "head"},
+	"close_reads": {"issue"}, "close_comments": {"key"}, "production_checks": {"issue", "opened_at"},
 }
 
-// assertV87NoRecordDeleted fails where a record of before has no record of after (v87RecordKeys):
-// "no record is deleted" of v-in-flight's expected result, read on the seven tables it names.
-func assertV87NoRecordDeleted(t *testing.T, before, after v87Snapshot) {
+// v87EvidenceTables are the tables of evidence main holds, beside the seven of v-in-flight's
+// records: attestations, defects, check states and their sets, close reads and comments, and
+// production checks. Each record of them before the migrations is still there after the
+// migrations and after the first candidate boot. Only defects, close_reads and production_checks
+// exist in the earlier releases' schema; the rest hold no record before the migrations.
+var v87EvidenceTables = []string{"check_state_sets", "check_states", "close_comments", "close_reads", "defects", "production_checks", "task_attestations"}
+
+// assertV87NoRecordDeleted fails where a record of before, in one of tables, has no record of
+// after (v87RecordKeys), naming boundary, what came between the two: "no record is deleted" of
+// v-in-flight's expected result.
+func assertV87NoRecordDeleted(t *testing.T, before, after v87Snapshot, boundary string, tables ...string) {
 	t.Helper()
-	for _, table := range slices.Sorted(maps.Keys(v87RecordKeys)) {
+	for _, table := range tables {
 		kept := map[string]bool{}
 		for _, key := range v87RecordIdentities(t, table, after.Rows[table]) {
 			kept[key] = true
 		}
 		for _, key := range v87RecordIdentities(t, table, before.Rows[table]) {
 			if !kept[key] {
-				t.Fatalf("v87 migration deleted the %s record %s", table, key)
+				t.Fatalf("v87 %s deleted the %s record %s", boundary, table, key)
 			}
 		}
 	}
