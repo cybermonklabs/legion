@@ -31,6 +31,27 @@ theorem workerExhaustionFinishes {rules : Rules} (r : Runner rules) (input : Inp
   subst actual
   exact ended
 
+/-- If the exact source remains serviceable, Dispatch fairness supplies
+the commit, not merely the daemon's due marker. -/
+theorem workerSourceOfRecurringOffer {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (fair : Temporal r) {n id since : Nat} {key : EscalationKey}
+    (offered : ∀ k ≥ n, ∃ m ≥ k, ∃ owed t,
+      RuleRunner.Step (r.policy m) (r.state m) .dispatch (.workerDueSource (.commit id since owed)) t ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.workerDueSource (.commit id since owed)))
+    (stillExact : ∀ m ≥ n, (world (r.state m)).daemon.attempts id = some ⟨key, .worker, .running⟩) :
+    ∃ m ≥ n, ∃ owed, (project r input).sourceCommit m = some (.session id since, key, owed) ∧
+      DutyOpen (r.state (m + 1)) key (.work owed) := by
+  obtain ⟨m, later, _, owed, label⟩ := fair.2.1.2.2.2.1 id since n (by
+    intro k early
+    obtain ⟨m, later, owed, t, step, urgent⟩ := offered k early
+    exact ⟨m, later, _, t, ⟨owed, rfl⟩, step, urgent⟩)
+  obtain ⟨actual, running, source, opened⟩ := workerSourceOpensDuty r input label
+  have same := congrArg Attempt.key (Option.some.inj ((stillExact m later).symm.trans running))
+  subst actual
+  exact ⟨m, later, owed, source, opened⟩
+
+#print axioms workerSourceOfRecurringOffer
+
 /-- Fairness discharges a spent worker that remains serviceable arbitrarily
 late. Retirement and other ways to lose eligibility need separate evidence. -/
 theorem workerExhaustionOfRecurringOffer {rules : Rules} (r : Runner rules) (input : InputTrace)
