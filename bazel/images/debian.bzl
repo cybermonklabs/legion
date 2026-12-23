@@ -48,14 +48,12 @@ debian_image_debs = repository_rule(
 
 _TAR = "@tar.bzl//tar/toolchain:type"
 
-_MERGED_USR = "bin sbin lib lib32 lib64 libx32"
-
 def _merged_usr_layer_impl(ctx):
     tar = ctx.toolchains[_TAR]
     layer = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
         command = 'bash "$@"',
-        arguments = [ctx.file._script.path, tar.tarinfo.binary.path, ctx.file.packages.path, layer.path, _MERGED_USR],
+        arguments = [ctx.file._script.path, tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
         inputs = [ctx.file._script, ctx.file.packages],
         tools = tar.default.files,
         outputs = [layer],
@@ -89,6 +87,7 @@ def debian_layers(name, base, repos):
         name = name + "_packages_mapped",
         packages = ":" + name + "_packages_unmapped",
     )
+    # The move into usr/ can repeat a path, which Docker refuses in a layer; pkg_tar keeps the first entry of each.
     pkg_tar(
         name = name + "_packages",
         deps = [":" + name + "_packages_mapped"],
