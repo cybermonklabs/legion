@@ -196,6 +196,7 @@ def all_files(include_sleep_rule = True):
             name = "gazelle_files",
             srcs = native.glob(
                 [
+                    "**/*.MODULE.bazel",
                     "**/*.S",
                     "**/*.c",
                     "**/*.cc",
