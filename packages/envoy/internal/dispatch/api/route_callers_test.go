@@ -312,6 +312,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	daemonBody := `{"actor":{"kind":"session","id":"legion-daemon:ACME"}}`
 	const listedReader = "system:serviceaccount:broker:broker"
 	const listedAccessAccount = "system:serviceaccount:broker:access"
+	const listedSessionMoveConsumer = "system:serviceaccount:sessions:watch"
+	boxToken := func(actor, session string) resolvedCaller {
+		return resolvedCaller{actor: model.Actor{Kind: "session", ID: actor, Owner: new("alice@example.com"), Proven: true,
+			Credential: &model.Credential{Session: session, Scopes: []string{model.ScopePerson}, BoxMachine: "box-1"}}}
+	}
 	strangerBody := `{"actor":{"kind":"session","id":"someone-else"}}`
 	pathSessionBody := `{"actor":{"kind":"session","id":"s-1"}}`
 	longStrangerUpload := `{"actor":{"kind":"session","id":"someone-else"},"name":"notes.md","content":"` +
@@ -514,6 +519,23 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
 			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
 		}},
+		{"POST /api/v2/session-moves", []callerCase{
+			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
+			{why: "a person's pod's token", caller: podToken, dpop: true, refusal: apicode.NotAuthor},
+			{why: "a broker token minted on a box for another session", caller: boxToken("s-box", "s-other"), dpop: true, refusal: apicode.NotAuthor},
+			{why: "a session's own box sign-in token", caller: boxToken("s-box", "s-box"), dpop: true, admitted: true},
+		}},
+		{"POST /api/v2/session-moves/assign", []callerCase{
+			{why: "a person at a browser", caller: person, refusal: apicode.SessionMoveConsumerRequired},
+			{why: "the shared token", caller: shared, refusal: apicode.SessionMoveConsumerRequired},
+			{why: "a service account the consumers do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.SessionMoveConsumerRequired},
+			{why: "a service account the consumers list", caller: serviceAccount(listedSessionMoveConsumer), admitted: true},
+		}},
+		{"POST /api/v2/session-moves/consume", []callerCase{
+			{why: "a session's own box sign-in token", caller: boxToken("s-box", "s-box"), dpop: true, refusal: apicode.SessionMoveConsumerRequired},
+			{why: "a service account the consumers list", caller: serviceAccount(listedSessionMoveConsumer), admitted: true},
+		}},
 		{"GET /api/v2/members", []callerCase{
 			{why: "an administrator at a browser", caller: person, viewer: alice, admitted: true},
 			{why: "an administrator at a browser whose viewer the sight gate did not carry", caller: person, refusal: apicode.AdminRequired},
@@ -587,6 +609,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
 		AccessAccounts:         []ServiceSubject{{Subject: listedAccessAccount}},
+		SessionMoveConsumers:   []ServiceSubject{{Subject: listedSessionMoveConsumer}},
 		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}, Admins: []string{"alice@example.com"}}}
 	var gated []gatedRoute
 	for _, rule := range rules {

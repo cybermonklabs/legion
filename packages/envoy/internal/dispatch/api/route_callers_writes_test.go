@@ -491,8 +491,22 @@ func callerWrites() map[string]callerRequest {
 	hook("POST /api/v1/issues/{key}/_test/ask-repair", func(t *testing.T, tour *routeTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.issue(t).Key), body: map[string]any{"ask_id": ask(t, tour)}}
 	})
+	add("POST /api/v2/session-moves", func(_ *testing.T, _ *routeTour) callerSend {
+		return callerSend{target: "/api/v2/session-moves", body: map[string]any{"sandbox_uid": callerSessionMoveSandbox, "registration_proof": "callers-proof"}}
+	})
+	add("POST /api/v2/session-moves/assign", func(_ *testing.T, _ *routeTour) callerSend {
+		return callerSend{target: "/api/v2/session-moves/assign", body: map[string]any{"session_id": tourSession,
+			"sandbox_uid": callerSessionMoveSandbox, "person": "alice", "generation": "2026-12-21T14:25:00Z"}}
+	})
+	add("POST /api/v2/session-moves/consume", func(_ *testing.T, _ *routeTour) callerSend {
+		return callerSend{target: "/api/v2/session-moves/consume", body: map[string]any{"session_id": tourSession,
+			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
+	})
 	return requests
 }
+
+// callerSessionMoveSandbox is the Sandbox each session move request names.
+const callerSessionMoveSandbox = "0b5c3a8e-1f2d-4c6b-9a7e-3d2f1e0c9b8a"
 
 // callerPremortem is a pre-mortem as the conversion reads one (parsePremortem): its verdict, one
 // numbered risk with its early warning and its prevention, and the two closing sections.

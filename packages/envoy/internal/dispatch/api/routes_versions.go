@@ -123,6 +123,7 @@ type requestBody struct {
 	Optional    bool
 	Opaque      string
 	TextChecked bool
+	Sensitive   bool
 }
 
 type routeBodyLimit struct {
@@ -230,9 +231,9 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner bool
-	NoRequestKey       bool
-	// one project, so the project check (withinProjectScope) answers before the handler: a key of
+	RefusesClosedOwner   bool
+	NoRequestKey         bool
+	NoSession            bool
 	ProjectScopedCallers bool
 	// OwnProjectOnly declares that a credential scoped to one project reaches the route on that
 	// project alone, a public one of another included: the project check (withinProjectScope)

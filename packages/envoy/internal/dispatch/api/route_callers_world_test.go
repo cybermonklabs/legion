@@ -242,8 +242,8 @@ type callerWorld struct {
 	// iapAssertion is the assertion the proxy signed for alice.
 	iapAssertion string
 	// serviceListed is a verified service-account token whose subject
-	// Deps.ProjectRepositoryReaders and Deps.AccessAccounts list, and serviceUnlisted one whose
-	// subject they do not.
+	// Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, and
+	// serviceUnlisted one whose subject they do not.
 	serviceListed, serviceUnlisted string
 	// cut is the database's clock once the world was made, which the read-only token with a cut
 	// carries.
@@ -269,9 +269,9 @@ type callerWorld struct {
 // depends on how long ago a request before it stored one (routeRosterTTL).
 var callerQuiet = slog.New(slog.DiscardHandler)
 
-// callerProjectRepositoryReaders is Deps.ProjectRepositoryReaders and Deps.AccessAccounts of every
-// world: the subject of the secrets broker's workload, which reads a project's repositories and the
-// access answers.
+// callerProjectRepositoryReaders is Deps.ProjectRepositoryReaders, Deps.AccessAccounts and
+// Deps.SessionMoveConsumers of every world: the subject of the secrets broker's workload, which reads
+// a project's repositories and the access answers, standing in for a session move's watch too.
 var callerProjectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
 
 // callerAdmins is Deps.Admins of every world: alice, the person every world's callers act for,
@@ -321,6 +321,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
 		accessAccounts:           callerProjectRepositoryReaders,
+		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		agentStream:              stream,
@@ -426,6 +427,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
 		accessAccounts:           callerProjectRepositoryReaders,
+		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
 		exclusionRosterReaders:   callerExclusionRosterReaders,
 		listenerRosterUncached:   true,

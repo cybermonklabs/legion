@@ -8,8 +8,10 @@ body: |-
   `/api/v1`), the caller's own session, the Legion daemon of the issue, a CI job's results token,
   a credential that names an author, an ask's or a comment thread's follower, a service account
   that `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service account that
-  `DISPATCH_ACCESS_ACCOUNTS` lists (the access answers), a service credential alone (the covered
-  repositories), a credential held to no project (Legion's admission blocks), the session a
+  `DISPATCH_ACCESS_ACCOUNTS` lists (the access answers), a service account that
+  `DISPATCH_SESSION_MOVE_CONSUMERS` lists (a session move's assignment and consumption), a
+  session's own box sign-in token (a session move's reservation), a service credential alone (the
+  covered repositories), a credential held to no project (Legion's admission blocks), the session a
   subscription names or a person (a subscriber's removal), the project's Legion daemon or a
   person (a project's controller), the read-only broker service that
   `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), a
@@ -26,11 +28,12 @@ body: |-
   give each route the same `auth` and `scopes` as before. A caller refused in the early part
   gets that refusal before the as_of check, the query and body decoders, the id resolver and the
   sight check, so a restricted member or a reader who does not see the row a path names gets the
-  rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. The late part
-  preserves the checks that must answer first: the results-token, follower, subscription-remover,
-  project-controller, project-daemon and command-bar run rules run after the sight check and the
-  project check, and the exclusion-roster, access-answer and members' administrator rules after
-  the query decoder and the sight check; the
+  rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first; on a project's
+  settings writes a limited member is still refused `403 RESTRICTED_MEMBER` before its credential's
+  scopes are read. The late part preserves the checks that must answer first: the results-token,
+  follower, subscription-remover, project-controller, project-daemon and command-bar run rules run
+  after the sight check and the project check, and the exclusion-roster, access-answer, session-move
+  and members' administrator rules after the query decoder and the sight check; the
   Legion daemon's rules, and the rule of the step and commit writes, which also admits a credential
   that holds `person` for the assignee's acceptance, judge a credential that does not hold `person`
   once the body names its writer. On a

@@ -892,6 +892,25 @@ var (
 	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
 	// reads the request.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
+	// that is not a listed session watch.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
+	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
+	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is an authenticated registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
+	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

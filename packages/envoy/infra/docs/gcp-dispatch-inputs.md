@@ -932,9 +932,10 @@ refuses only a person at a browser; `callerAuthor`, since a workload names an au
 names; `callerLegionDaemon`, `callerRoleHolderDaemon` and `callerStepWriter`, the writes of an
 issue's records, when its body names the daemon session of the issue's project,
 `legion-daemon:<project>`;
-`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`
-and `callerAccessAccount`, where an entry of `DISPATCH_PROJECT_REPOSITORY_READERS` or
-`DISPATCH_ACCESS_ACCOUNTS` names its subject and issuer. While no subject list names an entry,
+`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+`callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
+`DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
+`DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,
 Dispatch checks the subject against no list, so the audience is the whole of the bound; while a
 list names any, Dispatch answers every subject no list names 401 on every route, and a listed one
 401 on every route but those its list is for: the read of a project's repositories and the two
@@ -943,6 +944,12 @@ so with none listed it admits no token of them.
 Pick an audience no other workload of the cluster asks the kubelet for, and leave `oidcAudience`
 unset where no caller needs it, which is the default: neither variable renders and no token is
 verified.
+
+`sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
+and `POST /api/v2/session-moves/assign`. Each entry has the form
+`system:serviceaccount:<namespace>:<name>=<issuer name>`. Set `oidcAudience` and name each issuer in
+`oidcIssuer`; do not repeat a subject and issuer pair. The component passes the entries to Dispatch
+in `DISPATCH_SESSION_MOVE_CONSUMERS`.
 
 `projectOwnerFallback` (plain) renders `DISPATCH_PROJECT_OWNER_FALLBACK`: the lowercase email of a
 full member, whom Dispatch makes, at boot, the owner of every project the migration left without

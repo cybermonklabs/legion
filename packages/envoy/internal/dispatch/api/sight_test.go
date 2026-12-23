@@ -76,12 +76,12 @@ func answersEveryBrowserItsRule(route apiRoute) bool {
 
 // refusesEveryBrowserLate is whether the late part of a caller rule refuses every person at a
 // browser the sight fixture signs in with the rule's own code once the sight gate has passed it
-// (gateCallerRuleLate): the exclusion roster's reader's, the access answers' account's and the
-// members' rules, since the fixture names no administrator. A viewer the sight gate refuses gets
-// the gate's answer first.
+// (gateCallerRuleLate): the exclusion roster's reader's, the access answers' account's, the
+// members' rules, since the fixture names no administrator, and the session move rules. A viewer
+// the sight gate refuses gets the gate's answer first.
 func refusesEveryBrowserLate(rule callerRule) bool {
 	switch rule.Kind {
-	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove:
+	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession:
 		return true
 	}
 	return false

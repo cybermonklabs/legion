@@ -86,13 +86,13 @@ const (
 	callerFollower
 	// callerProjectRepositoryReader admits a verified service-account token that acts for no
 	// person and whose subject and issuer an entry of Deps.ProjectRepositoryReaders
-	// (DISPATCH_PROJECT_REPOSITORY_READERS) names (listedServiceAccount), refusing every other
+	// (DISPATCH_PROJECT_REPOSITORY_READERS) names (listsServiceAccount), refusing every other
 	// credential 403 PROJECT_REPOSITORY_READER_REQUIRED. It is the rule of the read of a project's
 	// repositories, which the secrets broker makes with its own workload's token.
 	callerProjectRepositoryReader
 	// callerAccessAccount admits a verified service-account token that acts for no person and whose
 	// subject and issuer an entry of Deps.AccessAccounts (DISPATCH_ACCESS_ACCOUNTS) names
-	// (listedServiceAccount), refusing every other credential 403 ACCESS_ACCOUNT_REQUIRED in the
+	// (listsServiceAccount), refusing every other credential 403 ACCESS_ACCOUNT_REQUIRED in the
 	// late part, once the query decoder and the sight gate have answered, as the answers' handler
 	// refused it (lateRefuses). It is the rule of the two access answers the secrets broker reads with its
 	// own account's token (access_answer.go), which name a private project's owner and any person's
@@ -197,6 +197,17 @@ const (
 	// controller replaced or cleared before the write commits is refused the same way and nothing
 	// is written (recheckAdmittedController).
 	callerSettingsOrController
+	// callerBoxSession admits a session's own box sign-in token (boxSessionPerson): a credential
+	// that proves the session it names, minted on a box for that session's person, holding person,
+	// neither delegated nor a person's pod's token. It refuses every other credential 403 NOT_AUTHOR
+	// in the late part (lateRefuses). It is the rule of the reservation of a session's move.
+	callerBoxSession
+	// callerSessionMoveConsumer admits a verified service-account token that acts for no person and
+	// whose subject and issuer an entry of Deps.SessionMoveConsumers (DISPATCH_SESSION_MOVE_CONSUMERS)
+	// names (listsServiceAccount), refusing every other credential 403 SESSION_MOVE_CONSUMER_REQUIRED
+	// in the late part, once the sight gate has answered (lateRefuses). It is the rule of the
+	// assignment and the consumption of a session's move.
+	callerSessionMoveConsumer
 )
 
 // callerKindFacts is everything this file states of one kind of caller rule, kept in one table
@@ -316,13 +327,13 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerAccessAccount", auth: "bearer", code: apicode.AccessAccountRequired, browserLate: true,
 			message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers",
 			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return !listedServiceAccount(actor, s.deps.AccessAccounts)
+				return !listsServiceAccount(actor, s.deps.AccessAccounts)
 			}}
 	case callerProjectRepositoryReader:
 		return callerKindFacts{name: "callerProjectRepositoryReader", auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
 			refuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return !listedServiceAccount(actor, s.deps.ProjectRepositoryReaders)
+				return !listsServiceAccount(actor, s.deps.ProjectRepositoryReaders)
 			}}
 	case callerServiceAlone:
 		return callerKindFacts{name: "callerServiceAlone", auth: "any", code: apicode.ServiceCallerRequired,
@@ -376,6 +387,18 @@ func (kind callerKind) facts() callerKindFacts {
 			message: "only the read-only broker service configured for this project reads its exclusion roster",
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
 				return !readsExclusionRoster(actor, s.deps.ExclusionRosterReaders[r.PathValue(exclusionRosterPath)])
+			}}
+	case callerBoxSession:
+		return callerKindFacts{name: "callerBoxSession", auth: "any", code: apicode.NotAuthor, browserLate: true,
+			message: "only a session's own box sign-in token may reserve the move of its id",
+			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return boxSessionPerson(actor) == ""
+			}}
+	case callerSessionMoveConsumer:
+		return callerKindFacts{name: "callerSessionMoveConsumer", auth: "any", code: apicode.SessionMoveConsumerRequired, browserLate: true,
+			message: "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment",
+			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return !listsServiceAccount(actor, s.deps.SessionMoveConsumers)
 			}}
 	}
 	return callerKindFacts{}
@@ -712,7 +735,7 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     spent on an answer that nobody could read.
 //   - callerProjectRepositoryReader refuses every credential but a verified service-account token
 //     that acts for no person and whose subject and issuer an entry of
-//     Deps.ProjectRepositoryReaders names (listedServiceAccount), 403
+//     Deps.ProjectRepositoryReaders names (listsServiceAccount), 403
 //     PROJECT_REPOSITORY_READER_REQUIRED.
 //   - callerServiceAlone refuses every credential but the two provesServiceAlone admits, 403
 //     SERVICE_CALLER_REQUIRED, naming no project.
@@ -727,9 +750,9 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     scope part. callerSettingsOrController leaves its alternative to the controller gate behind
 //     the project check (gateControllerRule). callerResultsToken, callerFollower,
 //     callerSubscriptionRemover, callerProjectController, callerProjectDaemon,
-//     callerExclusionRosterReader, callerAccessAccount, callerPersonalCredential, callerAdmin and
-//     callerAdminApprove give their refusal in the late part alone
-//     (callerKindFacts.lateRefuses, lateGate).
+//     callerExclusionRosterReader, callerAccessAccount, callerPersonalCredential, callerAdmin,
+//     callerAdminApprove, callerBoxSession and callerSessionMoveConsumer give their refusal in the
+//     late part alone (callerKindFacts.lateRefuses, lateGate).
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := rule.Kind.facts()

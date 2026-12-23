@@ -273,9 +273,9 @@ var capturedCallers = []capturedCaller{
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.sessionToken(legionDaemonSessionPrefix+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
 		})},
-	{id: "service-account-listed", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders and Deps.AccessAccounts list, which names a service and no person",
+	{id: "service-account-listed", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, which names a service and no person",
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
-	{id: "service-account-unlisted", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders and Deps.AccessAccounts do not list",
+	{id: "service-account-unlisted", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers do not list",
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceUnlisted })},
 	{id: "roster-reader", what: "the read-only broker token of " + callerRosterService + ", the service Deps.ExclusionRosterReaders lists for " +
 		driveProject + ": it names that service as its session and its service, no person, under the project scope none",
@@ -791,9 +791,14 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 var callerUnadmitted = map[string]string{
 	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
 	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
+	"POST /api/v2/session-moves":           callerNoBoxSession,
+	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 }
 
 const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
+
+const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 
 // callerUnadmittedOf is each of mounts no row of rows answered below 400, in the order of mounts.
 func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {

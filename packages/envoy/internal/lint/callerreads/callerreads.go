@@ -164,7 +164,7 @@ var Exempt = []Entry{
 // RuleDecisions are the functions of package api that decide a caller rule, each with the
 // functions that may call it: the gate that decides the rule, so no handler decides it again.
 var RuleDecisions = []Entry{
-	{Function: "listedServiceAccount", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerProjectRepositoryReader and callerAccessAccount (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS or DISPATCH_ACCESS_ACCOUNTS lists), and the sight gate's reach of the membership answer for the second"},
+	{Function: "listsServiceAccount", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerProjectRepositoryReader and callerAccessAccount (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS or DISPATCH_ACCESS_ACCOUNTS lists), and the sight gate's reach of the membership answer for the second"},
 	{Function: "refusesAllButAnAdmin", CalledBy: []string{"callerKind.facts"}, Reason: "callerAdmin and callerAdminApprove (an administrator on their own sign-in)"},
 }
 

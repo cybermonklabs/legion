@@ -34,8 +34,8 @@ import (
 // path's object is answered 403 PROJECT_SCOPE before the rule judges it. The early gate cannot tell
 // that credential apart without the path's project, which the project check reads. The exclusion
 // roster's reader's rule runs here so that the query decoder and the sight gate answer first: a
-// restricted member gets 403 RESTRICTED_MEMBER, as the route's description states. By the rule's
-// kind:
+// restricted member gets 403 RESTRICTED_MEMBER, as the route's description states; so do the
+// session move rules, whose handlers made their check after the sight gate. By the rule's kind:
 //
 //   - callerLegionDaemon and callerRoleHolderDaemon build the actor the write records from the
 //     caller and that member as the handler builds it (recordedActor, which requireActor runs),
@@ -78,7 +78,7 @@ import (
 //     (readsExclusionRoster), 403 SERVICE_CALLER_REQUIRED, reading no body (lateRefuses).
 //   - callerAccessAccount refuses every credential but a verified service-account token that acts
 //     for no person and whose subject and issuer an entry of Deps.AccessAccounts names
-//     (listedServiceAccount), 403 ACCESS_ACCOUNT_REQUIRED, once the query decoder and the sight gate
+//     (listsServiceAccount), 403 ACCESS_ACCOUNT_REQUIRED, once the query decoder and the sight gate
 //     have answered, reading no body (lateRefuses).
 //   - callerPersonalCredential builds the grant of a command-bar run from the caller (goingGrantOf)
 //     and hands it to the run's create, refusing a credential no grant names 403
@@ -87,6 +87,11 @@ import (
 //   - callerAdmin and callerAdminApprove refuse every caller but an administrator who is a full
 //     member on their own sign-in, as the viewer the sight gate read names them
 //     (refusesAllButAnAdmin), 403 ADMIN_REQUIRED, reading no body (lateRefuses).
+//   - callerBoxSession refuses every credential but a session's own box sign-in token
+//     (boxSessionPerson) 403 NOT_AUTHOR, and callerSessionMoveConsumer every credential but a
+//     verified service-account token that acts for no person and whose subject and issuer an entry
+//     of Deps.SessionMoveConsumers names (listsServiceAccount) 403 SESSION_MOVE_CONSUMER_REQUIRED,
+//     each reading no body (lateRefuses).
 //   - callerOwnSession, on any other /api/v1 route, refuses a credential that proved a session and
 //     a JSON body whose actor names another writer, 403 ACTOR_SESSION_MISMATCH
 //     (bearerSessionActor), reading the actor within maxJSONRequestBytes (uploadActor). The

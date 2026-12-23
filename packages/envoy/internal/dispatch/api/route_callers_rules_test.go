@@ -233,10 +233,23 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerProjectRepositoryReader: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), false)
 	},
-	// The same listed service account, as every world lists one subject for both
+	// The same listed service account, as every world lists one subject for each of these lists
 	// (callerProjectRepositoryReaders); the rest is refused once the sight gate has answered.
 	callerAccessAccount: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), true)
+	},
+	callerSessionMoveConsumer: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.listedServiceAccount(), true)
+	},
+	// A broker token minted on a box for its own session's person: it proves the session it names,
+	// holds person, and is neither delegated nor a person's pod's token. The rest is refused once
+	// the sight gate has answered.
+	callerBoxSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential := call.credential()
+		box := call.actor.Kind == "session" && call.actor.Proven && call.actor.Owner != nil && call.actor.ID != "" &&
+			credential.Session == call.actor.ID && credential.BoxMachine != "" && !credential.Delegated && !credential.PersonPod &&
+			call.holds(model.ScopePerson)
+		return callerExpect(box, true)
 	},
 	// A credential that names a service and no person: a verified service-account token, or an
 	// account entry's broker token that names no project.

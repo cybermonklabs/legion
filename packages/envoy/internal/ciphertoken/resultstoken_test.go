@@ -40,7 +40,8 @@ func decides(t *testing.T, rig *rig, caller *signer, token string) (ciphertoken.
 	t.Helper()
 	decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 	live, _, liveErr := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
-	if !errors.Is(liveErr, err) && !errors.Is(err, liveErr) || !sameCaller(live, decided) {
+	if !errors.Is(liveErr, err) && !errors.Is(err, liveErr) ||
+		live.KeyThumbprint != "" || !sameCaller(verifiedCaller(live, caller.jkt), decided) {
 		t.Fatalf("LiveUntil = %+v, %v beside Verify's %+v, %v; an open connection is held to the rule the request was", live, liveErr, decided, err)
 	}
 	return decided, err
@@ -78,6 +79,7 @@ func TestAResultsTokenIsServedAsResultsOnly(t *testing.T) {
 		Workflow: ".github/workflows/ci-results.yaml", ID: 7, Attempt: 1, CheckRun: 97,
 	}
 	want := ciphertoken.Caller{Session: resultsSession, Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: ciphertoken.ProjectScopeResults, ResultsOnly: true, CI: run}
+	want = verifiedCaller(want, caller.jkt)
 	if err != nil || !sameCaller(decided, want) {
 		t.Fatalf("Verify = %+v (run %+v), %v; want %+v (run %+v)", decided, decided.CI, err, want, want.CI)
 	}
@@ -131,8 +133,9 @@ func TestAResultsScopeBesideANamedProjectScopeIsRefused(t *testing.T) {
 				if reflect.DeepEqual(row.want, ciphertoken.Caller{}) {
 					wantErr = ciphertoken.ErrNotASession
 				}
-				if decided, err := decides(t, rig, caller, token); !errors.Is(err, wantErr) || !sameCaller(decided, row.want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, row.want, wantErr)
+				want := verifiedCaller(row.want, caller.jkt)
+				if decided, err := decides(t, rig, caller, token); !errors.Is(err, wantErr) || !sameCaller(decided, want) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
 				}
 			})
 		}
