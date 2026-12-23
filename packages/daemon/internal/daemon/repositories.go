@@ -1615,11 +1615,10 @@ func (w *workflowRuntime) deferUnreadIssues(ctx, attempt context.Context, issues
 func (w *workflowRuntime) heldPastBound() bool {
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
-	now := w.refresherClock().Now()
 	if w.recoveryHeldSince.IsZero() {
-		w.recoveryHeldSince = now
+		w.recoveryHeldSince = w.refresherClock().Now()
 	}
-	return now.Sub(w.recoveryHeldSince) >= w.reads().holdBound
+	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound
 }
 
 // settleRecovery is, of names, the repositories a pass whose listing has applied recovered, with

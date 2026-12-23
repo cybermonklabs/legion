@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -96,23 +95,21 @@ func entrySweepPeriod(override time.Duration) time.Duration {
 // news no fact queued a row for, which queues nothing while the project is paused, as the gate of
 // the entry sweep's fact answers no then. A failed pass is logged, and the next tick tries again.
 func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
-	clock := w.entrySweepClock
-	if clock == nil {
-		clock = legionclock.Real()
+	ticks := w.entrySweepTicks
+	if ticks == nil {
+		ticker := time.NewTicker(entrySweepPeriod(w.entrySweep))
+		defer ticker.Stop()
+		ticks = ticker.C
 	}
-	period := entrySweepPeriod(w.entrySweep)
-	tick := clock.NewTimer(period)
-	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case at := <-tick.C():
+		case at := <-ticks:
 			w.applyEntrySweep(ctx, at)
 			if err := w.queueOwedDesignNews(ctx); err != nil {
 				w.log.Warn("queue the reconcile of the news each tree is owed failed", "error", err)
 			}
-			tick.Reset(period)
 		}
 	}
 }

@@ -278,7 +278,7 @@ type workflowRuntime struct {
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
 	entrySweep      time.Duration
-	entrySweepClock legionclock.Clock
+	entrySweepTicks <-chan time.Time
 	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
 	// block rule, Admission.Apply), the next moment that block can change with no write, to the
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
@@ -302,7 +302,10 @@ type workflowRuntime struct {
 	// means the production defaults. A test shortens both to bound how long the warning takes to
 	// observe.
 	holdWarnAfter, holdWarnEvery time.Duration
-	reconnectClock               legionclock.Clock
+	// reconnectPollInterval and reconnectWarnEvery bound reconnectWatchdog's ticker and how often
+	// it logs while NATS has not reconnected: zero means the production defaults. A test
+	// shortens both to bound how long the warning takes to observe.
+	reconnectPollInterval, reconnectWarnEvery time.Duration
 	// githubAPI is the GitHub REST root the workflow calls: the per-issue read reads under it, and
 	// the outbox's issue_branch rows call under it. Empty, in production, is
 	// https://api.github.com, and a test points it at a stand-in.
