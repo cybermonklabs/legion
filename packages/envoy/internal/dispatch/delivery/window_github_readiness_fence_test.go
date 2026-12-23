@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -448,10 +449,11 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			entered, release := make(chan struct{}), make(chan struct{})
 			done := make(chan struct{})
-			defer func() {
+			join := sync.OnceFunc(func() {
 				close(release)
 				testwait.Receive(t, "the census to finish", done)
-			}()
+			})
+			defer join()
 			var held atomic.Bool
 			fake.beforeList = func() {
 				if held.CompareAndSwap(false, true) {
@@ -494,6 +496,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				t.Fatalf("invalidation = %v, %v; want one=%t", invalidated, err, tc.mask)
 			}
 			if tc.alreadyObserved {
+				join()
 				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
@@ -506,6 +509,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if _, err := r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 				t.Fatalf("GitHub's old successful run restored readiness after the new run started: %v", err)
 			}
+			join()
 			newRun := readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
 			if tc.field == "head_checks" {
 				p["readinessHead"] = newRun

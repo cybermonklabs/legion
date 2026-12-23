@@ -159,7 +159,7 @@ type windowPassCost struct {
 
 	queryShare                                                 time.Duration
 	readinessRules                                             map[windowReadinessRuleKey]windowReadinessRuleResult
-	readinessDismissals                                        map[string]map[int][]windowReadinessDismissal
+	readinessReviewFences                                      map[string]map[int]windowReadinessReviewFences
 	readinessSubjects, readinessCandidates, readinessRuleReads int
 	readinessRuleTime                                          time.Duration
 }
@@ -1025,6 +1025,7 @@ type windowReview struct {
 	State       string    `json:"state"`
 	SubmittedAt time.Time `json:"submittedAt"`
 	Author      *struct {
+		ID    string `json:"id"`
 		Login string `json:"login"`
 	} `json:"author"`
 	Commit *struct {
