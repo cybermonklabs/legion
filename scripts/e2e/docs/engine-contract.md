@@ -48,6 +48,10 @@ The wrapper-leak control keeps its separate capture in `tap-wrapper.jsonl`.
 For events from before the typed feed, `event_seq` is the event's legacy sequence on its issue, document or project.
 Do not compare those sequences across owners.
 
+One issue write can produce a status, label and parent fact with the same issue `revision`.
+Each fact has a distinct `event_seq` in its project.
+NATS can deliver these facts out of sequence; replay with `GET /api/v2/engine/events` reads them in `event_seq` order.
+
 Use `engine-tap -check` to check traffic on `notifications.dispatch.engine.>` against the matching `<type>.engine` definition in `packages/contracts/schemas/engine-events.schema.json`.
 The tap also checks that the subject matches the event's project and issue and that the wrapper carries no content outside the transport fields.
 The issue and project subjects can carry fields that the engine must not receive, so the tap records those envelopes without applying the engine schema to them.

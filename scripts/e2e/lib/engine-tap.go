@@ -124,7 +124,6 @@ func subscribe(ctx context.Context, stdout io.Writer, out *json.Encoder, server,
 	}
 	defer func() {
 		conn.Close()
-		// Close may leave a callback running or about to start.
 		callbacks.Lock()
 		stopped = true
 		callbacks.Unlock()
@@ -156,7 +155,6 @@ func subscribe(ctx context.Context, stdout io.Writer, out *json.Encoder, server,
 	case err := <-failed:
 		return err
 	case <-closed:
-		// A callback may have reported an error while the connection drained.
 		select {
 		case err := <-failed:
 			return err
@@ -244,7 +242,6 @@ func recordMessage(out *json.Encoder, schemas engineSchemas, subject string, dat
 	payload, _ := row.Payload.(map[string]any)
 	row.PayloadKeys = sortedKeys(payload)
 
-	// Write directly to the file so the rig can read every row, including the one that fails validation.
 	if err := out.Encode(row); err != nil {
 		return fmt.Errorf("%s: write JSONL: %w", subject, err)
 	}
@@ -296,7 +293,6 @@ func firstExtraTransportField(wrapper map[string]any, keys []string) string {
 }
 
 func isTransportEnvelope(outer map[string]any) bool {
-	// A typed envelope must be checked whole, even if its payload resembles another envelope.
 	for _, key := range [...]string{"type", "event_seq", "issue_key", "project", "revision", "run_epoch", "mode", "mode_epoch", "committed_at"} {
 		if _, exists := outer[key]; exists {
 			return false
@@ -313,7 +309,6 @@ func isTransportEnvelope(outer map[string]any) bool {
 }
 
 func (schemas engineSchemas) validate(subject, tail string, wire any) error {
-	// The subject decides what this consumer should receive, not the type claimed by the body.
 	project, ownerAndType, _ := strings.Cut(tail, ".")
 	owner, typ, _ := strings.Cut(ownerAndType, ".")
 	schema := schemas[typ]
@@ -375,7 +370,6 @@ func firstExtraField(err *jsonschema.ValidationError) string {
 }
 
 func rejectsDiscriminator(err *jsonschema.ValidationError, depth int) bool {
-	// A request answer's other variants may flag fields that its own variant allows.
 	if len(err.InstanceLocation) == depth {
 		switch err.ErrorKind.(type) {
 		case *kind.Const, *kind.Enum:

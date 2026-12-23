@@ -1,12 +1,3 @@
-/**
- * The environments dispatch-blocks.ts gives its two children, each a list of names taken from the
- * caller's environment and nothing more: the `go build` of dispatch-blocks.go (BUILD_ENVIRONMENT)
- * and each call of the program it builds (PROGRAM_ENVIRONMENT).
- */
-
-/** Explicit build configuration: tool paths, homes, caches, modules, toolchain, workspace,
- *  compiler and cgo flags, architecture, Go runtime limits, HTTP proxies and trust roots.
- *  No launcher credential variable or GOAUTH authentication command is forwarded. */
 export const BUILD_ENVIRONMENT = [
   "PATH",
   "HOME",
@@ -89,13 +80,8 @@ export const BUILD_ENVIRONMENT = [
   "SystemRoot",
 ];
 
-/** The variables of the caller's environment the program runs with: `PATH` alone. It reads none:
- *  dispatch-blocks.go reads its arguments and stdin, and the packages it links read a variable
- *  only on the way of a call it never makes (a bus's connection, a credential's lookup), so no
- *  credential of the launcher's reaches it. */
 export const PROGRAM_ENVIRONMENT = ["PATH"];
 
-/** Each of `names` that the caller's environment sets, with its value. */
 export function environmentOf(names: readonly string[]): Record<string, string> {
   return Object.fromEntries(
     names.flatMap((name) => {

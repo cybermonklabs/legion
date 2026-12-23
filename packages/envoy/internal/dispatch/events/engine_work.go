@@ -2,7 +2,6 @@ package events
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
-// The broker recognizes this wrapper without putting a marker into the JSON payload.
 type architectEventPayload struct {
 	envelope any
 }

@@ -19,18 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A pull request that finishes before the issue reaches merging — merged early, or closed without
-// merging — is the architect's to act on, as the shipped daemon routes it: the architect is told
-// once, naming the pull request and the phase the issue was in, and the issue's phase is left for
-// the architect to decide. A redelivered observation tells it nothing new.
 func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		fact intake.Fact
 		kind record.NoticeKind
-		// read is the end of the read of the branch that the first observation queues, nil for
-		// none.
 		read intake.Fact
 	}{
 		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged"},
@@ -111,39 +105,6 @@ func TestA2PullRequestFinalizationDoesNotRunLegacyWorkflow(t *testing.T) {
 	}
 }
 
-// A reviewer's approval that stands on the head of a pull request that has already merged ends the
-// review round and moves the issue to accepting, in either order of the approval and the merge
-// (dispatch://INFRA-3738 R7). A merged pull request leaves the round nothing to wait on: GitHub
-// answers `unknown` for it for good, and the daemon never reads its state after the merge. So
-// each of those rows holds the merge state the record held before the merge, `blocked`, with no
-// check run on the head concluded, on which an open pull request's round would wait: only the
-// merge moves the issue. An approval after the merge moves it on the review. A merge after the
-// approval moves it on the merge itself, after the one pr-merged notice the merge sends.
-//
-// Each of those rows also carries GitHub's deletion of the merged branch, which a repository that
-// deletes a merged pull request's branch sends as a push from the head to no commit
-// (commitid.Zero: 40 zeros, or 64 in a SHA-256 repository). The deletion names no head, so it takes
-// no approval back, whether it arrives after the merge, before the approval, or while the pull
-// request is still open.
-//
-// The record can hold a push from the head too, and what that push does to the approval is
-// classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
-// takes no approval back. A push delivered before a merge that names its head takes none back
-// either: the merge drops the pushes the record holds. A push to the branch after the merge is not
-// recorded. On a merged record that holds the stored deletion, an approval of another head is set
-// aside: once its reviewer has completed, the round is stuck on other code, and the architect is
-// told once, by the completion. A merged record at a head its merge did not name, holding a push
-// from that head, keeps the round open and tells no one: a merge the release before recorded, or a
-// merge that names no head, leaves that push on its way.
-//
-// A merge at a head the record does not hold ends no round: GitHub merged a head whose
-// synchronize and push the record has not applied, and the reviewer approved the head before it.
-// The record moves to the head the merge names, and the completed round is stuck on other code:
-// the architect is told once, by the merge.
-//
-// An approval that stands on the head of a pull request closed without merging ends no round,
-// even on a merge state GitHub would merge from and on a fact that settles the round (the
-// reviewer's completion): the architect has the one pr-closed-unmerged notice and decides.
 func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testing.T) {
 	t.Parallel()
 	reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim}
@@ -159,13 +120,8 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Pusher: "author", Sender: "author"}
 	sha256Deletion := deletion
 	sha256Deletion.After = strings.Repeat("0", 64)
-	// pushFromHead is a push from headOne to headTwo, to a branch kept in place.
 	pushFromHead := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "author"}
-	// heldPush is pushFromHead as the push handler records it (classify.ApplyPushDropping): by its
-	// sender, and not the review App's, since the pusher is the author.
 	heldPush := []record.ClassifiedPush{{SHA: headTwo, Before: headOne, Sender: "author"}}
-	// storedDeletion is the deletion of the branch from head as the push handler stored it before
-	// the deletion guard: a push like any other, from the head to no commit.
 	storedDeletion := func(head string) []record.ClassifiedPush {
 		return []record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}}
 	}
@@ -173,21 +129,16 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 	for _, tc := range []struct {
-		name       string
-		state      record.PullRequestState
-		mergeState record.MergeState
-		// at is the head the record is seeded at, headOne where it is empty, and pushes the pushes
-		// it holds.
-		at       string
-		pushes   []record.ClassifiedPush
-		reviewer record.PhaseRow
-		facts    []intake.Fact
-		want     phase.Phase
-		notices  []record.NoticeKind
-		// held is the pushes the record ends holding, none where it is empty.
-		held []record.ClassifiedPush
-		// head is the head the record ends at, and stuckBy the summary of its one review-stuck
-		// notice; each is checked only where it is set.
+		name          string
+		state         record.PullRequestState
+		mergeState    record.MergeState
+		at            string
+		pushes        []record.ClassifiedPush
+		reviewer      record.PhaseRow
+		facts         []intake.Fact
+		want          phase.Phase
+		notices       []record.NoticeKind
+		held          []record.ClassifiedPush
 		head, stuckBy string
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
@@ -196,8 +147,6 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
-		// On an open pull request no merge drops the pushes the record holds, so a deletion taken as
-		// a push would stay held: the deletion of either length is held by neither.
 		{name: "the branch's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion},
 			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
@@ -277,11 +226,6 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	}
 }
 
-// The two rules a merged pull request meets agree: an approval of its head ends the review round
-// and moves the issue to accepting, and the reviewer's move back before that approval, and the
-// architect's move back after it, are each refused BACKWARD_REFUSED, since a merged change never
-// moves back. Nothing a refusal leaves is counted or started: the issue stands where the approval
-// put it, the implementer has no pass, and the outbox holds the approval's notice alone.
 func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -300,8 +244,6 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 		t.Helper()
 		move := intake.BackwardMove{Issue: "LEGION-208", Requester: requester, To: phase.Implementing, Reason: "the spec changed"}
 		if requester == claim.RoleArchitect {
-			// An architect's request names the claim, the generation and the run of accepting its
-			// route read, which the workflow judges again (rootsMoveBack).
 			move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Implementing, "the spec changed")
 		}
 		result := apply(id, move)
@@ -328,10 +270,6 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	}
 }
 
-// A close older than the pull request's newest lifecycle event is a late redelivery
-// (classify.LateLifecycle): it neither closes the pull request nor tells the architect. The newer
-// close closes it at the head it carries and tells the architect once, and that close redelivered at
-// its own clock, which is not late, tells it nothing more, since the pull request is already closed.
 func TestALateCloseTellsTheArchitectNothingAndARedeliveredCloseNothingMore(t *testing.T) {
 	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
@@ -360,9 +298,6 @@ func TestALateCloseTellsTheArchitectNothingAndARedeliveredCloseNothingMore(t *te
 	assertPhase(t, pool, phase.Reviewing)
 }
 
-// A close newer than the closed record is a second close, with GitHub's reopen between the two
-// still undelivered, not a redelivery: it tells the architect once, whichever of the reopen and
-// the close arrives first, and the pull request ends closed at the close's head.
 func TestASecondCloseTellsTheArchitectOnceWhicheverOrderItsReopenArrives(t *testing.T) {
 	t.Parallel()
 	reopened, closed := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
@@ -383,9 +318,6 @@ func TestASecondCloseTellsTheArchitectOnceWhicheverOrderItsReopenArrives(t *test
 	}
 }
 
-// A close with no clock (from a listener that did not carry updated_at) cannot be newer than a
-// closed record, so it is a redelivery: the pull request stays closed and the architect is told
-// nothing more.
 func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.T) {
 	t.Parallel()
 	pool := appliedEvents(t, record.PullRequestClosed, lateClosed("head-c", time.Time{}))
@@ -394,10 +326,6 @@ func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.
 	}
 }
 
-// An issue that reaches merging with its pull request already merged has nothing left to merge:
-// the merge is taken at once, no merger is started for it, and the issue waits in verifying for
-// the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
-// (close_wait_test.go).
 func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -430,7 +358,6 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 	}
 }
 
-// architectNotices is every notice the outbox holds for the architect, in order.
 func architectNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'kind', coalesce(payload->>'role', ''), coalesce(payload->>'reason', '') from outbox where kind = 'notice' and payload->>'role' = 'architect' order by id")

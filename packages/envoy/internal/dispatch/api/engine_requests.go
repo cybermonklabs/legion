@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,6 +24,7 @@ type engineRequest struct {
 	CloseTargets                          []string
 	ClosePlacement                        map[string]*closeCheckPlacement
 	PublishEngineAnswer                   bool
+	DeliveryBindings                      []engineevent.EngineDeliveryPullRequest
 }
 
 type engineIssue struct {
@@ -111,6 +113,22 @@ func (s *server) commitEngineRequest(
 	WriteJSON(w, status, answer)
 }
 
+func lockEngineRequestID(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || lower($1), 0))`, id)
+	return err
+}
+
+func engineRequestIdentity(actor model.Actor) (json.RawMessage, error) {
+	var principal string
+	if actor.Credential != nil {
+		principal = actor.Credential.Principal
+	}
+	return encodeJSON(struct {
+		Actor     model.Actor `json:"actor"`
+		Principal string      `json:"principal"`
+	}{actor.Recorded(), principal})
+}
+
 func (s *server) storeEngineRequest(
 	ctx context.Context, key string, req engineRequest, actor model.Actor, digest []byte,
 	authorize func(context.Context, pgx.Tx, engineIssue, model.Actor) (string, error),
@@ -122,8 +140,7 @@ func (s *server) storeEngineRequest(
 		return answer, false, err
 	}
 	defer tx.Rollback(ctx)
-	// A request ID is global: writers of different issues must check the same ledger entry in order.
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
+	if err := lockEngineRequestID(ctx, tx, req.ID); err != nil {
 		return answer, false, err
 	}
 	owners := []store.Owner{store.IssueOwner(key)}
@@ -132,8 +149,7 @@ func (s *server) storeEngineRequest(
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
-		// Qualify a target by parentage under the deployment lock before taking its
-		// owner lock. A close also appends child.status to the target's parent.
+		var closeParents []string
 		rows, err := tx.Query(ctx, `select key,project_key,parent_key from issues
 			where (key=$2 or key=any($1)) and (key=$2 or parent_key=$2)`, req.CloseTargets, key)
 		if err != nil {
@@ -149,6 +165,7 @@ func (s *server) storeEngineRequest(
 			owners = append(owners, store.IssueOwner(target))
 			if parent != nil {
 				owners = append(owners, store.IssueOwner(*parent))
+				closeParents = append(closeParents, *parent)
 			}
 			projects = append(projects, project)
 		}
@@ -156,8 +173,26 @@ func (s *server) storeEngineRequest(
 		if err := rows.Err(); err != nil {
 			return answer, false, err
 		}
+		if s.deps.ParentStatusRule.On() {
+			for _, parent := range closeParents {
+				chain, err := readRuleChain(ctx, tx, parent)
+				if err != nil {
+					return answer, false, err
+				}
+				for _, row := range chain {
+					if s.deps.ParentStatusRule.holds(row.project) {
+						owners = append(owners, store.IssueOwner(row.key))
+						projects = append(projects, row.project)
+					}
+				}
+			}
+		}
 	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+	if req.Kind == "delivery_set" {
+		if err := delivery.LockDeliverySet(ctx, tx, key, req.DeliveryBindings); err != nil {
+			return answer, false, err
+		}
+	} else if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return answer, false, err
 	}
 	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))
@@ -167,20 +202,12 @@ func (s *server) storeEngineRequest(
 	if actor.Project != nil && *actor.Project != issue.Project {
 		return answer, false, errorf(apicode.IssueNotFound, "issue not found")
 	}
-	// Store the authenticated identity, not a writer named by the request body or a token instance.
-	var principal string
-	if actor.Credential != nil {
-		principal = actor.Credential.Principal
-	}
-	requester, err := encodeJSON(struct {
-		Actor     model.Actor `json:"actor"`
-		Principal string      `json:"principal"`
-	}{actor.Recorded(), principal})
+	requester, err := engineRequestIdentity(actor)
 	if err != nil {
 		return answer, false, err
 	}
 	var sameRequester, sameBody bool
-	err = tx.QueryRow(ctx, `select issue_key = $2 and kind = $3 and requester = $4::jsonb, payload_digest = $5,
+	err = tx.QueryRow(ctx, `select coalesce(issue_key = $2 and kind = $3 and requester = $4::jsonb,false), payload_digest = $5,
 		request_id::text, kind, answer, reason, current_revision, result
 		from engine_requests where request_id = $1`, req.ID, key, req.Kind, requester, digest).
 		Scan(&sameRequester, &sameBody, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
@@ -211,7 +238,6 @@ func (s *server) storeEngineRequest(
 	switch {
 	case req.RunEpoch != issue.RunEpoch:
 		reason = "run_epoch_stale"
-	// Reports prove the current attempt and its effective mode under the same lock.
 	case req.Kind != "report" && req.ModeEpoch != issue.ModeEpoch:
 		reason = "mode_epoch_stale"
 	case engineRequestFencesIssueRevision(req.Kind) && req.ExpectedRevision != issue.Revision:
@@ -229,7 +255,6 @@ func (s *server) storeEngineRequest(
 		if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 			return answer, false, err
 		}
-		// A refusal is durable, but no writes made while evaluating its actions may survive it.
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
 			return answer, false, err
@@ -263,7 +288,6 @@ func (s *server) storeEngineRequest(
 		}
 	}
 	answer.RequestID, answer.RequestKind = req.ID, req.Kind
-	// request.answered is the last event this transaction appends to the locked issue.
 	if err := tx.QueryRow(ctx, `select last_seq + 1 from issues where key = $1`, key).Scan(&answer.CurrentRevision); err != nil {
 		return answer, false, err
 	}

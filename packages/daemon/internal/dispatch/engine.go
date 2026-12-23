@@ -53,7 +53,6 @@ func (c *HTTPClient) postEngineRequest(ctx context.Context, issue, route, kind, 
 	matches := answer.RequestID == id && answer.RequestKind == kind
 	switch answer.Answer {
 	case "refused", "cancelled":
-		// Dispatch can return a durable negative answer with a non-2xx status.
 		if matches {
 			return answer, nil
 		}

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Keep the engine fact in the durable outbox without appending to the issue's history.
 func queueIssueEngineEvent(ledger *docs.Ledger, issue string, actor model.Actor, kind string, engine any) error {
 	return queueExec(ledger, `insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload)
 		values ($1, 0, $2, $3, '{}'::jsonb, false, $4)`, issue, kind, actor, engine)

@@ -1,5 +1,3 @@
-/** One sample per language Dispatch highlights, each its fenced block's info string and its text,
- *  for the rows that draw each language. */
 export const codeSamples = [
   ["lean", "def answer : Nat := 42\n#check answer"],
   ["c", "int main(void) { return 42; } // answer"],

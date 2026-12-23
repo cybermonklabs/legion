@@ -1128,7 +1128,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 
 	ended := make(chan holdEnd, 1)
-	go func() { ended <- outbox.serve(ctx, hold) }()
+	go func() { ended <- outbox.serve(ctx, hold, nil) }()
 	testwait.Receive(t, "the disconnected holder entering its serve wait", waiting)
 	deadline := epoch.Add(natsLossGrace)
 	timers.AwaitArmedAt(t, "the end of the NATS loss grace", deadline)
@@ -1466,7 +1466,7 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	served := make(chan holdEnd, 1)
-	go func() { served <- outbox.serve(ctx, hold) }()
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
 
 	waitFor(t, fmt.Sprintf("all %d held copies published", copies), func() bool {
 		return publishedCopies(t, database, commentID) == copies
@@ -1474,30 +1474,6 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	cancel()
 	if end := testwait.Receive(t, "serve returning once its context ended", served); end != stopping {
 		t.Fatalf("serve ended %q, want it to stop with its context", end)
-	}
-}
-
-// A pass whose claim failed backs the holder off rather than leaving it to pass again at once:
-// the claim read no row, so no row's next_attempt_at holds the wait, and a claim that keeps
-// failing would re-pass on every wake. The holder waits retry.BaseDelay, as it does after a scan
-// whose statement failed.
-func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
-	outbox := New(deps)
-	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (poolguard.ErrNestedAcquire).
-	held, release := poolguard.HoldsConnection(poolguard.WithTransactionTracking(context.Background()))
-	defer release()
-
-	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
-
-	if full || !failed {
-		t.Fatalf("a pass whose claim failed reports full=%v failed=%v, want a failure and no full claim", full, failed)
-	}
-	if wait, ok := outbox.nextRetry(context.Background(), failed); !ok || wait != retry.BaseDelay {
-		t.Fatalf("the holder's next pass is armed to %s (armed=%v), want retry.BaseDelay = %s", wait, ok, retry.BaseDelay)
 	}
 }
 
@@ -1570,7 +1546,7 @@ func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	served := make(chan holdEnd, 1)
 	fake := clocktest.New(time.Time{})
 	outbox.clock = fake
-	go func() { served <- outbox.serve(ctx, hold) }()
+	go func() { served <- outbox.serve(ctx, hold, nil) }()
 
 	deadline := fake.Now().Add(retry.BaseDelay)
 	fake.AwaitArmedAt(t, "the back-off after the failed fallback claim", deadline)

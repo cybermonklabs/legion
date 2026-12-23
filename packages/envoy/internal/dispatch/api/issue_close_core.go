@@ -52,8 +52,6 @@ func (c *issueCloseCoreCommit) Sweep(ctx context.Context, s *server) {
 	}
 }
 
-// applyEngineIssueClose takes an authorized close under the target and parent locks.
-// It leaves both the receipt and the commit to the request.
 func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *issueCloseCoreCommit, before model.Issue, actor model.Actor, fact issueCloseCoreFact) (int64, []model.Event, error) {
 	call := issueWriteCall{
 		key: before.Key,
@@ -76,5 +74,5 @@ func (s *server) applyEngineIssueClose(ctx context.Context, tx pgx.Tx, commit *i
 			return int64(event.Seq), appendedEvents(result.appended...), nil
 		}
 	}
-	return 0, nil, fmt.Errorf("close %s did not append its issue.closed event", before.Key)
+	return 0, nil, fmt.Errorf("close %s did not append its ordinary close event", before.Key)
 }

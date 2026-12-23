@@ -118,7 +118,6 @@ func (s *Store) writePaneSession(ctx context.Context, machine, session, jkt stri
 		return PaneSessionRegistration{}, fmt.Errorf("read the pane's registration: %w", err)
 	}
 	if found && live && generation < row.Generation {
-		// The row's generation is higher, so the write changes nothing: answer the row as it is.
 		return row, nil
 	}
 	stored := PaneSessionRegistration{Applied: true}
