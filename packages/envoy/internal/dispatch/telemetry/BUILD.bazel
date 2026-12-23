@@ -50,10 +50,6 @@ go_library(
 # service rejected the writes and comparisons when they shared a part.
 # Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
 # it as Dispatch's login, have a named part too.
-# The stored tree facts' two cases (tree_facts_stored_test.go) ran part 7 past its timeout after its
-# four timeline cases (run 51295885900), and the parsed delivery fields' case
-# (github_deliveries_parsed_fields_test.go) was in part 9, which ran past its timeout before: each
-# has a named part.
 # keep
 CONTAINER_PARTS = {
     "telemetry_containers_acceptance_edges_test": [

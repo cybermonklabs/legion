@@ -9,17 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// The stored blocker waits' and edges' migration and its refreshable views, which store a snapshot
-// of every issue's waits in events.issue_blocker_wait_rows and of every issue's edges in
-// events.issue_blocked_by_edge_rows.
 const (
 	blockerWaitsStoredMigration = "20261223110000_blocker_waits_stored.up.sql"
 	blockerWaitsRefresh         = "issue_blocker_wait_rows_refresh"
 	blockedByEdgesRefresh       = "issue_blocked_by_edge_rows_refresh"
 )
 
-// holdBlockerRefreshes moves both refreshes' schedules to once a year, as the admin login, so that
-// only the test's own runs (refreshBlockers) store a snapshot, as holdTreeFactsRefresh does.
 func holdBlockerRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, view := range []string{blockerWaitsRefresh, blockedByEdgesRefresh} {
@@ -29,17 +24,12 @@ func holdBlockerRefreshes(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// refreshBlockers stores a snapshot of every issue's waits and edges now (runRefreshable): the
-// stored views give a fact only once a refresh after its insert has stored it.
 func refreshBlockers(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, blockerWaitsRefresh)
 	runRefreshable(t, store, blockedByEdgesRefresh)
 }
 
-// changedBlockerRules makes a rules view of the migration again with each old text replaced by its
-// new one (changedViewOf) and stores a snapshot of it; restore makes the view as the migration
-// writes it and stores a snapshot again.
 func changedBlockerRules(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	restoreView := changedViewOf(t, store, blockerWaitsStoredMigration, view, replacements...)
@@ -87,8 +77,6 @@ func TestTheBlockerWaitsMigrationStoresItsFirstSnapshotsWithTheRefreshQueries(t 
 	}
 }
 
-// The columns the equality tests compare: every column of each view, an open wait's hours apart,
-// since they run to each view's own read.
 const (
 	storedWaitColumns    = "project, issue_key, blocker_project, blocker_key, blocker_known, from_at, to_at, if(open = 1, -1, hours), open"
 	storedSummaryColumns = "blocker_project, blocker_key, waiters, waiter_hours, waiting_now"
@@ -96,11 +84,6 @@ const (
 		"removed_by, source, repo, pull_request, blocker_pull_request"
 )
 
-// storedBlockersStore is a migrated store holding the fixture, both refreshes held and run once
-// after it, and the live views of 20261222063651_versions_prompts_blockers and
-// 20261222075634_prerequisite_edges made again in the control database from those migrations' text.
-// differences answers, as the admin login, the old rows less the stored ones, the stored rows less
-// the old ones, and the old rows' count, of the columns.
 func storedBlockersStore(t *testing.T, fixture *timelineFixture) (store *telemetrytest.Store, differences func(old, stored, columns string) string) {
 	t.Helper()
 	store = migratedStore(t)

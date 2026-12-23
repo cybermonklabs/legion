@@ -81,9 +81,6 @@ func segment(t *testing.T, issueType string, position int, kind, name, from, to 
 		"minutes": fixtureTime(t, to).Sub(fixtureTime(t, from)).Minutes(), "open": map[bool]int{false: 0, true: 1}[open]}
 }
 
-// storedPull is an element of a stored row's pull requests (events.issue_timeline_rows'
-// pull_requests) as the refresh stores it from events.issue_pull_requests: repo#number opened at
-// opened, merged at merged ("" for not merged), with no review and no stay in the queue.
 func storedPull(repo string, number int, opened, merged string) map[string]any {
 	element := map[string]any{"repo": repo, "number": number, "opened_at": at(opened)}
 	if merged != "" {
@@ -124,9 +121,6 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 		PullRequests []map[string]any `json:"pull_requests"`
 		ComputedAt   string           `json:"computed_at"`
 	}
-	// Each row's pull requests are those the credits and deliveries below give its issue
-	// (events.issue_pull_requests), as the refresh stores them: events.project_lead_times_public reads
-	// them through events.issue_pull_requests_public.
 	rows := []storedRow{
 		{Project: readsProject, IssueKey: "DR-1", ComputedAt: at("12-15 11:00"),
 			Life: map[string]any{"issue_type": "feature", "filed_at": at("12-15 08:00"), "done_at": nil},

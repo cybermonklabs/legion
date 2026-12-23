@@ -13,17 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// parsedFieldsVersion is the migration that gives events.github_deliveries the fields a reader of
-// GitHub's pull request and review deliveries parses from each payload, as MATERIALIZED columns.
 const parsedFieldsVersion = 20261223092457
 
-// parsedFieldsSection is REFERENCE.md's section that gives the migration's one-time step.
 const parsedFieldsSection = "## GitHub's parsed pull request and review fields"
 
-// parsedFields are the migration's columns: each column's name and type, set, the condition under
-// which a row holds another value than the one the parse gives where the payload lacks the field,
-// and the live parse it equals, the expression its reader used over the stored payload before the
-// columns.
 var parsedFields = []struct{ name, typ, set, parse string }{
 	{"state", "LowCardinality(String)", "state != ''", "lower(JSONExtractString(payload, 'state'))"},
 	{"merged", "Bool", "merged", "toBool(JSONExtractString(payload, 'merged') = 'true')"},
@@ -38,13 +31,6 @@ var parsedFields = []struct{ name, typ, set, parse string }{
 	{"submitted_at", "Nullable(DateTime64(3, 'UTC'))", "isNotNull(submitted_at)", "parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'submitted_at'), 3, 'UTC')"},
 }
 
-// parsedFieldsDeliveries are envelopes of GitHub's lane of acme/widgets, each delivery and event id
-// tag-<name>. The listener's: a pull request opened, the same closed and merged, a review
-// submitted (GitHub's state in upper case), a review dismissed, which names no submitted_at, a
-// finished check run, and an issue opened, whose state is no pull request's. Then three whose
-// payload is none of the listener's: one that is not JSON, a JSON object whose fields are of other
-// types (a number state, a JSON true merged, a null head_sha, a review_id and a submitted_at that
-// do not parse, an array author, an object base_ref), and a JSON array.
 func parsedFieldsDeliveries(t *testing.T, tag string) []contracts.Envelope {
 	t.Helper()
 	repository := githubRepository{owner: "acme", name: "widgets", id: 1296269, node: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"}
@@ -112,8 +98,6 @@ func parsedFieldsDeliveries(t *testing.T, tag string) []contracts.Envelope {
 	return envelopes
 }
 
-// parsedFieldsOneTime is the one-time step REFERENCE.md's section on the parsed fields gives, its
-// statements in order.
 func parsedFieldsOneTime(t *testing.T) []string {
 	t.Helper()
 	page, err := os.ReadFile("REFERENCE.md")
@@ -164,17 +148,12 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the snapshot of PB: %v", err)
 	}
-	// insert writes envelopes into events.bus_in as login: the admin before the migration, since
-	// the reader's login is made when the store's reader starts (store.Migrate), and the reader's
-	// own login after it.
 	insert := func(login telemetry.Login, envelopes []contracts.Envelope) {
 		t.Helper()
 		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+busRows(t, envelopes)); err != nil {
 			t.Fatalf("insert the deliveries as %s: %v", login.User, err)
 		}
 	}
-	// shape is the columns and types SELECT * answers, of the table as the admin and of the public
-	// view as legion_reader.
 	shape := func() string {
 		t.Helper()
 		var columns strings.Builder
@@ -195,7 +174,6 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 		stored = append(stored, field.name)
 		parsed = append(parsed, field.parse)
 	}
-	// answer is the fields of each stored row, by fact_key, as fields gives them.
 	answer := func(fields []string) string {
 		t.Helper()
 		return store.Query(t, telemetrytest.Admin, "SELECT fact_key, "+strings.Join(fields, ", ")+" FROM events.github_deliveries ORDER BY fact_key")
@@ -207,9 +185,6 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 		}
 	}
 
-	// merges stops or starts the table's merges, so that the parts written before and after the
-	// migration stay two until the test has read which columns each holds: a merge of the two
-	// would write the columns.
 	merges := func(action string) {
 		t.Helper()
 		if err := store.Client(telemetrytest.Admin).Exec(ctx, "SYSTEM "+action+" MERGES events.github_deliveries"); err != nil {
@@ -220,8 +195,6 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	before := shape()
 	merges("STOP")
 	insert(telemetrytest.Admin, parsedFieldsDeliveries(t, "before"))
-	// The run applies the anchor first, since the store held every migration before it, and any
-	// later migration after it.
 	if applied := store.Migrate(t); len(applied) == 0 || applied[0] != parsedFieldsVersion {
 		t.Fatalf("the run after the fixture applied %v, want %d first", applied, parsedFieldsVersion)
 	}
@@ -239,7 +212,6 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 			t.Errorf("legion_reader reads %s through events.github_deliveries_public", field.name)
 		}
 	}
-	// TabSeparated escapes each quote of a type with a backslash.
 	var want strings.Builder
 	for _, field := range parsedFields {
 		fmt.Fprintf(&want, "%s\t%s\tMATERIALIZED\n", field.name, strings.ReplaceAll(field.typ, "'", `\'`))
@@ -248,7 +220,6 @@ func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 		strings.Join(stored, "', '")+"') ORDER BY position"); got != strings.TrimSuffix(want.String(), "\n") {
 		t.Errorf("events.github_deliveries' parsed columns are (name, type, kind):\n%s\nwant:\n%s", got, want.String())
 	}
-	// held is how many of the parsed columns the part that holds the row of fact_key holds.
 	held := func(factKey string) int {
 		t.Helper()
 		return count(t, store, "SELECT countIf(column IN ('"+strings.Join(stored, "', '")+"')) FROM system.parts_columns "+

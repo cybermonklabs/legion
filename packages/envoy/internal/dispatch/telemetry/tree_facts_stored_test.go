@@ -13,23 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// The stored tree facts' migration and its refreshable view, which stores a snapshot of every
-// issue's tree intervals and first start in events.tree_fact_rows.
 const (
 	treeFactsStoredSchema = "schema/20261223065720_tree_facts_stored.up.sql"
 	treeFactsRefresh      = "tree_fact_rows_refresh"
 )
 
-// refreshTreeFacts stores a snapshot of the tree facts now (runRefreshable): the stored views give
-// a fact only once a refresh after its insert has stored it.
 func refreshTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, treeFactsRefresh)
 }
 
-// holdTreeFactsRefresh moves the refresh's schedule to once a year, as the admin login, so that
-// only the test's own runs (refreshTreeFacts) store a snapshot, as holdTimelineRefreshes does for
-// the timeline's.
 func holdTreeFactsRefresh(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+treeFactsRefresh+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
@@ -37,8 +30,6 @@ func holdTreeFactsRefresh(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// statementOf is the one statement of migration whose text holds marker, failing t where none or
-// several do.
 func statementOf(t *testing.T, migration []string, marker string) string {
 	t.Helper()
 	var found []string
@@ -112,7 +103,6 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 		}
 	}
 
-	// The live views, as 20261222030200_tree_facts made them, in the control database.
 	text, err := telemetry.SchemaFiles.ReadFile(treeFactsSchema)
 	if err != nil {
 		t.Fatal(err)
@@ -136,53 +126,39 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 		t.Helper()
 		dispatchRow(t, store, table, id, event, project, key, at, payload)
 	}
-	// row and start run on the test itself, before its subtests.
 	row(liveEvents, 9700001, "project.created", "ST", "", t0, `{"visibility":"public"}`)
 	row(liveEvents, 9700002, "project.created", "SP", "", t0, `{"visibility":"public"}`)
 	row(liveEvents, 9700003, "project.created", "SX", "", t0, `{"visibility":"private"}`)
-	// ST-2 moves under SX-1, of a private project, which moves under SP-1, of a public one.
 	row(liveEvents, 9700010, "issue.created", "ST", "ST-1", t0, whole("", "todo"))
 	row(liveEvents, 9700011, "issue.created", "ST", "ST-2", t0, whole("ST-1", "todo"))
 	row(liveEvents, 9700012, "issue.created", "SX", "SX-1", t0, whole("", "todo"))
 	row(liveEvents, 9700013, "issue.created", "SP", "SP-1", t1, whole("", "todo"))
 	row(liveEvents, 9700014, "issue.updated", "ST", "ST-2", t2, whole("SX-1", "in_progress"))
 	row(liveEvents, 9700015, "issue.updated", "SX", "SX-1", t3, whole("SP-1", "todo"))
-	// ST-3 is in the history load alone.
 	row(historyEvents, 9700020, "issue.created", "ST", "ST-3", t0, whole("ST-2", "todo"))
 	row(historyEvents, 9700021, "issue.closed", "ST", "ST-3", t4, whole("ST-2", "done"))
-	// The history copy of ST-4's event names another issue, and a stale history fact of it stays in
-	// events.issue_facts as overlapping live and history inserts can leave it.
 	row(liveEvents, 9700030, "issue.created", "ST", "ST-4", t0, whole("ST-1", "todo"))
 	row(historyEvents, 9700030, "issue.created", "ST", "ST-90", t0, whole("ST-99", "todo"))
 	exec(t, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9700030`)
-	// One event id in both tables, the parents disagreeing: the live copy wins.
 	row(historyEvents, 9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-2", "todo"))
 	row(liveEvents, 9700031, "issue.updated", "ST", "ST-4", t2, whole("ST-1", "todo"))
-	// One event id written twice in the live table: the later write wins.
 	row(liveEvents, 9700032, "issue.created", "ST", "ST-5", t1, whole("ST-1", "todo"))
 	row(liveEvents, 9700032, "issue.created", "ST", "ST-5", t1, whole("ST-3", "todo"))
-	// A fact in the future.
 	row(liveEvents, 9700033, "issue.created", "ST", "ST-6", future, whole("ST-5", "todo"))
-	// RM-2's parent is removed by a whole fact whose parent is null; RM-3's walk follows.
 	row(liveEvents, 9700040, "issue.created", "RM", "RM-1", t0, whole("", "todo"))
 	row(liveEvents, 9700041, "issue.created", "RM", "RM-2", t0, whole("RM-1", "todo"))
 	row(liveEvents, 9700042, "issue.created", "RM", "RM-3", t0, whole("RM-2", "todo"))
 	row(liveEvents, 9700043, "issue.updated", "RM", "RM-2", t3, `{"parent":null,"status":"todo","labels":[]}`)
-	// EX-2 names EX-1 as its parent before EX-1 has a whole fact.
 	row(liveEvents, 9700050, "issue.created", "EX", "EX-2", t0, whole("EX-1", "todo"))
 	row(liveEvents, 9700051, "issue.created", "EX", "EX-1", t2, whole("", "todo"))
-	// A cycle, and a chain of 34 issues.
 	row(liveEvents, 9700060, "issue.created", "CY", "CY-1", t0, whole("CY-2", "todo"))
 	row(liveEvents, 9700061, "issue.created", "CY", "CY-2", t0, whole("CY-1", "todo"))
 	exec(t, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, issued_at, payload)
 SELECT 9700100 + number, 'issue.created', 'DP', concat('DP-', toString(number)), toDateTime64('`+t1+`', 3, 'UTC'),
     concat('{"labels":[],"parent":"', if(number = 33, '', concat('DP-', toString(number + 1))), '"}')
 FROM numbers(34)`)
-	// An issue whose key's prefix is not its project: no tree, but a first start.
 	row(liveEvents, 9700070, "issue.created", "ST", "ZZ-1", t0, whole("ST-1", "in_progress"))
-	// First starts: FS-1's first is in the history load alone, by another actor than its later live
-	// start; the two copies of FS-2's one start disagree on its time and actor, and the live copy wins.
 	start := func(table string, id int, key, at, actor string) {
 		t.Helper()
 		exec(t, fmt.Sprintf(`INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
@@ -201,7 +177,6 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	paths := func(database, issues, at, scope string) string {
 		return fmt.Sprintf("SELECT * FROM %s.issue_root_paths(issues = '%s', at = '%s', scope = '%s') ORDER BY issue_key", database, issues, at, scope)
 	}
-	// The first and the last time a DateTime64(3) holds are each an `at` too.
 	ats := []string{"1900-01-01 00:00:00.000", "2026-12-01 00:00:00", "2026-12-23 00:00:00", "2027-03-01 00:00:00", "2299-12-31 23:59:59.999"}
 	for _, at := range []string{t0, t1, t2, t3, t4, future, "2026-12-16 07:00:00.250", "2026-12-16 08:00:00.250", "2026-12-16 09:00:00.250"} {
 		ats = append(ats, at, read(t, telemetrytest.Admin, fmt.Sprintf("SELECT toDateTime64('%s', 3, 'UTC') - INTERVAL 1 MILLISECOND", at)))
@@ -220,7 +195,6 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 				}
 			}
 		}
-		// Control: the comparison reads rows, not two empty answers.
 		if rows < 500 {
 			t.Errorf("control: the stored views gave %d rows over the comparison, want at least 500", rows)
 		}
@@ -234,7 +208,6 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 				t.Errorf("events.%s: stored %q, live %q", wrapper.view, stored, want)
 			}
 		}
-		// The cases the fixture holds, read from the stored views.
 		for _, row := range []struct{ view, issues, at, want string }{
 			{"issue_roots", "ST-2", t3, "ST\tST-2\tSX-1\tSP-1\t2"},
 			{"issue_roots_public", "ST-2", t3, "ST\tST-2\t\tST-2\t0"},
@@ -289,8 +262,6 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		}
 	})
 	t.Run("StoredRead", func(t *testing.T) {
-		// A whole snapshot newer than the refresh's, planted by hand: one issue's read gives its row.
-		// Both rows of a planted snapshot carry one snapshot_at, read from the server once.
 		const planted = `INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at, parent, root, depth, ancestors)
 VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
     ('%[4]s', '%[1]s', 0, 'ST', 'ST-3', '2026-01-01 00:00:00', NULL, 'ST-2', '%[3]s', 7, ['ST-2', '%[3]s'])`
@@ -300,7 +271,6 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 		if got, want := read(t, telemetrytest.DispatchReader, query), "ST\tST-3\tST-2\tPLANTED-1\t7"; got != want {
 			t.Errorf("after a planted whole snapshot, %s: got %q, want %q, the planted row", query, got, want)
 		}
-		// A newer snapshot that holds fewer rows than its header counts is not read.
 		exec(t, fmt.Sprintf(planted, "planted-partial", 3, "PARTIAL-1", now()))
 		if got, want := read(t, telemetrytest.DispatchReader, query), "ST\tST-3\tST-2\tPLANTED-1\t7"; got != want {
 			t.Errorf("after a planted partial snapshot, %s: got %q, want %q, the newest whole snapshot's row", query, got, want)
@@ -328,8 +298,6 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 	})
 	t.Run("NoSnapshot", func(t *testing.T) {
 		exec(t, "TRUNCATE TABLE events.tree_fact_rows")
-		// Each read fails, whatever it filters: a project and an issue, through either login and
-		// either public view.
 		for _, read := range []struct {
 			login telemetry.Login
 			query string
@@ -390,8 +358,6 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	if got := read(t, probe, "SELECT getSetting('readonly'), getSetting('use_query_condition_cache')"); got != "1\ttrue" {
 		t.Fatalf("control: %s reads with readonly and use_query_condition_cache %q, want 1 and true", probe.User, got)
 	}
-	// marked is query with a comment of its own, which a readonly login can send where it may set no
-	// log_comment; cacheUsed is whether the read of that comment looked the query condition cache up.
 	marked := func(query string) (string, string) {
 		comment := "tree-cache-" + uuid.NewString()
 		return query + " /* " + comment + " */", comment
@@ -413,8 +379,6 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	refreshTreeFacts(t, store)
 
 	t.Run("NewSnapshot", func(t *testing.T) {
-		// A second snapshot's rows, PB-2 among them, without its header yet, merged into one part with
-		// the first snapshot's, whose granule the next read reads and finds no PB-2 in.
 		at2 := read(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 		exec(t, fmt.Sprintf(`INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at, parent, root, depth, ancestors)
 VALUES ('%[1]s', 'second', 0, 'PB', 'PB-1', '%[2]s', NULL, '', 'PB-1', 0, []), ('%[1]s', 'second', 0, 'PB', 'PB-2', '%[2]s', NULL, 'PB-1', 'PB-1', 1, ['PB-1'])`, at2, t0))
@@ -427,7 +391,6 @@ VALUES ('%[1]s', 'second', 0, 'PB', 'PB-1', '%[2]s', NULL, '', 'PB-1', 0, []), (
 		if !cacheUsed(t, comment) {
 			t.Errorf("control: %s's read of %s did not look the query condition cache up", probe.User, query)
 		}
-		// The header makes the second snapshot whole: two rows and itself.
 		exec(t, fmt.Sprintf(`INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at)
 VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 		if got, want := read(t, probe, query), "PB\tPB-2\tPB-1\tPB-1\t1"; got != want {
@@ -456,7 +419,6 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 		}
 	})
 	t.Run("NoReuse", func(t *testing.T) {
-		// hits is the QueryConditionCacheHits of each finished read whose text holds comment.
 		hits := func(t *testing.T, comment string) string {
 			t.Helper()
 			exec(t, "SYSTEM FLUSH LOGS")
@@ -495,11 +457,8 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 	})
 }
 
-// throwIfValueIsNonZero is ClickHouse's exception code of throwIf.
 const throwIfValueIsNonZero = 395
 
-// treeFactsMigrations are the statements of the tree facts migration and of the migration that
-// stores them, in order, for a test that applies them to a store of the release before them.
 func treeFactsMigrations(t *testing.T) (live, all []string) {
 	t.Helper()
 	var migrations [][]string

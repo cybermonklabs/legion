@@ -172,7 +172,6 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 	if got, want := timelineRows(t, store, scopes), "1\t0\t0\t1"; got != want {
 		t.Errorf("cross-project and cross-issue controls: got %q, want %q", got, want)
 	}
-	// legion_reader reads the issue's stored CI (events.issue_ci_rows), so the CI refresh stores it first.
 	refreshCI(t, store)
 	const public = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-91')), (SELECT count() FROM events.issue_ci_totals_public WHERE project = 'TL' AND issue_key = 'TL-91')"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0\t0" {
@@ -206,8 +205,7 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 }
 
 // changeCIHeadFilter mutates the production heads view for a control and
-// restores it on cleanup: the set form events.pull_request_heads_of, which the
-// one-issue CI views read, as its newest migration writes it.
+// restores it on cleanup.
 func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition string) {
 	t.Helper()
 	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.pull_request_heads_of\n")
@@ -651,8 +649,6 @@ func issueCIWaitPublicTotalHidesPrivateJobs(t *testing.T, store *telemetrytest.S
 	}
 	refreshCI(t, store)
 	const query = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-98')), (SELECT count() FROM events.issue_ci_totals_public WHERE project = 'TL' AND issue_key = 'TL-98')"
-	// publicRepos reads view's public twin of TL-98: events.issue_ci_waits_public is a plain view of
-	// the stored CI, the other two take the issue as parameters.
 	publicRepos := func(view string) string {
 		if view == "issue_ci_waits" {
 			return "SELECT repo FROM events.issue_ci_waits_public WHERE project = 'TL' AND issue_key = 'TL-98' ORDER BY repo"
@@ -991,7 +987,6 @@ func TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun(t *testing.T) {
 	exec(`INSERT INTO events.ci_jobs_by_head (repository, head_sha, job_id, run_id, run_attempt, action_rank, status, name, runner_name, created_at, started_at, received_at)
 SELECT 'acme/widgets', 'head-marker', job, run, 1, 3, 'in_progress', 'unit', 'runner', now64(3) - INTERVAL 120 SECOND, now64(3) - INTERVAL 110 SECOND, now64(3) - INTERVAL 30 SECOND
 FROM (SELECT arrayJoin([(991, 99), (993, 98)]) AS x, x.1 AS job, x.2 AS run)`)
-	// Past the CI refresh's margin, only a new mark makes PUB-1 stale again (settleCI).
 	settleCI(t, store)
 
 	marks := func() int {

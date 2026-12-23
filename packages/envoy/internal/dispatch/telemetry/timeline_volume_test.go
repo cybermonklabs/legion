@@ -49,12 +49,6 @@ FROM numbers(33)`); err != nil {
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
-		// The store's bar (INFRA-979): one issue in under 100 ms and one project in under 1 s, as each
-		// reader login reads them, the median of three reads, for the trees and the first starts. P1
-		// is made public so legion_reader's views read its 1,251 issues. Each read's rows are counted
-		// first, as its login reads them, so a read that answers nothing cannot pass the bound: P1-1000
-		// has a tree and a first start, and of P1's 1,251 trees, the 1,250 even-numbered issues have
-		// a whole issue.updated of status in_progress, and P1-9900, the chain's issue, none.
 		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
 		for _, bar := range []struct {
 			login       telemetry.Login

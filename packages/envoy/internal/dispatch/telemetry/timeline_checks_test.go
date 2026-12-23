@@ -291,8 +291,6 @@ func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 	restore := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project", "f.project AS project")
 	truncateChanges()
 	refillCheckResults(t, store)
-	// legion_reader reads the stored visits (events.stage_visits_public), so the refresh stores the
-	// issues the refill marked changed first.
 	refreshTimeline(t, store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "PUB\tPRIV-3\ttester\t['cross-private']"; got != want {
 		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
@@ -369,8 +367,6 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'PUB' AND issue_key = 'PUB-4' AND vid LIKE 'check/%'"); got != "1" {
 		t.Errorf("PUB-4's check runs as Dispatch's login reads them: got %s, want 1", got)
 	}
-	// legion_reader reads the stored segments (events.issue_intervals_public), so the control marks
-	// PUB-4 changed and refreshes it with the changed view, and again once the view is restored.
 	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits\n")
 	refreshIssue(t, store, "PUB", "PUB-4")
 	if got := store.Query(t, telemetrytest.Reader, strings.Replace(segments, "events.%s", "events.issue_intervals_public", 1)); got == noStage {
@@ -591,7 +587,6 @@ func TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit(t *testing.T) {
 
 	const public = "SELECT issue_key, vid, arrayMap(c -> c.check_issue, checks), next_check.state, next_check.id, next_check.at " +
 		"FROM events.stage_visits_public WHERE project = 'PUB' AND NOT startsWith(vid, 'check/') ORDER BY issue_key, vid"
-	// The live rule over the same rows, as the public view of 20261222150341_check_attempts read it.
 	const live = "WITH (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys " +
 		"SELECT issue_key, vid, arrayMap(c -> c.check_issue, arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), checks)), " +
 		"public_next_check.state, public_next_check.id, public_next_check.at " +

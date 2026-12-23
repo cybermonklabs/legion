@@ -440,9 +440,6 @@ func rootsQuery(view, issues, at string) string {
 	return fmt.Sprintf("SELECT project, issue_key, parent, root, depth FROM events.%s(issues = '%s', at = '%s') ORDER BY issue_key", view, issues, at)
 }
 
-// checkTreeFacts applies the tree facts migration and the migration that stores them to store, the
-// store of the release before them, and checks the trees and first starts the views give. The views
-// read the stored snapshot, so each check of a view first refreshes it (refreshTreeFacts).
 func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	const filed, moved, before, closed = "2026-12-15 09:00:00", "2026-12-17 10:00:00.125", "2026-12-17 10:00:00.124", "2026-12-19 09:00:00"
@@ -468,8 +465,6 @@ func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	exec(t, telemetrytest.Admin, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9500005`)
 
-	// migration is the tree facts migration alone, whose live views the HistoryOnly control makes
-	// again; apply applies both migrations.
 	migration, migrations := treeFactsMigrations(t)
 	apply := func(t *testing.T) {
 		for _, sql := range migrations {
