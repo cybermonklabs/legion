@@ -646,19 +646,24 @@ the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
-`--timeout 266000` and the row-deadline preload:
+`--timeout 50000` and the row-deadline preload, all but the long-session case
+(`extensions/live-stop-long-session-omp.test.ts`), which sends for 90 s and runs alone under
+`--timeout 266000` (`bun run test:omp-long`):
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:omp-long
 ```
 
 Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
 `//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Bazel declares the `omp` tool for linux x86_64
-alone (the pinned release's only Linux archive is linux-x64), so Bazel skips these targets on
-another machine. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Every such target is `small` but the long-session
+case's, `bun_test_live_stop_long_session_omp`, which is `medium` with its own `--timeout 266000`.
+Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
+linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
+three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package

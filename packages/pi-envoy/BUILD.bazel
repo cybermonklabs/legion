@@ -39,7 +39,7 @@ _TEST_DATA = _PACK_DATA + [
 
 _TIMEOUT = [
     "--timeout",
-    "266000",
+    "50000",
 ]
 
 _ENVOY = "extensions/envoy.test.ts"
@@ -66,9 +66,12 @@ _OMP_PARTS = {
     "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
 }
 
-_OMP_SIZES = {
-    "extensions/live-stop-long-session-omp.test.ts": "medium",
-}
+_OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
+
+_MEDIUM_TIMEOUT = [
+    "--timeout",
+    "266000",
+]
 
 bun_test(
     name = "bun_test",
@@ -135,9 +138,9 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = _OMP_SIZES.get(src, "small"),
+    size = "medium" if src in _OMP_MEDIUM else "small",
     srcs = [src],
-    bun_args = _TIMEOUT + rows,
+    bun_args = (_MEDIUM_TIMEOUT if src in _OMP_MEDIUM else _TIMEOUT) + rows,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
@@ -203,9 +206,7 @@ bun_test(
     name = "bun_test_stall",
     size = "medium",
     srcs = [_ENVOY],
-    bun_args = [
-        "--timeout",
-        "310000",
+    bun_args = _TIMEOUT + [
         "-t",
         "'NATS path freezes'",
     ],

@@ -27,9 +27,10 @@
     "prepack": "../../scripts/pi-plugin-prepack.sh",
     "postpack": "rm -rf dist/skills",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
-    "test": "bun run test:main && bun run test:omp",
-    "test:main": "bun test --timeout 266000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
-    "test:omp": "bun test --timeout 266000 omp.test.ts",
+    "test": "bun run test:main && bun run test:omp && bun run test:omp-long",
+    "test:main": "bun test --timeout 50000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
+    "test:omp": "bun test --timeout 50000 --path-ignore-patterns extensions/live-stop-long-session-omp.test.ts omp.test.ts",
+    "test:omp-long": "bun test --timeout 266000 extensions/live-stop-long-session-omp.test.ts",
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {
