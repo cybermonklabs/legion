@@ -64,7 +64,7 @@ private theorem openStep (merge : OpaqueMerge.State) :
   have candidate : s.native.choice.candidate key 0 :=
     Or.inr ⟨liveChoice merge, noChoiceWithoutAuthority (f := (grantLaunchState merge 6).fleet) rfl,
       noChoiceBeforeReady merge, rfl⟩
-  exact .openChoice _ key 9 0 {} rfl candidate (liveChoice merge) ⟨rfl, rfl⟩ rfl
+  exact .openChoice _ key 9 0 {} rfl candidate (liveChoice merge).1 ⟨rfl, rfl⟩ rfl
 
 def architectChoiceState (merge : OpaqueMerge.State) : RuleRunner.State := opened merge
 

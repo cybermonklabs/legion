@@ -145,6 +145,41 @@ theorem unfinishedOpaqueDrainRefutesModeFence {rules : Rules} {r : Runner rules}
   rw [missing] at retained
   cases retained
 
+theorem staleOpaqueCommitRefutesModeFence {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n issue effect row}
+    (attached : (r.state n).modeIssue = some issue)
+    (commits : r.event n = .mode (.commit effect))
+    (found : (world (r.state n)).dispatch.issues issue = some row)
+    (old : effect.epoch < row.modeEpoch) (localEffect : effect.kind ≠ .mergeAuthorization) :
+    ¬ ModeFence r b := by
+  intro safe
+  obtain ⟨i, current, attach, saved, eq, _, _⟩ := safe.1 n effect commits localEffect
+  have same : i = issue := Option.some.inj (attach.symm.trans attached)
+  subst i
+  have sameRow := Option.some.inj (saved.symm.trans found)
+  exact (Nat.ne_of_lt old) (sameRow ▸ eq)
+
+theorem unfinishedNativeAttachedDrainRefutesModeFence {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n issue epoch target before after addr effect}
+    (attached : (r.state n).modeIssue = some issue)
+    (switches : r.event n = .mode (.finishSwitch epoch target))
+    (from : (world (r.state n)).dispatch.issues issue = some before)
+    (to : (world (r.state (n + 1))).dispatch.issues issue = some after)
+    (active : (b.modeLedger (n + 1) issue).phase = .active target)
+    (queued : (b.modeLedger n issue).effects addr = some effect)
+    (localEffect : effect.kind ≠ .mergeAuthorization)
+    (notGrant : ∀ old, addr ≠ (.admissionGrant old, effect.id))
+    (missing : (b.modeLedger (n + 1) issue).nativeDispositions addr = none) :
+    ¬ ModeFence r b := by
+  intro safe
+  have coverage := safe.2.2.2.2.2.2.1 n issue before after from to
+    (Or.inr (Or.inr ⟨attached, epoch, target, switches⟩))
+    (fun _ _ h => by rw [active] at h; cases h) addr effect queued localEffect
+  rcases coverage with ⟨_, _, recorded⟩ | ⟨old, _, addrEq, _⟩
+  · rw [missing] at recorded
+    cases recorded
+  · exact notGrant old addrEq
+
 #print axioms changedObligationRefutesDeadlines
 #print axioms spentBudgetRefutesDeadlines
 #print axioms repeatedRetentionRefutesDeadlines
@@ -157,5 +192,7 @@ theorem unfinishedOpaqueDrainRefutesModeFence {rules : Rules} {r : Runner rules}
 #print axioms lateChildRefutesRetirement
 #print axioms unstampedReceiptRefutesModeFence
 #print axioms unfinishedOpaqueDrainRefutesModeFence
+#print axioms staleOpaqueCommitRefutesModeFence
+#print axioms unfinishedNativeAttachedDrainRefutesModeFence
 
 end Engine.V7.Proofs.R12b2
