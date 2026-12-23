@@ -178,6 +178,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -1122,7 +1123,10 @@ go_test(
         "go",
         "source_tree",
     ],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )
 
 # WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared build route for cf-scenarios, cf-freeze-all and cf-seed. Run only in a builds Job.
 set -euo pipefail
 
 mode=$1
@@ -39,16 +38,10 @@ work=$(mktemp -d "$TMPDIR/hnsw-freeze.XXXXXXXX")
 trap 'cleanup "$?"' EXIT
 mkdir -p "$output/bin" "$output/builds" "$output/stages" "$work/go-cache" "$work/go-mod"
 export GOCACHE="$work/go-cache" GOMODCACHE="$work/go-mod" GOTMPDIR="$work"
-# Never inherit a production Dispatch, NATS or cloud identity into the proof processes. The Go
-# driver constructs each child's entire environment and checks the parsed PostgreSQL hosts.
 head=$(git -C "$root" rev-parse HEAD)
 printf 'head=%s\nbase=%s\nmode=%s\n' "$head" "$base" "$mode" > "$output/source-identities.txt"
 checkpoint "$output/source-identities.txt" source-identities.txt
 
-# Every server build has -tags testhooks: freeze-test starts each with DISPATCH_TEST_HOOKS=1. Seed
-# mode also stamps its server builds as the image build does (packages/envoy/docker/Dockerfile), so
-# every process of one binary names one build to the Legion facts consumer; scenario and freeze-all
-# modes' builds, their wrong builds among them, stay unstamped.
 if [ "$mode" = seed ]; then
   build dispatch-head "$root" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$head"
 else
@@ -56,17 +49,12 @@ else
 fi
 build freeze-test "$root" ./cmd/dispatch-freeze-test
 
-# overlays writes every wrong build's source overlay, for both scenario modes.
 overlays() {
   run_stage mutant-overlays "$output/mutants.log" \
     "$output/bin/freeze-test" --mode mutants --root "$root" --output "$output/mutants"
   checkpoint "$output/mutants/identities.json" mutants/identities.json
 }
 
-# control <driver mode> <wrong build> <case> <predicate> builds one wrong server and runs its case on
-# a separate database; it must fail on its named behavioral predicate. A build, migration, boot or
-# prerequisite failure is never a kill. An expected exit 1 must not hide a failed checkpoint, so the
-# proof command gets no RT_STORE here and this helper checkpoints its closed JSON evidence itself.
 control() {
   local driver=$1 mutant=$2 scenario=$3 predicate=$4 stored=0 evidence store_rc
   local verdict="$output/controls/$mutant/$scenario/verdict.json"
@@ -121,8 +109,6 @@ case "$mode" in
     printf '{"check":"cf-freeze-all","pass":true,"cases":3,"wrong_builds_rejected":4}\n' > "$output/verdict.json"
     ;;
   seed)
-    # A baseline is a real recorded tree, never a switch that disables the feature in head.
-    # One commit deep into a shallow checkout, with its history into a whole one (fetch_base_commit).
     fetch_baseline() {
       fetch_base_commit "$root" "$base"
     }

@@ -15,10 +15,6 @@ type mutantIdentity struct {
 	Overlay      string `json:"overlay"`
 }
 
-// writeMutants writes the eleven specified wrong builds outside the checkout: cf-scenarios' seven,
-// each a wrong freeze.go, and cf-freeze-all's four, each a wrong freeze.go or population.go. Every
-// source substitution is checked before the first mutant directory is created, and an existing
-// per-mutant directory is refused rather than overwritten.
 func writeMutants(root, output string) error {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -117,9 +113,6 @@ func writeMutants(root, output string) error {
 	return err
 }
 
-// oldestBeforeMutant moves the pass's read of the oldest relation from after its table loop to just
-// before it, so the line logs a relation and an age read before the pass's vacuums. It moves one
-// statement, and each of its two sites must match exactly once.
 func oldestBeforeMutant(original string) (string, error) {
 	const read = "\toldest, oldestErr := w.readOldest(ctx)\n"
 	const loop = "\tordinary = true\n"
@@ -136,17 +129,10 @@ func replaceMutantOnce(text, old, replacement string) (string, error) {
 	return strings.Replace(text, old, replacement, 1), nil
 }
 
-// cachedCatalogMutant keeps the original query, scan and error handling together inside the
-// first-read branch. Later passes reuse that first inventory, ages included, so they vacuum a heap
-// the first read found past the threshold again and miss a newly created heap.
 func cachedCatalogMutant(original string) (string, error) {
 	return firstReadMutant(original, "")
 }
 
-// knownTablesOnlyMutant reads the catalog once, as cachedCatalogMutant does, but each later pass
-// reads the current age of each heap that first read found. It never vacuums a heap that has been
-// frozen meanwhile; a heap created after the first pass is the case b difference (a heap dropped
-// after it would differ too).
 func knownTablesOnlyMutant(original string) (string, error) {
 	return firstReadMutant(original, "\t} else {\n"+
 		"\t\trefreshed := make([]table, 0, len(tables))\n"+
@@ -160,9 +146,6 @@ func knownTablesOnlyMutant(original string) (string, error) {
 		"\t\ttables = refreshed\n")
 }
 
-// firstReadMutant moves the original catalog query, scan and error handling into a branch that
-// runs at the first pass alone and keeps its tables on the worker; later, inserted before the
-// branch closes, runs at each later pass with those tables in tables.
 func firstReadMutant(original, later string) (string, error) {
 	fields := regexp.MustCompile(`(?m)^\tinventoried[ \t]+bool$`).FindAllStringIndex(original, -1)
 	if len(fields) != 1 {

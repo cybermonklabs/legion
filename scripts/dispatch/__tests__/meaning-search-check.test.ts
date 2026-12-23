@@ -70,7 +70,6 @@ function dispatch(overrides: Partial<DispatchReads> = {}): DispatchReads {
   };
 }
 
-/** A lexer whose issue row shares `shared` of the query's lexemes. */
 function lexer(shared: string[] = []): Lexer {
   return {
     lexemes: async () => ({
@@ -80,7 +79,6 @@ function lexer(shared: string[] = []): Lexer {
   };
 }
 
-/** A clock that only moves when the check sleeps, recording each sleep. */
 interface FakeClock extends Clock {
   readonly sleeps: number[];
 }
@@ -335,7 +333,6 @@ describe("A3", () => {
     const time = clock();
     const lacking = counts(10, 9, 1, 0, 3);
     const result = await coverage([report(lacking)], [...COVERAGE, "--coverage-wait", "20"], time);
-    // Reads at 0, 5, 10, 15 and 20 seconds; a sixth, at 25, would be past the 20-second wait.
     expect(result.out[1]).toBe(
       "A3 identity=match place=azure items=10 current=9 lacking=1 oldest_lacking_s=3 failed=0 reads=5 fail"
     );

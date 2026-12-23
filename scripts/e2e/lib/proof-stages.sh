@@ -12,9 +12,6 @@
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# checkpoint <file> <path under --output> stores a closed small evidence file through the builds
-# runner's optional RT_STORE as cf-<mode>/<path>; rt-store prints the name and the file's SHA-256.
-# It gets only PATH and TMPDIR, never DATABASE_URL. Without RT_STORE nothing is stored.
 checkpoint() {
   local name="cf-$mode/$2" rc=0 note_rc=0
   [ -n "${RT_STORE:-}" ] || return 0
@@ -27,21 +24,11 @@ checkpoint() {
   return "$note_rc"
 }
 
-# capture <log> copies a stage's output to standard output and appends it to the log. It ignores
-# INT and TERM, so after a stop sent to the whole process group it still records how the step
-# stopped; it ends when the step's output closes.
 capture() {
   trap '' INT TERM
   tee -a "$1"
 }
 
-# run_stage <label> <log> <command...> runs one step. Its begin line, its output and its end line
-# reach both standard output, which the builds Job log keeps, and the log. The end line, with the
-# elapsed seconds, the step's exit, the exit of the copy of its output and its status, is also
-# written alone to stages/<label>.txt and stored. No argument or environment is printed. The
-# step's own failure is returned first, then a failed copy, stage file or store, so lost evidence
-# never leaves a run passing. A caller that expects the step to fail reads the two apart in
-# stage_exit and stage_evidence.
 run_stage() {
   local label=$1 log=$2 started=$SECONDS status=success began=0 ended=0 stored=0 rc
   local -a piped=(0 0)
@@ -67,11 +54,8 @@ run_stage() {
 cleanup() {
   local proof_rc=$1 cleanup_rc=0 cleanup_evidence=0
   trap - EXIT
-  # A signal during EXIT cleanup must fail the run without skipping the remaining cleanup.
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=130; fi' INT
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=143; fi' TERM
-  # Go removes its read-only module directories. Bind the private cache explicitly,
-  # including when setup failed before the caller exported it.
   run_stage cleanup-modcache "$output/builds/cleanup-modcache.log" \
     env GOMODCACHE="$work/go-mod" go clean -modcache || :
   cleanup_rc=$stage_exit
@@ -83,7 +67,6 @@ cleanup() {
     proof_rc=$cleanup_rc
     if [ "$proof_rc" -eq 0 ]; then proof_rc=$cleanup_evidence; fi
   fi
-  # Cleanup is closed; a signal during verdict reporting must stop it, not resume it.
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=130; fi; exit "$proof_rc"' INT
   trap 'if [ "$proof_rc" -eq 0 ]; then proof_rc=143; fi; exit "$proof_rc"' TERM
   run_verdict "$proof_rc" \
@@ -91,7 +74,6 @@ cleanup() {
     "FAIL cf-$mode; evidence: $output"
 }
 
-# A binary is hashed only after its build and the copy of the build's output succeed.
 build() {
   local label=$1 tree=$2 target=$3
   shift 3

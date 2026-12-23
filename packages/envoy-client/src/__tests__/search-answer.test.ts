@@ -23,9 +23,6 @@ const hit: SearchResult = {
   href: "/issues/LEGION-2/spec#comment-2",
 };
 
-/** `fakeSearchResponse`'s overrides type excludes `degraded` (it is not a paging field), so a
- * degraded fixture is built by spreading it on afterward - `SearchResponse.degraded` is optional,
- * so this is still a valid `SearchResponse`. */
 function degradedResponse(
   results: readonly SearchResult[],
   overrides: Parameters<typeof fakeSearchResponse>[1] = {}
@@ -37,12 +34,6 @@ function degradedResponse(
 }
 
 describe("searchAnswer: degraded wording", () => {
-  // LEGION-549's acceptance criterion ("with the embedder down, search answers with keyword
-  // results and says it did") is a server-side behavior proven in Go
-  // (TestSearchAnswersKeywordOnlyWhenTheEmbedderFails); this is the client-side half - that the
-  // tool's own text and details surface the degraded flag the server sends, which was previously
-  // untested at this layer (round-1/round-2 review, carried open through round 3).
-
   test("names the degraded reason in the text and carries it in details, with results", () => {
     const search = degradedResponse([hit], { took_ms: 9 });
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
@@ -50,7 +41,6 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Searched by keyword only: meaning search was unavailable for this request."
     );
-    // The degraded line follows the count line and precedes the first result line.
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search was unavailable for this request.",
@@ -85,13 +75,6 @@ describe("searchAnswer: degraded wording", () => {
   });
 
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {
-    // A search that found every meaning-search slot held answers its keyword hits alone, marked
-    // with the value Dispatch answers it with (packages/envoy's
-    // TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly). Clients already released look
-    // `degraded` up in a map of two values, the one below and meaning_timeout, with the words
-    // below, and drop any other value from both their text and their details, so a value of its
-    // own would reach them as no warning at all. This formatter keeps that map and that lookup
-    // unchanged, so what it prints here is what they print.
     const busy = "embedder_unavailable";
     const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
@@ -100,15 +83,10 @@ describe("searchAnswer: degraded wording", () => {
       "Searched by keyword only: meaning search was unavailable for this request.",
     ]);
     expect(details.degraded).toBe(busy);
-    // The constant Dispatch's Go value is generated from is that released string.
     expect(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE).toBe(busy);
   });
 
   test("labels keyword results at a cut after the meaning statement times out", () => {
-    // `dispatch search --as-of` hands searchAnswer the cut; a search at a cut whose meaning
-    // statement ran out answers its keyword hits at the cut marked as one of the present does.
-    // A hit at a cut can leave out its snippet (`Dispatch-As-Of-Absent`), and its line then names
-    // the cut in the snippet's place, under the same notice.
     const cut = "2026-11-15T16:30:00Z";
     const { snippet: _snippet, ...leftOut } = hit;
     const search = {
@@ -149,12 +127,6 @@ describe("searchAnswer: degraded wording", () => {
   });
 
   test("names the degraded reason on a legacy no-paging response too", () => {
-    // A Dispatch that predates search paging still answers `degraded`: this is the response shape
-    // search-answer.ts's `typeof search.total !== "number"` branch handles, whose own degraded
-    // line was also never exercised by a test before this file. Such a Dispatch answers no
-    // `query` reading and no applied `filters` either, since both arrived after paging did. The
-    // type below is that arm of `SearchAnswerRead` itself - the one `searchAnswer` reads a legacy
-    // Dispatch with, named by excluding the paged arm - rather than a second copy of its shape.
     const search: Exclude<SearchAnswerRead, SearchResponse> = {
       results: [hit],
       took_ms: 5,
@@ -178,7 +150,6 @@ describe("searchAnswer: degraded wording", () => {
   });
 });
 
-/** An ask hit on LEGION-3 standing as `ask` says; no `ask` at all is a Dispatch that predates it. */
 function askHit(ask?: SearchAsk): SearchResult {
   return {
     kind: "ask",
@@ -217,8 +188,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // A server may send `selected: null` rather than an empty list; the hit reads as one with no
-  // option chosen, and still shows the answer's text.
   test("an answered ask whose selected is null reads as none chosen and keeps its text", () => {
     const lines = searchText(
       askHit({
@@ -377,11 +346,6 @@ describe("searchAnswer: where an ask hit stands", () => {
     ]);
   });
 
-  // A Dispatch newer than this client can answer with a state the union does not hold, and the
-  // cast is how this test reaches that arm: every state the union holds is covered above. Before
-  // the arm existed the switch returned `undefined` here and the caller's spread threw, so the
-  // whole search answer was lost over one unknown word; the assertion is that the rest of the
-  // answer survives and the unknown state goes on its own line as it came.
   test("an ask hit in a state newer than this client keeps the rest of the answer", () => {
     const newerState = { state: "escalated", resolution: undefined } as unknown as SearchAsk;
 
@@ -401,9 +365,6 @@ describe("searchAnswer: where an ask hit stands", () => {
 });
 
 describe("searchAnswer: a deleted post's hit", () => {
-  // A deleted post is no hit once its delete commits, which takes its windows with its body;
-  // the mark is the backstop for a hit of one all the same, whose snippet is empty. The line says who deleted it and when where the snippet would be, and a post nobody
-  // deleted keeps its snippet.
   test("prints the deleted line in place of the snippet, on an issue's hit and a document's", () => {
     const deleted = {
       deleted_at: "2026-10-02T00:00:00Z",
@@ -441,9 +402,6 @@ describe("searchAnswer: a deleted post's hit", () => {
 });
 
 describe("searchAnswer: an edited post's hit", () => {
-  // A hit's snippet is of the words the post holds now, which an edit replaced: the line says the
-  // post was edited and when, beside them, as every line that prints an edited post does. A post
-  // nobody edited keeps its snippet alone.
   test("prints the edited mark after the snippet of a post its author edited", () => {
     expect(searchText({ ...hit, edited_at: "2026-10-01T00:00:00Z" })).toEqual([
       askHeader,
@@ -457,10 +415,6 @@ describe("searchAnswer: an edited post's hit", () => {
 });
 
 describe("searchAnswer: the id of the search's record", () => {
-  // Dispatch answers a search with the id of its record (search_id), which the command
-  // bar reports an opened hit under. This client reads the members it knows by name and names no
-  // opened hit, so an answer that carries the id reads exactly as one without it, as an answer of
-  // a Dispatch built before the record does.
   test("an answer that carries search_id reads as one without it", () => {
     const without = fakeSearchResponse([hit], { took_ms: 9 });
     const carrying: SearchResponse & { readonly search_id: string } = {
@@ -475,8 +429,6 @@ describe("searchAnswer: the id of the search's record", () => {
 });
 
 describe("searchAnswer: a count that stopped at its cap", () => {
-  // Dispatch counts matches up to its cap and sets total_capped where more match, so the text
-  // shows the count as the cap and more, and the details carry the flag beside the total.
   const page = { total: 1000, reachable: 300, limit: 20, offset: 0, took_ms: 9 } as const;
 
   test("shows the count as 1000+ and carries total_capped in the details", () => {
@@ -507,10 +459,6 @@ describe("searchAnswer: a count that stopped at its cap", () => {
 });
 
 describe("searchAnswer: a broadened answer", () => {
-  // Where no item met the phrase, the -word or the OR a query writes, Dispatch drops those
-  // conditions, reads the words as plain words, and says so (query.broadened): the text says it on
-  // its own line under the count, and the details carry the flag, so neither a person nor an agent
-  // reads the hits as meeting the operators. An answer that is not broadened carries neither.
   test("says no item met the operators, under the count, and carries broadened in the details", () => {
     const search: SearchResponse = {
       ...fakeSearchResponse([hit], { took_ms: 9 }),
@@ -543,9 +491,6 @@ describe("searchAnswer: a broadened answer", () => {
     expect(details).not.toHaveProperty("broadened");
   });
 
-  // An agent reads what a search means from the tool's description, before it reads any answer: the
-  // description says that where no item meets the operators the search drops them, and quotes the
-  // line such an answer prints, so the agent knows that line when it sees it.
   test("the dispatch_search description says so and quotes the line a broadened answer prints", () => {
     const description =
       dispatchToolSpecs.find((spec) => spec.name === "dispatch_search")?.description ?? "";
