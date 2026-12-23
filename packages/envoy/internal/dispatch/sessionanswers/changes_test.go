@@ -26,10 +26,12 @@ import (
 // settlement is the actor of what a document's settlement writes on its own (docs.SettlementActor).
 var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 
-// afterReadFixture is the answers fixture with every event settled as the outbox settles it: the
-// fixture writes an event with no owner (a direct message's) with no published_at, which the
-// outbox sets once it has published it, and an after read takes an event whose publication is not
-// settled for one whose destinations may still grow (PositionAt).
+// afterReadFixture is the answers fixture with every event settled as the outbox and the catch-up
+// pass settle it: the fixture writes an event with no owner (a direct message's) with no
+// published_at, which the outbox sets once it has published it, and an after read takes an
+// unpublished event, or an older build's event published above the catch-up pass's cursor, for
+// one whose rows may still grow (PositionAt). The template's Fill ran the pass over every event it
+// published (writeAnswersFixture), and the direct messages' publish here falls below its cursor.
 func afterReadFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	f := newAnswersFixture(t)
@@ -236,47 +238,171 @@ func TestAChangeForAnotherSessionIsNotTouched(t *testing.T) {
 	}
 }
 
-// A person's event the outbox has not settled when a read takes its position may reach the
-// reader's topic after it: its destinations grow until the outbox settles it. The position keeps
-// the time of the oldest such event (Position.Unsettled), and the next after read reads the
-// reader's events from that time again, so a comment whose publication reached the reader after
-// the cursor, below the cursor's event, is named changed.
+// A person's event an older build wrote, which the outbox has not published when a read takes its
+// position, gains its rows of event_recipients when the outbox's lookup path records them at the
+// publish, after the read. The position keeps the time of the oldest event that can still gain a
+// row (Position.Unsettled), and the next after read reads the reader's rows from that time again,
+// so a comment the publish addressed to the reader after the cursor, below the cursor's event, is
+// named changed. Once the catch-up pass has passed the published event, whose rows it would
+// otherwise write, the next position names nothing unsettled.
 func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
-	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: time.Now()})
-	f.commentCreated(comment)
-	f.exec(`
-		update events set published_at = null, published_destinations = '{}'
-		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID)
+	f.database.RecipientsCatchUpMargin = time.Microsecond
+	at := time.Now().Add(-time.Second)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
+	f.writeEvent(recipientsEvent{owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at})
 	f.send()
 	cursor := f.position(t)
 	if cursor.Unsettled.IsZero() {
-		t.Fatalf("the position %+v names no unsettled publication, want the comment's", cursor)
+		t.Fatalf("the position %+v names nothing unsettled, want the comment's", cursor)
 	}
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
 	if listed := f.rendered(t, answersReader); len(listed) == 0 {
 		t.Fatal("the reader's list is empty")
-	} else if _, ok := listed[model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}]; ok {
-		t.Fatal("the reader's list holds the comment before its publication reached the reader")
+	} else if _, ok := listed[ref]; ok {
+		t.Fatal("the reader's list holds the comment before its publish recorded its rows")
 	}
 	f.exec(`
 		update events set published_at = now(), published_destinations = array[$2, $3]
 		where type = 'comment.created' and payload->>'id' = $1
-	`, comment.ID, comment.owner.topicStem+"comment.created", agentTopic(answersReader))
+	`, comment.ID, comment.owner.topic("comment.created"), agentTopic(answersReader))
+	f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersReader, model.RecipientReasonRoute, 1, false)
 	f.send()
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
+	}
 
 	change := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, change.Changed, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID})
+	f.requireChanged(t, answersReader, change.Changed, ref)
 	if !change.Next.Unsettled.IsZero() {
-		t.Fatalf("the next position %+v names an unsettled publication, want none once the outbox settled the comment", change.Next)
+		t.Fatalf("the next position %+v names something unsettled, want nothing once the catch-up pass passed the comment", change.Next)
 	}
 }
 
-// A person's event the outbox has not settled for longer than Window holds a position's Unsettled
-// at its time, but an after read re-reads late publications from no earlier than Window before
-// its cursor's event: a comment published to the reader before then, which the full read over the
-// oldest window renders (the control), is not named changed.
+// A person's event an older build wrote and published to the reader before a read took its
+// position gains its row of event_recipients only when the catch-up pass writes it from the
+// event's published_destinations, after the read. The position keeps the time of each such event
+// the pass has not passed (Position.Unsettled), and the next after read reads the reader's rows
+// from that time again, so the comment, which the full read renders once the pass wrote its row
+// (the control), is named changed. Once the pass has passed it, the next position names nothing
+// unsettled.
+func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	f.database.RecipientsCatchUpMargin = time.Microsecond
+	at := time.Now().Add(-time.Second)
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The pool is resized.", at: at})
+	f.writeEvent(recipientsEvent{
+		owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at,
+		publishedAt: &at, destinations: []string{comment.owner.topic("comment.created"), agentTopic(answersReader)},
+	})
+	f.send()
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the comment before the catch-up pass wrote its row")
+	}
+	cursor := f.position(t)
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the catch-up pass: %v", err)
+	}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the comment after the catch-up pass wrote its row")
+	}
+
+	change := f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed, ref)
+	if !change.Next.Unsettled.IsZero() {
+		t.Fatalf("the next position %+v names something unsettled, want nothing once the catch-up pass passed the comment", change.Next)
+	}
+}
+
+// A mention whose delivery intent to the reader is pending when a read takes its position is in
+// the reader's list from its write's commit. The relay can settle that intent with no event that
+// names the comment, where another sender settled its attempt first (api's settleRelayIntent,
+// with no attempt to update): the position keeps the time of the oldest intent to a session still
+// pending (Position.Unsettled), and the next after read reads the reader's intents from that time
+// again, so the comment, which the full read no longer renders once its intent ended failed (the
+// control), is named removed.
+func TestAnAfterReadNamesAMentionWhoseIntentSettledWithNoReceiptRemoved(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard moved.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.commentDelivery(mention, answersReader, "failed", at)
+	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", SessionID: new(answersReader), State: "failed",
+	}, at.Add(time.Second))
+	f.intent("comment", mention.ID, target, answersReader, "mention", "steer", "pending", at, nil)
+	f.send()
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the mention while its intent is pending")
+	}
+	cursor := f.position(t)
+	f.exec(`
+		update delivery_intents set state = 'failed', last_error = 'the session refused the send', settled_at = now()
+		where post_id = $1
+	`, mention.ID)
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the mention after its intent ended failed")
+	}
+
+	change := f.changesSince(t, answersReader, cursor)
+	if len(change.Changed) != 0 || !slices.Equal(change.Removed, []model.SessionAnswerRef{ref}) {
+		t.Fatalf("the after read names %v changed and %v removed, want only the mention %s removed", change.Changed, change.Removed, mention.ID)
+	}
+}
+
+// A Retry commits its attempt's delivery intent with no event that names the comment, so no after
+// read walks to it, yet the full read lists the mention from that commit (the control). The
+// position an after read takes while the intent is pending keeps its time (Position.Unsettled),
+// so the after read from that position names the comment as the full read renders it.
+func TestAnAfterReadCarriesAMentionARetryLeftPending(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard is back.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.commentDelivery(mention, answersReader, "failed", at)
+	f.event(mention.owner, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", SessionID: new(answersReader), State: "failed",
+	}, at.Add(time.Second))
+	f.intent("comment", mention.ID, target, answersReader, "mention", "steer", "failed", at, new(at.Add(time.Second)))
+	f.send()
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the mention whose only attempt failed")
+	}
+	cursor := f.position(t)
+	retried := time.Now()
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
+		values ($1, $2, 2, 'steer', 'pending', $3)
+	`, mention.ID, target, retried)
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, state, created_at)
+		select post_kind, post_id, target, 2, event_id, addressee, reason, delivery, dedupe_id, 'pending', $2
+		from delivery_intents where post_id = $1 and attempt = 1
+	`, mention.ID, retried)
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the mention while its Retry's intent is pending")
+	}
+
+	first := f.changesSince(t, answersReader, cursor)
+	second := f.changesSince(t, answersReader, first.Next)
+	f.requireChanged(t, answersReader, second.Changed, ref)
+}
+
+// A person's event the outbox has not published for longer than Window, whose rows may still grow,
+// holds a position's Unsettled at its time, but an after read re-reads the session's rows from no
+// earlier than Window before its cursor's event: a comment whose row addresses the reader before
+// then, which the full read over the oldest window renders (the control), is not named changed.
 func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -465,7 +591,7 @@ var touchedItemIndexes = []string{
 
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
 // events only by the ids of the touched items (touchedItemIndexes), never the session's window
-// through its topic, and every relation under an index condition. Each failure names subject and
+// through its rows, and every relation under an index condition. Each failure names subject and
 // prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
@@ -489,7 +615,8 @@ func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string
 // the indexes of the touched items' payload ids (readsTheTouchedItemsByID), over the answers
 // fixture, whose window holds 4,000 events delivered to other sessions and the reader's own
 // deliveries of a week. The control is the full read (query), which reads the session's window
-// through its topic: the same check must fail on it.
+// through its rows of event_recipients and each row's event by its primary key: the same check
+// must fail on it.
 func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -503,11 +630,11 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
-		answersReader, since, agentTopic(answersReader),
+		answersReader, since,
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
 		serverVisibility,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
+	full := []any{answersReader, since, serverVisibility}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any

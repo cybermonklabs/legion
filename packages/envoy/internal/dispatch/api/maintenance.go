@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,9 +34,11 @@ const maintenanceLease = "suggestion-outcomes"
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
-// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
-// skips that step. It stops when ctx is done.
+// with their opened hits (sweepSearchRecords), deletes the event_recipients rows no answers read
+// lists and the marks of the published events past the write recipients answer's replay window
+// (deleteUnlistedRecipients), and settles owed delivery attempts nothing can send any more
+// (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback skips
+// that step. It stops when ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
@@ -69,10 +72,11 @@ func runMaintenanceSweepOn(
 }
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
-// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil.
-// Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
-// rather than running the loop on an interval shortened to bring a tick sooner.
+// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep, the search
+// record sweep and the deletion of the recipients' rows no answers read lists, in that order, then
+// the owed deliveries' settle where settleDeliveries is not nil. Each sweep's failure is logged
+// and the next still runs. A test triggers one pass by calling it, rather than running the loop
+// on an interval shortened to bring a tick sooner.
 // The meaning-vector owner repair also runs between the answer run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
@@ -105,10 +109,32 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
+	deleteUnlistedRecipients(ctx, pool)
 	if settleDeliveries == nil {
 		return
 	}
 	if err := settleDeliveries(ctx); err != nil {
 		slog.Warn("dispatch: delivery sweep failed", "error", err)
+	}
+}
+
+// unlistedRecipientsDeadline bounds the deletion of the recipients' rows in one pass, so a backlog
+// after the release takes several passes and the pass stays inside its lease's interval.
+const unlistedRecipientsDeadline = 20 * time.Second
+
+// deleteUnlistedRecipients runs store.DeleteUnlistedRecipients for the events created before
+// contracts.IdempotencyKeyTTL and an hour ago: a write's recipients answer reads the mark and the
+// rows only when an Idempotency-Key replays it, and a key answers for IdempotencyKeyTTL from its
+// row, which is made before its write. Its deadline ending the deletion is a normal stop, which
+// logs nothing.
+func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
+	bounded, cancel := context.WithTimeout(ctx, unlistedRecipientsDeadline)
+	defer cancel()
+	deleted, err := store.DeleteUnlistedRecipients(bounded, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour))
+	if err != nil {
+		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)
+	}
+	if deleted > 0 {
+		slog.Info("dispatch: deleted the recipients' rows no answers read lists", "rows", deleted)
 	}
 }

@@ -13,8 +13,9 @@ import (
 // their own (DispatchIssueSubject, AgentSubject, RoleSubject). Every reader takes both forms
 // until the old one is refused. These are the hand-written twins of packages/contracts'
 // subject-project.ts, and packages/contracts/fixtures/subject-project.json is one table both run,
-// save LegacyIssueFilter, which only the listener's count of old-form names reads and which has no
-// twin there.
+// save LegacyIssueFilter, which only the listener's count of old-form names reads, and
+// SessionOfSubject, which only the readers of the subjects Dispatch's outbox published to read;
+// neither has a twin there.
 
 const (
 	exceptionPrefix = "notifications.envoy.exceptions."
@@ -435,6 +436,19 @@ func TopicForms(topic string) []string {
 		forms = append(forms, twin)
 	}
 	return forms
+}
+
+// SessionOfSubject is the session whose own subject subject is, in either of its forms
+// (TopicForms): the form that is AgentTopicPrefix followed by one literal token, which holds no
+// dot. An owner's, a role's or an intent subject names none, and so does a wildcard.
+func SessionOfSubject(subject string) (string, bool) {
+	for _, form := range TopicForms(subject) {
+		session, ok := strings.CutPrefix(form, AgentTopicPrefix)
+		if ok && isLiteral(session) && !strings.Contains(session, ".") {
+			return session, true
+		}
+	}
+	return "", false
 }
 
 // CanonicalRole reads a claimed role in either form: the new form names its project and then the

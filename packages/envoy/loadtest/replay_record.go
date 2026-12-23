@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -112,6 +114,76 @@ type replayMetaRecord struct {
 	HeapStartAt    time.Time          `json:"heap_start_at,omitzero"`
 	HeapEndAt      time.Time          `json:"heap_end_at,omitzero"`
 	LastReset      json.RawMessage    `json:"last_reset,omitempty"`
+	// Every event above SeedMaxEventID is the run's own or the server's after it started: the
+	// outbox wait and loadgen recipients-parity read a run's events as those above it.
+	SeedMaxEventID int64             `json:"replay_seed_max_event_id"`
+	OutboxWait     *replayOutboxWait `json:"outbox_wait,omitempty"`
+}
+
+type replayIDRow struct {
+	Kind     string `json:"kind"`
+	LoggedID string `json:"logged_id"`
+	LocalID  string `json:"local_id"`
+}
+
+const replayIDsFile = "replay-ids.jsonl"
+
+func (rr *replayRun) idRecord() []replayIDRow {
+	var rows []replayIDRow
+	for ref := range rr.futures {
+		if local, ok := rr.localNow(ref); ok {
+			rows = append(rows, replayIDRow{Kind: ref.Kind, LoggedID: ref.Logged, LocalID: local})
+		}
+	}
+	slices.SortFunc(rows, func(a, b replayIDRow) int {
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		return strings.Compare(a.LoggedID, b.LoggedID)
+	})
+	return rows
+}
+
+func (rr *replayRun) writeIDRecord() {
+	var b bytes.Buffer
+	rows := rr.idRecord()
+	err := encodeReplayIDs(&b, rows)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(rr.out, replayIDsFile), b.Bytes(), 0o644)
+	}
+	if err != nil {
+		rr.lg.Printf("replay: write %s: %v", replayIDsFile, err)
+		return
+	}
+	rr.lg.Printf("replay: %d ids the run produced in %s", len(rows), replayIDsFile)
+}
+
+func encodeReplayIDs(w io.Writer, rows []replayIDRow) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	for _, row := range rows {
+		if err := enc.Encode(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func decodeReplayIDs(r io.Reader) ([]replayIDRow, error) {
+	var rows []replayIDRow
+	dec := json.NewDecoder(r)
+	for line := 1; ; line++ {
+		var row replayIDRow
+		if err := dec.Decode(&row); errors.Is(err, io.EOF) {
+			return rows, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("row %d: %w", line, err)
+		}
+		if row.Kind == "" || row.LoggedID == "" || row.LocalID == "" {
+			return nil, fmt.Errorf("row %d names no kind, logged id or local id", line)
+		}
+		rows = append(rows, row)
+	}
 }
 
 type cpuReading struct {
@@ -130,8 +202,8 @@ const (
 	saturatedInflight = "inflight_at_end"
 )
 
-func collectReplayMeta(in replayInputs, pid int, root string) replayMetaRecord {
-	m := replayMetaRecord{}
+func collectReplayMeta(in replayInputs, pid int, root string, seedMaxEventID int64) replayMetaRecord {
+	m := replayMetaRecord{SeedMaxEventID: seedMaxEventID}
 	if b, err := os.ReadFile(filepath.Join(root, "replay", "last-reset.json")); err == nil && json.Valid(b) {
 		m.LastReset = b
 		var r struct {

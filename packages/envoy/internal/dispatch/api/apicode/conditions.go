@@ -126,7 +126,7 @@ var (
 	// followers, which an ask's thread has none of: the ask's are its own.
 	CommentInAskThread = Condition{"comment in an ask's thread"}
 	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
-	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// walk up the thread reads (recipients.MaxDepth), on a route of a comment thread's
 	// followers, which name a thread by its root.
 	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )

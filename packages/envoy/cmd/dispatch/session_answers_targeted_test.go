@@ -407,12 +407,21 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 		t.Fatalf("seed: two-source message %s has no real sent delivery to %s: %v", bothSources, targetedBuildSession, err)
 	}
 	// The one synthetic write: the same targeted message now has its real delivery and a
-	// publication copy. Both servers must still list it once, not once per source.
+	// publication copy, the session's topic among its event's destinations, with the row of
+	// event_recipients that the catch-up pass writes for it, which the head's list reads. Both
+	// servers must still list it once, not once per source.
 	if tag, err := conn.Exec(ctx, `
 		update events set published_destinations = published_destinations || $2::text
 		where type = 'message.created' and payload->>'id' = $1
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed: add the explicit second source for %s: %v %v", bothSources, tag, err)
+	}
+	if tag, err := conn.Exec(ctx, `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $2, 'published', 1, true, false, created_at
+		from events where type = 'message.created' and payload->>'id' = $1
+	`, bothSources, targetedBuildSession); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed: add the explicit second source's row for %s: %v %v", bothSources, tag, err)
 	}
 	otherCases := map[string]targetedAnswersBuildCase{
 		"the other recipient's broadcast copy": {ID: copies[targetedBuildOther], Kind: "message", Text: "Stand down and report status.", Targeted: true},

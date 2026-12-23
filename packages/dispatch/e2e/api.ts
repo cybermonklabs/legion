@@ -738,10 +738,11 @@ export type SessionAnswersRead = Exclude<
   { changed: unknown }
 >;
 
-/** What people wrote that Dispatch delivered to one session (`GET
- *  /api/v1/agents/{session_id}/answers`): read from the events whose published_destinations hold
- *  the session's own topic, so an item is there once the outbox has recorded the batch that
- *  published it there. It names no `after`, so it is answered the whole list (SessionAnswersRead). */
+/** What people wrote that Dispatch addressed to one session (`GET
+ *  /api/v1/agents/{session_id}/answers`): read from the rows of `event_recipients` that name the
+ *  session, which each write records at its commit, and from the session's pending and taken
+ *  deliveries, so an item is there once the write that addressed it has committed. It names no
+ *  `after`, so it is answered the whole list (SessionAnswersRead). */
 export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
   return getAnswering<SessionAnswersRead, "/api/v1/agents/{session_id}/answers">(
     "/api/v1/agents/{session_id}/answers",

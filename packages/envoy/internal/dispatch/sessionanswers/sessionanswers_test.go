@@ -3,7 +3,6 @@ package sessionanswers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -521,109 +519,6 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 	}
 }
 
-// Each statement of the read at a cut can use the same destination index as the present read, but
-// with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
-// the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
-// evidence needs no owner lookups for such a viewer.
-func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := t.Context()
-	const session = "session-reader"
-	topic := contracts.LegacyAgentSubject(session)
-	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
-	since := cut.Time().Add(-72 * time.Hour)
-	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
-	if _, err := database.Pool.Exec(ctx, `
-		with project as (
-			insert into projects (key, name, default_assignee, visibility)
-			values ('PLAN', 'Plan checks', 'alice', 'private') returning key
-		), issue as (
-			insert into issues (key, project_key, number, title, created_by, rank, created_at)
-			select 'PLAN-1', key, 1, 'Publication plan', '{"kind":"user","id":"alice"}', 'U1',
-				$1::timestamptz - interval '1 hour' from project returning *
-		), issue_event as (
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			select key, 1, 'issue.created', created_by, to_jsonb(issue), false, created_at from issue
-		), message as (
-			insert into messages (issue_key, author, body, created_at)
-			select key, created_by, 'The private publication.', $1 from issue returning *
-		)
-		insert into events (issue_key, type, actor, payload, notify, created_at, published_destinations, seq)
-		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
-		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false,
-		       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
-		            when n < 6000 then $2::timestamptz + interval '1 microsecond'
-		            else $1::timestamptz end,
-		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
-		       case when n = 6000 then 2 else 0 end
-		from generate_series(0, 17999) n cross join message
-	`, since, cut.Time(), topic); err != nil {
-		t.Fatalf("seed the window and surrounding events: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
-	const index = "events_person_words_destinations"
-	for _, statement := range []struct {
-		name, sql                      string
-		args                           []any
-		serverEvidence, memberEvidence bool
-	}{
-		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true, false},
-		{"cutPublicationQuery, member", cutPublicationQuery, []any{since, topic, cut.Time(),
-			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`}, false, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
-	} {
-		bound, err := asof.Bind(statement.sql, cut)
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
-		scans := 0
-		ownerRead := false
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Index == index && node.Loops > 0 {
-				scans++
-				if node.Loops != 1 || node.Rows != 1 ||
-					!strings.Contains(node.IndexCond, "published_destinations @>") ||
-					!strings.Contains(node.IndexCond, "created_at >=") ||
-					!strings.Contains(node.IndexCond, "created_at <=") {
-					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
-				}
-			}
-			ownerRead = ownerRead || (node.Relation == "issues" && node.Loops > 0 && node.Rows == 1)
-			if statement.serverEvidence && node.Relation != "" && node.Relation != "events" {
-				t.Errorf("the publication evidence read %s (%g loops)", node.Relation, node.Loops)
-			}
-		}
-		if scans != 1 {
-			t.Fatalf("%s should scan %s once, got %d:\n%s",
-				statement.name, index, scans, explaintest.Outline(t, plan))
-		}
-		if statement.memberEvidence && !ownerRead {
-			t.Errorf("%s did not read the message's project owner:\n%s", statement.name, explaintest.Outline(t, plan))
-		}
-	}
-	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
-	if !errors.Is(err, ErrPublicationAtCutUnknown) || items != nil {
-		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
-	}
-
-	// A resolution that is not a decline is not S1 evidence, even on the exact topic.
-	if _, err := database.Pool.Exec(ctx, `
-		update events set type = 'ask.resolved', payload = '{"resolution":{"kind":"retracted"}}'
-		where created_at = $1 and published_destinations @> array[$2::text]
-	`, since, topic); err != nil {
-		t.Fatalf("replace the one qualifying event with a retraction: %v", err)
-	}
-	items, err = List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
-	if err != nil || items == nil || len(items) != 0 {
-		t.Fatalf("the retraction and out-of-window events should give an empty list, got %#v, %v", items, err)
-	}
-}
-
 // messageDeliveriesTemplate is the template
 // TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange clones. Its Fill
 // (writeMessageDeliveries) writes, freezes and analyzes the deliveries once per test binary, and
@@ -724,9 +619,9 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	}
 
 	since := time.Now().Add(-72 * time.Hour)
-	const session, topic = "session-1", "notifications.agent.session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), "capable custom plan")
+	const session = "session-1"
+	requireMessageDeliveryPlan(t, explain(query, session, since, serverVisibility), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, serverVisibility), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -738,21 +633,21 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, topic, serverVisibility)
+	broad := explain(control, session, since, serverVisibility)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
 		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text, jsonb) as "+query); err != nil {
+	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, jsonb) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`')`),
 		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, text, jsonb) as "+commandQuery); err != nil {
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, jsonb) as "+commandQuery); err != nil {
 		t.Fatalf("prepare the capable read: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1', '`+serverVisibility+`')`),
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`')`),
 		"capable generic plan")
 }
 

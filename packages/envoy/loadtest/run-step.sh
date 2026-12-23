@@ -15,7 +15,8 @@
 #
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
-#     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--outbox-wait D]
+#     [--heap-samples] [--out <dir>]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -41,10 +42,12 @@
 # replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
 # file artifacts of and is required, refused here before anything starts), replay-prepare (this
 # build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
-# -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
-# are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
-# -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of
-# the generated load are refused; the synthetic seed and its migration check are not used.
+# -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster, --keys-file and
+# --outbox-wait are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from,
+# -replay-to, -replay-roster, -replay-keys-file and -replay-outbox-wait (after the drain, while the
+# sessions still run, the wait of at most D for the outbox to publish the run's events; README.md,
+# The replay). --events, --sessions, --requests and the other flags of the generated load are
+# refused; the synthetic seed and its migration check are not used.
 # Dispatch reaches Postgres directly (LOADTEST_PG_DIRECT=1) unless the environment sets
 # LOADTEST_PG_DIRECT; --gomaxprocs sets LOADTEST_GOMAXPROCS. The reset's replay/last-reset.json is
 # copied into the step directory.
@@ -213,6 +216,7 @@ while [ $# -gt 0 ]; do
         die "$flag is not a replay flag: a --replay step sends the bundle's logged writes"
         ;;
       --rate | --reads | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
+      --outbox-wait) flag=--replay-outbox-wait ;;
       --keys-file)
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")

@@ -54,7 +54,7 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 }
 
 // listSessionAnswers answers GET /api/v1/agents/{session_id}/answers: what people wrote that
-// Dispatch delivered to one session since the window's start (sessionanswers.List), newest
+// Dispatch addressed to one session since the window's start (sessionanswers.List), newest
 // first, with total counting every item in the window. With max_chars the list stops after the
 // item whose words take the running sum past max_chars, in UTF-16 units as an agent host counts
 // its cap: a superset of what fits under the host's cap, and a body bounded at about that cap
@@ -68,11 +68,9 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // At a cut the window counts from the cut (decision 12 of INFRA-4620's plan): since defaults to
 // the cut less 72 hours, and a since older than the cut less 7 days is refused. A since later
 // than the cut answers no items, since nothing after the cut exists at it, so an agent host's own
-// poll under a token that carries a cut is answered and not refused. If publication evidence is
-// missing for a readable item that reached this session, the answer leaves out items and total.
-// Otherwise the answer leaves out the question of each item's ask whose wording at the cut no
-// record gives (sessionAnswersAtTheCut), after max_chars has cut the list. A read at a cut carries
-// no cursor.
+// poll under a token that carries a cut is answered and not refused. The answer leaves out the
+// question of each item's ask whose wording at the cut no record gives (sessionAnswersAtTheCut),
+// after max_chars has cut the list. A read at a cut carries no cursor.
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -132,11 +130,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
-			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-				leaveOut(r.Context(), "/items", "/total")
-				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
-				return
-			}
 			s.writeHandlerError(w, r, err)
 			return
 		}

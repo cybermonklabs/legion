@@ -3573,9 +3573,10 @@ func DeliveryTaken(state string) bool {
 // declines among the resolutions (declinedResolution), and the rule for the window it is measured
 // over and its sessions (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery),
 // whose predicates test the type alone and so hold for every ask.resolved. The predicates of the
-// partial indexes that read is served by hold the same list in the same order, written out in
-// their migrations, which Go cannot reach (events_person_words_with_declines, 20261111002444, and
-// events_person_words_destinations, 20261125131000): a change of this list is a new index too.
+// partial indexes on events that hold these events hold the same list in the same order, written
+// out in their migrations, which Go cannot reach (events_person_words_with_declines,
+// 20261111002444, events_person_words_destinations, 20261125131000, and
+// events_person_words_published, 20261223090103): a change of this list is a new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
@@ -5297,9 +5298,17 @@ func IsIssueStatus(status string) bool {
 	return ok
 }
 
+// RoleRoutePattern and SessionRoutePattern are the two forms of an issue's delivery route, each
+// with its name or id as the one group: the one text of the rule that ParseRoute compiles and that
+// SQL reads with `substring(route from <pattern>)`.
+const (
+	RoleRoutePattern    = `^role:([a-z0-9-]+)$`
+	SessionRoutePattern = `^session:([A-Za-z0-9_-]+)$`
+)
+
 var (
-	roleRoutePattern    = regexp.MustCompile(`^role:([a-z0-9-]+)$`)
-	sessionRoutePattern = regexp.MustCompile(`^session:([A-Za-z0-9_-]+)$`)
+	roleRoutePattern    = regexp.MustCompile(RoleRoutePattern)
+	sessionRoutePattern = regexp.MustCompile(SessionRoutePattern)
 )
 
 // ParseRoute validates and decomposes one supported issue delivery route.

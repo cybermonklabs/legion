@@ -99,17 +99,19 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
 	// reply names yet, and marks nothing.
+	// Each write but the Send appends one event that a static route can reach, whose static
+	// recipients one statement records in the batch of its insert (events.Broker.QueueAppend).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36,
-		"cookie-post-comment":        35,
+		"cookie-post-answer":         37,
+		"cookie-post-comment":        36,
 		expertPressSendName:          26,
-		expertPressBlockAnswer:       50,
-		expertPressBlockAnswerChange: 56,
-		expertPressAskReply:          37,
+		expertPressBlockAnswer:       51,
+		expertPressBlockAnswerChange: 57,
+		expertPressAskReply:          38,
 		// The scope gate authenticates the cookie once and carries its caller to the handler.
 		// The sight gate reads the viewer once. The two data statements also resolve project
 		// visibility inside their own reads. The list's import shape (importFirst) adds the

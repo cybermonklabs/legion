@@ -24,7 +24,8 @@ import (
 // passes K, which owes S a send before the write and after it. Read in one snapshot, the copy
 // waits behind K. The controls in the same run are the rule read alone before the write and after
 // it, each of which holds the copy behind K, and the record the batch left, which shows the write
-// fell where the test put it.
+// fell where the test put it. K and the comment are an older build's, with no mark (unmark), so
+// the batch after the move reads the route as it stands then.
 func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,6 +49,8 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			Mentions: []model.Mention{{Target: "session:" + session, Delivery: "steer"}},
 		}},
 	})
+	unmark(t, database, earlier.ID)
+	unmark(t, database, comment.ID)
 	// K as a batch that read T-1 as of the comment recorded it: its topic family reached, the
 	// forward to the role's holder owed.
 	if _, err := database.Pool.Exec(ctx, `

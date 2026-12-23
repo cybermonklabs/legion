@@ -206,6 +206,38 @@ func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
 	}
 }
 
+// A subject names the session whose own subject it is, in either form: the agent prefix and one
+// literal session, or the prefix, a project and that session. A wildcard, a dotted name, an empty
+// session and a subject of another family name none.
+func TestASubjectNamesTheSessionWhoseOwnSubjectItIs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject, session string
+		ok               bool
+	}{
+		{"notifications.agent.ses-1", "ses-1", true},
+		{"notifications.agent.LINUX.ses-1", "ses-1", true},
+		{"notifications.agent._.ses-1", "ses-1", true},
+		{"notifications.agent.*", "", false},
+		{"notifications.agent.>", "", false},
+		{"notifications.agent.LINUX.*", "", false},
+		{"notifications.agent.LINUX.>", "", false},
+		{"notifications.agent.ses.dotted", "", false},
+		{"notifications.agent.LINUX.ses.dotted", "", false},
+		{"notifications.agent.", "", false},
+		{"notifications.agent.LINUX.", "", false},
+		{"notifications.role.lead", "", false},
+		{"notifications.role.LINUX.lead", "", false},
+		{"notifications.dispatch.issue.LINUX-1.comment.created", "", false},
+		{"intent:6b0c7a8e-0f4e-4d3c-9b2a-7d1e5f3a2c10", "", false},
+	} {
+		session, ok := SessionOfSubject(row.subject)
+		if session != row.session || ok != row.ok {
+			t.Errorf("SessionOfSubject(%q) = %q, %v; want %q, %v", row.subject, session, ok, row.session, row.ok)
+		}
+	}
+}
+
 // A role claim is keyed by its bare name whenever its project is the one the name itself gives
 // (RoleProject), which is every claim a build made before any producer addressed a role under
 // another project, and by its project and name only when the project differs; each key reads back

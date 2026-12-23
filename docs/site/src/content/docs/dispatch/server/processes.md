@@ -740,6 +740,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the full rollback procedure.
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
+- **An event's static recipients.**
+  This build records each event's static recipients at its commit, as rows of `event_recipients`, and marks the event (`event_recipients_written`, migration `20261223090100_event_recipients`); its outbox sends a marked event to its rows and reads no route, no claim and no recipient for it.
+  The build before this one ignores the mark and the rows: its outbox, while it holds the publisher hold, routes every event by its lookups when it publishes it, this build's events among them, whose rows stay as their write recorded them.
+  This build routes an event of the build before, which has no mark, by those lookups, and records the recipients they chose as its rows, not written at the commit (`recordBatch` in `internal/dispatch/outbox/publisher.go`).
+  The catch-up pass writes the rows of what the build before published, from `published_destinations` ([Backfills](/legion/dispatch/server/backfills/), "The recipients' catch-up pass"), on each tick of each process of this build for its whole life, by the first tick after every transaction open at its publish has ended.
+  So a long transaction of Dispatch's database, a concurrent index build after a boot among them, delays those items, and a read at a past cut in that time can list them later and not sooner.
+  While no cursor exists, the item of a publish whose transaction's start the pass could not read waits for the first tick that can compute a bound.
+
 - **Board moves between equal neighbours.**
   Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
   this build registers 1 (`processes.RankLockOrder`).

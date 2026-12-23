@@ -564,6 +564,10 @@ func TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue(t *testing
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
 	}, writer.ID)
+	// The comment is an older build's, with no mark (unmark): its mention's attempt is written
+	// after it, as that build's sender writes it, and the batch reads it at the publish. A marked
+	// comment's write reads its mentions' attempts at the commit.
+	unmark(t, database, event.ID)
 	// A send that stays live through the test holds back the session's copy and blocks its event
 	// while it lasts (destinations.leftTo, mentionSending).
 	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
@@ -624,6 +628,7 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
 	}, writer.ID)
+	unmark(t, database, event.ID)
 	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
 
 	publisher := &recordingPublisher{}
@@ -760,8 +765,10 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 	}
 }
 
-// TestARetryReachesTheClaimantTheScanReads: the claimant comes from the scan's read of the issue,
-// so an attempt after the claim moved reaches the new holder, and a person's claim reaches no one.
+// TestARetryReachesTheClaimantTheScanReads: the claimant of an event an older build wrote, with no
+// mark (unmark), comes from the scan's read of the issue, so an attempt after the claim moved
+// reaches the new holder, and a person's claim reaches no one. A marked event's claimant is the one
+// its write read at its commit (TestTheOutboxRunsNoRecipientLookupForAMarkedEvent).
 func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	t.Parallel()
 	const issueTopic = "notifications.dispatch.issue.T-1.message.created"
@@ -795,6 +802,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 					ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Ship it.",
 				}},
 			})
+			unmark(t, database, event.ID)
 			// The first attempt fails at the old claimant's topic, so it reaches no session: every
 			// destination of a batch is sent side by side (sendChains), so a failed issue topic
 			// would not keep the claimant's copy back. Each attempt is one batch: a scan's wake

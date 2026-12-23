@@ -128,41 +128,44 @@ func (m readMix) asMap() map[string]float64 {
 }
 
 type replayOptions struct {
-	inputs   string
-	rate     float64
-	reads    float64
-	mix      readMix
-	uploads  float64
-	from, to time.Duration
-	roster   int
-	keys     map[string]bool
-	docTexts map[string]string
-	rngSeed  uint64
+	inputs     string
+	rate       float64
+	reads      float64
+	mix        readMix
+	uploads    float64
+	from, to   time.Duration
+	roster     int
+	keys       map[string]bool
+	docTexts   map[string]string
+	rngSeed    uint64
+	outboxWait time.Duration
 }
 
 type replayFlags struct {
 	inputs, mix, keysFile *string
 	rate, reads, uploads  *float64
-	from, to              *time.Duration
+	from, to, outboxWait  *time.Duration
 	roster                *int
 }
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 	return &replayFlags{
-		inputs:   fs.String("replay-inputs", "", "replay bundle directory (required with -source replay)"),
-		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
-		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
-		mix:      fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),
-		uploads:  fs.Float64("replay-uploads", 0.25, "share of named versions with a diff re-sent as a whole-document upload"),
-		from:     fs.Duration("replay-from", 0, "sub-window start, from the bundle's instant"),
-		to:       fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
-		roster:   fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
-		keysFile: fs.String("replay-keys-file", "", "replay only the issues this file lists"),
+		inputs:     fs.String("replay-inputs", "", "replay bundle directory (required with -source replay)"),
+		rate:       fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
+		reads:      fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
+		mix:        fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),
+		uploads:    fs.Float64("replay-uploads", 0.25, "share of named versions with a diff re-sent as a whole-document upload"),
+		from:       fs.Duration("replay-from", 0, "sub-window start, from the bundle's instant"),
+		to:         fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
+		roster:     fs.Int("replay-roster", 762, "sessions registered with the listener (the bundle's roster first)"),
+		keysFile:   fs.String("replay-keys-file", "", "replay only the issues this file lists"),
+		outboxWait: fs.Duration("replay-outbox-wait", 0, "after the drain, wait up to this long for the outbox to publish the run's events and settle its pending deliveries (0: no wait)"),
 	}
 }
 
 func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
-	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed}
+	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed,
+		outboxWait: *f.outboxWait}
 	switch {
 	case o.inputs == "":
 		return o, fmt.Errorf("-replay-inputs is required with -source replay")
@@ -178,6 +181,8 @@ func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 		return o, fmt.Errorf("-replay-to must be after -replay-from")
 	case o.roster < 1:
 		return o, fmt.Errorf("-replay-roster must be at least 1")
+	case o.outboxWait < 0:
+		return o, fmt.Errorf("-replay-outbox-wait must be 0 or more")
 	}
 	mix, err := parseReadMix(*f.mix)
 	if err != nil {
@@ -1045,9 +1050,14 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		}
 		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/messages", Params: keyParams(key), Person: person,
 			Body: withActor(map[string]any{"body": loggedBody(m.Body, m.DeletedAt)}, actor)}
+		// Each run gives the message an id of its own, which its message.created event carries as
+		// its payload id, so the run's id record maps it (replay-ids.jsonl, read by loadgen
+		// recipients-parity) whether or not a later message.deleted names it.
+		if m.ID != "" {
+			post.Produces = []replayProduce{{Ref: replayRef{idMessage, m.ID}, Field: "id"}}
+		}
 		if m.DeletedAt != nil {
 			pl.p.Counts.DeletedBodies[ev.Type]++
-			post.Produces = []replayProduce{{Ref: replayRef{idMessage, m.ID}, Field: "id"}}
 			pl.messages[m.ID] = true
 		}
 		if strings.HasPrefix(ev.Actor.ID, replayDaemonPrefix) {

@@ -40,6 +40,21 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
+	// RecipientsCatchUpBatch is how many published events one batch of CatchUpRecipients reads,
+	// and RecipientsCatchUpMargin how far before the database's time its pass stops reading. Zero,
+	// as Open leaves them and as production runs, is 500 and 1 s. A test sets a smaller batch so a
+	// few events span several batches, and a shorter margin so its waits on the database's clock
+	// pass it sooner.
+	RecipientsCatchUpBatch  int
+	RecipientsCatchUpMargin time.Duration
+	// RecipientsCatchUpAfterBatch runs in each batch of CatchUpRecipients after its rows and its
+	// cursor's move and before its commit, while the batch holds the pass's lock. Only a test sets
+	// it, to commit a publish between two batches or hold a batch open; nil, as Open leaves it,
+	// runs nothing.
+	RecipientsCatchUpAfterBatch func()
+	// recipientsCatchUp is the process's catch-up pass state, which only CatchUpRecipients reads
+	// and sets (recipientsCatchUp).
+	recipientsCatchUp recipientsCatchUp
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate

@@ -838,7 +838,8 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // An event its role's own holder acted is not forwarded back to it, as the listener skips a role
 // echo: the route counts as reached and the event is published. The broker marks a session's own
 // event as one that notifies nobody (events.Broker.Notify), which leaves it no route at all, so the
-// row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
+// row is marked to notify here: the echo is what keeps such a row from reaching its own actor. The
+// event is an older build's, with no mark (unmark), which the batch routes by the notify it reads.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -850,6 +851,7 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
 		t.Fatalf("mark the event to notify: %v", err)
 	}
+	unmark(t, rig.database, event.ID)
 
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 

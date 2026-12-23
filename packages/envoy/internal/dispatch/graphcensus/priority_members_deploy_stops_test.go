@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -80,14 +81,31 @@ type deployStop struct {
 	triggers map[string]bool
 }
 
+// eventRecipientsMigration adds event_recipients_written, in which this tree's broker marks each
+// event it appends, in the event's own insert (events.Broker.QueueAppend), and event_recipients.
+const eventRecipientsMigration = "20261223090100_event_recipients"
+
 // openDeployStop is a clone of the template through the version before the deploy (openBefore),
-// which this tree's runner then migrates through stop, each migration as a deploy applies it.
+// which this tree's runner then migrates through stop, each migration as a deploy applies it. The
+// forms append with this tree's broker, which writes tables a migration long after the deploy adds,
+// so the stop then takes that migration's text from the embedded set (eventRecipientsMigration).
+// Its three tables have no trigger and change no table of the stop, so the stop's triggers stay as
+// the deploy left them. Each form's events are a session's on an issue, which admit no static
+// recipient (recipients.Arms), so their append queues no statement that reads anything else the
+// stop lacks.
 func openDeployStop(t *testing.T, stop int) deployStop {
 	t.Helper()
 	ctx := context.Background()
 	database := openBefore(t, firstPriorityMembersDeployMigration, "TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy")
 	if err := database.MigrateThrough(ctx, stop); err != nil {
 		t.Fatalf("migrate through %d: %v", stop, err)
+	}
+	recipientTables, err := fs.ReadFile(store.Migrations(), "migrations/"+eventRecipientsMigration+".up.sql")
+	if err != nil {
+		t.Fatalf("read %s: %v", eventRecipientsMigration, err)
+	}
+	if _, err := database.Pool.Exec(ctx, string(recipientTables)); err != nil {
+		t.Fatalf("apply %s at the stop %d: %v", eventRecipientsMigration, stop, err)
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select t.tgname
@@ -173,7 +191,8 @@ type deployStopForm struct {
 // of issues_in_flight and of priority_members_order included), and at each stop runs five forms of
 // two transactions of one session, 55 cases in all, each committed at once behind one barrier with
 // neither commit allowed to fail (no 40P01, no lock timeout). A deferred trigger the stop does not
-// have yet queued no event, so its firing is skipped there.
+// have yet queued no event, so its firing is skipped there. Each stop also holds the tables that
+// this tree's broker writes at each append, which a later migration adds (openDeployStop).
 //
 //   - a_child_made_under_a_member_beside_a_comment: one transaction makes an issue under a member
 //     and appends its issue.created event, as POST /api/v1/issues does, beside a comment of the

@@ -1227,7 +1227,7 @@ var (
 	// followers the ask's routes list.
 	AskThread = both("ASK_THREAD", http.StatusConflict)
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
-	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
+	// outbox walks up (recipients.MaxDepth), which /api/v1 answers under the comment's code at
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 

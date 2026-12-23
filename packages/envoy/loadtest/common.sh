@@ -885,6 +885,40 @@ replay_fetch_part() {
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
 }
 
+# The replay seed whose dump is REPLAY_UNINDEXABLE_SEED_SHA256 holds four documents the block
+# index owes for good: each has a stored state, no stored content and no renderer stamp, its
+# rendering fails readback under block schema 15, and Dispatch's integrity guard keeps its
+# document_block_versions row at a null version. replay-prepare's block-index waits leave out
+# those four, for that seed alone.
+REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
+REPLAY_UNINDEXABLE_ARTIFACTS=(
+  6d24d231-20c9-41b1-9d43-8ac68d79b843
+  8d394b39-3288-41c8-b7c9-b3ddd3374ae6
+  ab484197-58f4-4279-bcbb-ec453dbb47ac
+  ec571e3c-d70e-4ea1-abdb-997dc40d3321
+)
+replay_block_index_skip() {
+  [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
+  local ids
+  ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  printf ' and artifact_id not in (%s)\n' "${ids%,}"
+}
+
+# A seed dump older than replay-seed's tables in public keeps its id map and anchors as
+# loadtest.replay_ids and loadtest.replay_anchors, where loadgen does not find them. The
+# replay-prepare of cluster.sh and of stack.sh both move them into public with these statements.
+REPLAY_IDS_OLD_SQL="select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"
+REPLAY_IDS_MOVE_SQL='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids;'
+REPLAY_IDS_MOVE_SQL+=' alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors;'
+# shellcheck disable=SC2016 # SQL's dollar quotes
+REPLAY_IDS_MOVE_SQL+=' do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
+REPLAY_IDS_GONE_SQL="select to_regnamespace('loadtest') is null"
+replay_ids_moved_note() {
+  local left='kept the schema loadtest, which holds other objects'
+  [ "$1" != t ] || left='dropped the schema loadtest, which held nothing else'
+  printf "moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and %s\n" "$left"
+}
+
 replay_fetch_parts() {
   local manifest=$1 which=$2 parts_dir=$3 from_dir=$4 key issue entry want got
   case $which in

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -232,6 +233,26 @@ func (startup *startupState) openDatabase() {
 		}
 	}
 
+	// event_recipients (migration 20261223090100) holds each event's static recipients, which this
+	// build's writes record at their commit and an agent's answers read lists from. This pass writes
+	// the rows of what a build before this one published, from published_destinations
+	// (store.CatchUpRecipients): the first boot over every published event, a later one from the
+	// pass's cursor, so a read at the present or at any cut lists the same items before and after
+	// the switch. Every process runs it before it serves, a step-on one as well as a step-off one:
+	// the build before keeps publishing until the roll ends, so no pass of `envoy-dispatch migrate`
+	// covers what it publishes before this process serves. It waits on no transaction: one whose
+	// start it cannot read leaves the cursor where it is, and the tick (runRecipientsCatchUp),
+	// started with the store's loops, reads again from there. On failure exit, so the build before
+	// keeps serving.
+	// Boot pass.
+	if pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL); err != nil {
+		slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
+		startup.exitBoot()
+	} else {
+		slog.Info("dispatch: caught up the recipients of the events an older build published",
+			"events", pass.Read, "rows", pass.Written, "bound", pass.Bound, "cursor_waits", pass.Hidden)
+	}
+
 	// The store's construction reads no network: credentials come with the first request.
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
@@ -296,6 +317,41 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 			pause.Stop()
 			return err
 		case <-pause.C:
+		}
+	}
+}
+
+// recipientsCatchUpInterval is the period of the recipients' catch-up tick (runRecipientsCatchUp).
+const recipientsCatchUpInterval = 5 * time.Second
+
+// runRecipientsCatchUp runs a pass of the recipients' catch-up (store.CatchUpRecipients) on db
+// every recipientsCatchUpInterval until ctx ends, the first one interval after it starts, so the
+// boot's own pass (openDatabase) is the only one before the process serves. Each pass reads only
+// what was published above the cursor, or above the end of the process's previous read while no
+// cursor exists, and the unpublished events that already hold a session subject: so an event a
+// process of the build before this one publishes, while it holds the outbox, after a rollback and
+// a roll forward, or from a process the live list no longer shows, gets its rows by the first tick
+// after every transaction open at its publish has ended. A pass logs one line where it wrote rows
+// or a hidden transaction start kept its cursor waiting, and one where it failed, after which the
+// next tick tries again; the store logs an event it skipped.
+func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
+	ticks := time.NewTicker(recipientsCatchUpInterval)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks.C:
+		}
+		pass, err := db.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: a tick of the recipients' catch-up pass failed", "error", err)
+			}
+		case pass.Written > 0 || pass.Hidden:
+			slog.Info("dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start",
+				"events", pass.Read, "rows", pass.Written, "cursor_waits", pass.Hidden)
 		}
 	}
 }
