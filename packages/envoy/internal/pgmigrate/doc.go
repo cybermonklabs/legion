@@ -268,9 +268,6 @@
 // [ReadStatements], the statement reader, runs on the same scanner and calls no libpg_query; the
 // broker's runner calls none of it. TestReadStatementsReadsEachMigrationAsLibpgQueryDoes holds its
 // reading to libpg_query's on every migration of Dispatch's set, bodies included.
-// [SignificantTokens] exports the scanner's tokens, each word and quoted name with its value as the
-// reader reads a name, for Dispatch's store, whose later-migrations rule reads a statement's written
-// targets from them with no libpg_query.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it. Both admitted statements are idempotent,

@@ -28,6 +28,9 @@ type cutInputs struct {
 	from, release string
 	cut, version  int
 	guards        []guard
+	// admitted is the list of landed texts the replay's guard admits as written
+	// (store.WithAdmittedTexts): nil, as the command passes, keeps the store's own list.
+	admitted pgmigrate.AdmittedTexts
 }
 
 func runCut(args []string, stdout, stderr io.Writer) int {
@@ -166,7 +169,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		return "", err
 	}
 	for _, database := range []scratchDatabase{first, second} {
-		if err := replay(ctx, database.url, os.DirFS(prefixDir)); err != nil {
+		if err := replay(ctx, database.url, os.DirFS(prefixDir), in.admitted); err != nil {
 			return "", err
 		}
 	}
@@ -307,8 +310,8 @@ func copyFiles(files fs.FS, migrations []pgmigrate.Migration, dir string) error 
 	return nil
 }
 
-func replay(ctx context.Context, databaseURL string, files fs.FS) error {
-	opened, err := store.Open(ctx, databaseURL)
+func replay(ctx context.Context, databaseURL string, files fs.FS, admitted pgmigrate.AdmittedTexts) error {
+	opened, err := store.Open(ctx, databaseURL, store.WithAdmittedTexts(admitted))
 	if err != nil {
 		return fmt.Errorf("open a store on a replay's database: %w", err)
 	}

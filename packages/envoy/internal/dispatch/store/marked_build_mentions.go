@@ -225,7 +225,6 @@ type laterPiece struct {
 	text       string
 	statements []laterStatement
 	calls      []pgmigrate.RelationName
-	err        error // why the statement reader cannot read it
 	defines    []string
 }
 
@@ -254,13 +253,13 @@ func readLaterText(sql string) *laterReading {
 	reading := &laterReading{}
 	read, err := pgmigrate.ReadPieces(sql)
 	if err != nil {
-		reading.pieces = []laterPiece{{line: 1, text: sql, err: err}}
+		reading.pieces = []laterPiece{{line: 1, text: sql}}
 		return reading
 	}
 	unread := slices.ContainsFunc(read.Pieces, func(p pgmigrate.Piece) bool { return p.Err != nil })
 	for _, piece := range read.Pieces {
 		line := lineAt(sql, piece.Start)
-		later := laterPiece{line: line, text: piece.Text, calls: piece.Calls, err: piece.Err}
+		later := laterPiece{line: line, text: piece.Text, calls: piece.Calls}
 		for _, placed := range piece.Placed {
 			at := line
 			if placed.At >= 0 {
@@ -282,9 +281,11 @@ func lineAt(sql string, offset int) int {
 }
 
 // writtenIndexTargets is each index st writes as its target where st is a drop, a rename, an alter
-// index, a reindex, a cluster … using (or the older cluster <index> on) or a constraint's or a
-// replica identity's using index of indexes named in its text. A rename of any relation counts,
-// since the statement reader keeps no kind of the relation it renames.
+// index, an alter table subcommand of a relation that may be an index (PostgreSQL's alter table
+// spelling of alter index), a reindex, a cluster … using (or the older cluster <index> on) or a
+// constraint's or a replica identity's using index of indexes named in its text. A rename of any
+// relation counts, since the statement reader keeps no kind of the relation it renames, and so
+// does an alter table's relation, which only the caller's name match tells from a table.
 func writtenIndexTargets(st pgmigrate.Statement) []indexTarget {
 	switch s := st.(type) {
 	case pgmigrate.IndexDropStatement:
@@ -298,12 +299,14 @@ func writtenIndexTargets(st pgmigrate.Statement) []indexTarget {
 	case pgmigrate.AlterIndexOther:
 		return []indexTarget{{name: s.Index, what: "it alters"}}
 	case pgmigrate.TableStatement:
-		switch {
-		case s.Kind == pgmigrate.TableAlterIndexSet:
-			return []indexTarget{{name: s.Table, what: "it alters"}}
-		case s.Index.Known():
-			return []indexTarget{{name: s.Index, what: "a constraint or a replica identity takes"}}
+		if s.Kind != pgmigrate.TableAlterIndexSet && s.Kind != pgmigrate.TableSafeAlter {
+			return nil
 		}
+		targets := []indexTarget{{name: s.Table, what: "it alters"}}
+		if s.Index.Known() {
+			targets = append(targets, indexTarget{name: s.Index, what: "a constraint or a replica identity takes"})
+		}
+		return targets
 	case pgmigrate.ReindexIndex:
 		return []indexTarget{{name: s.Index, what: "it reindexes"}}
 	case pgmigrate.ClusterTable:

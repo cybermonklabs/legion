@@ -124,6 +124,9 @@ go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = [
+        "added_migrations_catalog_test.go",
+        "added_migrations_harness_test.go",
+        "added_migrations_reach_test.go",
         "added_migrations_rows_test.go",
         "added_migrations_test.go",
         "after_merge_states_rollback_test.go",

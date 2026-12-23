@@ -30,9 +30,13 @@ import (
 // statement writes, its size and its entry's condition from the catalog (guardPlan,
 // measureVerdict), and the guard's read before the run reads the same at the step only for a
 // statement whose relation and facts no earlier statement of the run named (runGuard.fresh), which
-// keeps its measure only where it admits it at or below the bound (stepRefusals). The
-// reader refuses every other schema, so a relation's name is public's relation, and a type's, a
-// domain's or a function's name public's or pg_catalog's, a function by every overload of its name.
+// keeps its measure only where it admits it at or below the bound (stepRefusals). The reader
+// refuses a definition or a relation of every other schema, so a relation's name is public's
+// relation, and a type's, a domain's or a function's name public's or pg_catalog's, a function by
+// every overload of its name, but for an added column's type or a default's call written with
+// another schema, which the guard reads in that schema. The runner keeps search_path and
+// standard_conforming_strings as it pinned them for the migration: it refuses at any size a
+// statement after which either moved (settingsMoved), by a route the reader does not read.
 
 // LargeTableRefusal is a statement of a pending migration the guard refuses: it would build or
 // rebuild an index of a table above the store's bound, or rewrite one, in the release path, or it
@@ -80,32 +84,23 @@ func (r *LargeTableRefusal) Error() string {
 
 // The fix a refusal names for each form (store/README.md, "Migration guardrails").
 const (
-	fixMarkedBuild           = "a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`, building the index with create index concurrently if not exists"
-	fixUniqueBuild           = "a migration that drops the constraint if it exists, then a marked unique build (create unique index concurrently if not exists, in a migration of its own whose first line is `-- pgmigrate:non-transactional`) whose index holds the key, with no constraint"
-	fixReindex               = "a marked build of the same definition under a new name, and the retirement of the old index (store.RetiredIndexes), which a release before lists as no longer owed where a marked build declares it"
-	fixAttach                = "a marked build of each of the parent's indexes on the partition, in an earlier release, so that the attach finds a valid index of each definition and builds none; where the parent's index backs a constraint (a primary key or a unique constraint), that release also adds the constraint to the partition using index the marked build's index, so the attach finds the constraint too"
-	fixKeyConstraint         = "no route builds a primary-key or exclusion constraint off the release path: the superseded entry names the constraint as a difference, and store/README.md, \"Rolling releases\", says how a person plans such a change"
-	fixNewColumn             = "a new column, a backfill, writes to both columns, and a later drop of the old column (store/README.md, \"Rolling releases\"), after a release that lists as no longer owed each index of a marked build that names that column"
-	fixAddedColumn           = "a nullable column with no volatile default, filled by a trigger and a batched backfill, as the landed search-column migrations do; a change of its type, of a domain of its type or of a function its default calls goes in an earlier release"
-	fixPersonPlans           = "no migration runs it on a table above the bound: the superseded entry names what differs, and store/README.md, \"Rolling releases\", says how a person plans such a change"
-	fixUnclassifiedAlter     = "the guard's classification (pgmigrate's statement reader) gains the subcommand first, with its test"
-	fixUnclassified          = "pgmigrate's statement reader classifies the statement first, with its test; until then it is refused at any size"
-	fixPartitioned           = "PostgreSQL builds no index of a partitioned table concurrently, so a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index; no task builds any other index of a partitioned table today, so such a task is new work"
-	fixRename                = "define the function under its new name with create function, and drop the old one in a later migration, so every call names a body the guard and CI read"
-	fixSchemaRename          = "no migration route renames a schema, since a call qualified by its new name would run a body neither the guard nor CI reads: a person plans such a change outside the migrations"
-	fixDynamic               = "write the SQL an execute runs as format's literal template in the plain shape, which holds no quote of either kind, no backslash, no comment and no dollar quote, whose %I or %L stands only for a table's or an index's name and whose %s stands only for a variable the enclosing block declares with the keyword type smallint, integer, int or bigint, each standing between a space, (, , or . and a space, ), ,, . or the template's end, and which holds a data statement, and move every other statement to the top level of a migration; and write a string of a do body, a function body or an execute string that holds a backslash right before a ' as an E'…' literal with the backslash doubled, which reads alike whatever standard_conforming_strings says, so the guard can read it"
-	fixPlaceholder           = "name the table or the index in the text rather than through the execute template's placeholder, so the guard can read its size"
-	fixPlaceholderConstraint = "write the constraint out in the execute template's text, its kind and its columns (check, foreign key, unique, primary key or exclude), so the guard can read whether it builds an index: a placeholder never stands for a whole constraint"
-	fixTypeAttribute         = "a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
-	fixInBody                = "move the statement out of the body or the execute to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and where its own fix applies (a marked build for an index); a body and an execute run data statements alone: row writes, reads, truncate and lock, with PL/pgSQL's control and messages, and the statements that name no relation, such as create role"
-	fixDoBody                = fixInBody + "; DDL a do body runs because it depends on the data or on the server, such as a bound counted from rows, takes instead an entry of store.AdmittedAnySize in its pull request, with its version, the checksum of its text and a reason, in a body written in a dollar quote, outside any block with an exception clause, where each such statement is written out or an execute with no using of a format template in the plain shape whose relation and object names are literal and whose format call passes only variables and literals"
-	fixCalledBody            = "define the called function again, before the call, with a body of data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages), and run its other statement at the top level of a migration, where the guard judges it in the run's order"
-	fixPublicNames           = "make each relation, function, procedure, type, domain and schema the migration creates or changes an object of public, reached by names that need no search_path, leave search_path and standard_conforming_strings as they are, and define no function, procedure, type or domain under a pg_catalog function's or type's name"
-	fixNestedPartition       = "make the partition of a partition a partition of the tree's root, so every partition tree is one level deep"
-	fixReadWhole             = "write the statement in a form pgmigrate's statement reader consumes whole, or have the reader read this form whole first, with its test"
-	fixCallUnread            = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
-	fixNamedCall             = "call the function by its name in the statement that needs it, and use pg_catalog's operators, operator classes and families, casts, aggregates and types, since a function a statement reaches through one of those runs inside the statement, where neither the guard's measure before it nor a reviewer of the statement reads it"
-	fixDomainCalls           = "check and default the domain with pg_catalog functions that run no query, pg_catalog's operators and casts to pg_catalog's types, and move what another function does to a statement of the migration, since PostgreSQL runs a domain's check and default wherever it converts a value to the domain, inside a statement and before its build"
+	fixMarkedBuild       = "a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`, building the index with create index concurrently if not exists"
+	fixUniqueBuild       = "a migration that drops the constraint if it exists, then a marked unique build (create unique index concurrently if not exists, in a migration of its own whose first line is `-- pgmigrate:non-transactional`) whose index holds the key, with no constraint"
+	fixReindex           = "a marked build of the same definition under a new name, and the retirement of the old index (store.RetiredIndexes), which a release before lists as no longer owed where a marked build declares it"
+	fixAttach            = "a marked build of each of the parent's indexes on the partition, in an earlier release, so that the attach finds a valid index of each definition and builds none; where the parent's index backs a constraint (a primary key or a unique constraint), that release also adds the constraint to the partition using index the marked build's index, so the attach finds the constraint too"
+	fixKeyConstraint     = "no route builds a primary-key or exclusion constraint off the release path: the superseded entry names the constraint as a difference, and store/README.md, \"Rolling releases\", says how a person plans such a change"
+	fixNewColumn         = "a new column, a backfill, writes to both columns, and a later drop of the old column (store/README.md, \"Rolling releases\"), after a release that lists as no longer owed each index of a marked build that names that column"
+	fixAddedColumn       = "a nullable column with no volatile default, filled by a trigger and a batched backfill, as the landed search-column migrations do; a change of its type, of a domain of its type or of a function its default calls goes in an earlier release"
+	fixPersonPlans       = "no migration runs it on a table above the bound: the superseded entry names what differs, and store/README.md, \"Rolling releases\", says how a person plans such a change"
+	fixUnclassifiedAlter = "the guard's classification (pgmigrate's statement reader) gains the subcommand first, with its test"
+	fixUnclassified      = "pgmigrate's statement reader classifies the statement first, with its test; until then it is refused at any size"
+	fixPartitioned       = "PostgreSQL builds no index of a partitioned table concurrently, so a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index; no task builds any other index of a partitioned table today, so such a task is new work"
+	fixPlaceholder       = "name the table or the index in the text rather than through the execute template's placeholder, so the guard can read its size"
+	fixCalledBody        = "define the called function again, before the call, with a body of data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages), and run its other statement at the top level of a migration, where the guard judges it in the run's order"
+	fixPublicNames       = "make each relation, function, procedure, type, domain and schema the migration creates or changes an object of public, reached by names that need no search_path, leave search_path and standard_conforming_strings as they are, and define no function, procedure, type or domain under a pg_catalog function's or type's name"
+	fixNestedPartition   = "make the partition of a partition a partition of the tree's root, so every partition tree is one level deep"
+	fixReadWhole         = "write the statement in a form pgmigrate's statement reader consumes whole, or have the reader read this form whole first, with its test"
+	fixCallUnread        = "call a function by a name written in the text, whose body is plpgsql or sql that the guard and CI read"
 )
 
 // guardRun reads every pending migration of migrations that selected admits, those recorded and
@@ -217,12 +212,12 @@ func add[K comparable](set *map[K]bool, key K) {
 
 // runGuard is the guard's state as it reads the run in order: the bound, the catalog's relations of
 // public the run's statements name, by their names before the run, and its facts of the types added
-// columns have, what the run's statements named so far, the measures the catalog before the run
-// decides, and the plan of the measures the runner reads.
+// columns name, by written schema and name, what the run's statements named so far, the measures
+// the catalog before the run decides, and the plan of the measures the runner reads.
 type runGuard struct {
 	bound     int64
 	relations map[string]*runRelation
-	types     map[string]catalogType
+	types     map[typeKey]catalogType
 	named     runNames
 	atStep    []stepMeasure
 	plan      guardPlan
@@ -239,7 +234,7 @@ type stepMeasure struct {
 // oid, an ancestor outside public among them so a lineage reaches every ancestor, and a relation of
 // public by its name too.
 func newRunGuard(bound int64, facts guardFacts) *runGuard {
-	g := &runGuard{bound: bound, relations: map[string]*runRelation{}, types: map[string]catalogType{},
+	g := &runGuard{bound: bound, relations: map[string]*runRelation{}, types: map[typeKey]catalogType{},
 		plan: guardPlan{bound: bound, migrations: map[int]measuredMigration{}}}
 	byOID := map[int64]*runRelation{}
 	for _, r := range facts.Relations {
@@ -259,7 +254,7 @@ func newRunGuard(bound int64, facts guardFacts) *runGuard {
 		}
 	}
 	for _, t := range facts.Types {
-		g.types[t.Name] = t
+		g.types[typeKey{t.Schema, t.Name}] = t
 	}
 	return g
 }
@@ -288,16 +283,17 @@ func (g *runGuard) fromCatalog(n pgmigrate.RelationName, body *runNames) *runRel
 // refuses at any size, a call it cannot follow and a call of a body that runs a statement other
 // than a data statement. It plans each measure judge gives, which its read before the run also
 // reads at the step where the catalog before the run decides the statement (fresh, stepRefusals),
-// and notes what
-// each top-level statement names (name). A landed text the store's list admits it does not judge
-// (admit). For a new text the list names it lifts only the refusal of a do body's DDL
-// (pgmigrate.BodyDDL), which it judges as a top-level statement and measures inside the body right
-// before the statement that runs it, so a loop or a branch measures it each time; a loop or a
-// branch of the body decides whether and when it ran, so each lifted statement names what it names
-// for each other lifted statement of the body and for the rest of the run.
+// and the migration's texts (planMigration), and notes what each top-level statement names (name).
+// A landed text the store's list admits it does not judge (admit). For a new text the list names
+// it lifts only the refusal of a do body's DDL (pgmigrate.BodyDDL), which it judges as a top-level
+// statement and measures inside the body right before the statement that runs it, so a loop or a
+// branch measures it each time; a loop or a branch of the body decides whether and when it ran, so
+// each lifted statement names what it names for each other lifted statement of the body and for
+// the rest of the run.
 func (g *runGuard) judgeMigration(read migrationRead) []error {
 	if read.admitted {
 		g.admit(read)
+		g.planMigration(read, nil)
 		return nil
 	}
 	m := read.migration
@@ -322,7 +318,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 		function := ""
 		var lifted []int
 		for k, p := range piece.placed {
-			if read.listed && pgmigrate.BodyDDL(p) && pgmigrate.AnySizeRefusal(p) != "" {
+			if why, _ := pgmigrate.AnySizeRefusal(p); read.listed && pgmigrate.BodyDDL(p) && why != "" {
 				lifted = append(lifted, k)
 			}
 		}
@@ -330,7 +326,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 			if f, ok := p.Statement.(pgmigrate.CreateFunction); ok && !p.InBody && !p.Template {
 				function = f.Name.String()
 			}
-			switch why := pgmigrate.AnySizeRefusal(p); {
+			switch why, fix := pgmigrate.AnySizeRefusal(p); {
 			case why != "" && slices.Contains(lifted, k):
 				var body runNames
 				for _, other := range lifted {
@@ -345,7 +341,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 				}
 				keep(p.Statement, refusal, planned, &body)
 			case why != "":
-				refusals = append(refusals, g.anySizeRefusal(m, p, why, function))
+				refusals = append(refusals, g.anySizeRefusal(m, p, why, fix, function))
 			case p.InBody || p.Template:
 			default:
 				refusal, planned := g.judge(m, p.Statement, nil)
@@ -364,14 +360,19 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 		}
 		refusals = append(refusals, g.calledBodyRefusals(m, piece.followed)...)
 	}
-	if len(measures) > 0 {
-		pieces := make([]string, len(read.pieces))
-		for i, piece := range read.pieces {
-			pieces[i] = piece.text
-		}
-		g.plan.migrations[m.Version] = measuredMigration{pieces: pieces, measures: measures}
-	}
+	g.planMigration(read, measures)
 	return refusals
+}
+
+// planMigration puts read's migration in the plan with its top-level statements' texts and
+// measures, so the runner checks the settings it pins before each statement after the first
+// (guardPlan.text), whether or not the migration has a measure.
+func (g *runGuard) planMigration(read migrationRead, measures []measure) {
+	pieces := make([]string, len(read.pieces))
+	for i, piece := range read.pieces {
+		pieces[i] = piece.text
+	}
+	g.plan.migrations[read.migration.Version] = measuredMigration{pieces: pieces, measures: measures}
 }
 
 // fresh says whether the catalog before the run decides st, whose measure is m: the relation it
@@ -394,10 +395,13 @@ func (g *runGuard) fresh(st pgmigrate.Statement, m measure, body *runNames) bool
 		target, _ := typeName(s.Type)
 		return !g.stale(rel, true, body) && !g.typeNamed(target, body)
 	case pgmigrate.AddColumn:
-		calls := s.Column.DefaultCalls
+		var calls []string
+		for _, call := range s.Column.DefaultCalls {
+			calls = append(calls, call.Name)
+		}
 		if !s.Column.Catalog {
 			typ, _ := typeName(s.Column.Type)
-			facts := g.types[typ]
+			facts := g.types[typeKey{s.Column.TypeSchema, typ}]
 			if !facts.Found || g.typeNamed(typ, body) || slices.ContainsFunc(facts.Domains, func(domain string) bool { return g.typeNamed(domain, body) }) {
 				return false
 			}
@@ -441,9 +445,9 @@ func (g *runGuard) functionNamed(name string, body *runNames) bool {
 // name adds to into what st names (pgmigrate.Touches): each relation, placed on the catalog's
 // relation of its name before the run with its table and its lineage (mark), among parts where st
 // changes only a column or a constraint of it (TouchPart: an AddColumn passes on a table above the
-// bound only where it rewrites and builds nothing, while a table at or below the bound keeps its
-// measure), and the last name of each type and function. A placeholder names every object of its
-// kind.
+// bound only where it rewrites nothing and builds no index, while a table at or below the bound
+// keeps its measure), and the last name of each type and function. A placeholder names every object
+// of its kind.
 func (g *runGuard) name(into *runNames, st pgmigrate.Statement) {
 	for _, t := range pgmigrate.Touches(st) {
 		switch part := t.Kind == pgmigrate.TouchPart; {
@@ -535,27 +539,20 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 	return refusals, nil
 }
 
-// unplan takes each of decided out of its migration's measures in the plan, and a migration it
-// leaves with none out of the plan.
+// unplan takes each of decided out of its migration's measures in the plan; the migration stays in
+// the plan for its settings checks (planMigration).
 func (g *runGuard) unplan(decided []stepMeasure) {
 	numbers := map[int][]int{}
 	for _, m := range decided {
 		numbers[m.version] = append(numbers[m.version], m.number)
 	}
 	for version, taken := range numbers {
-		planned, ok := g.plan.migrations[version]
-		if !ok {
-			continue
-		}
+		planned := g.plan.migrations[version]
 		var kept []measure
 		for n, m := range planned.measures {
 			if !slices.Contains(taken, n) {
 				kept = append(kept, m)
 			}
-		}
-		if len(kept) == 0 {
-			delete(g.plan.migrations, version)
-			continue
 		}
 		planned.measures = kept
 		g.plan.migrations[version] = planned
@@ -563,10 +560,10 @@ func (g *runGuard) unplan(decided []stepMeasure) {
 }
 
 // anySizeRefusal is the refusal of p, a statement of migration m that pgmigrate.AnySizeRefusal
-// refuses for why; function is the function or procedure whose body holds p where the piece
-// defines one, else "".
-func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why, function string) *LargeTableRefusal {
-	r := &LargeTableRefusal{Migration: m.Name, Statement: statementForm(p.Statement), Limit: g.bound, Fix: anySizeFix(p),
+// refuses for why, with the fix it gives; function is the function or procedure whose body holds p
+// where the piece defines one, else "".
+func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why, fix, function string) *LargeTableRefusal {
+	r := &LargeTableRefusal{Migration: m.Name, Statement: statementForm(p.Statement), Limit: g.bound, Fix: fix,
 		why: why + ", which the guard and CI refuse at any size", atAnySize: true}
 	switch {
 	case p.Template:
@@ -582,56 +579,6 @@ func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why
 	return r
 }
 
-// anySizeFix is the fix of p, a statement refused at any size: its kind's; for a data statement an
-// execute template names a part of by a placeholder, that part written out; for a statement that
-// names no table and that the reader refuses wherever it stands, such as a set_config of
-// search_path in a body, objects of public reached by names that need no path, which moving it to
-// top level would not give; for an operator, an operator class or family, a cast, an aggregate or
-// a type that names a function, a call by its name; for a domain whose check or default applies a
-// function outside pg_catalog, pg_catalog's; else, in a do body, a move to top level or an entry
-// of the list for DDL that depends on the data, and in a function's body or an execute, a move to
-// top level, where the statement's own fix applies; else objects of public reached by names that
-// need no path.
-func anySizeFix(p pgmigrate.Placed) string {
-	switch p.Statement.(type) {
-	case pgmigrate.DynamicSQL:
-		return fixDynamic
-	case pgmigrate.Unclassified:
-		return fixUnclassified
-	case pgmigrate.PlaceholderConstraint:
-		return fixPlaceholderConstraint
-	case pgmigrate.AlterTypeAttribute:
-		return fixTypeAttribute
-	case pgmigrate.RenameFunction:
-		return fixRename
-	case pgmigrate.RenameSchema:
-		return fixSchemaRename
-	case pgmigrate.DML:
-		if p.Template {
-			return fixPlaceholder
-		}
-		return fixPublicNames
-	case pgmigrate.NoTable:
-		switch {
-		case pgmigrate.FunctionObject(p.Statement):
-			return fixNamedCall
-		case pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: p.Statement}) != "":
-			return fixPublicNames
-		}
-	case pgmigrate.AlterDomain:
-		if pgmigrate.CallingDomain(p.Statement) {
-			return fixDomainCalls
-		}
-	}
-	switch {
-	case p.InBody && !p.Function:
-		return fixDoBody
-	case p.InBody || p.Template:
-		return fixInBody
-	}
-	return fixPublicNames
-}
-
 // calledBodyRefusals refuses, at any size, each function of followed, the statements of the bodies
 // a piece's calls reach, whose body runs a statement other than a data statement: a branch, a
 // loop, an exception block or an early return decides which of its statements run, so none of them
@@ -641,7 +588,7 @@ func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrat
 	refused := map[string]bool{}
 	for _, f := range followed {
 		function := f.Function.String()
-		why := pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: f.Statement, InBody: true, Function: true, Template: f.Template})
+		why, _ := pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: f.Statement, InBody: true, Function: true, Template: f.Template})
 		if why == "" || refused[function] {
 			continue
 		}
@@ -875,13 +822,13 @@ func fixFor(st pgmigrate.Statement, ref tableRef) string {
 	return fixUnclassified
 }
 
-// refusal is the refusal of st, of migration m, on ref. One of a kind refused at any size, or of an
-// alter table subcommand the reader does not classify, is refused at any size by CI too
-// (LargeTableRefusal.atAnySize).
+// refusal is the refusal of st, of migration m, on ref. One of an alter table subcommand the reader
+// does not classify is refused at any size by CI too (LargeTableRefusal.atAnySize), since it fails
+// the store's classification test; judge reaches no statement pgmigrate.AnySizeRefusal refuses.
 func (g *runGuard) refusal(m pgmigrate.Migration, st pgmigrate.Statement, ref tableRef, why, fix string) *LargeTableRefusal {
 	_, unclassifiedAlter := st.(pgmigrate.UnclassifiedAlter)
 	return &LargeTableRefusal{Migration: m.Name, Statement: statementForm(st), Table: ref.name.String(), Index: ref.index.String(), Limit: g.bound, Fix: fix, why: why,
-		atAnySize: pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: st}) != "" || unclassifiedAlter}
+		atAnySize: unclassifiedAlter}
 }
 
 // statementForm is st's form, as a refusal names it.
@@ -908,7 +855,7 @@ func statementForm(st pgmigrate.Statement) string {
 	case pgmigrate.AddIndexConstraint:
 		return "alter table … add " + s.Kind.String() + " constraint"
 	case pgmigrate.AddColumn:
-		return "alter table … add column " + s.Column.Name + " " + s.Column.Type
+		return "alter table … add column " + s.Column.Name + " " + strings.TrimPrefix(s.Column.TypeSchema+"."+s.Column.Type, ".")
 	case pgmigrate.AlterColumnType:
 		return "alter table … alter column " + s.Column + " type " + s.Type
 	case pgmigrate.TableRewrite:

@@ -444,10 +444,14 @@ type setting struct{ name, value string }
 // session, so each applies whatever a session SET left on a pooled connection, a connection option
 // or a database default says. Each site takes them from this list, so the sites cannot drift.
 var textSettings = []setting{
-	{"standard_conforming_strings", "on"},
+	{"standard_conforming_strings", StandardConformingStrings},
 	{"backslash_quote", "safe_encoding"},
 	{"client_encoding", "UTF8"},
 }
+
+// StandardConformingStrings is the value of standard_conforming_strings under which the runners
+// apply a text (textSettings), which a check of a caller's that the setting did not move compares.
+const StandardConformingStrings = "on"
 
 // withTextSettings is settings followed by textSettings, in a slice of its own.
 func withTextSettings(settings ...setting) []setting {
@@ -1033,24 +1037,19 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // refuses a non-transactional file, before it sends a statement: a runner that plans baselines runs
 // one with ExecBaseline, and one that plans none, the broker's, applies none.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.ExecText(ctx, tx, migration, migration.SQL, signIn)
+	return l.ExecEach(ctx, tx, migration, []string{migration.SQL}, nil, nil, signIn)
 }
 
-// ExecText is Exec of migration that runs text in place of migration's own text: the same
-// statements with others among them that read pg_catalog and the size of a table a statement of
-// the migration changes, such as a measure of that table right before the statement. It takes the
-// first locks from migration's own text (takeFirstLocks) before any statement of text runs, so the
-// ACCESS SHARE lock such a read takes on its table comes after the stronger lock the migration
-// holds on it already; a first-lock read of text would cost each migration a scan of every added
-// statement.
-func (l Locking) ExecText(ctx context.Context, tx pgx.Tx, migration Migration, text string, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.ExecEach(ctx, tx, migration, []string{text}, nil, nil, signIn)
-}
-
-// ExecEach is ExecText of migration with its text cut into texts, run in order, with before and
-// after, where set, called on tx's session right before and right after each, given its place in
-// texts; an error of either ends the migration with it. It pins and takes the first locks once, so
-// a setting one text's statement sets stays for the texts after it, as in one text.
+// ExecEach is Exec of migration that runs texts, in order, in place of migration's own text: the
+// same statements, cut where the caller cuts them, with others among them that read pg_catalog and
+// the size of a table a statement of the migration changes, such as a measure of that table right
+// before the statement. before and after, where set, are called on tx's session right before and
+// right after each text, given its place in texts; an error of either ends the migration with it.
+// It pins and takes the first locks from migration's own text (takeFirstLocks) once, before any
+// text runs, so a setting one text's statement sets stays for the texts after it, as in one text,
+// and the ACCESS SHARE lock a measure's read takes on its table comes after the stronger lock the
+// migration holds on it already; a first-lock read of texts would cost each migration a scan of
+// every added statement.
 func (l Locking) ExecEach(ctx context.Context, tx pgx.Tx, migration Migration, texts []string, before, after func(ctx context.Context, piece int) error, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)

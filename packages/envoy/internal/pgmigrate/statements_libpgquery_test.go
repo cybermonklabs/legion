@@ -26,8 +26,8 @@ type libpgQueryWalk struct {
 	// sqlBodies holds the index in statements of each CreateFunction whose body libpg_query holds
 	// parsed (begin atomic), which has no as text to compare.
 	sqlBodies map[int]bool
-	// calls is the last name of each FuncCall, lower case, or the placeholder a name stands for.
-	calls []string
+	// calls is each FuncCall's name (funcCalls).
+	calls []RelationName
 	// placeholders maps each identifier an execute template's placeholder was replaced by to the
 	// placeholder, while the walk reads that template.
 	placeholders map[string]string
@@ -137,10 +137,10 @@ func visitMessages(m protoreflect.Message, visit func(protoreflect.Message)) {
 	})
 }
 
-// funcCalls adds the last name of each FuncCall of m that a caller writes as a call, in the order
-// of their locations: the grammar's COERCE_SQL_SYNTAX calls and the escape helpers it adds for
-// similar to and like are syntax, not calls.
-func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []string {
+// funcCalls adds each FuncCall of m that a caller writes as a call, named as written (name), in
+// the order of their locations: the grammar's COERCE_SQL_SYNTAX calls and the escape helpers it
+// adds for similar to and like are syntax, not calls.
+func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []RelationName {
 	var found []*pg_query.FuncCall
 	visitMessages(m, func(m protoreflect.Message) {
 		if call, ok := m.Interface().(*pg_query.FuncCall); ok {
@@ -148,27 +148,22 @@ func (w *libpgQueryWalk) funcCalls(m protoreflect.Message) []string {
 		}
 	})
 	slices.SortStableFunc(found, func(a, b *pg_query.FuncCall) int { return int(a.Location - b.Location) })
-	var names []string
+	var calls []RelationName
 	for _, call := range found {
-		name := strings.ToLower(call.Funcname[len(call.Funcname)-1].GetString_().GetSval())
+		name := call.Funcname[len(call.Funcname)-1].GetString_().GetSval()
 		if call.Funcformat == pg_query.CoercionForm_COERCE_SQL_SYNTAX || name == "similar_to_escape" || name == "like_escape" {
 			continue
 		}
-		for _, part := range call.Funcname {
-			if kind, ok := w.placeholders[part.GetString_().GetSval()]; ok {
-				name = kind
-			}
-		}
-		names = append(names, name)
+		calls = append(calls, w.name(stringParts(call.Funcname)...))
 	}
-	return names
+	return calls
 }
 
 // settingCalls adds, for each call of set_config in m whose first argument is a guarded setting's
-// name or not one plain single-quoted string constant, the NoTable that refuses it, which
-// sameReadings compares apart from the statements' order (unplaced). libpg_query gives an E'…', a
-// dollar quote and joined constants the same value as a plain constant, so the constant is read as
-// the parsed text writes it, at its location.
+// name or not one plain single-quoted string constant, the NoTable that refuses it, whose Head is
+// set_config, which sameReadings compares apart from the statements' order. libpg_query gives an
+// E'…', a dollar quote and joined constants the same value as a plain constant, so the constant is
+// read as the parsed text writes it, at its location.
 func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 	visitMessages(m, func(m protoreflect.Message) {
 		call, ok := m.Interface().(*pg_query.FuncCall)
@@ -185,8 +180,8 @@ func (w *libpgQueryWalk) settingCalls(m protoreflect.Message) {
 				}
 			}
 		}
-		if refusal := settingRefusal("a set_config", setting); refusal != "" {
-			w.statements = append(w.statements, NoTable{refusal: refusal, unplaced: true})
+		if refusal := settingRefusal("a set_config", setting); refusal.why != "" {
+			w.statements = append(w.statements, NoTable{Head: "set_config", refusal: refusal})
 		}
 	})
 }
@@ -235,7 +230,7 @@ func (w *libpgQueryWalk) settingOf(text, name string) string {
 }
 
 // setRefusal is the refusal of s, a set or a reset whose text is text, as the reader's (stmt.setting).
-func (w *libpgQueryWalk) setRefusal(s *pg_query.VariableSetStmt, text string) string {
+func (w *libpgQueryWalk) setRefusal(s *pg_query.VariableSetStmt, text string) anySize {
 	switch s.Kind {
 	case pg_query.VariableSetKind_VAR_RESET_ALL:
 		return settingRefusal("a reset all", eitherSetting)
@@ -255,7 +250,7 @@ func (w *libpgQueryWalk) setRefusal(s *pg_query.VariableSetStmt, text string) st
 
 // settingsChange is the refusal of s, an alter role's or database's set or reset whose text is
 // text and whose words are how, as the reader's (stmt.settingsChange).
-func (w *libpgQueryWalk) settingsChange(how string, s *pg_query.VariableSetStmt, text string) string {
+func (w *libpgQueryWalk) settingsChange(how string, s *pg_query.VariableSetStmt, text string) anySize {
 	switch s.Kind {
 	case pg_query.VariableSetKind_VAR_RESET_ALL:
 		return settingRefusal(how+" … reset all", eitherSetting)
@@ -268,18 +263,18 @@ func (w *libpgQueryWalk) settingsChange(how string, s *pg_query.VariableSetStmt,
 // functionSettings is the refusal of a function's or a procedure's own set options, options, whose
 // text is text, as the reader's: the first of them that changes a guarded setting, a reset all
 // left aside.
-func (w *libpgQueryWalk) functionSettings(options []*pg_query.Node, text string) string {
+func (w *libpgQueryWalk) functionSettings(options []*pg_query.Node, text string) anySize {
 	for _, node := range options {
 		option := node.GetDefElem()
 		set := option.GetArg().GetVariableSetStmt()
 		if option.GetDefname() != "set" || set == nil || set.Kind == pg_query.VariableSetKind_VAR_RESET_ALL {
 			continue
 		}
-		if refusal := functionSettingRefusal(w.settingOf(text, set.Name)); refusal != "" {
+		if refusal := functionSettingRefusal(w.settingOf(text, set.Name)); refusal.why != "" {
 			return refusal
 		}
 	}
-	return ""
+	return anySize{}
 }
 
 // parsing makes text the text the walk's locations are read in until the returned func runs.
@@ -390,6 +385,9 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	switch n := node.GetNode().(type) {
 	case *pg_query.Node_SelectStmt:
 		if into := n.SelectStmt.GetIntoClause(); into != nil {
+			if d := w.dml(node); len(d.Writes) != 0 {
+				w.emit(d, whole)
+			}
 			w.emit(CreateTable{Table: w.rangeVar(into.Rel), Temporary: temporary(into.Rel)}, whole, rangeVarParts(into.Rel)...)
 			break
 		}
@@ -412,6 +410,9 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		if s.Objtype == pg_query.ObjectType_OBJECT_MATVIEW {
 			w.emit(Unclassified{}, whole)
 			break
+		}
+		if d := w.dml(s.Query); len(d.Writes) != 0 {
+			w.emit(d, whole)
 		}
 		w.emit(CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}, whole, rangeVarParts(s.Into.Rel)...)
 	case *pg_query.Node_ViewStmt:
@@ -813,7 +814,7 @@ func (w *libpgQueryWalk) rename(s *pg_query.RenameStmt, whole []protoreflect.Mes
 	case pg_query.ObjectType_OBJECT_COLUMN:
 		w.emit(RenameColumn{Table: w.rangeVar(s.Relation), From: s.Subname, To: s.Newname}, whole)
 	case pg_query.ObjectType_OBJECT_TABCONSTRAINT:
-		w.emit(TableStatement{Kind: TableRename, Table: w.rangeVar(s.Relation), Constraint: s.Subname, RenamedTo: s.Newname}, whole)
+		w.emit(TableStatement{Kind: TableRename, Table: w.rangeVar(s.Relation)}, whole)
 	case pg_query.ObjectType_OBJECT_TRIGGER:
 		w.emit(TableStatement{Kind: TableRename, Table: w.rangeVar(s.Relation)}, whole)
 	case pg_query.ObjectType_OBJECT_POLICY:
@@ -868,8 +869,8 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 	for _, node := range s.Cmds {
 		cmd := node.GetAlterTableCmd()
 		scope := []protoreflect.Message{s.Relation.ProtoReflect(), node.ProtoReflect()}
-		safe := func(column, constraint string, index RelationName) {
-			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: column, Constraint: constraint, Index: index}, scope)
+		safe := func(column string, index RelationName) {
+			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Column: column, Index: index}, scope)
 		}
 		switch cmd.Subtype {
 		case pg_query.AlterTableType_AT_AddColumn:
@@ -878,10 +879,10 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			c := cmd.Def.GetConstraint()
 			switch c.Contype {
 			case pg_query.ConstrType_CONSTR_CHECK, pg_query.ConstrType_CONSTR_FOREIGN:
-				safe("", c.Conname, RelationName{})
+				safe("", RelationName{})
 			case pg_query.ConstrType_CONSTR_UNIQUE, pg_query.ConstrType_CONSTR_PRIMARY:
 				if c.Indexname != "" {
-					safe("", c.Conname, w.name(c.Indexname))
+					safe("", w.name(c.Indexname))
 					break
 				}
 				kind := ConstraintUnique
@@ -903,7 +904,7 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			pg_query.AlterTableType_AT_SetStatistics, pg_query.AlterTableType_AT_SetStorage,
 			pg_query.AlterTableType_AT_SetCompression, pg_query.AlterTableType_AT_AddIdentity,
 			pg_query.AlterTableType_AT_DropIdentity, pg_query.AlterTableType_AT_DropExpression:
-			safe(cmd.Name, "", RelationName{})
+			safe(cmd.Name, RelationName{})
 		case pg_query.AlterTableType_AT_SetIdentity:
 			// set generated and restart build nothing; a sequence option is not on the reader's list.
 			options := true
@@ -913,12 +914,12 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 				}
 			}
 			if options {
-				safe(cmd.Name, "", RelationName{})
+				safe(cmd.Name, RelationName{})
 				break
 			}
 			w.emit(UnclassifiedAlter{Table: table}, scope, tableParts...)
 		case pg_query.AlterTableType_AT_ValidateConstraint:
-			safe("", cmd.Name, RelationName{})
+			safe("", RelationName{})
 		case pg_query.AlterTableType_AT_SetRelOptions, pg_query.AlterTableType_AT_ResetRelOptions,
 			pg_query.AlterTableType_AT_EnableTrig, pg_query.AlterTableType_AT_EnableAlwaysTrig,
 			pg_query.AlterTableType_AT_EnableReplicaTrig, pg_query.AlterTableType_AT_DisableTrig,
@@ -929,13 +930,13 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			pg_query.AlterTableType_AT_EnableRowSecurity, pg_query.AlterTableType_AT_DisableRowSecurity,
 			pg_query.AlterTableType_AT_ForceRowSecurity, pg_query.AlterTableType_AT_NoForceRowSecurity,
 			pg_query.AlterTableType_AT_ChangeOwner:
-			safe("", "", RelationName{})
+			safe("", RelationName{})
 		case pg_query.AlterTableType_AT_ReplicaIdentity:
 			var index RelationName
 			if identity := cmd.Def.GetReplicaIdentityStmt(); identity.GetIdentityType() == "i" {
 				index = w.name(identity.GetName())
 			}
-			safe("", "", index)
+			safe("", index)
 		case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
 			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Detached: w.rangeVar(cmd.Def.GetPartitionCmd().Name)}, scope)
 		case pg_query.AlterTableType_AT_AlterColumnType:
@@ -968,6 +969,11 @@ func addedColumn(def *pg_query.ColumnDef, w *libpgQueryWalk) AddedColumn {
 	names := def.TypeName.Names
 	column := AddedColumn{Name: def.Colname, Type: lastTypeName(def.TypeName, false),
 		Catalog: len(names) >= 2 && names[len(names)-2].GetString_().GetSval() == "pg_catalog"}
+	if len(names) >= 2 {
+		if schema := names[len(names)-2].GetString_().GetSval(); schema != "public" && schema != "pg_catalog" {
+			column.TypeSchema = schema
+		}
+	}
 	for _, node := range def.Constraints {
 		c := node.GetConstraint()
 		switch c.Contype {
@@ -1015,6 +1021,20 @@ func (w *libpgQueryWalk) createFunction(s *pg_query.CreateFunctionStmt, text str
 		w.sqlBodies[len(w.statements)] = true
 	}
 	w.emit(f, whole)
+	if body := s.SqlBody; body != nil {
+		if body.GetReturnStmt() != nil {
+			w.emit(w.dml(body), nil)
+			return nil
+		}
+		for _, list := range body.GetList().GetItems() {
+			for _, stmt := range list.GetList().GetItems() {
+				if err := w.statement(stmt, ""); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	if !hasBody {
 		return nil
 	}
@@ -1443,7 +1463,7 @@ func comparableReading(st Statement, refusals bool) Statement {
 	case NoTable:
 		s.Head = ""
 		if !refusals {
-			s.refusal = ""
+			s.refusal = anySize{}
 		}
 		return s
 	case Unclassified:
@@ -1453,19 +1473,19 @@ func comparableReading(st Statement, refusals bool) Statement {
 		s.Words = ""
 		return s
 	case DML:
-		s.refusal = ""
+		s.refusal = anySize{}
 		return s
 	case DynamicSQL:
 		s.why = ""
 		return s
 	case CreateFunction:
 		if !refusals {
-			s.refusal = ""
+			s.refusal = anySize{}
 		}
 		return s
 	case AlterFunction:
 		if !refusals {
-			s.refusal = ""
+			s.refusal = anySize{}
 		}
 		return s
 	case TableStatement:
@@ -1493,9 +1513,9 @@ func comparableReading(st Statement, refusals bool) Statement {
 // sameReadings says where got, the reader's statements, and want, libpg_query's, differ; the Body
 // of a CreateFunction whose body libpg_query holds parsed (sqlBodies) is taken from got. A
 // statement the reader read only in part (ReadInPart) agrees with one of its kind. The statements
-// of set_config calls, which the reader gives after its text's statements (NoTable.unplaced), agree
-// as a set of refusals, wherever each reading places them, or in number where refusals is false
-// (comparableReading).
+// of set_config calls, which the reader gives after its text's statements
+// (statementReader.settingCalls), agree as a set of refusals, wherever each reading places them,
+// or in number where refusals is false (comparableReading).
 func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) error {
 	type indexed struct {
 		st Statement
@@ -1503,8 +1523,9 @@ func sameReadings(got, want []Statement, sqlBodies map[int]bool, refusals bool) 
 	}
 	split := func(statements []Statement) (rest []indexed, unplaced []string) {
 		for i, st := range statements {
-			if n, ok := st.(NoTable); ok && n.unplaced {
-				unplaced = append(unplaced, comparableReading(n, refusals).(NoTable).refusal)
+			if n, ok := st.(NoTable); ok && n.Head == "set_config" {
+				refusal := comparableReading(n, refusals).(NoTable).refusal
+				unplaced = append(unplaced, refusal.why+": "+refusal.fix)
 				continue
 			}
 			rest = append(rest, indexed{st, i})

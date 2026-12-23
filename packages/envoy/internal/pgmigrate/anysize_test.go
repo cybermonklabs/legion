@@ -31,14 +31,20 @@ func placedOf(t *testing.T, sql string) []Placed {
 	return placed
 }
 
-// refusalsOf is the refusal of each statement of sql that AnySizeRefusal refuses, in order.
+// refusalsOf is each refusal AnySizeRefusal gives a statement of sql, in order, its reason and fix
+// joined by ": ". A refusal with no fix fails the test.
 func refusalsOf(t *testing.T, sql string) []string {
 	t.Helper()
 	var refusals []string
 	for _, p := range placedOf(t, sql) {
-		if refusal := AnySizeRefusal(p); refusal != "" {
-			refusals = append(refusals, refusal)
+		why, fix := AnySizeRefusal(p)
+		if why == "" {
+			continue
 		}
+		if fix == "" {
+			t.Errorf("the refusal %q of %q names no fix", why, sql)
+		}
+		refusals = append(refusals, why+": "+fix)
 	}
 	return refusals
 }
@@ -84,7 +90,7 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{inDo("begin execute format('alter table p attach partition c for values in (%L)', 'x'); end"), "execute of a statement other than a data statement"},
 		{"create domain d as integer check (public.f() is not null)", "a domain whose check or default calls f"},
 		{"create domain d as integer default f()", "a domain whose check or default calls f"},
-		{"alter domain d add constraint c check (pg_catalog.query_to_xml('select 1', true, false, '') is not null)", "calls query_to_xml"},
+		{"alter domain d add constraint c check (pg_catalog.query_to_xml('select 1', true, false, '') is not null)", "calls pg_catalog.query_to_xml"},
 		{"alter domain d set default public.f()", "a domain whose check or default calls f"},
 		{"create domain d as integer check (value operator(public.===) 0)", "applies the operator public.===, which pg_catalog does not hold"},
 		{"create domain d as integer check (value operator(===) 0)", "applies the operator ===, which pg_catalog does not hold"},
@@ -94,6 +100,10 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 		{"create domain d as text default public.t '1'", "casts to public.t, a type pg_catalog does not hold"},
 		{"create domain d as text check (value like 'a%' and value <> public.t 'b')", "casts to public.t, a type pg_catalog does not hold"},
 		{"create domain d as numeric(10,2) check (value > 0)", ""},
+		{`create domain d as integer check (value > "PI"())`, `a domain whose check or default calls PI`},
+		{`create domain d as double precision default "PI"()`, `a domain whose check or default calls PI`},
+		{"create domain d as double precision default s.pi()", "a domain whose check or default calls s.pi"},
+		{"create domain d as double precision default pg_catalog.pi()", ""},
 		{"create domain d as character varying(40) default lower('X')", ""},
 		{"alter domain d add constraint c check (value is not null)", ""},
 		{"create domain d as text check (value operator(pg_catalog.~~) 'a%' and value != '' and value::text ~ '^[a-z]' and cast(value as varchar(9)) like 'x%' escape '!')", ""},
@@ -227,11 +237,6 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 				t.Fatalf("AnySizeRefusal refuses %q: %q; want it to pass", row.sql, refusals)
 			case row.want != "" && !slices.ContainsFunc(refusals, func(r string) bool { return strings.Contains(r, row.want) }):
 				t.Fatalf("AnySizeRefusal of %q answers %q; want a refusal holding %q", row.sql, refusals, row.want)
-			}
-			for _, refusal := range refusals {
-				if !strings.Contains(refusal, ": ") {
-					t.Errorf("the refusal %q names no fix", refusal)
-				}
 			}
 		})
 	}
@@ -430,7 +435,8 @@ func TestReadPiecesPlacesBodiesAndTemplates(t *testing.T) {
 	t.Run("a body of a language the reader does not read is refused", func(t *testing.T) {
 		t.Parallel()
 		placed := placedOf(t, "create function f() returns void language plpython3u as $$ pass $$")
-		if _, ok := placed[len(placed)-1].Statement.(DynamicSQL); !ok || AnySizeRefusal(placed[len(placed)-1]) == "" {
+		why, _ := AnySizeRefusal(placed[len(placed)-1])
+		if _, ok := placed[len(placed)-1].Statement.(DynamicSQL); !ok || why == "" {
 			t.Fatalf("the plpython3u body reads as %#v, which AnySizeRefusal admits", placed)
 		}
 	})
@@ -604,10 +610,10 @@ func TestReadInPartReadsEachFormWholeOrSaysWhy(t *testing.T) {
 		{sql: "alter table t add column x integer default (nullif(1, 1)) unique", check: func(st Statement) bool { return st.(AddColumn).Column.Unique }},
 		{sql: "alter table t add column x integer default (0) primary key", check: func(st Statement) bool { return st.(AddColumn).Column.PrimaryKey }},
 		{sql: "alter table t add column y boolean default 0.5 is not distinct from random()", check: func(st Statement) bool {
-			return slices.Equal(st.(AddColumn).Column.DefaultCalls, []string{"random"})
+			return slices.Equal(st.(AddColumn).Column.DefaultCalls, []RelationName{{Name: "random"}})
 		}},
 		{sql: "alter table t add column z int default 1 + storage()", check: func(st Statement) bool {
-			return slices.Equal(st.(AddColumn).Column.DefaultCalls, []string{"storage"})
+			return slices.Equal(st.(AddColumn).Column.DefaultCalls, []RelationName{{Name: "storage"}})
 		}},
 		{sql: "alter table t add column v text default varchar(5) 'x' collate \"C\" not null", check: func(st Statement) bool {
 			return len(st.(AddColumn).Column.DefaultCalls) == 0

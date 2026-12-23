@@ -234,3 +234,24 @@ func TestTableSizeSumsAPartitionedTablesPartitions(t *testing.T) {
 		}
 	}
 }
+
+// A baseline is the schema of the migrations it covers, not a later change: a drop index its text
+// holds leaves an earlier marked build owed, where a later migration's drop of the index takes it
+// out of the owed set.
+func TestABaselinesDropIndexLeavesAnEarlierMarkedBuildOwed(t *testing.T) {
+	t.Parallel()
+	build := pgmigrate.Migration{Version: 1, Name: "0001_build.up.sql", NonTransactional: true, SQL: string(markedBuildText("ib_owed", "things (n)"))}
+	const drop = "drop index if exists ib_owed"
+	for _, row := range []struct {
+		name  string
+		later pgmigrate.Migration
+		owed  bool
+	}{
+		{"a baseline whose text drops the index", pgmigrate.Migration{Version: 2, Name: "0002_baseline.up.sql", SQL: drop, Baseline: &pgmigrate.Baseline{}}, true},
+		{"control: a later migration that drops the index", pgmigrate.Migration{Version: 2, Name: "0002_drop.up.sql", SQL: drop}, false},
+	} {
+		if _, owed := owableAt([]pgmigrate.Migration{build, row.later}, 0, nil); owed != row.owed {
+			t.Errorf("%s: the marked build of ib_owed is owed: %v, want %v", row.name, owed, row.owed)
+		}
+	}
+}

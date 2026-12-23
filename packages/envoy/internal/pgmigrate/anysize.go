@@ -118,7 +118,8 @@ func liftable(p Placed) bool {
 	if p.Template && (p.NameTemplate || placeholderName(p.Statement)) {
 		return false
 	}
-	return AnySizeRefusal(Placed{Statement: p.Statement}) == ""
+	why, _ := AnySizeRefusal(Placed{Statement: p.Statement})
+	return why == ""
 }
 
 // unmeasured is why the runner cannot measure the table of p, a liftable statement, right before
@@ -177,6 +178,10 @@ const (
 	fixEntry        = "; or, for DDL that depends on data or on the server, write it out, or as an execute with no using of a plain-shape template whose names are literal and whose format call passes only variables and literals, in a do body written in a dollar quote and outside any block with an exception clause, and add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
 )
 
+// anySize is a rule of AnySizeRefusal a statement meets: why names the rule, fix says what the
+// migration does instead. The zero value meets no rule.
+type anySize struct{ why, fix string }
+
 // The reasons the reader does not read the SQL of a DynamicSQL (DynamicSQL.why); "" is any other
 // execute, of an expression the reader does not read.
 const (
@@ -202,33 +207,34 @@ var scanSettings = wordSet(`enable_partition_pruning constraint_exclusion max_pa
 	debug_parallel_query track_counts`)
 
 // settingRefusal is the refusal of how, a set, a reset, a set_config or an alter role's or
-// database's, of setting, or "" where setting is guarded by neither name nor eitherSetting.
-func settingRefusal(how, setting string) string {
+// database's, of setting, or none where setting is guarded by neither name nor eitherSetting.
+func settingRefusal(how, setting string) anySize {
 	switch {
 	case setting == "search_path":
-		return how + " of search_path, which changes the relation, type or function a later name resolves to: " + fixPublic
+		return anySize{how + " of search_path, which changes the relation, type or function a later name resolves to", fixPublic}
 	case setting == "standard_conforming_strings":
-		return how + " of standard_conforming_strings, which changes how a later body or execute string reads: leave it on, and " + fixBackslash
+		return anySize{how + " of standard_conforming_strings, which changes how a later body or execute string reads", "leave it on, and " + fixBackslash}
 	case scanSettings[setting]:
-		return how + " of " + setting + ", which CI pins to read the relations each statement scans: leave it as the server sets it"
+		return anySize{how + " of " + setting + ", which CI pins to read the relations each statement scans", "leave it as the server sets it"}
 	case setting == eitherSetting:
-		return how + " of a setting its text does not name as one plain name, or of every setting, among them search_path, standard_conforming_strings and the settings CI pins to read a statement's scans: name the setting in the text as one plain unquoted name (a set_config's as one plain single-quoted constant), and change none of them"
+		return anySize{how + " of a setting its text does not name as one plain name, or of every setting, among them search_path, standard_conforming_strings and the settings CI pins to read a statement's scans",
+			"name the setting in the text as one plain unquoted name (a set_config's as one plain single-quoted constant), and change none of them"}
 	}
-	return ""
+	return anySize{}
 }
 
 // functionSettingRefusal is the refusal of a function's or procedure's own set option of setting,
-// or "": its own search_path changes no name the migration resolves.
-func functionSettingRefusal(setting string) string {
+// or none: its own search_path changes no name the migration resolves.
+func functionSettingRefusal(setting string) anySize {
 	if setting == "search_path" {
-		return ""
+		return anySize{}
 	}
 	return settingRefusal("a function's own set option", setting)
 }
 
-const (
-	schemaRefusal   = "a create schema, which makes a schema outside public: " + fixPublic
-	conflictRefusal = "an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder, by which a later migration's reliance on a marked build's key is judged: write them in the template's text, or " + fixTopLevel
+var (
+	schemaRefusal   = anySize{"a create schema, which makes a schema outside public", fixPublic}
+	conflictRefusal = anySize{"an execute template of a data statement whose on conflict table, conflict target or constraint is a placeholder, by which a later migration's reliance on a marked build's key is judged", "write them in the template's text, or " + fixTopLevel}
 )
 
 // fixNamedCall is the fix of a statement that makes or changes an object through which a later
@@ -240,8 +246,8 @@ const fixNamedCall = "call the function by its name in the statement that needs 
 // A later statement then runs that function without naming it, inside the statement and before
 // its build, where neither a reviewer of the statement nor the guard's measure before the
 // statement sees what it writes.
-func functionObjectRefusal(what string) string {
-	return "a statement that " + what + ", so a later statement runs that function without naming it, inside the statement and before its build: " + fixNamedCall
+func functionObjectRefusal(what string) anySize {
+	return anySize{"a statement that " + what + ", so a later statement runs that function without naming it, inside the statement and before its build", fixNamedCall}
 }
 
 // What each statement of functionObjectRefusal does.
@@ -261,7 +267,7 @@ const (
 // cast, an aggregate or a type that names a function (functionObjectRefusal).
 func FunctionObject(st Statement) bool {
 	s, ok := st.(NoTable)
-	return ok && strings.HasSuffix(s.refusal, ": "+fixNamedCall)
+	return ok && s.refusal.fix == fixNamedCall
 }
 
 // fixDomainCalls is the fix of a domain whose check or default applies a function outside
@@ -270,13 +276,13 @@ const fixDomainCalls = "check and default the domain with pg_catalog functions t
 
 // domainRefusal is the refusal of a domain whose check or default applies each of applied, a
 // function outside pg_catalog or one of QueryFunctions, by a call, an operator or a cast
-// (stmt.appliedFunctions), or "" for none: PostgreSQL runs a domain's check and default wherever
-// it converts a value to the domain, inside a statement and before its build.
-func domainRefusal(applied []string) string {
+// (stmt.appliedFunctions), or none: PostgreSQL runs a domain's check and default wherever it
+// converts a value to the domain, inside a statement and before its build.
+func domainRefusal(applied []string) anySize {
 	if len(applied) == 0 {
-		return ""
+		return anySize{}
 	}
-	return "a domain whose check or default " + applied[0] + ", which PostgreSQL runs wherever it converts a value to the domain, inside a statement and before its build: " + fixDomainCalls
+	return anySize{"a domain whose check or default " + applied[0] + ", which PostgreSQL runs wherever it converts a value to the domain, inside a statement and before its build", fixDomainCalls}
 }
 
 // CallingDomain says whether st, a create, alter or drop domain of public, gives its domain a check
@@ -284,7 +290,7 @@ func domainRefusal(applied []string) string {
 // (domainRefusal).
 func CallingDomain(st Statement) bool {
 	s, ok := st.(AlterDomain)
-	return ok && s.refusal != "" && textRefusal(s) == s.refusal
+	return ok && s.refusal.why != "" && textRefusal(s) == s.refusal
 }
 
 // QueryFunctions is each pg_catalog function, sorted, that runs a query or reads the rows of a
@@ -314,74 +320,74 @@ var queryFunctions = wordSet(`
 func temporarySchema(schema string) bool { return strings.HasPrefix(schema, "pg_temp") }
 
 // relationRefusal is the refusal of a statement that how (creates, alters, drops, renames,
-// indexes, writes or locks) the relation n, temporary where temporary, or "": n is a temporary
+// indexes, writes or locks) the relation n, temporary where temporary, or none: n is a temporary
 // relation, of another schema than public, or pg_catalog's, whose relation an unqualified name
 // of a pg_catalog relation (pg_class, pg_settings, …) names. A name a placeholder stands for is
 // judged by the guard's rules of placeholders.
-func relationRefusal(how string, n RelationName, temporary bool) string {
+func relationRefusal(how string, n RelationName, temporary bool) anySize {
 	switch {
 	case n.Placeholder != "" || n.Name == "":
-		return ""
+		return anySize{}
 	case temporary || temporarySchema(n.Schema):
-		return "a statement that " + how + " " + n.String() + ", a temporary relation, which hides public's relation of its name from a later statement: " + fixPublic
+		return anySize{"a statement that " + how + " " + n.String() + ", a temporary relation, which hides public's relation of its name from a later statement", fixPublic}
 	case n.Schema != "":
-		return "a statement that " + how + " " + n.String() + ", a relation outside public: " + fixPublic
+		return anySize{"a statement that " + how + " " + n.String() + ", a relation outside public", fixPublic}
 	case catalogRelationNames[n.Name]:
-		return "a statement that " + how + " " + n.Name + ", which names pg_catalog's relation: " + fixPublic
+		return anySize{"a statement that " + how + " " + n.Name + ", which names pg_catalog's relation", fixPublic}
 	}
-	return ""
+	return anySize{}
 }
 
 // definitionRefusal is the refusal of a statement that defines the function, procedure, type or
-// domain n, what saying which, or "": n is of another schema than public, or under the last name
-// of a pg_catalog function or type, which PostgreSQL may take in its place, since it resolves a
-// function to the best match across the schemas on the path, whatever their order.
-func definitionRefusal(what string, n RelationName) string {
+// domain n, what saying which, or none: n is of another schema than public, or under the last
+// name of a pg_catalog function or type, which PostgreSQL may take in its place, since it resolves
+// a function to the best match across the schemas on the path, whatever their order.
+func definitionRefusal(what string, n RelationName) anySize {
 	switch {
 	case n.Placeholder != "" || n.Name == "":
-		return ""
+		return anySize{}
 	case n.Schema != "":
-		return "a statement that defines the " + what + " " + n.String() + " outside public: " + fixPublic
+		return anySize{"a statement that defines the " + what + " " + n.String() + " outside public", fixPublic}
 	case catalogFunctionNames[n.Name] || catalogTypeNames[n.Name]:
-		return "a statement that defines the " + what + " " + n.Name + " under the last name of a pg_catalog function or type: " + fixCatalogName
+		return anySize{"a statement that defines the " + what + " " + n.Name + " under the last name of a pg_catalog function or type", fixCatalogName}
 	}
-	return ""
+	return anySize{}
 }
 
 // AnySizeRefusal is why the guard refuses p at any size, on any table, so CI's database refuses it
-// too, or "" where no rule of the list that needs no fact of a catalog meets it (store/README.md,
-// "Migration guardrails"): a statement neither follows has no place in the run's order, or can hide
-// which relation a later statement reaches. Each answer names the rule and its fix.
-func AnySizeRefusal(p Placed) string {
+// too, and the fix, what the migration does instead; why is "" where no rule of the list that needs
+// no fact of a catalog meets it (store/README.md, "Migration guardrails"): a statement neither
+// follows has no place in the run's order, or can hide which relation a later statement reaches.
+func AnySizeRefusal(p Placed) (why, fix string) {
 	switch s := p.Statement.(type) {
 	case Unclassified:
-		return "a statement the reader does not classify (" + s.Head + "): " + fixUnclassified
+		return "a statement the reader does not classify (" + s.Head + ")", fixUnclassified
 	case DynamicSQL:
 		switch s.why {
 		case "":
-			return "an execute of an expression other than a format template, whose SQL the reader cannot read: " + fixDynamic
+			return "an execute of an expression other than a format template, whose SQL the reader cannot read", fixDynamic
 		case dynamicBackslash:
-			return s.why + ": " + fixBackslash
+			return s.why, fixBackslash
 		case dynamicLanguage, dynamicEscape:
-			return s.why + ": write the body in plpgsql or sql, in a dollar quote or a plain literal"
+			return s.why, "write the body in plpgsql or sql, in a dollar quote or a plain literal"
 		}
-		return s.why + ": " + fixDynamic
+		return s.why, fixDynamic
 	case PlaceholderConstraint:
-		return "an execute template's placeholder for a whole constraint, which may build an index or none: " + fixTopLevel
+		return "an execute template's placeholder for a whole constraint, which may build an index or none", fixTopLevel
 	case AlterTypeAttribute:
-		return "a change of a composite type's attribute, which the guard does not follow: define a new type"
+		return "a change of a composite type's attribute, which the guard does not follow", "define a new type"
 	case RenameFunction:
-		return "a rename or schema move of a function or procedure, which the guard does not follow: define a new one under the new name, and drop the old one in a later migration"
+		return "a rename or schema move of a function or procedure, which the guard does not follow", "define a new one under the new name, and drop the old one in a later migration"
 	case RenameSchema:
-		return "a rename of a schema, which the guard does not follow: no route, since Dispatch keeps its relations in public and no migration renames a schema (store/README.md)"
+		return "a rename of a schema, which the guard does not follow", "no route, since Dispatch keeps its relations in public and no migration renames a schema (store/README.md)"
 	}
-	if refusal := textRefusal(p.Statement); refusal != "" {
-		return refusal
+	if refusal := textRefusal(p.Statement); refusal.why != "" {
+		return refusal.why, refusal.fix
 	}
 	if (!p.InBody && !p.Template) || dataStatement(p.Statement) {
-		return ""
+		return "", ""
 	}
-	fix := fixTopLevel
+	fix = fixTopLevel
 	if !p.Function {
 		fix += fixEntry
 	}
@@ -389,35 +395,35 @@ func AnySizeRefusal(p Placed) string {
 		fix = why + "; or " + fix
 	}
 	if p.Template {
-		return "an execute of a statement other than a data statement, since dynamic SQL inside a body is a statement of that body: " + fix
+		return "an execute of a statement other than a data statement, since dynamic SQL inside a body is a statement of that body", fix
 	}
-	return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time: " + fix
+	return "a statement other than a data statement in a do body or a function's or procedure's body, where a branch, a loop, an exception block or an early return decides whether it runs, and a trigger, a default or a check can call the function at any later time", fix
 }
 
-// textRefusal is the rule of AnySizeRefusal st's own text meets, whatever its place, or "": a
+// textRefusal is the rule of AnySizeRefusal st's own text meets, whatever its place, or none: a
 // guarded setting, a temporary relation or one outside public, a definition outside public or
 // under a pg_catalog name, a domain that applies a function outside pg_catalog, an object through
 // which a later statement runs a function it does not name, and an execute template's on
 // conflict placeholder.
-func textRefusal(st Statement) string {
-	relations := func(how string, names ...RelationName) string {
+func textRefusal(st Statement) anySize {
+	relations := func(how string, names ...RelationName) anySize {
 		for _, n := range names {
-			if refusal := relationRefusal(how, n, false); refusal != "" {
+			if refusal := relationRefusal(how, n, false); refusal.why != "" {
 				return refusal
 			}
 		}
-		return ""
+		return anySize{}
 	}
 	switch s := st.(type) {
 	case NoTable:
-		if s.refusal != "" {
+		if s.refusal.why != "" {
 			return s.refusal
 		}
 		switch s.DropKind {
 		case DropTable, DropView, DropMaterializedView, DropForeignTable, DropSequence:
 			return relations("drops", s.Dropped...)
 		case DropSchema:
-			return "a drop schema, which drops the relations of a schema outside public: " + fixPublic
+			return anySize{"a drop schema, which drops the relations of a schema outside public", fixPublic}
 		}
 	case DML:
 		return cmp.Or(s.refusal, relations("writes", s.Writes...))
@@ -473,7 +479,7 @@ func textRefusal(st Statement) string {
 	case AlterIndexOther:
 		return relations("alters", s.Index)
 	}
-	return ""
+	return anySize{}
 }
 
 // ReadInPart is why the reader read st only in part, a token of it placed in no part of its form,

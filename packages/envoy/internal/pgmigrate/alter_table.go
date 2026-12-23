@@ -162,11 +162,7 @@ func (s *stmt) alterTable() {
 	case s.is(next, "rename", "to"):
 		s.emit(RenameRelation{Relation: table.name, To: s.renamedTo(table, next+2)}, s.all())
 	case s.is(next, "rename", "constraint"):
-		renamed := TableStatement{Kind: TableRename, Table: table.name, Constraint: s.single(next + 2)}
-		if s.is(next+3, "to") {
-			renamed.RenamedTo = s.single(next + 4)
-		}
-		s.emit(renamed, s.all())
+		s.emit(TableStatement{Kind: TableRename, Table: table.name}, s.all())
 	case s.is(next, "rename"):
 		s.renameColumn(table, next+1)
 	case s.is(next, "set", "schema"):
@@ -189,12 +185,12 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 	var index RelationName
 	withIndex := func(n RelationName) { index = n }
 	// safe emits a subcommand of form, which the reader read up to end.
-	safe := func(form, column, constraint string, end int) {
+	safe := func(form, column string, end int) {
 		if !slices.Contains(noBuildSubcommands, form) {
 			unclassified()
 			return
 		}
-		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Constraint: constraint, Index: index, partial: s.unplaced(end, b, form)}, scope)
+		s.emit(TableStatement{Kind: TableSafeAlter, Table: t, Column: column, Index: index, partial: s.unplaced(end, b, form)}, scope)
 	}
 	switch s.word(a) {
 	case "add":
@@ -241,14 +237,14 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		s.alterColumn(table, a, b, safe, unclassified)
 	case "validate":
 		if s.is(a+1, "constraint") {
-			safe("validate constraint", "", s.single(a+2), a+3)
+			safe("validate constraint", "", a+3)
 			return
 		}
 		unclassified()
 	case "set":
 		switch {
 		case s.punct(a+1, "("):
-			safe("set (...)", "", "", s.closing(a+1)+1)
+			safe("set (...)", "", s.closing(a+1)+1)
 		case s.is(a+1, "logged"), s.is(a+1, "unlogged"):
 			s.emit(TableRewrite{Table: t, Kind: RewriteSetLogged}, scope, table.span())
 		case s.is(a+1, "access", "method"):
@@ -258,7 +254,7 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 	case "reset":
 		if s.punct(a+1, "(") {
-			safe("reset (...)", "", "", s.closing(a+1)+1)
+			safe("reset (...)", "", s.closing(a+1)+1)
 			return
 		}
 		unclassified()
@@ -270,25 +266,25 @@ func (s *stmt) subcommand(table nameRef, a, b int) {
 		}
 		switch {
 		case s.is(j, "trigger"), s.is(j, "rule"):
-			safe(form+" "+s.word(j), "", "", j+2)
+			safe(form+" "+s.word(j), "", j+2)
 		case j == a+1 && s.is(j, "row", "level", "security"):
-			safe(form+" row level security", "", "", j+3)
+			safe(form+" row level security", "", j+3)
 		default:
 			unclassified()
 		}
 	case "force", "no", "owner", "replica":
 		switch {
 		case s.is(a, "force", "row", "level", "security"):
-			safe("force row level security", "", "", a+4)
+			safe("force row level security", "", a+4)
 		case s.is(a, "no", "force", "row", "level", "security"):
-			safe("no force row level security", "", "", a+5)
+			safe("no force row level security", "", a+5)
 		case s.is(a, "owner", "to"):
-			safe("owner to", "", "", a+3)
+			safe("owner to", "", a+3)
 		case s.is(a, "replica", "identity", "using", "index"):
 			withIndex(s.name(a + 4).name)
-			safe("replica identity", "", "", a+5)
+			safe("replica identity", "", a+5)
 		case s.is(a, "replica", "identity"):
-			safe("replica identity", "", "", a+3)
+			safe("replica identity", "", a+3)
 		default:
 			unclassified()
 		}
@@ -340,7 +336,7 @@ func (s *stmt) unplaced(end, b int, form string) string {
 // addConstraint reads an add [constraint n] check | foreign key | unique | primary key | exclude
 // subcommand from a up to b of table, or an add constraint n whose whole constraint a template's
 // placeholder stands for.
-func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, constraint string, end int), withIndex func(RelationName), unclassified func()) {
+func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column string, end int), withIndex func(RelationName), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	i, name := a+1, ""
 	if s.is(i, "constraint") {
@@ -356,14 +352,14 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, co
 		if s.is(i, "no", "inherit") {
 			i += 2
 		}
-		safe("add check", "", name, s.constraintAttributes(i))
+		safe("add check", "", s.constraintAttributes(i))
 	case s.is(i, "foreign", "key") && s.punct(i+2, "("):
 		i = s.closing(i+2) + 1
 		if !s.is(i, "references") {
-			safe("add foreign key", "", name, i)
+			safe("add foreign key", "", i)
 			return
 		}
-		safe("add foreign key", "", name, s.constraintAttributes(s.references(i)))
+		safe("add foreign key", "", s.constraintAttributes(s.references(i)))
 	case s.is(i, "unique"), s.is(i, "primary", "key"):
 		form, kind, j := "add unique using index", ConstraintUnique, i+1
 		if s.is(i, "primary") {
@@ -377,7 +373,7 @@ func (s *stmt) addConstraint(table nameRef, a, b int, safe func(form, column, co
 		if s.is(j, "using", "index") {
 			used := s.name(j + 2)
 			withIndex(used.name)
-			safe(form, "", name, s.constraintAttributes(used.to))
+			safe(form, "", s.constraintAttributes(used.to))
 			return
 		}
 		s.emit(AddIndexConstraint{Table: table.name, Kind: kind, Name: name}, scope, table.span())
@@ -429,7 +425,7 @@ func (s *stmt) constraintAttributes(i int) int {
 }
 
 // alterColumn reads an alter [column] c … subcommand from a up to b of table.
-func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, constraint string, end int), unclassified func()) {
+func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column string, end int), unclassified func()) {
 	scope := []span{table.span(), {a, b}}
 	if s.is(a+1, "constraint") {
 		unclassified()
@@ -465,26 +461,26 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, cons
 		st.partial = s.unplaced(next, b, "alter column … type")
 		s.emit(st, scope, table.span())
 	case s.is(i, "set", "default"):
-		safe("alter column set default", column, "", b)
+		safe("alter column set default", column, b)
 	case s.is(i, "drop", "default"), s.is(i, "set", "not", "null"), s.is(i, "drop", "not", "null"):
 		form := "alter column " + s.word(i) + " not null"
 		end := i + 3
 		if s.is(i+1, "default") {
 			form, end = "alter column drop default", i+2
 		}
-		safe(form, column, "", end)
+		safe(form, column, end)
 	case s.is(i, "set", "statistics"), s.is(i, "set", "storage"), s.is(i, "set", "compression"):
 		end := i + 3
 		if s.punct(i+2, "-") {
 			end++
 		}
-		safe("alter column set "+s.word(i+1), column, "", end)
+		safe("alter column set "+s.word(i+1), column, end)
 	case s.is(i, "drop", "identity"), s.is(i, "drop", "expression"):
 		end := i + 2
 		if s.is(end, "if", "exists") {
 			end += 2
 		}
-		safe("alter column drop "+s.word(i+1), column, "", end)
+		safe("alter column drop "+s.word(i+1), column, end)
 	case s.is(i, "add", "generated"):
 		end := i + 2
 		if s.is(end, "always") {
@@ -497,7 +493,7 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, cons
 				end = s.closing(end) + 1
 			}
 		}
-		safe("alter column add generated as identity", column, "", end)
+		safe("alter column add generated as identity", column, end)
 	case s.is(i, "set", "expression"):
 		s.emit(TableRewrite{Table: table.name, Kind: RewriteSetExpression}, scope, table.span())
 	case s.is(i, "set", "generated"), s.is(i, "restart"):
@@ -523,11 +519,11 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column, cons
 				unclassified()
 				return
 			default:
-				safe(form, column, "", end)
+				safe(form, column, end)
 				return
 			}
 		}
-		safe(form, column, "", end)
+		safe(form, column, end)
 	default:
 		unclassified()
 	}
@@ -544,6 +540,9 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 		return column, "", false
 	}
 	column.Type, column.Catalog = typ.last(false), typ.catalog()
+	if schema := typ.parts[:len(typ.parts)-1]; len(schema) == 1 && schema[0] != "public" && schema[0] != "pg_catalog" {
+		column.TypeSchema = typ.parts[len(typ.parts)-2]
+	}
 	i = next
 	if s.is(i, "storage") {
 		i += 2
@@ -594,10 +593,7 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 					column.StoredGenerated = true
 					i++
 				case s.is(i, "virtual"):
-					column.VirtualGenerated = true
 					i++
-				default:
-					column.VirtualGenerated = true
 				}
 			default:
 				return column, s.unplaced(i, b, "a generated column"), true
@@ -786,19 +782,20 @@ var syntaxCalls = map[string]bool{
 	"json_exists": true, "json_table": true, "json": true, "merge_action": true, "operator": true,
 }
 
-// defaultCalls is each function a column's default, from up to to, calls, lower case and
-// unqualified, in the order written: a name followed by "(" but a reserved word, a type's name
-// (after :: or a cast's as, or a typed literal's, whose parentheses a string follows) and syntax
-// (syntaxCalls, and substring or overlay written with from, for, similar or placing).
-func (s *stmt) defaultCalls(from, to int) []string {
-	var calls []string
+// defaultCalls is each function a column's default, from up to to, calls, named as written (Name
+// as PostgreSQL reads it, a word downcased and a quoted name as written; Schema as written), in the
+// order written: a name followed by "(" but a reserved word, a type's name (after :: or a cast's
+// as, or a typed literal's, whose parentheses a string follows) and syntax (syntaxCalls, and
+// substring or overlay written with from, for, similar or placing).
+func (s *stmt) defaultCalls(from, to int) []RelationName {
+	var calls []RelationName
 	for i := from; i < to; i++ {
 		if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
 			continue
 		}
 		n := s.name(i)
 		if n.to < to && s.punct(n.to, "(") {
-			name := strings.ToLower(n.parts[len(n.parts)-1])
+			name := n.parts[len(n.parts)-1]
 			keyword := len(n.parts) == 1 && s.toks[i].kind == sqlWord
 			syntax := keyword && (reservedKeywords[name] || syntaxCalls[name])
 			end := s.closing(n.to)
@@ -811,7 +808,7 @@ func (s *stmt) defaultCalls(from, to int) []string {
 			}
 			typed := end+1 < len(s.toks) && s.toks[end+1].kind == sqlString
 			if !syntax && !typed && !s.punct(i-1, "::") && !s.is(i-1, "as") {
-				calls = append(calls, name)
+				calls = append(calls, n.name)
 			}
 		}
 		i = n.to - 1
@@ -821,7 +818,8 @@ func (s *stmt) defaultCalls(from, to int) []string {
 
 // appliedFunctions is each function the expression from up to to, a domain's check or default,
 // applies outside pg_catalog or among queryFunctions, as domainRefusal writes it: by a call
-// (defaultCalls); by an operator, bare or written operator(…), of a name pg_catalog holds no
+// (defaultCalls) written with another schema than pg_catalog, or of a name pg_catalog holds no
+// function of; by an operator, bare or written operator(…), of a name pg_catalog holds no
 // operator of, or written with another schema; and by a cast, written :: or with an as, or as a
 // typed literal, to a type pg_catalog does not hold, whose input and cast functions are that type's
 // own. No migration defines an operator or a cast (functionObjectRefusal), so an operator of a
@@ -830,8 +828,8 @@ func (s *stmt) defaultCalls(from, to int) []string {
 func (s *stmt) appliedFunctions(from, to int) []string {
 	var applied []string
 	for _, call := range s.defaultCalls(from, to) {
-		if !catalogFunctionNames[call] || queryFunctions[call] {
-			applied = append(applied, "calls "+call+", a function outside pg_catalog or one that runs a query or reads a relation given to it")
+		if call.Schema != "" && call.Schema != "pg_catalog" || !catalogFunctionNames[call.Name] || queryFunctions[call.Name] {
+			applied = append(applied, "calls "+call.String()+", a function outside pg_catalog or one that runs a query or reads a relation given to it")
 		}
 	}
 	// castTo reads the type of a cast at at, and says where it ends.

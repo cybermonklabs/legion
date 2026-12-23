@@ -68,7 +68,7 @@ func (s *stmt) create() error {
 		if i++; s.is(i, "if", "not", "exists") {
 			i += 3
 		}
-		refusal := ""
+		var refusal anySize
 		if s.is(i, "authorization") || s.single(i) != "public" {
 			refusal = schemaRefusal
 		}
@@ -152,7 +152,9 @@ func (s *stmt) createTable(i int, temporary bool) {
 	}
 	st := CreateTable{Table: table.name, IfNotExists: ifNotExists, Temporary: temporary || table.name.Schema == "pg_temp"}
 	if as := s.find(table.to, "as"); as >= 0 {
-		st.partial = s.tableQuery(as + 1)
+		if st.partial = s.tableQuery(as + 1); st.partial == "" {
+			s.withWrites(s.readQuery(as+1, len(s.toks)))
+		}
 		s.emit(st, s.all(), table.span())
 		return
 	}
@@ -392,6 +394,9 @@ func (s *stmt) createFunction(i int) error {
 		f.Body, decoded = literalValue(s.sql, s.toks[body])
 	}
 	s.emit(f, s.all())
+	if parsedBody {
+		return s.r.body(true, -1, func() error { return s.r.readSQL(f.Body) })
+	}
 	if body < 0 {
 		return nil
 	}

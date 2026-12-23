@@ -919,8 +919,9 @@ var productionPoolSizes = PoolSizes{
 //     acquireStepConn), and the three index builds, the search index build, the meaning-vector
 //     index build (BuildMeaningVectorIndexes) and the owed index build (BuildOwedIndexes), whose
 //     lock watch reads on a second while their builds run on the first. Each reads whether to defer
-//     to another session's partial build (partialIndexBuildInProgress) on its build's own session,
-//     so that read takes no second. The watch runs independently while a build's statement runs,
+//     to another session's partial build on its build's own session (partialIndexBuildInProgress,
+//     and the owed build's readOwedIndexState, which reads partialIndexBuildsSQL), so that read
+//     takes no second. The watch runs independently while a build's statement runs,
 //     and a holder's diagnosis after a timed-out wait acquires the second only within a bound
 //     (searchIndexWatchConn, which the three builds use), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).

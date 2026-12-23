@@ -20,14 +20,17 @@ import (
 // (measureBlock, measureStatement): a class no PostgreSQL error uses.
 const measureSQLState = "DG001"
 
-// guardPlan is what the runner reads as it applies a run (guardRun): by version, a measure of each
-// statement the guard judges by size that its read at the step did not decide and admit above the
-// bound (stepRefusals). An earlier statement of the run, or of the statement's do
-// body, may fill its table, through a view, a trigger, a join, a loop or a call, or set what its
-// name denotes or a fact its entry reads, so the runner reads them right before the statement, in
-// its migration's transaction, and refuses the statement there where it would build or rewrite
-// above the bound (text, refusal); that migration applies nothing, and the run's earlier
-// migrations stay applied.
+// guardPlan is what the runner reads as it applies a run (guardRun): by version, each pending
+// migration's top-level statements' texts, and a measure of each statement the guard judges by
+// size that its read at the step did not decide and admit above the bound (stepRefusals). An
+// earlier statement of the run, or of the statement's do body, may fill its table, through a view,
+// a trigger, a join, a loop or a call, or set what its name denotes or a fact its entry reads, so
+// the runner reads them right before the statement, in its migration's transaction, and refuses
+// the statement there where it would build or rewrite above the bound (text, refusal); that
+// migration applies nothing, and the run's earlier migrations stay applied. An earlier statement
+// may also move search_path or standard_conforming_strings by a route the reader does not read, so
+// the runner reads both right before each top-level statement after the first and inside each
+// in-body measure (settingsMoved).
 type guardPlan struct {
 	bound      int64
 	migrations map[int]measuredMigration
@@ -79,12 +82,14 @@ func guardPlanOf(ctx context.Context) guardPlan {
 	return plan
 }
 
-// text is m's text as the runner applies it in its transaction: where the plan measures a statement
-// of m, m's top-level statements' texts in their order, with a do block that measures the table
-// (measureBlock) right before each top-level statement the plan measures, and a PL/pgSQL statement
-// that measures it (measureStatement) written into a do body right before each body statement the
-// plan measures, all in the one text the runner applies, so the migration's set local and its other
-// settings hold for each statement as in its own text; else m's text as it stands.
+// text is m's text as the runner applies it in its transaction: where the plan holds m, m's
+// top-level statements' texts in their order, with a do block that checks the settings the runner
+// pinned (settingsBlock) right before each top-level statement after the first, a do block that
+// measures the table (measureBlock) right before each top-level statement the plan measures, and a
+// PL/pgSQL statement that measures it (measureStatement) written into a do body right before each
+// body statement the plan measures, all in the one text the runner applies, so the migration's set
+// local and its other settings hold for each statement as in its own text; else m's text as it
+// stands.
 func (p guardPlan) text(m pgmigrate.Migration) string {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
@@ -93,9 +98,9 @@ func (p guardPlan) text(m pgmigrate.Migration) string {
 	return strings.Join(p.measuredPieces(planned), "")
 }
 
-// pieceTexts is text cut at its top-level statements: each statement's text with the measures the
-// plan writes before it and into it, which joined in order are text; for a migration the plan
-// measures nothing in, its top-level statements' texts (pgmigrate.StatementTexts).
+// pieceTexts is text cut at its top-level statements: each statement's text with the settings
+// check and the measures the plan writes before it and into it, which joined in order are text;
+// for a migration the plan does not hold, its top-level statements' texts (pgmigrate.StatementTexts).
 func (p guardPlan) pieceTexts(m pgmigrate.Migration) ([]string, error) {
 	planned, ok := p.migrations[m.Version]
 	if !ok {
@@ -104,12 +109,15 @@ func (p guardPlan) pieceTexts(m pgmigrate.Migration) ([]string, error) {
 	return p.measuredPieces(planned), nil
 }
 
-// measuredPieces is each piece of planned with its measures (text).
+// measuredPieces is each piece of planned with its settings check and its measures (text).
 func (p guardPlan) measuredPieces(planned measuredMigration) []string {
 	texts := make([]string, len(planned.pieces))
 	next := 0
 	for i, piece := range planned.pieces {
 		var b strings.Builder
+		if i > 0 {
+			b.WriteString(settingsBlock(i))
+		}
 		var inBody []int
 		for ; next < len(planned.measures) && planned.measures[next].piece == i; next++ {
 			if planned.measures[next].at < 0 {
@@ -134,8 +142,8 @@ func (p guardPlan) measuredPieces(planned measuredMigration) []string {
 	return texts
 }
 
-// refusal is the refusal of the statement of m whose measure raised err, or nil where err is no
-// measure's.
+// refusal is the refusal of the statement of m whose measure or settings check raised err, or nil
+// where err is neither's.
 func (p guardPlan) refusal(m pgmigrate.Migration, err error) *LargeTableRefusal {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != measureSQLState {
@@ -143,6 +151,15 @@ func (p guardPlan) refusal(m pgmigrate.Migration, err error) *LargeTableRefusal 
 	}
 	planned := p.migrations[m.Version]
 	head, read, _ := strings.Cut(pgErr.Message, " ")
+	if head == settingsHead {
+		at, moved, _ := strings.Cut(read, " ")
+		piece, err := strconv.Atoi(at)
+		if err != nil || piece < 1 || piece >= len(planned.pieces) || moved == "" {
+			return nil
+		}
+		return &LargeTableRefusal{Migration: m.Name, Statement: fmt.Sprintf("its top-level statement %d", piece), Limit: p.bound, Fix: fixPublicNames,
+			why: moved + "; " + movedWhy + movedRouteWhy, atAnySize: true}
+	}
 	number, err := strconv.Atoi(head)
 	var v verdict
 	if err != nil || number < 0 || number >= len(planned.measures) || json.Unmarshal([]byte(read), &v) != nil {
@@ -153,30 +170,37 @@ func (p guardPlan) refusal(m pgmigrate.Migration, err error) *LargeTableRefusal 
 
 // verdict is what a measure read (measureVerdict): the size, the name and relkind of the table
 // PostgreSQL resolved, why the entry refuses the statement, empty for a statement refused above the
-// bound whatever else, and, in the guard's read at the step (stepVerdict), whether it refuses it.
+// bound whatever else, in the guard's read at the step (stepVerdict), whether it refuses it, and,
+// in a do body (inBodyVerdict), which setting the runner pinned moved (settingsMoved).
 type verdict struct {
 	Bytes  int64  `json:"bytes"`
 	Table  string `json:"table"`
 	Kind   string `json:"kind"`
 	Why    string `json:"why"`
 	Refuse bool   `json:"refuse"`
+	Moved  string `json:"moved"`
 }
 
 // What a refusal at a measure says the runner read: before a top-level statement, or inside a do
 // body, where the body's own statements before it, a write, a truncate, a trigger, a cascade, a
 // call in a condition, a declaration or a domain's check, may have filled the table; inside a do
-// body, no relation of the name, where the measure fails closed (measureStatement); and, for a form
-// refused at any size, the catalog there.
+// body, no relation of the name, where the measure fails closed (measureStatement); for a form
+// refused at any size, the catalog there; and, before a top-level statement after the first or
+// inside a do body, a setting the runner pinned that moved (settingsMoved).
 const (
 	measuredWhy           = "the runner measured the table right before the statement, in its migration's transaction, above the bound, and read the catalog there, since an earlier statement of the run may have filled the table or set what its name denotes or a fact its entry reads"
 	measuredInBodyWhy     = "the runner measured the table right before the statement, inside its do body, in its migration's transaction, above the bound, and read the catalog there, since an earlier statement of the run or of the body may have filled the table or set what its name denotes or a fact its entry reads"
 	measuredNoRelationWhy = "the runner's measure inside the do body, right before the statement, read no relation of the name the statement writes, and it admits a statement only where it reads the table and admits it; the migrations of the run before this one stay applied"
 	readAnySizeWhy        = "the runner read the catalog right before the statement, in its migration's transaction, since an earlier statement of the run wrote a name it reads"
+	movedWhy              = "the runner read it right before the statement after it, in its migration's transaction, where it differs from the value the runner pinned at the migration's start"
+	movedInBodyWhy        = "the runner read it right before the statement, inside its do body, in its migration's transaction, where it differs from the value the runner pinned at the migration's start"
+	movedRouteWhy         = ": a route the guard's reader does not read moved it, such as an update of a view of pg_settings or a set_config in a query a function runs, so a later name may resolve to an object outside public and pg_catalog, or a later string may read otherwise, and no measure reads what such a statement reaches; the migrations of the run before this one stay applied"
 )
 
 // refused is m's refusal of its statement where its measure read v under bound: at the statement,
 // where the runner read it there, else at the guard's read before the run. A verdict of no table
-// is the in-body measure's where the name resolves to no relation.
+// is the in-body measure's where the name resolves to no relation, and one of a moved setting the
+// in-body measure's where a setting the runner pinned moved, which it refuses at any size.
 func (m measure) refused(v verdict, bound int64, atStatement bool) *LargeTableRefusal {
 	r := m.refusal
 	r.Limit = bound
@@ -192,6 +216,9 @@ func (m measure) refused(v verdict, bound int64, atStatement bool) *LargeTableRe
 	r.why = cmp.Or(v.Why, r.why)
 	switch {
 	case !atStatement:
+	case v.Moved != "":
+		r.Bytes, r.Fix, r.atAnySize = 0, fixPublicNames, true
+		r.why = v.Moved + "; " + movedInBodyWhy + movedRouteWhy
 	case m.inBody && v.Table == "":
 		r.why = measuredNoRelationWhy
 	case m.anySize:
@@ -225,6 +252,45 @@ $dispatch_measure$
 ;
 `
 
+// settingsHead is the first word of the message of a settings check's refusal (settingsBlock),
+// where a measure's is its number.
+const settingsHead = "settings"
+
+// settingsBlock is a do block that reads the settings the runner pinned (settingsMoved) as they
+// stand right before the top-level statement numbered piece, from 0, and raises measureSQLState
+// with settingsHead, piece and what moved where one of them moved.
+func settingsBlock(piece int) string {
+	return fmt.Sprintf(settingsBlockTemplate, settingsMoved, measureSQLState, settingsHead, piece)
+}
+
+// settingsBlockTemplate is settingsBlock's text: what moved, the SQLSTATE, settingsHead and the
+// statement's number.
+const settingsBlockTemplate = `do $dispatch_measure$
+declare
+	dispatch_measure_moved pg_catalog.text := %[1]s;
+begin
+	if dispatch_measure_moved is not null then
+		raise exception using errcode = '%[2]s', message = '%[3]s %[4]d ' || dispatch_measure_moved;
+	end if;
+end
+$dispatch_measure$
+;
+`
+
+// settingsMoved is the SQL expression of which setting moved of those pgmigrate.Locking.Pin gives
+// a migration that decide what a name resolves to and how a string reads, null where neither did:
+// search_path where it is not its reset value, which Pin gives it, and standard_conforming_strings
+// where it is not pgmigrate.StandardConformingStrings. Its only quote is ' and it holds no $.
+const settingsMoved = `(select case
+			when pg_catalog.current_setting('search_path') is distinct from dispatch_measure_g.reset_val
+				then 'search_path is ' || pg_catalog.quote_literal(pg_catalog.current_setting('search_path'))
+					|| ', where the runner pinned it to ' || pg_catalog.quote_literal(dispatch_measure_g.reset_val)
+			when pg_catalog.current_setting('standard_conforming_strings') is distinct from '` + pgmigrate.StandardConformingStrings + `'
+				then 'standard_conforming_strings is ' || pg_catalog.quote_literal(pg_catalog.current_setting('standard_conforming_strings'))
+					|| ', where the runner pinned it to ` + pgmigrate.StandardConformingStrings + `'
+		end
+		from pg_catalog.pg_settings dispatch_measure_g where dispatch_measure_g.name = 'search_path')`
+
 // measureStatement is a PL/pgSQL block that reads m's verdict, which the runner writes into a do
 // body right before the statement at m.at, at that statement's nesting, so a branch or a loop runs
 // it each time it runs the statement. It fails closed: it runs the verdict's query (inBodyVerdict)
@@ -246,11 +312,14 @@ const measureStatementTemplate = `declare dispatch_measure_verdict pg_catalog.te
 	`if dispatch_measure_verdict is distinct from 'pass' then raise exception using errcode = '%[2]s', message = '%[3]d ' || coalesce(dispatch_measure_verdict, 'null'); end if; end;
 `
 
-// inBodyVerdict is the query of the in-body measure's verdict: pass where m's verdict (stepVerdict)
-// admits the statement, else the verdict's text, or null where the name resolves to no relation.
+// inBodyVerdict is the query of the in-body measure's verdict: what moved of the settings the
+// runner pinned (settingsMoved), else pass where m's verdict (stepVerdict) admits the statement,
+// else the verdict's text, or null where the name resolves to no relation.
 func inBodyVerdict(m measure, bound int64) string {
-	return "select case when pg_catalog.jsonb_extract_path_text(dispatch_measure_q.dispatch_measure_v, 'refuse') = 'false' then 'pass' " +
-		"else coalesce(dispatch_measure_q.dispatch_measure_v::pg_catalog.text, 'null') end from (select " + stepVerdict(m, bound) + " as dispatch_measure_v) dispatch_measure_q"
+	return "select case when dispatch_measure_q.dispatch_measure_m is not null then pg_catalog.jsonb_build_object('moved', dispatch_measure_q.dispatch_measure_m)::pg_catalog.text " +
+		"when pg_catalog.jsonb_extract_path_text(dispatch_measure_q.dispatch_measure_v, 'refuse') = 'false' then 'pass' " +
+		"else coalesce(dispatch_measure_q.dispatch_measure_v::pg_catalog.text, 'null') end from (select " + stepVerdict(m, bound) + " as dispatch_measure_v, " +
+		settingsMoved + " as dispatch_measure_m) dispatch_measure_q"
 }
 
 // measureVerdict is the SQL expression of m's verdict: a jsonb of the size, the table, its relkind

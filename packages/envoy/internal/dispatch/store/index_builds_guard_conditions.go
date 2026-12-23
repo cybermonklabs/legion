@@ -85,27 +85,49 @@ func addColumnCheck(column pgmigrate.AddedColumn) (sizeCheck, bool) {
 }
 
 // addColumnCondition is the SQL of an added column's condition, "" where it has none to read: for
-// each function its default names, a name neither public nor pg_catalog holds, one of which public
-// holds an overload, one that runs a query or reads a relation it is given
-// (pgmigrate.QueryFunctions), or one of which pg_catalog holds a volatile overload; and, for a type
-// other than a keyword type or a pg_catalog-qualified one, a name neither schema holds, or, but for
-// an array, a chain of domains of public's or pg_catalog's types of that name that holds a
-// constraint, or whose default calls a volatile function, a function outside pg_catalog or one that
-// runs a query. A function outside pg_catalog counts as volatile whatever the catalog marks it,
-// since it can call one that writes rows before the statement builds.
+// each function its default names, where the call reaches it (searchedSchemas), a name the catalog
+// holds no function of there, one of which a schema other than pg_catalog holds an overload, one
+// that runs a query or reads a relation it is given (pgmigrate.QueryFunctions), or one of which
+// pg_catalog holds a volatile overload; and, for a type other than a keyword type or a
+// pg_catalog-qualified one, where its written schema reaches it, a name no type bears there, or,
+// but for an array, a chain of domains of the types of that name there that holds a constraint, or
+// whose default calls a volatile function, a function outside pg_catalog or one that runs a query.
+// A function outside pg_catalog counts as volatile whatever the catalog marks it, since it can call
+// one that writes rows before the statement builds.
 func addColumnCondition(column pgmigrate.AddedColumn) string {
 	var conditions []string
 	for _, call := range column.DefaultCalls {
-		conditions = append(conditions, fmt.Sprintf(defaultCallCondition, sqlText(call), queryFunctions()))
+		conditions = append(conditions, fmt.Sprintf(defaultCallCondition, sqlText(call.Name), queryFunctions(), searchedSchemas(call.Schema), sqlText(call.String())))
 	}
 	if !column.Catalog {
 		typ, array := typeName(column.Type)
-		conditions = append(conditions, fmt.Sprintf(domainCondition, sqlText(typ), array, queryFunctions()))
+		written := strings.TrimPrefix(column.TypeSchema+"."+typ, ".")
+		conditions = append(conditions, fmt.Sprintf(domainCondition, sqlText(typ), array, queryFunctions(), searchedSchemas(column.TypeSchema), sqlText(written)))
 	}
 	if len(conditions) == 0 {
 		return ""
 	}
 	return "coalesce(" + strings.Join(conditions, ", ") + ")"
+}
+
+// searchPath is the schemas where PostgreSQL finds an object a statement names with schema
+// written, "" for none or public (pgmigrate.RelationName, AddedColumn.TypeSchema): that schema
+// alone, else pg_catalog and public, the schemas besides a session's temporary one that the
+// runner's search_path reaches.
+func searchPath(schema string) []string {
+	if schema == "" {
+		return []string{"pg_catalog", "public"}
+	}
+	return []string{schema}
+}
+
+// searchedSchemas is searchPath(schema) as a SQL array.
+func searchedSchemas(schema string) string {
+	names := searchPath(schema)
+	for i, name := range names {
+		names[i] = sqlText(name)
+	}
+	return "array[" + strings.Join(names, ", ") + "]::pg_catalog.text[]"
 }
 
 // queryFunctions is the SQL array of pgmigrate.QueryFunctions, the pg_catalog functions that run a
@@ -118,24 +140,29 @@ func queryFunctions() string {
 	return "array[" + strings.Join(names, ", ") + "]::pg_catalog.text[]"
 }
 
-// defaultCallCondition is a default call's condition: the function's name and queryFunctions.
+// defaultCallCondition is a default call's condition: the function's name, queryFunctions, the
+// schemas the call reaches (searchedSchemas) and the call as written.
 const defaultCallCondition = `(select case
-			when pg_catalog.count(*) = 0 then 'its default calls ' || %[1]s || ', which neither public nor pg_catalog holds, so the guard counts it as volatile and the column as rewriting the table'
-			when pg_catalog.bool_or(dispatch_measure_f.pronamespace = 'public'::pg_catalog.regnamespace) then 'its default calls ' || %[1]s || ', of which public holds an overload, a function outside pg_catalog that the guard counts as volatile whatever the catalog marks it, so the column rewrites the table'
-			when %[1]s = any(%[2]s) then 'its default calls ' || %[1]s || ', a pg_catalog function that runs a query or reads a relation it is given, which the guard counts as volatile, so the column rewrites the table'
-			when pg_catalog.bool_or(dispatch_measure_f.provolatile = 'v') then 'its default calls ' || %[1]s || ', of which pg_catalog holds a volatile overload, so it rewrites the table'
+			when pg_catalog.count(*) = 0 then 'its default calls ' || %[4]s || ', of which no schema of ' || pg_catalog.array_to_string(%[3]s, ', ')
+				|| ' holds a function, so the guard counts it as volatile and the column as rewriting the table'
+			when pg_catalog.bool_or(dispatch_measure_f.pronamespace <> 'pg_catalog'::pg_catalog.regnamespace) then 'its default calls ' || %[4]s || ', of which a schema other than pg_catalog holds an overload, a function outside pg_catalog that the guard counts as volatile whatever the catalog marks it, so the column rewrites the table'
+			when %[1]s = any(%[2]s) then 'its default calls ' || %[4]s || ', a pg_catalog function that runs a query or reads a relation it is given, which the guard counts as volatile, so the column rewrites the table'
+			when pg_catalog.bool_or(dispatch_measure_f.provolatile = 'v') then 'its default calls ' || %[4]s || ', of which pg_catalog holds a volatile overload, so it rewrites the table'
 		end
 		from pg_catalog.pg_proc dispatch_measure_f
 		where dispatch_measure_f.proname::pg_catalog.text = %[1]s
-			and dispatch_measure_f.pronamespace in ('pg_catalog'::pg_catalog.regnamespace, 'public'::pg_catalog.regnamespace))`
+			and dispatch_measure_f.pronamespace in (select dispatch_measure_n.oid from pg_catalog.pg_namespace dispatch_measure_n
+				where dispatch_measure_n.nspname::pg_catalog.text = any(%[3]s)))`
 
 // domainChain is the recursive CTE dispatch_measure_d of the oid of each domain of each chain of
-// the types of the name %[1]s, a SQL text expression, that pg_catalog or public holds: the guard's
-// read before the run (guardFactsQuery) and the measure (domainCondition) read one chain.
+// the types of the name %[1]s, a SQL text expression, that a schema of %[2]s, a SQL text array
+// (searchPath), holds: the guard's read before the run (guardFactsQuery) and the measure
+// (domainCondition) read one chain.
 const domainChain = `dispatch_measure_d(dispatch_measure_oid) as (
 			select dispatch_measure_y.oid from pg_catalog.pg_type dispatch_measure_y
 			where dispatch_measure_y.typname::pg_catalog.text = %[1]s and dispatch_measure_y.typtype = 'd'
-				and dispatch_measure_y.typnamespace in ('pg_catalog'::pg_catalog.regnamespace, 'public'::pg_catalog.regnamespace)
+				and dispatch_measure_y.typnamespace in (select dispatch_measure_n.oid from pg_catalog.pg_namespace dispatch_measure_n
+					where dispatch_measure_n.nspname::pg_catalog.text = any(%[2]s))
 			union
 			select dispatch_measure_b.oid from dispatch_measure_d
 				join pg_catalog.pg_type dispatch_measure_y on dispatch_measure_y.oid = dispatch_measure_d.dispatch_measure_oid
@@ -143,9 +170,15 @@ const domainChain = `dispatch_measure_d(dispatch_measure_oid) as (
 			where dispatch_measure_b.typtype = 'd'
 		)`
 
+// storedCallsPattern is the regexp_matches pattern, a SQL literal, of each function a stored node
+// tree (typdefaultbin, adbin) calls, its oid in the second group: PostgreSQL records no pg_depend
+// row for a built-in function, so the tree's text is read.
+const storedCallsPattern = `':(funcid|opfuncid) ([0-9]+)'`
+
 // domainCondition is an added column's type's condition: the type's name, whether the column is an
-// array of it, and queryFunctions.
-const domainCondition = `(with recursive ` + domainChain + `, dispatch_measure_k(dispatch_measure_name) as (
+// array of it, queryFunctions, the schemas its written schema reaches (searchedSchemas), and the
+// type as written.
+var domainCondition = `(with recursive ` + fmt.Sprintf(domainChain, "%[1]s", "%[4]s") + `, dispatch_measure_k(dispatch_measure_name) as (
 			select dispatch_measure_y.typname::pg_catalog.text from dispatch_measure_d
 				join pg_catalog.pg_type dispatch_measure_y on dispatch_measure_y.oid = dispatch_measure_d.dispatch_measure_oid
 			where dispatch_measure_y.typnotnull
@@ -153,7 +186,7 @@ const domainCondition = `(with recursive ` + domainChain + `, dispatch_measure_k
 		), dispatch_measure_v(dispatch_measure_name) as (
 			select dispatch_measure_p.proname::pg_catalog.text from dispatch_measure_d
 				join pg_catalog.pg_type dispatch_measure_y on dispatch_measure_y.oid = dispatch_measure_d.dispatch_measure_oid
-				cross join lateral pg_catalog.regexp_matches(coalesce(dispatch_measure_y.typdefaultbin::pg_catalog.text, ''), ':(funcid|opfuncid) ([0-9]+)', 'g')
+				cross join lateral pg_catalog.regexp_matches(coalesce(dispatch_measure_y.typdefaultbin::pg_catalog.text, ''), ` + storedCallsPattern + `, 'g')
 					dispatch_measure_m(dispatch_measure_match)
 				join pg_catalog.pg_proc dispatch_measure_p on dispatch_measure_p.oid = (dispatch_measure_m.dispatch_measure_match)[2]::pg_catalog.oid
 			where dispatch_measure_p.provolatile = 'v' or dispatch_measure_p.pronamespace <> 'pg_catalog'::pg_catalog.regnamespace
@@ -161,12 +194,13 @@ const domainCondition = `(with recursive ` + domainChain + `, dispatch_measure_k
 		)
 		select case
 			when not exists (select from pg_catalog.pg_type dispatch_measure_y where dispatch_measure_y.typname::pg_catalog.text = %[1]s
-					and dispatch_measure_y.typnamespace in ('pg_catalog'::pg_catalog.regnamespace, 'public'::pg_catalog.regnamespace))
-				then 'its type ' || %[1]s || ' is one neither public nor pg_catalog holds, so the guard cannot tell it from a constrained domain'
+					and dispatch_measure_y.typnamespace in (select dispatch_measure_n.oid from pg_catalog.pg_namespace dispatch_measure_n
+						where dispatch_measure_n.nspname::pg_catalog.text = any(%[4]s)))
+				then 'its type ' || %[5]s || ' is one no schema of ' || pg_catalog.array_to_string(%[4]s, ', ') || ' holds, so the guard cannot tell it from a constrained domain'
 			when %[2]t then null
-			when exists (select from dispatch_measure_k) then 'its type ' || %[1]s || ' is a domain whose chain holds a constraint, of '
+			when exists (select from dispatch_measure_k) then 'its type ' || %[5]s || ' is a domain whose chain holds a constraint, of '
 				|| (select pg_catalog.string_agg(distinct dispatch_measure_k.dispatch_measure_name, ', ') from dispatch_measure_k) || ', so it rewrites the table'
-			when exists (select from dispatch_measure_v) then 'its type ' || %[1]s || ' is a domain whose default calls '
+			when exists (select from dispatch_measure_v) then 'its type ' || %[5]s || ' is a domain whose default calls '
 				|| (select pg_catalog.string_agg(distinct dispatch_measure_v.dispatch_measure_name, ', ') from dispatch_measure_v)
 				|| ', a volatile function, a function outside pg_catalog or one that runs a query, so it rewrites the table'
 		end)`

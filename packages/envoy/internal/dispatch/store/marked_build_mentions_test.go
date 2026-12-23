@@ -247,6 +247,10 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 		words                 string
 	}{
 		{name: "refuses alter index set", files: []string{"alter index graph_tuples_current_in set (fillfactor = 90)"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses alter table if exists set of the index, the alter table spelling of alter index",
+			files: []string{"alter table if exists graph_tuples_current_in set (fillfactor = 90)"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses alter table reset of the index, the alter table spelling of alter index",
+			files: []string{"alter table graph_tuples_current_in reset (fillfactor)"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
 		{name: "refuses a rename of the index", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
 		{name: "refuses a reindex of the index", files: []string{"reindex index graph_tuples_current_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
 		{name: "refuses a cluster on the index", files: []string{"cluster graph_tuples using graph_tuples_current_in"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
@@ -530,13 +534,18 @@ func TestAddedMigrationsForeignKeyWithNoColumnListReliesOnTheMarkedKey(t *testin
 // its partitioned table, and drops each index on a dropped column, so a later migration that
 // renames or drops a marked build's key column through the parent of its table leaves the build's
 // statement naming a column its table no longer has, and one that then adds a column of that name
-// through the parent leaves it naming a column that is not the one it declared. The control renames
-// a column the build does not name.
+// through the parent leaves it naming a column that is not the one it declared. The rule reads
+// whether the index is owed from the base's list of indexes no longer owed, so an index that only
+// the change lists stays owed: release order does not see a drop through a parent. The controls
+// rename a column the build does not name, and list the index in the base.
 func TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent(t *testing.T) {
 	t.Parallel()
 	const inherited = "create table ib_p (a int, b int, c int);\ncreate table ib_t () inherits (ib_p)"
 	const partitioned = "create table ib_q (a int, b int, c int) partition by list (b);\ncreate table ib_s partition of ib_q for values in (1)"
 	const partitionBuild = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_s_ab on ib_s (a, b)"
+	const dropReAdd = "alter table ib_p drop column a;\nalter table ib_p add column a int"
+	const renameReAdd = "alter table ib_p rename column a to a_old;\nalter table ib_p add column a int"
+	listed := []string{ibIndex}
 	runLaterRows(t, []laterRow{
 		{name: "a rename of an inheritance child's key column through its parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column a to a2"),
 			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
@@ -547,12 +556,18 @@ func TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent(t *te
 		{name: "a drop of a partition's key column through its partitioned table", laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a"),
 			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
 		{name: "a drop of an inheritance child's key column through its parent, then the column added again",
-			laterCase: files(inherited, ibBuild, "alter table ib_p drop column a;\nalter table ib_p add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+			laterCase: files(inherited, ibBuild, dropReAdd), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "a drop of a partition's key column through its partitioned table, then the column added again",
 			laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a;\nalter table ib_q add column a int"),
 			want:      []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysRemade},
 		{name: "a rename of an inheritance child's key column through its parent, then a column of the old name",
-			laterCase: files(inherited, ibBuild, "alter table ib_p rename column a to a_old;\nalter table ib_p add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+			laterCase: files(inherited, ibBuild, renameReAdd), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "a drop through the parent, then the column added again, where only the change lists the index",
+			laterCase: laterCase{files: []string{inherited, ibBuild, dropReAdd}, changeLists: listed}, want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "a rename through the parent, then a column of the old name, where only the change lists the index",
+			laterCase: laterCase{files: []string{inherited, ibBuild, renameReAdd}, changeLists: listed}, want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "takes a drop through the parent, then the column added again, where the base lists the index",
+			laterCase: laterCase{files: []string{inherited, ibBuild, dropReAdd}, noLongerOwed: listed}},
 		{name: "takes a rename of a column the build does not name through the parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column c to c2")},
 	})
 }
@@ -572,6 +587,20 @@ func TestAddedMigrationsRenameOrDropThenMakeTheNameAgain(t *testing.T) {
 		{name: "takes a rename of the table and back", laterCase: files(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\nalter table ib_t_old rename to ib_t")},
 		{name: "takes a drop of a column the build does not name, then a column of its name",
 			laterCase: files(ibTables+";\nalter table ib_t add column c int", ibBuild, "alter table ib_t drop column c;\nalter table ib_t add column c int")},
+	})
+}
+
+// PostgreSQL's alter index is an alias of the alter table forms that apply to an index, so an alter
+// table set or reset whose relation is an owed index's name relies on the index as the alter index
+// spelling does: on a database where the build is owed its if exists skips, and where the index was
+// built it changes the index, which the job would later build without.
+func TestAddedMigrationsAlterTableSpellingOfAlterIndex(t *testing.T) {
+	t.Parallel()
+	runLaterRows(t, []laterRow{
+		{name: "alter table if exists set of the owed index", laterCase: files(ibTables, ibBuild, "alter table if exists ib_t_ab set (fillfactor = 70)"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysWritten},
+		{name: "control: alter index if exists set of the owed index", laterCase: files(ibTables, ibBuild, "alter index if exists ib_t_ab set (fillfactor = 70)"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysWritten},
 	})
 }
 
@@ -698,6 +727,55 @@ func TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey(t *testin
 	})
 }
 
+// PostgreSQL parses a SQL-standard body (begin atomic) where the function is defined and infers an
+// on conflict's arbiter only where it plans the insert, so a definition runs while the build is
+// owed, and a call runs where a plain unique build holds the key: an insert … on conflict in such a
+// body is read where the migration defines it, as in a dollar-quoted body. The controls are the
+// same function defined before the build and called later, and the dollar-quoted body.
+func TestAddedMigrationsBeginAtomicBodysOnConflictReliesOnTheMarkedKey(t *testing.T) {
+	t.Parallel()
+	const upsert = "insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing"
+	const function = "create function ib_up_sql() returns void language sql begin atomic " + upsert + "; end"
+	const procedure = "create procedure ib_up_proc() language sql begin atomic " + upsert + "; end"
+	const plainKey = ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)"
+	runLaterRows(t, []laterRow{
+		{name: "a begin atomic function a later migration defines", laterCase: files(ibTables, ibBuild, function),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a begin atomic procedure a later migration defines", laterCase: files(ibTables, ibBuild, procedure),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a begin atomic function defined and called in one later migration where a plain unique build holds the key",
+			laterCase: files(ibTables+plainKey, ibBuild, function+";\nselect ib_up_sql()"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "control: the begin atomic function defined before the build, called by a later migration",
+			laterCase: files(ibTables+";\n"+function, ibBuild, "select ib_up_sql()"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "control: the same body in a dollar-quoted sql function a later migration defines",
+			laterCase: files(ibTables, ibBuild, "create function ib_up_sql() returns void language sql as $$ "+upsert+" $$"),
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+	})
+}
+
+// An insert … on conflict that a query runs is read wherever it stands in the query: after a
+// recursive with item's search or cycle clause, and in a data-modifying with of a select … into or
+// of a create table … as. Each row has a plain unique build hold the key, so the real run succeeds
+// and only the rule's read of the on conflict names the migration.
+func TestAddedMigrationsOnConflictInEveryQueryShapeReliesOnTheMarkedKey(t *testing.T) {
+	t.Parallel()
+	const plainKey = ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)"
+	const recursive = "with recursive r (n) as (select 1 union all select n + 1 from r where n < 2) "
+	const modifying = "with d as (insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a) "
+	runLaterRows(t, []laterRow{
+		{name: "an insert after a recursive with item's search clause",
+			laterCase: files(ibTables+plainKey, ibBuild, recursive+"search depth first by n set ord insert into ib_t (a, b) select n, n from r on conflict (a, b) do nothing"),
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "an insert after a recursive with item's cycle clause",
+			laterCase: files(ibTables+plainKey, ibBuild, recursive+"cycle n set is_cycle using path insert into ib_t (a, b) select n, n from r on conflict (a, b) do nothing"),
+			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a data-modifying with of a select … into", laterCase: files(ibTables+plainKey, ibBuild, modifying+"select a into ib_x from d"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+		{name: "a data-modifying with of a create table … as", laterCase: files(ibTables+plainKey, ibBuild, "create table ib_x as "+modifying+"select a from d"),
+			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+	})
+}
+
 // The release before a release may still serve, and its job builds and its check reports each
 // index its own set owes, so a later migration takes a marked build's index out of the owed set
 // only once a released build lists it as no longer owed.
@@ -747,6 +825,10 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 		{name: "a rename of the index", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"},
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 		{name: "a cluster on the index", files: []string{"cluster graph_tuples using graph_tuples_current_in"},
+			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
+		{name: "an alter table if exists set of the index, the alter table spelling of alter index", files: []string{"alter table if exists graph_tuples_current_in set (fillfactor = 90)"},
+			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
+		{name: "an alter table reset of the index, the alter table spelling of alter index", files: []string{"alter table graph_tuples_current_in reset (fillfactor)"},
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

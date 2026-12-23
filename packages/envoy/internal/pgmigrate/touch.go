@@ -31,8 +31,8 @@ type Touch struct {
 // drop constraint's table among them, since PostgreSQL drops the index a constraint owns with it,
 // and an index it names by its own name. A domain or a type it alters, renames or drops gives
 // TouchType, and a function or a procedure it defines, alters, renames or drops TouchFunction. A
-// data statement, the other NoTable statements, a RenameSchema, an Unclassified statement and
-// DynamicSQL give none.
+// data statement, a CreateType, whose type is new, the other NoTable statements, a RenameSchema, an
+// Unclassified statement and DynamicSQL give none.
 func Touches(st Statement) []Touch {
 	var touches []Touch
 	on := func(kind TouchKind, names ...RelationName) {

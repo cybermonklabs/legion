@@ -135,60 +135,6 @@ func lexedTokens(text string) ([]sqlToken, error) {
 	return tokens, nil
 }
 
-// TokenKind is the kind of a Token.
-type TokenKind int
-
-const (
-	TokenWord             TokenKind = iota + 1 // a keyword or an unquoted identifier
-	TokenQuotedIdentifier                      // "…", or U&"…" with the uescape '…' that may follow it
-	TokenLiteral                               // '…', E'…', B'…', X'…', N'…', $$…$$ or $tag$…$tag$
-	TokenUnicodeEscape                         // U&'…', whose escapes the reader does not decode
-	TokenNumber
-	TokenParam // $1
-	TokenOther // punctuation, an operator, or any other byte
-)
-
-// Token is one token of a text as the statement reader takes it (SignificantTokens): its kind, its
-// text as written and, for a word or a quoted identifier, the name PostgreSQL reads, as the reader
-// reads a name's part: a word downcased, a quoted name with each doubled quote one and a U&"…"
-// name decoded, each cut to 63 bytes.
-type Token struct {
-	Kind  TokenKind
-	Text  string
-	Value string
-}
-
-// SignificantTokens is sql's tokens but space and comments, as the statement reader takes them
-// (significantTokens): PostgreSQL 18's scan.l with standard_conforming_strings on, each U&"…" name
-// decoded as its parser decodes it. A text the lexer refuses, and a U&"…" name the parser refuses,
-// is an error.
-func SignificantTokens(sql string) ([]Token, error) {
-	read, err := significantTokens(sql)
-	if err != nil {
-		return nil, err
-	}
-	tokens := make([]Token, len(read))
-	for i, t := range read {
-		token := Token{Kind: TokenOther, Text: sql[t.start:t.end]}
-		switch t.kind {
-		case sqlWord:
-			token.Kind, token.Value = TokenWord, truncateIdentifier(downcaseIdentifier(token.Text))
-		case sqlQuotedIdentifier:
-			token.Kind, token.Value = TokenQuotedIdentifier, truncateIdentifier(t.identifier)
-		case sqlString, sqlDollarString:
-			token.Kind = TokenLiteral
-		case sqlUnicodeEscape:
-			token.Kind = TokenUnicodeEscape
-		case sqlNumber:
-			token.Kind = TokenNumber
-		case sqlParam:
-			token.Kind = TokenParam
-		}
-		tokens[i] = token
-	}
-	return tokens, nil
-}
-
 func (r *statementReader) readSQL(text string) error {
 	tokens, err := significantTokens(text)
 	if err != nil {
@@ -421,9 +367,11 @@ func backslashBeforeQuote(text string) bool {
 func templatePlaceholder(placeholder string) string { return "\"\x01" + placeholder[1:] + "\"" }
 
 // literalValue is the value of a string literal token: a dollar quote's body, or a plain or E'…'
-// literal holding no backslash, each doubled quote one quote and a literal continued on the next
-// line joined to it. ok is false for any other token, a U&'…', an E'…' holding a backslash and a
-// B'…', X'…' or N'…' among them, whose escapes the reader does not decode.
+// literal holding no backslash, each doubled quote one quote and each part of a literal continued
+// across a newline joined to it, past exactly the space and comments the lexer's quotecontinue
+// takes between the parts (matchWhitespaceWithNewline), so a quote inside such a comment ends
+// nothing. ok is false for any other token, a U&'…', an E'…' holding a backslash and a B'…', X'…'
+// or N'…' among them, whose escapes the reader does not decode.
 func literalValue(sql string, token sqlToken) (string, bool) {
 	text := sql[token.start:token.end]
 	switch token.kind {
@@ -451,11 +399,11 @@ func literalValue(sql string, token sqlToken) (string, bool) {
 				i++
 				continue
 			}
-			next := strings.IndexByte(text[i+1:], '\'')
-			if next < 0 {
+			n := matchWhitespaceWithNewline(text, i+1)
+			if n < 0 || i+1+n >= len(text) || text[i+1+n] != '\'' {
 				break
 			}
-			i += next + 1
+			i += n + 1
 		}
 		return b.String(), true
 	}
@@ -661,8 +609,8 @@ func (r *statementReader) settingCalls(sql string, tokens []sqlToken, skip map[i
 					setting = strings.ToLower(value)
 				}
 			}
-			if refusal := settingRefusal("a set_config", setting); refusal != "" {
-				r.statements = append(r.statements, NoTable{Head: "set_config", refusal: refusal, unplaced: true})
+			if refusal := settingRefusal("a set_config", setting); refusal.why != "" {
+				r.statements = append(r.statements, NoTable{Head: "set_config", refusal: refusal})
 			}
 		}
 		i = n.to

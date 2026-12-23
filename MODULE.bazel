@@ -1095,7 +1095,8 @@ deb_package(
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
+# apply-order test pairs the head's, and its list of indexes no longer owed, which the test of a
+# change's added migrations reads at the base, the rows of .github/ci-images.yaml whose base digest
 # //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
 # the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
 # shrink only: at its path, or at the path a base older than that path holds it.
@@ -1103,7 +1104,10 @@ change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "dispatch_migrations_base",
-    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
+    paths = [
+        "packages/envoy/internal/dispatch/store/migrations/",
+        "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt",
+    ],
 )
 
 change_base(

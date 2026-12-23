@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The later-migrations rule keeps a migration after a marked build off the build's index. It runs
@@ -30,14 +35,16 @@ const storeTaskFirst = "a store task runs such a statement once the catalog read
 // laterCase is one run of the rule: files, each an added migration (named addedName), after the
 // embedded set on a copy of its seeded template where onEmbedded, else after base, each a migration
 // of its own (named baseName) that an empty database applies before the rule runs, with madeKeys
-// reading which statement made each key; the retired list and the list of indexes no longer owed it
-// reads beside the release's own; and listed, each added file, counted from 1, whose text the
-// guard's list of admitted texts holds, with the entry's reason.
+// reading which statement made each key; the retired list; noLongerOwed, the indexes the base lists
+// as no longer owed beside the release's own, and changeLists, those only the change adds to the
+// list; and listed, each added file, counted from 1, whose text the guard's list of admitted texts
+// holds, with the entry's reason.
 type laterCase struct {
 	files                 []string
 	onEmbedded            bool
 	base                  []string
 	retired, noLongerOwed []string
+	changeLists           []string
 	listed                map[int]string
 }
 
@@ -89,14 +96,14 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	if err != nil {
 		t.Fatalf("load the set: %v", err)
 	}
-	database.noLongerOwed = c.noLongerOwed
+	database.noLongerOwed = slices.Concat(c.noLongerOwed, c.changeLists)
 	for n, reason := range c.listed {
 		database.admitted = append(database.admitted, pgmigrate.AdmittedText{Version: 20991231000000 + n, Checksum: tokenChecksum(t, c.files[n-1]), Reason: reason})
 	}
 	if c.onEmbedded {
 		oweStanding(t, ctx, database)
 	}
-	return laterMigrationRefusals(t, ctx, database, c.retired, c.noLongerOwed, made)
+	return laterMigrationRefusals(t, ctx, database, c.retired, slices.Concat(NoLongerOwedIndexes(), c.noLongerOwed), made)
 }
 
 // oweStanding drops each index of database's owed set (Store.OwableIndexes) that stands, and keeps
@@ -119,22 +126,58 @@ func oweStanding(t *testing.T, ctx context.Context, database *Store) {
 
 // CI's check of a change: the migrations this binary embeds, the head, applied by the runner over a
 // database migrated through the change base's set and seeded, on which each index of the head's
-// owed set is owed. The rule refuses nothing the change adds.
+// owed set is owed, judged against the change base's list of indexes no longer owed. The rule
+// refuses nothing the change adds.
 func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	template := seededChangeBaseTemplate(t)
 	database := openTemplateCopy(t, adminDatabaseURL(t), template.name)
 	oweStanding(t, ctx, database)
-	if got := laterMigrationRefusals(t, ctx, database, nil, nil, template.made); len(got) != 0 {
+	if got := laterMigrationRefusals(t, ctx, database, nil, changeBaseNoLongerOwed(t), template.made); len(got) != 0 {
 		t.Errorf("the change's added migrations: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
 	}
 }
 
+// changeBaseNoLongerOwed is the change base's list of indexes no longer owed (NoLongerOwedIndexesIn),
+// read where applyOrderSets reads the base's migrations: with git at DISPATCH_MIGRATION_BASE, else
+// in @dispatch_migrations_base, whose paths must name the list. A base that holds no list lists
+// nothing.
+func changeBaseNoLongerOwed(t *testing.T) []string {
+	t.Helper()
+	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
+		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
+		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
+		if testbaseline.Git(t, root, "ls-tree", commit, "--", NoLongerOwedIndexesFile) == "" {
+			return nil
+		}
+		return NoLongerOwedIndexesIn(testbaseline.Git(t, root, "show", commit+":"+NoLongerOwedIndexesFile))
+	}
+	dir := filepath.Dir(filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(os.Getenv("DISPATCH_MIGRATION_BASE_STATE"))))
+	paths, err := os.ReadFile(filepath.Join(dir, "paths"))
+	if err != nil {
+		t.Fatalf("read the paths @dispatch_migrations_base reads: %v", err)
+	}
+	if !slices.Contains(strings.Fields(string(paths)), NoLongerOwedIndexesFile) {
+		t.Fatalf("@dispatch_migrations_base reads no %s, so the rule cannot read the change base's list of indexes no longer owed: add the path to its paths in MODULE.bazel", NoLongerOwedIndexesFile)
+	}
+	text, err := os.ReadFile(filepath.Join(dir, "files", filepath.FromSlash(NoLongerOwedIndexesFile)))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		t.Fatalf("read the change base's %s: %v", NoLongerOwedIndexesFile, err)
+	}
+	return NoLongerOwedIndexesIn(string(text))
+}
+
 // laterMigrationRefusals runs the rule on database, whose set (Store.migrationSet) adds to what the
 // database records the migrations the rule judges, with made, each key of the base that its
-// baseline or a create table made (madeKeys), and answers each refusal, which names an added
-// migration, and its line where a statement decides it, or the retired list, and the index:
+// baseline or a create table made (madeKeys), and noLongerOwed, the base's list of indexes no
+// longer owed, by which it judges whether an index is owed, so that an index only the change
+// lists stays owed (the store's own list, which the runner and the job read, is the head's), and
+// answers each refusal, which names an added migration, and its line where a statement decides
+// it, or the retired list, and the index:
 //
 //   - The written-target rule (markedBuildRefusals) over the whole set.
 //   - The runner applies each added migration, a transactional one a top-level statement at a
@@ -156,7 +199,6 @@ func laterMigrationRefusals(t *testing.T, ctx context.Context, database *Store, 
 		t.Fatalf("read the recorded versions: %v", err)
 	}
 	retired = slices.Concat(RetiredIndexes(), retired)
-	noLongerOwed = slices.Concat(NoLongerOwedIndexes(), noLongerOwed)
 	check := newLaterCheck(set, func(version int) bool { return !recorded[version] }, retired, noLongerOwed, made)
 	refusals := markedBuildRefusals(set, retired, noLongerOwed)
 	database.statementCheck = check

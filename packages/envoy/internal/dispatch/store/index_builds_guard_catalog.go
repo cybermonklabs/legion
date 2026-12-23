@@ -257,11 +257,12 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 // places the run's statements with, for what $1 (factsRequest) names: each relation of public of
 // those names, the table of each index among them, and each table one of these is a partition or an
 // inheritance child of at any depth (pg_inherits), with its kind, whether public holds it, an
-// index's table and the tables it is a partition or an inheritance child of; and each type name
-// an added column has, with whether public or pg_catalog holds it, the domains of each chain of
-// each of their types of that name, and the functions a default of a chain calls (the funcid and
-// opfuncid of typdefaultbin, since PostgreSQL records no pg_depend row for a built-in function).
-// Sizes and the entries' conditions are the measure's to read (measureVerdict).
+// index's table and the tables it is a partition or an inheritance child of; and each type an added
+// column names, by its written schema and name, with whether a schema its written schema reaches
+// (searchPath) holds a type of that name, the domains of each chain of each of those types, and the
+// functions a default of a chain calls (the funcid and opfuncid of typdefaultbin, since PostgreSQL
+// records no pg_depend row for a built-in function). Sizes and the entries' conditions are the
+// measure's to read (measureVerdict).
 var guardFactsQuery = `with recursive req as (select $1::jsonb as r),
 wanted as (
 	select c.oid
@@ -286,24 +287,34 @@ select jsonb_build_object(
 		'parents', (select coalesce(jsonb_agg(h.inhparent::bigint), '[]') from pg_inherits h where h.inhrelid = c.oid)))
 		from rels join pg_class c on c.oid = rels.oid), '[]'),
 	'types', coalesce((select jsonb_agg(jsonb_build_object(
-		'name', q.name,
-		'found', exists (select from pg_type t where t.typname = q.name
-			and t.typnamespace in ('pg_catalog'::regnamespace, 'public'::regnamespace)),
+		'schema', (q.r->>'schema'),
+		'name', (q.r->>'name'),
+		'found', exists (select from pg_type t where t.typname = (q.r->>'name')
+			and t.typnamespace in (select n.oid from pg_namespace n where n.nspname = any(s.schemas))),
 		'domains', dom.domains, 'default_calls', dom.calls))
 		from req
-		cross join jsonb_array_elements_text(req.r->'types') as q(name)
-		cross join lateral (with recursive ` + fmt.Sprintf(domainChain, "q.name") + `
+		cross join jsonb_array_elements(req.r->'types') as q(r)
+		cross join lateral (select array(select jsonb_array_elements_text(q.r->'schemas')) as schemas) s
+		cross join lateral (with recursive ` + fmt.Sprintf(domainChain, "(q.r->>'name')", "s.schemas") + `
 			select coalesce(jsonb_agg(distinct d.typname::text), '[]') as domains,
 				coalesce((select jsonb_agg(distinct p.proname::text) from dispatch_measure_d c2 join pg_type d2 on d2.oid = c2.dispatch_measure_oid
-					cross join lateral regexp_matches(coalesce(d2.typdefaultbin::text, ''), ':(funcid|opfuncid) ([0-9]+)', 'g') as m(match)
+					cross join lateral regexp_matches(coalesce(d2.typdefaultbin::text, ''), ` + storedCallsPattern + `, 'g') as m(match)
 					join pg_proc p on p.oid = (m.match)[2]::oid), '[]') as calls
 			from dispatch_measure_d chain join pg_type d on d.oid = chain.dispatch_measure_oid) dom), '[]'))`
 
 // factsRequest is what the guard asks guardFactsQuery about: the name of each relation of public
-// the run's statements name and each type an added column has.
+// the run's statements name and each type an added column names.
 type factsRequest struct {
-	Relations []string `json:"relations"`
-	Types     []string `json:"types"`
+	Relations []string      `json:"relations"`
+	Types     []typeRequest `json:"types"`
+}
+
+// typeRequest is a type an added column names: its written schema (AddedColumn.TypeSchema), its
+// name, and the schemas the written schema reaches (searchPath).
+type typeRequest struct {
+	Schema  string   `json:"schema"`
+	Name    string   `json:"name"`
+	Schemas []string `json:"schemas"`
 }
 
 // guardFacts is what guardFactsQuery read.
@@ -321,9 +332,15 @@ type catalogRelation struct {
 	Parents []int64 `json:"parents"`
 }
 
-// catalogType is what public and pg_catalog hold of a type name an added column has: whether a
-// type bears it, the domains of its chains and the functions their defaults call.
+// typeKey is a type as an added column names it: its written schema (AddedColumn.TypeSchema) and
+// its name (typeName).
+type typeKey struct{ schema, name string }
+
+// catalogType is what the schemas a type's written schema reaches hold of the type an added column
+// names: whether a type bears its name, the domains of its chains and the functions their defaults
+// call.
 type catalogType struct {
+	Schema       string   `json:"schema"`
 	Name         string   `json:"name"`
 	Found        bool     `json:"found"`
 	Domains      []string `json:"domains"`
@@ -343,19 +360,21 @@ func typeName(written string) (name string, array bool) {
 // readGuardFacts reads, in one statement under run (guardRead), the catalog's facts the guard's
 // read before the run places statements with.
 func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, statements []pgmigrate.Statement) (guardFacts, error) {
-	request := factsRequest{Relations: []string{}, Types: []string{}}
+	request := factsRequest{Relations: []string{}, Types: []typeRequest{}}
 	seen := map[string]bool{}
+	seenTypes := map[typeKey]bool{}
 	for _, statement := range statements {
 		for _, touch := range pgmigrate.Touches(statement) {
-			if n := touch.Relation; (touch.Kind == pgmigrate.TouchRelation || touch.Kind == pgmigrate.TouchPart) && inPublic(n) && !seen["relation "+n.Name] {
-				seen["relation "+n.Name] = true
+			if n := touch.Relation; (touch.Kind == pgmigrate.TouchRelation || touch.Kind == pgmigrate.TouchPart) && inPublic(n) && !seen[n.Name] {
+				seen[n.Name] = true
 				request.Relations = append(request.Relations, n.Name)
 			}
 		}
 		if s, ok := statement.(pgmigrate.AddColumn); ok && !s.Column.Catalog {
-			if typ, _ := typeName(s.Column.Type); !seen["type "+typ] {
-				seen["type "+typ] = true
-				request.Types = append(request.Types, typ)
+			typ, _ := typeName(s.Column.Type)
+			if key := (typeKey{s.Column.TypeSchema, typ}); !seenTypes[key] {
+				seenTypes[key] = true
+				request.Types = append(request.Types, typeRequest{Schema: key.schema, Name: key.name, Schemas: searchPath(key.schema)})
 			}
 		}
 	}

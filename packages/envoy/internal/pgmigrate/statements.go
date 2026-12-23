@@ -39,7 +39,7 @@ type DML struct {
 	Conflicts []Conflict
 	// refusal is a rule of AnySizeRefusal the statement's text meets: an execute template's on
 	// conflict table, target or constraint is a placeholder.
-	refusal string
+	refusal anySize
 }
 
 // Conflict is an insert … on conflict: the insert's table as written, and its conflict target as
@@ -56,10 +56,8 @@ type Conflict struct {
 // for each.
 type TableStatement struct {
 	Kind        TableKind
-	Table       RelationName // the table it acts on, for Touches alone
-	Column      string       // the column a column subcommand changes (drop column, set default, …), for Touches and a refusal's form
-	Constraint  string       // the constraint a constraint subcommand adds, validates or renames, for Touches alone
-	RenamedTo   string       // the name a rename constraint gives the constraint, and so its index
+	Table       RelationName // the table it acts on
+	Column      string       // the column a column subcommand changes (drop column, set default, …)
 	Detached    RelationName // the partition a detach partition subcommand takes out of Table's tree
 	Index       RelationName // the index an add unique | primary key using index or a replica identity using index names
 	DropsColumn bool         // a drop column of Column
@@ -79,10 +77,7 @@ type NoTable struct {
 	// (settingRefusal), a view, materialized view or sequence outside public or temporary, a
 	// schema it creates, or an operator, an operator class or family, a cast, an aggregate or a
 	// type that names a function (functionObjectRefusal).
-	refusal string
-	// unplaced says it is a set_config call's statement, which the reader gives after its text's
-	// statements, at no statement's place (settingCalls).
-	unplaced bool
+	refusal anySize
 }
 
 // RenameColumn is ALTER TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE … RENAME [COLUMN] a TO b,
@@ -230,7 +225,7 @@ type AlterFunction struct {
 	Function RelationName
 	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
 	// standard_conforming_strings.
-	refusal string
+	refusal anySize
 }
 
 // AlterDomain is CREATE, ALTER or DROP DOMAIN: a later added column of it, or of a domain over it,
@@ -238,7 +233,7 @@ type AlterFunction struct {
 type AlterDomain struct {
 	Domain RelationName
 	// refusal is the rule of AnySizeRefusal the calls of its check and default meet (domainRefusal).
-	refusal string
+	refusal anySize
 }
 
 // RenameSchema is ALTER SCHEMA … RENAME TO: a call qualified by the new name would run a body no
@@ -271,7 +266,7 @@ type CreateFunction struct {
 	Body     string
 	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
 	// standard_conforming_strings.
-	refusal string
+	refusal anySize
 }
 
 func (DML) isStatement()                   {}
@@ -370,15 +365,15 @@ const (
 
 // AddedColumn is the column an AddColumn adds.
 type AddedColumn struct {
-	Name             string
-	Type             string // the type's last name as PostgreSQL's grammar reads it: int and integer read int4, bigint int8, boolean bool; a serial type (IsSerialType) and a domain's name, as written, with [] kept for an array, which is its own type (a nullable array column with no default rewrites nothing, whatever its element)
-	Catalog          bool   // the type is pg_catalog's whatever the search_path: a keyword type (int, varchar, timestamp, …) or one written pg_catalog-qualified; another name may name a type of any schema
-	Unique           bool
-	PrimaryKey       bool
-	StoredGenerated  bool     // generated always as (…) stored, which PostgreSQL computes into each row, rewriting the table
-	VirtualGenerated bool     // generated always as (…) virtual, or with neither word (PostgreSQL 18's default), which PostgreSQL computes when a row is read: it builds no index and rewrites nothing
-	Identity         bool     // generated always | by default as identity
-	DefaultCalls     []string // each function the default calls, lower case, unqualified, in the order written
+	Name            string
+	Type            string // the type's last name as PostgreSQL's grammar reads it: int and integer read int4, bigint int8, boolean bool; a serial type (IsSerialType) and a domain's name, as written, with [] kept for an array, which is its own type (a nullable array column with no default rewrites nothing, whatever its element)
+	Catalog         bool   // the type is pg_catalog's whatever the search_path: a keyword type (int, varchar, timestamp, …) or one written pg_catalog-qualified; another name may name a type of any schema
+	TypeSchema      string // the schema written before the type's name where it is neither public nor pg_catalog (which Catalog says), "" else, so the catalog resolves the type the statement names
+	Unique          bool
+	PrimaryKey      bool
+	StoredGenerated bool           // generated always as (…) stored, which PostgreSQL computes into each row, rewriting the table; a virtual one (virtual, or neither word, PostgreSQL 18's default) is computed when a row is read and rewrites nothing
+	Identity        bool           // generated always | by default as identity
+	DefaultCalls    []RelationName // each function the default calls, named as written (Name as PostgreSQL reads it, a word downcased and a quoted name as written; Schema as written, "" for none or public), in the order written
 }
 
 // IsSerialType says whether name, an AddedColumn.Type, is a serial type: serial, bigserial,
@@ -489,7 +484,7 @@ func dataStatement(st Statement) bool {
 	case TableStatement:
 		return s.Kind == TableLock
 	case NoTable:
-		return s.role && s.refusal == ""
+		return s.role && s.refusal.why == ""
 	}
 	return false
 }

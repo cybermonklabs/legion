@@ -116,8 +116,8 @@ type Store struct {
 	// store test sets a list of its own, an empty one included.
 	superseded []SupersededMigration
 	// admitted is the store's list of landed texts its guard admits as written (admittedTexts). Nil,
-	// as Open leaves it and as in a Store literal, is AdmittedAnySize; a store test sets a list of
-	// its own, an empty one included.
+	// as Open leaves it without WithAdmittedTexts and as in a Store literal, is AdmittedAnySize; a
+	// store test, or a tool through WithAdmittedTexts, sets a list of its own, an empty one included.
 	admitted pgmigrate.AdmittedTexts
 	// owedIndexBuildTimeout is the lock bound of the background job's builds (BuildOwedIndexes).
 	// Zero, as Open leaves it and as in a Store literal, is owedIndexBuildLockTimeout. A store test
@@ -200,6 +200,7 @@ type openOptions struct {
 	extraMigrations    fs.FS
 	indexBuildBudget   time.Duration
 	noLongerOwed       []string
+	admitted           pgmigrate.AdmittedTexts
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -223,6 +224,16 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+// WithAdmittedTexts gives the store's guard texts as its list of landed texts in place of
+// AdmittedAnySize: a tool's or a test's own list, such as the crafted sets the baseline command's
+// tests replay, whose texts a guard of this release would refuse. A nil list keeps
+// AdmittedAnySize; no deployment passes one.
+func WithAdmittedTexts(texts pgmigrate.AdmittedTexts) OpenOption {
+	return func(options *openOptions) {
+		options.admitted = texts
 	}
 }
 
@@ -276,6 +287,7 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	s.largeTableBytes = options.largeTableBytes
 	s.budget = options.indexBuildBudget
 	s.noLongerOwed = options.noLongerOwed
+	s.admitted = options.admitted
 	s.migrations = migrations
 	return s, nil
 }
