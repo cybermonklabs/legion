@@ -491,7 +491,6 @@ go_test(
         ":cipher_test_backoff",  # keep
         ":cipher_test_stamped",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
-        "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
     # cmdtest takes agent-secrets from these binaries rather than building it with the host go.
