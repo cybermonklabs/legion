@@ -95,11 +95,14 @@ private theorem foreverUnsentHasOpenStamp (r : Runner Original) (input : InputTr
 /-- An authored start cannot stay in the unsent queue. On an unchanged
 mode epoch its exact recurring runnable opportunities send that ticket.
 If the issue fences, its open native stamp holds the drain at that epoch
-until the two-owner cancellation servo settles the real attempt. -/
-theorem submittedStartLeavesQueue (r : Runner Original) (input : InputTrace) (boot : Boots r)
+until the two-owner cancellation servo settles the real attempt.
+An observed invalidation of this ticket also forces an exit, without
+needing joint launch availability. -/
+theorem submittedStartLeavesQueueOrInvalidated (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (service : Temporal r) {limits : Limits} (cfg : (r.state 0).native.limits = some limits)
     (n id : Nat) (ticket : StartClock) (submitted : SubmittedStart r (project r input) n id ticket)
-    (joint : JointLaunchAvailability r (project r input) (.send id ticket)) :
+    (serviceOrInvalidation : JointLaunchAvailability r (project r input) (.send id ticket) ∨
+      ∃ m > n, StartNoLongerOwed r (project r input) m id ticket.key) :
     ∃ m > n, ¬ PendingStart (r.state m) id ticket := by
   apply Classical.byContradiction
   intro no
@@ -170,16 +173,18 @@ theorem submittedStartLeavesQueue (r : Runner Original) (input : InputTrace) (bo
         exact hold d x (eq ▸ read)
     have firstOwner := submitted.2.elim (fun h => h.2.1.2.2) (fun h => h.2.2.1)
     have own := stableModeEpochKeepsNativeOwnership r cfg n ticket.key initial firstOwner current modeSame
-    obtain ⟨m, after, sent⟩ := stableExactSendServiced r input boot service cfg (n+1) id ticket joint (by
-      intro m after
-      refine ⟨pending m after, ?_⟩
+    have stillOwed (m : Nat) (after : n < m) : ¬ StartNoLongerOwed r (project r input) m id ticket.key := by
       rintro (invalid | ⟨row, read, changed⟩ | cancelled)
-      · exact invalid (current m (Nat.le_trans (Nat.le_succ _) after))
-      · exact changed ((modeSame m (Nat.le_trans (Nat.le_succ _) after) row read).trans mode.symm)
+      · exact invalid (current m (Nat.le_of_lt after))
+      · exact changed ((modeSame m (Nat.le_of_lt after) row read).trans mode.symm)
       · obtain ⟨actual, before, settled⟩ := cancellationSettlesUnsent r input m id cancelled
         have same := Option.some.inj (before.1.symm.trans (pending m after).1)
         subst actual
-        exact settledUnsentCannotRemainPending r input m id ticket before (pending (m+1) (by omega)) settled) (by
+        exact settledUnsentCannotRemainPending r input m id ticket before (pending (m+1) (by omega)) settled
+    have joint := serviceOrInvalidation.resolve_right (fun ⟨m, after, invalid⟩ => stillOwed m after invalid)
+    obtain ⟨m, after, sent⟩ := stableExactSendServiced r input boot service cfg (n+1) id ticket joint (by
+      intro m after
+      exact ⟨pending m after, stillOwed m after⟩) (by
       intro m after
       have fromStart := Nat.le_trans (Nat.le_succ _) after
       obtain ⟨row, read, _, a2, phase, activeEpoch⟩ := own m fromStart
@@ -192,6 +197,15 @@ theorem submittedStartLeavesQueue (r : Runner Original) (input : InputTrace) (bo
         exact ⟨live, phase, activeEpoch, rfl, by simp [NativeDrain.issueMode, a2]⟩)
     cases (pending (m+1) (by omega)).2.1.symm.trans sent.2.1
 
+/-- The joint launch service case of submitted queue progress. -/
+theorem submittedStartLeavesQueue (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : Temporal r) {limits : Limits} (cfg : (r.state 0).native.limits = some limits)
+    (n id : Nat) (ticket : StartClock) (submitted : SubmittedStart r (project r input) n id ticket)
+    (joint : JointLaunchAvailability r (project r input) (.send id ticket)) :
+    ∃ m > n, ¬ PendingStart (r.state m) id ticket :=
+  submittedStartLeavesQueueOrInvalidated r input boot service cfg n id ticket submitted (Or.inl joint)
+
+#print axioms submittedStartLeavesQueueOrInvalidated
 #print axioms openDrainEpochPersists
 #print axioms unsentHasOpenStampAtCut
 #print axioms submittedStartLeavesQueue
