@@ -327,13 +327,6 @@ export function acceptLanded(messageId: string, error: DispatchWriteLandedError)
   return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn or card follows; the delivery waits for recovery`
 }
 
-/** What stderr says of a Stop's withdrawal of message `messageId` whose record in the session's
- *  turn state could not be written (`UserTurnState.withdraw`). The router and the channel's Stop
- *  (`./envoy-channel-server`) say it in these words. */
-export function withdrawalNotRecorded(messageId: string, error: unknown): string {
-  return `could not record that a Stop withdrew message ${messageId} — ${messageFor(error)}`
-}
-
 /** What stderr says of a read of Claude Code's transcript for the restored plain reservations
  *  that failed (`UserTurnState.readNativeWrites`): those reservations wait for a later read. The
  *  channel's restore (`./envoy-channel-server`) and each recovery pass say it in these words. */
@@ -818,12 +811,8 @@ export interface CommandRefusalReply {
  *  - `restored`: the Stop's finish, for a reservation of this session that no frame the Stop
  *    captured names. `movedReply`: the attempt's frame's closed relay posted the moved Send's
  *    reply (`ChannelDeliveryPath`), which says the Send can reach the agent if this session
- *    resumes.
- *  - `host`: the Stop's finish, for an attempt whose row the host itself removed untaken (the
- *    mod's note), where the record of that withdrawal did not save. */
-export type WithdrawalAsk =
-  | { readonly restored: { readonly movedReply: boolean } }
-  | { readonly host: true }
+ *    resumes. */
+export type WithdrawalAsk = { readonly restored: { readonly movedReply: boolean } }
 
 export interface UserTurnRouter {
   recover(): Promise<void>
@@ -838,9 +827,8 @@ export interface UserTurnRouter {
    *  bridge may still hold: only the host's own answer that it removed it untaken withdraws it.
    *  `asked` adds what its asker holds (`WithdrawalAsk`): a restored reservation is withdrawn
    *  only where no withdrawal stands already, no frame owns its handoff and no moved Send's reply
-   *  is its outcome; and the Stop names an attempt the host removed, whose withdrawal did not
-   *  save, only where its write is recorded or Dispatch holds its outcome. A host whose Sends
-   *  never reach the channel's Stop reads no `asked`. The caller holds its owner. */
+   *  is its outcome. A host whose Sends never reach the channel's Stop reads no `asked`. The
+   *  caller holds its owner. */
   canWithdraw(key: string, asked?: WithdrawalAsk): boolean
   /** Records, before a Stop that named nothing of them answers, that it covered each handed Send
    *  whose host may still hold it (`UserTurnState.stopCovered`), so no frame hands one over after
@@ -2009,17 +1997,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Records that a Stop withdrew the write of the attempt `key` names, for a frame of it that
-   *  comes back (`prepare`). A failed record is a warning: the Stop withdrew the Send either way.
+   *  comes back (`prepare`), and resolves once that record is on disk (`UserTurnState.withdraw`).
    *  The Send leaves any group of Sends of its words in flight, whose held rows are decided again
    *  (`settleHeld`). */
-  const recordWithdrawal = async (
-    messageId: string,
-    key: string,
-    reason: string,
-  ): Promise<void> => {
-    await state.withdraw(key, reason).catch((error: unknown) => {
-      warn(withdrawalNotRecorded(messageId, error))
-    })
+  const recordWithdrawal = async (key: string, reason: string): Promise<void> => {
+    await state.withdraw(key, reason)
     const send = awaited.find((each) => each.key === key)
     if (send !== undefined) settleHeld(send.words)
   }
@@ -2090,7 +2072,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const handing = (async () => {
       const outcome = await receipts.rowSeen(attempt)
       if (typeof outcome === "object" && outcome.outcome === "withdrawn") {
-        await recordWithdrawal(attempt.messageId, key, outcome.reason)
+        await recordWithdrawal(key, outcome.reason)
         return
       }
       if (typeof outcome === "object") await outcome.decided
@@ -3604,14 +3586,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  the moved Send's reply, which says the Send can reach the agent, and a withdrawal recorded
    *  now would then show it Not run. One whose frame's closed relay posted that reply already
    *  (`movedReply`) is never withdrawn so, whatever frames of other attempts came since: that
-   *  reply is its outcome. Asked for an attempt the host removed whose withdrawal did not save,
-   *  it answers whether the Stop names it all the same: only where its write is recorded or
-   *  Dispatch holds its outcome, since no frame of it writes the Send again then (`settleSaved`,
-   *  `receiptConfirmed`). */
+   *  reply is its outcome. */
   const canWithdraw = (key: string, asked?: WithdrawalAsk): boolean => {
-    if (asked !== undefined && "host" in asked) {
-      return state.nativeWritten(key) || state.receiptConfirmed(key)
-    }
     const byRecord = receiptBridge
       ? canWithdrawByReceipts(state, key)
       : decisionOf(state, key).canWithdraw
@@ -4210,7 +4186,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         // A bridge's withdrawal is recorded before this handoff answers, so before the relay
         // settles the frame. A write the Stop held back answers "withdrawn": the Stop recorded
         // its withdrawal when it came (`markWaitingPersonMessages`).
-        await recordWithdrawal(delivery.id, key, outcome.reason)
+        await recordWithdrawal(key, outcome.reason)
       }
       return outcome
     })

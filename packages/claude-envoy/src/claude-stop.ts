@@ -52,12 +52,11 @@ export interface StopQueueMark {
    *  withdrew), each resolved to its handed attempt apart from the armed waiting ones where one
    *  attempt accounts for it (`modWithdrawal`). The note keeps no record the write path reads, so
    *  this queue records the withdrawal of each such attempt, as it records the others, and the
-   *  answer names the attempt only once that record is on disk, or, where it could not be
-   *  written, where the attempt's write is recorded or confirmed, since no frame of it can write
-   *  the Send again then; a row no attempt accounts for is named as given, by Dispatch's
-   *  newest-attempt rule. Any other id of `stopped` not covered by a captured or restored
-   *  withdrawal record is a Send the Legion bridge withdrew. This queue records it, since the
-   *  bridge keeps none. Resolves once every record settled, to the withdrawals the answer names:
+   *  answer names the attempt once that record is on disk; a row no attempt accounts for is named
+   *  as given, by Dispatch's newest-attempt rule. Any other id of `stopped` not covered by a
+   *  captured or restored withdrawal record is a Send the Legion bridge withdrew. This queue
+   *  records it, since the bridge keeps none. Resolves once every record of the Stop is on disk, a
+   *  save that fails going again until one lands, to the withdrawals the answer names:
    *  the host's rows first, then the bridge's, the captured and the restored ones. One message id
    *  can name both a mod-withdrawn row and a different captured or restored attempt. The answer
    *  holds at most `AGENT_STREAM_LIMITS.withdrawnMessages` entries, not distinct message ids. The

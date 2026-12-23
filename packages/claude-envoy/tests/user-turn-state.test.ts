@@ -13,6 +13,7 @@ import {
   stopAnswerOwed,
 } from "@legion/pi-shared/accept-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import { type AttemptState, decide, NO_COMMAND, NOT_LIVE } from "../src/attempt-record"
 import type { NativeRowSync } from "../src/claude-transcript"
@@ -1349,6 +1350,16 @@ async function withBlockedStateFile(
   }
 }
 
+/** A turn state where records are kept, restored from `restored` on `file` and timed by `now`,
+ *  with the lines its `warn` says, which tell that a save of a Stop's records failed. */
+function warnedState(file: string, restored: UserTurnStateFile, now?: () => number) {
+  const warnings: string[] = []
+  const state = userTurnState(file, restored, now, undefined, undefined, {
+    warn: (text) => warnings.push(text),
+  })
+  return { state, warnings }
+}
+
 for (const lifecycle of ["reserved", "written", "confirmed"] as const) {
   test(`failed reservation retirement restores the ${lifecycle} state until deletion persists`, async () => {
     const file = userTurnStateFile(commandState(), `failed-retirement-${lifecycle}`)
@@ -1509,48 +1520,56 @@ test("a withdrawal whose reservation is still held outlives a thousand later wit
   expect(settled.withdrawal("after-settling#1")).toBe("")
 })
 
-// The withdrawals a Stop makes before the session's file is written share that one write. A
-// write that fails rejects each of them and takes each back, so the session reads none of them: no
-// Send is held back by a withdrawal a restart would not find. A withdrawal made again once the
-// file can be written is on disk as any other.
-test("the withdrawals made before a write share it, and a write that fails takes each of them back", async () => {
+// The withdrawals a Stop makes before the session's file is written share that one save. A save
+// that fails keeps each of them in memory, where every frame reads them, so no Send a Stop
+// withdrew is written meanwhile, and goes again on the write queue until one lands; only then does
+// each resolve. Controls: a failed save that takes the withdrawals back (`save-takes-back`); a save
+// that does not go again (`save-once`).
+test("the withdrawals made before a save share it, and a save that fails keeps each of them and goes again until one lands", async () => {
   const directory = commandState()
   const blocker = join(directory, "turns")
   const file = userTurnStateFile(directory, "withdrawn-unwritten")
   await writeFile(blocker, "")
-  const state = userTurnState(file, { handled: [], commands: [], rows: [] })
+  const { state, warnings } = warnedState(file, { handled: [], commands: [], rows: [] })
   const first = state.withdraw("first#1", "")
   const second = state.withdraw("second#1", "withdrawn by a stop of turn t1")
   expect(second).toBe(first)
+  await until("the failed save", () => warnings.length > 0)
   expect(state.withdrawal("first#1")).toBe("")
-  const results = await Promise.allSettled([first, second])
-  expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
-  expect(state.withdrawal("first#1")).toBeUndefined()
-  expect(state.withdrawal("second#1")).toBeUndefined()
+  expect(state.withdrawal("second#1")).toBe("withdrawn by a stop of turn t1")
   await rm(blocker)
-  await state.withdraw("first#1", "")
-  expect((await readUserTurnState(file)).withdrawn).toEqual([["first#1", ""]])
+  await first
+  expect((await readUserTurnState(file)).withdrawn).toEqual([
+    ["first#1", ""],
+    ["second#1", "withdrawn by a stop of turn t1"],
+  ])
+  expect(warnings).toHaveLength(1)
 })
 
 // A withdrawal no answer of its Stop names, read back from the file, which holds the times beside
-// the pairs and none for it, is owed its answer at once. Made again, with a write that fails, it is
-// taken back whole: its reason and the time its answer is owed from. So it is still owed at once,
-// not a Stop's answer window later.
-test("a withdrawal read back from the file and made again with a write that fails is still owed its answer at once", async () => {
+// the pairs and none for it, is owed its answer at once. Made again while the file cannot be
+// written, it stays as it was, reason and time, while its save goes again; so it is still owed at
+// once, not a Stop's answer window later, also once that save lands and after a restart.
+test("a withdrawal read back from the file and made again with a save that fails is still owed its answer at once, also once the save lands", async () => {
   const directory = commandState()
   const blocker = join(directory, "turns")
   const file = userTurnStateFile(directory, "withdrawn-again")
   const key = "again#1"
-  const state = userTurnState(
+  const { state, warnings } = warnedState(
     file,
     { ...reservedAttempt(key), withdrawn: [[key, ""]], withdrawn_recorded_at: [] },
     () => 1_000_000,
   )
   expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
   await writeFile(blocker, "")
-  await expect(state.withdraw(key, "")).rejects.toThrow()
+  const replayed = state.withdraw(key, "")
+  await until("the failed save", () => warnings.length > 0)
   expect(state.withdrawal(key)).toBe("")
   expect(stopAnswerOwed(state.stopAnswerDue(key), state.now())).toBe(true)
+  await rm(blocker)
+  await replayed
+  const resumed = userTurnState(file, await readUserTurnState(file), () => 1_000_000)
+  expect(stopAnswerOwed(resumed.stopAnswerDue(key), resumed.now())).toBe(true)
 })
 
 // A withdrawal is saved with when it was recorded, beside its pair, so a session that restarts
@@ -1642,30 +1661,39 @@ test("a confirmed row's unanswered withdrawal outlives the withdrawal bound unti
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
 })
 
+/** Has every save of the turn file `file` fail until the answer is called: a directory takes the
+ *  file's path, and no save renames a file over it. The file is not put back, so the save that
+ *  lands then is all the file holds. */
+async function refuseSaves(file: string): Promise<() => Promise<void>> {
+  await rm(file, { force: true })
+  await mkdir(file)
+  return () => rm(file, { recursive: true })
+}
+
 // A Stop's withdrawal of a reserved attempt is on disk. The withdrawal is made again, and the
 // attempt's native write is recorded before that save runs; then the save fails, and the write's
-// own save with it. The failure puts back only the withdrawal's earlier reason, so the duty the
+// own save with it. The withdrawal stays as it was while its save goes again, and the duty the
 // write gave it stands: the Stop's answer is still owed apart from the receipt. The write itself
 // is not recorded while the file does not hold it, and the next settle records it again. Once the
-// file can be written, that save keeps the duty across a restart.
+// file can be written, the saves keep the duty across a restart.
 test("a replayed withdrawal whose save fails keeps the duty a native write recorded meanwhile gave it", async () => {
   const key = "replayed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-written")
   const recordedAt = 1_000_000
   let now = recordedAt
-  const state = userTurnState(file, reservedAttempt(key), () => now)
+  const { state, warnings } = warnedState(file, reservedAttempt(key), () => now)
   await state.withdraw(key, "")
   expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
   now += 1_000
-  await withBlockedStateFile(file, async () => {
-    const replayed = state.withdraw(key, "")
-    const recorded = state.recordNativeWrite(key)
-    const results = await Promise.allSettled([replayed, recorded])
-    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
-    expect(state.withdrawal(key)).toBe("")
-    expect(state.nativeWritten(key)).toBe(false)
-    expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
-  })
+  const allowSaves = await refuseSaves(file)
+  const replayed = state.withdraw(key, "")
+  await expect(state.recordNativeWrite(key)).rejects.toThrow()
+  await until("the failed save", () => warnings.length > 0)
+  expect(state.withdrawal(key)).toBe("")
+  expect(state.nativeWritten(key)).toBe(false)
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
+  await allowSaves()
+  await replayed
   await state.settleNativeWrite(key, async () => undefined)
   const saved = await readUserTurnState(file)
   expect(saved.withdrawn_after_write).toEqual([key])
@@ -1677,25 +1705,24 @@ test("a replayed withdrawal whose save fails keeps the duty a native write recor
 
 // A Stop's withdrawal is on disk, timed and named. It is made again with another reason, and
 // before that save runs the Stop's answer leaves it unnamed. The save fails, and the unnamed
-// mark's save with it: the failure puts back only the earlier reason, and the unnamed mark
-// stands, so the answer is still owed at once. Once the file can be written, the next save keeps
-// both across a restart.
-test("a replayed withdrawal whose save fails puts back only its earlier reason and keeps an unnamed mark made meanwhile", async () => {
+// mark's save with it: the withdrawal keeps its first reason, as one made again does, and the
+// unnamed mark stands, so the answer is still owed at once while the save goes again. The save
+// that lands once the file can be written keeps both across a restart.
+test("a replayed withdrawal whose save fails keeps its first reason and an unnamed mark made meanwhile, and the save that lands keeps both", async () => {
   const key = "replayed-unnamed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-unnamed")
   const recordedAt = 1_000_000
-  const state = userTurnState(file, reservedAttempt(key), () => recordedAt)
+  const { state, warnings } = warnedState(file, reservedAttempt(key), () => recordedAt)
   await state.withdraw(key, "withdrawn by a stop of turn t1")
   expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
-  await withBlockedStateFile(file, async () => {
-    const replayed = state.withdraw(key, "withdrawn by a stop of turn t2")
-    state.withdrawalUnnamed(key)
-    await expect(replayed).rejects.toThrow()
-    await state.idle()
-    expect(state.withdrawal(key)).toBe("withdrawn by a stop of turn t1")
-    expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
-  })
-  await state.handle("later#1")
+  const allowSaves = await refuseSaves(file)
+  const replayed = state.withdraw(key, "withdrawn by a stop of turn t2")
+  state.withdrawalUnnamed(key)
+  await until("the failed save", () => warnings.length > 0)
+  expect(state.withdrawal(key)).toBe("withdrawn by a stop of turn t1")
+  expect(state.stopAnswerDue(key)).toEqual({ owed: "at-once" })
+  await allowSaves()
+  await replayed
   const resumed = userTurnState(file, await readUserTurnState(file), () => recordedAt)
   expect(resumed.withdrawal(key)).toBe("withdrawn by a stop of turn t1")
   expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
@@ -1703,8 +1730,8 @@ test("a replayed withdrawal whose save fails puts back only its earlier reason a
 
 // A withdrawal whose receipt is confirmed is made again, and before that save runs a later outcome
 // takes the receipt out of the bounded history, and the settled withdrawal with it. Both saves
-// fail. The replay's failure puts back no withdrawal the history already retired, and the next
-// save leaves it out of the file.
+// fail. The withdrawal stays retired while the replay's save goes again, and the save that lands
+// leaves it out of the file.
 test("a replayed withdrawal whose save fails stays retired where settled history dropped it meanwhile", async () => {
   const key = "replayed-settled#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-retired")
@@ -1721,16 +1748,15 @@ test("a replayed withdrawal whose save fails stays retired where settled history
       withdrawn_recorded_at: [],
     })}\n`,
   )
-  const state = userTurnState(file, await readUserTurnState(file))
-  await withBlockedStateFile(file, async () => {
-    const replayed = state.withdraw(key, "withdrawn by a stop of turn t2")
-    const refused = state.confirmRefusal("newest#1")
-    const results = await Promise.allSettled([replayed, refused])
-    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
-    expect(state.withdrawal(key)).toBeUndefined()
-    expect(state.withdrawnAttempts()).toEqual([])
-  })
-  await state.handle("after#1")
+  const { state, warnings } = warnedState(file, await readUserTurnState(file))
+  const allowSaves = await refuseSaves(file)
+  const replayed = state.withdraw(key, "withdrawn by a stop of turn t2")
+  await expect(state.confirmRefusal("newest#1")).rejects.toThrow()
+  await until("the failed save", () => warnings.length > 0)
+  expect(state.withdrawal(key)).toBeUndefined()
+  expect(state.withdrawnAttempts()).toEqual([])
+  await allowSaves()
+  await replayed
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal(key)).toBeUndefined()
 })
 

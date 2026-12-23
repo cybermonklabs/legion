@@ -135,7 +135,7 @@
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
-import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { LateAcceptReason, StopAnswerDue } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey, parseAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
@@ -568,9 +568,9 @@ export interface TurnState {
    *  transcript read failed (`transcriptUnread`), and another attempt of the message may own the
    *  line the bridge withdrew. A later read, or a live row, that finds its own row counts it
    *  written and drops the mark, and a read that finds none leaves it unknown, also after a
-   *  restart. Resolves once the mark is saved; a failed write leaves it in memory. A withdrawn
-   *  attempt, and one already counted written, is left as it is, and so is, in a session that
-   *  keeps records, one a held row is linked to (`linkRow`), which that link decides. */
+   *  restart. Resolves once the mark is saved, in the save of the Stop's records (`withdraw`). A
+   *  withdrawn attempt, and one already counted written, is left as it is, and so is, in a session
+   *  that keeps records, one a held row is linked to (`linkRow`), which that link decides. */
   stopLeftUnknown(key: string): Promise<void>
   /** Whether the reservation `key` names is still reserved and a Stop left it unknown
    *  (`stopLeftUnknown`), in this process or before a restart, and no row of its own or proof of
@@ -583,7 +583,7 @@ export interface TurnState {
    *  and keeping the digest `words` of the words a row of it would carry; and each in `covered`,
    *  whose write this process still holds, is covered (`coveredByStop`) with its `since` and
    *  `words` until that write ends. So no frame hands one over after the Stop. Resolves once
-   *  saved; a failed write leaves both in memory. */
+   *  saved, in the save of the Stop's records (`withdraw`). */
   stopCovered(
     unknown: readonly {
       readonly key: string
@@ -748,15 +748,17 @@ export interface TurnState {
   /** The clock this state times its withdrawals by, in milliseconds. */
   now(): number
   /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
-   *  resolves once the file holding it is in place. The withdrawals made before that write starts
-   *  share it. A write that fails rejects each of them and takes each back, so `withdrawal` no
-   *  longer reads it: the Send goes on as if no Stop had withdrawn it. A new withdrawal of an
-   *  attempt whose receipt is written or confirmed owes its answer apart from that receipt
-   *  (`stopAnswerDue`). A withdrawal made again, also one the restore read back, keeps its Stop's
-   *  word that no answer names it (`withdrawalUnnamed`), whether it owes its answer apart from
-   *  the receipt, and the time it was first given, or none where it had none, so re-recording it
-   *  cannot extend the window of its Stop's answer (`stopAnswerDue`). Only a new withdrawal is
-   *  timed from now. */
+   *  resolves once a save holding it lands. It rides the save of the Stop's records, which the
+   *  Stop's marks and covers (`stopLeftUnknown`, `stopCovered`) made before that save starts
+   *  share. A save that fails leaves every record it carried in memory, where each frame reads
+   *  it, and goes on the write queue again until one lands, so this never rejects: the Stop
+   *  answers only once its records are on disk, and no frame writes a Send it withdrew meanwhile.
+   *  A new withdrawal of an attempt whose receipt is written or confirmed owes its answer apart
+   *  from that receipt (`stopAnswerDue`). A withdrawal made again, also one the restore read
+   *  back, keeps its Stop's word that no answer names it (`withdrawalUnnamed`), whether it owes
+   *  its answer apart from the receipt, and the time it was first given, or none where it had
+   *  none, so re-recording it cannot extend the window of its Stop's answer (`stopAnswerDue`).
+   *  Only a new withdrawal is timed from now. */
   withdraw(key: string, reason: string): Promise<void>
   /** Records that no answer of the Stop that withdrew the attempt `key` names it, so Dispatch
    *  never records that answer for it: the withdrawal's answer is owed at once
@@ -1394,6 +1396,55 @@ export interface UnreadNativeRows {
   readonly read: () => Promise<ReadonlySet<string>>
 }
 
+/** How long a save of a Stop's records that failed waits before it goes on the write queue again
+ *  (`stopRecordsSave`): the turn file is local, so a failure is the disk's, and the person's Stop
+ *  waits for that save, which a short wait lands soon after the disk takes writes again. */
+const STOP_SAVE_RETRY_MS = 250
+
+/** The save of a Stop's records (`UserTurnState.withdraw`) on the write queue `afterWrites`, by
+ *  `save`. One run of saves serves every record made while it runs, and resolves once a save that
+ *  started after the latest of them lands. A save that fails leaves the records in memory and goes
+ *  on the queue again after `STOP_SAVE_RETRY_MS`, as often as it takes, so the run never rejects;
+ *  `warn` says once a run that a save failed. The wait between two saves is outside the queue, so
+ *  the state's other writes go on meanwhile, and it holds no process open. */
+function stopRecordsSave(
+  afterWrites: (persist: () => Promise<void>) => Promise<void>,
+  save: () => Promise<void>,
+  warn: (text: string) => void,
+): () => Promise<void> {
+  let running: Promise<void> | undefined
+  /** Whether a record came since the run's save under way started. */
+  let unsaved = false
+  const run = async (): Promise<void> => {
+    let warned = false
+    while (unsaved) {
+      try {
+        await afterWrites(() => {
+          unsaved = false
+          return save()
+        })
+      } catch (error) {
+        unsaved = true
+        if (!warned) {
+          warn(
+            `could not save a Stop's records — ${messageFor(error)}; saving them again until a save lands`,
+          )
+          warned = true
+        }
+        const waited = Promise.withResolvers<void>()
+        setTimeout(waited.resolve, STOP_SAVE_RETRY_MS).unref()
+        await waited.promise
+      }
+    }
+    running = undefined
+  }
+  return () => {
+    unsaved = true
+    running ??= run()
+    return running
+  }
+}
+
 /** `nativeRows` is what the restore read of Claude Code's transcript for the restored plain
  *  reservations (`restoredNativeCandidates`), the watched Sends whose row has not come
  *  (`lateRowsUnread`) and, where records are kept, the Sends saved written while their receipt
@@ -1403,14 +1454,15 @@ export interface UnreadNativeRows {
  *  write is saved (`NativeRowSync`). `receiptBridge` says the session's Legion bridge takes
  *  receipts, which the server reads from the router's inbox before it builds the state
  *  (`inbox.receipts`): such a session keeps each reservation's receipt and no records
- *  (`receiptTurnState`); every other session keeps one record per attempt (`recordTurnState`). */
+ *  (`receiptTurnState`); every other session keeps one record per attempt (`recordTurnState`).
+ *  `warn` says on stderr that a save of a Stop's records failed (`UserTurnState.withdraw`). */
 export function userTurnState(
   file: string,
   restored: UserTurnStateFile,
   now?: () => number,
   nativeRows?: ReadonlySet<string> | UnreadNativeRows,
   syncRow?: NativeRowSync,
-  options?: { readonly receiptBridge?: false },
+  options?: { readonly receiptBridge?: false; readonly warn?: (text: string) => void },
 ): RecordTurnState
 export function userTurnState(
   file: string,
@@ -1418,7 +1470,7 @@ export function userTurnState(
   now: (() => number) | undefined,
   nativeRows: ReadonlySet<string> | UnreadNativeRows | undefined,
   syncRow: NativeRowSync | undefined,
-  options: { readonly receiptBridge: true },
+  options: { readonly receiptBridge: true; readonly warn?: (text: string) => void },
 ): ReceiptTurnState
 export function userTurnState(
   file: string,
@@ -1426,7 +1478,7 @@ export function userTurnState(
   now?: () => number,
   nativeRows?: ReadonlySet<string> | UnreadNativeRows,
   syncRow?: NativeRowSync,
-  options?: { readonly receiptBridge?: boolean },
+  options?: { readonly receiptBridge?: boolean; readonly warn?: (text: string) => void },
 ): UserTurnState
 export function userTurnState(
   file: string,
@@ -1434,17 +1486,21 @@ export function userTurnState(
   now: () => number = () => Date.now(),
   nativeRows?: ReadonlySet<string> | UnreadNativeRows,
   syncRow?: NativeRowSync,
-  { receiptBridge = false }: { readonly receiptBridge?: boolean } = {},
+  {
+    receiptBridge = false,
+    warn = () => undefined,
+  }: { readonly receiptBridge?: boolean; readonly warn?: (text: string) => void } = {},
 ): UserTurnState {
   return receiptBridge
-    ? receiptTurnState(file, restored, now, nativeRows, syncRow)
-    : recordTurnState(file, restored, now, nativeRows, syncRow)
+    ? receiptTurnState(file, restored, now, warn, nativeRows, syncRow)
+    : recordTurnState(file, restored, now, warn, nativeRows, syncRow)
 }
 
 function recordTurnState(
   file: string,
   restored: UserTurnStateFile,
   now: () => number,
+  warn: (text: string) => void,
   nativeRows?: ReadonlySet<string> | UnreadNativeRows,
   syncRow?: NativeRowSync,
 ): RecordTurnState {
@@ -1896,18 +1952,9 @@ function recordTurnState(
   const handoffsOwed = new Set(restored.handoff_pending ?? [])
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
-  /** The write the withdrawals made since the last one started wait for (`withdraw`). */
-  let withdrawalWrite: Promise<void> | undefined
-  /** Each withdrawal that write carries, with what came before it: the record it moved, or none,
-   *  for a withdrawal that was new (`before`), or a withdrawal the attempt already held, which a
-   *  withdrawal made again leaves as it was (`again`). */
-  const unwrittenWithdrawals = new Map<
-    string,
-    { readonly before: AttemptRecord | undefined } | "again"
-  >()
-  /** Takes away the withdrawal of `key`, a new one a failed write carried or a settled one past
-   *  the bound, putting back the record it moved, `before`, with any receipt a write recorded. */
-  const removeWithdrawal = (key: string, before: AttemptRecord | undefined): void => {
+  /** Takes away the withdrawal of `key`, a settled one past the bound, putting back the receipt
+   *  its record kept. */
+  const removeWithdrawal = (key: string): void => {
     withdrawalAge.delete(key)
     const current = records.get(key)
     if (current?.state !== "withdrawn") {
@@ -1916,7 +1963,7 @@ function recordTurnState(
     }
     if (current.receipt !== undefined) {
       setRecord(key, { state: current.receipt, ...rowOf(current) })
-    } else setRecord(key, before ?? { state: "reserved" })
+    } else setRecord(key, { state: "reserved" })
   }
   /** The write the marks of `withdrawalUnnamed` made since the last one started share. */
   let unnamedWrite: Promise<void> | undefined
@@ -1955,7 +2002,7 @@ function recordTurnState(
       if (withdrawal.afterWrite === true) continue
       const reservation = lifecycleOf(key)
       if (reservation === "confirmed" || (reservation === undefined && handled.has(key))) {
-        removeWithdrawal(key, undefined)
+        removeWithdrawal(key)
       }
     }
   }
@@ -2133,6 +2180,11 @@ function recordTurnState(
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeDurableStateFile(file, snapshot()))
+  const saveStopRecords = stopRecordsSave(
+    afterWrites,
+    () => writeDurableStateFile(file, snapshot()),
+    warn,
+  )
   /** Saves the record of `key` once Dispatch holds the attempt's outcome (`settledRecord`), putting
    *  back what it changed where the write fails. Where the Send had run by the receipt's own test
    *  (`nativeWritten`), the record keeps that proof (`confirmedWrites`) in the same write. */
@@ -2540,17 +2592,10 @@ function recordTurnState(
     stopAnswerDue: stopAnswerDueOf,
     now,
     withdraw(key, reason) {
-      const previous = withdrawalOf(key)
-      if (!unwrittenWithdrawals.has(key)) {
-        unwrittenWithdrawals.set(
-          key,
-          previous === undefined ? { before: records.get(key) } : "again",
-        )
-      }
       // A withdrawal made again keeps the first as it is: its reason, and the time it was first
       // given, or none, so re-recording it never extends the window of the Stop answer that may
       // name it, and a second Stop records no second withdrawal.
-      if (previous === undefined) {
+      if (withdrawalOf(key) === undefined) {
         // A withdrawal of an attempt whose receipt no longer says the Send is unwritten owes the
         // Stop's answer apart from that receipt.
         const receipt = lifecycleOf(key)
@@ -2564,24 +2609,7 @@ function recordTurnState(
         withdrawalAge.add(key)
         pruneWithdrawals()
       }
-      withdrawalWrite ??= afterWrites(async () => {
-        withdrawalWrite = undefined
-        const carried = new Map(unwrittenWithdrawals)
-        unwrittenWithdrawals.clear()
-        try {
-          await writeDurableStateFile(file, snapshot())
-        } catch (error) {
-          for (const [key, prior] of carried) {
-            // A withdrawal made again since this write started rides the next one, whose failure
-            // puts back what came before both. A new withdrawal goes, since no file holds it; one
-            // made again changed nothing.
-            if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, prior)
-            else if (prior !== "again") removeWithdrawal(key, prior.before)
-          }
-          throw error
-        }
-      })
-      return withdrawalWrite
+      return saveStopRecords()
     },
     withdrawalUnnamed(key) {
       const withdrawal = withdrawalOf(key)
@@ -2620,7 +2648,7 @@ function recordTurnState(
         return Promise.resolve()
       }
       leaveUnknown(key)
-      return write()
+      return saveStopRecords()
     },
     leftUnknownByStop: (key) => unknownMarked(key) && lifecycleOf(key) === "reserved",
     stopCovered(unknown, coveredNow) {
@@ -2630,7 +2658,7 @@ function recordTurnState(
         if (words !== undefined)
           rememberBoundedEntry(coveredWords, key, words, HANDLED_ATTEMPTS_MAX)
       }
-      return unknown.length === 0 && coveredNow.length === 0 ? settled : write()
+      return unknown.length === 0 && coveredNow.length === 0 ? settled : saveStopRecords()
     },
     coveredByStop: (key) => covered.has(key),
     uncover(key) {
@@ -2967,7 +2995,8 @@ function recordTurnState(
 function receiptTurnState(
   file: string,
   restored: UserTurnStateFile,
-  now: () => number = () => Date.now(),
+  now: () => number,
+  warn: (text: string) => void,
   nativeRows?: ReadonlySet<string> | UnreadNativeRows,
   syncRow?: NativeRowSync,
 ): ReceiptTurnState {
@@ -3208,11 +3237,6 @@ function receiptTurnState(
   const handoffsOwed = new Set(restored.handoff_pending ?? [])
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
-  /** The write the withdrawals made since the last one started wait for (`withdraw`). */
-  let withdrawalWrite: Promise<void> | undefined
-  /** Each withdrawal that write carries, with the withdrawal it replaced: what a failed write puts
-   *  back, reason and time together. */
-  const unwrittenWithdrawals = new Map<string, Withdrawal | undefined>()
   /** The write the marks of `withdrawalUnnamed` made since the last one started share. */
   let unnamedWrite: Promise<void> | undefined
 
@@ -3384,6 +3408,11 @@ function receiptTurnState(
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeDurableStateFile(file, snapshot()))
+  const saveStopRecords = stopRecordsSave(
+    afterWrites,
+    () => writeDurableStateFile(file, snapshot()),
+    warn,
+  )
   const confirm = async (key: string): Promise<void> => {
     const previous = receipts.get(key)
     const command = commands.get(key)
@@ -3657,7 +3686,6 @@ function receiptTurnState(
     now,
     withdraw(key, reason) {
       const previous = withdrawals.get(key)
-      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
       // A withdrawal made again keeps the time it was first given, or none, so re-recording it
       // never extends the window of the Stop answer that may name it.
       const recordedAt = previous === undefined ? now() : previous.recordedAt
@@ -3676,29 +3704,7 @@ function receiptTurnState(
         ...(afterWrite ? { afterWrite: true as const } : {}),
       })
       pruneWithdrawals()
-      withdrawalWrite ??= afterWrites(async () => {
-        withdrawalWrite = undefined
-        const carried = new Map(unwrittenWithdrawals)
-        unwrittenWithdrawals.clear()
-        try {
-          await writeDurableStateFile(file, snapshot())
-        } catch (error) {
-          for (const [key, previous] of carried) {
-            // A withdrawal made again since this write started rides the next one, whose failure
-            // puts back what came before both. A brand-new withdrawal goes, since no file holds
-            // it. A withdrawal made again changed its reason alone, so the failure puts back only
-            // that reason: what else happened to the withdrawal since stands, a duty a native
-            // write gave it or a confirmed refusal took away (`afterWrite`), a Stop's word that
-            // no answer names it (`unnamed`), and its retirement once settled history dropped it.
-            const current = withdrawals.get(key)
-            if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
-            else if (previous === undefined || current === undefined) withdrawals.delete(key)
-            else withdrawals.set(key, { ...current, reason: previous.reason })
-          }
-          throw error
-        }
-      })
-      return withdrawalWrite
+      return saveStopRecords()
     },
     withdrawalUnnamed(key) {
       const withdrawal = withdrawals.get(key)
@@ -3764,7 +3770,7 @@ function receiptTurnState(
     stopLeftUnknown(key) {
       if (!mayMarkUnknown(key)) return Promise.resolve()
       leaveUnknown(key)
-      return write()
+      return saveStopRecords()
     },
     leftUnknownByStop: (key) => stopUnknown.has(key) && receipts.get(key) === "reserved",
     stopCovered(unknown, coveredNow) {
@@ -3772,7 +3778,7 @@ function receiptTurnState(
       for (const { key, since } of coveredNow) {
         rememberBoundedEntry(covered, key, since, HANDLED_ATTEMPTS_MAX)
       }
-      return unknown.length === 0 && coveredNow.length === 0 ? settled : write()
+      return unknown.length === 0 && coveredNow.length === 0 ? settled : saveStopRecords()
     },
     coveredByStop: (key) => covered.has(key),
     uncover(key) {

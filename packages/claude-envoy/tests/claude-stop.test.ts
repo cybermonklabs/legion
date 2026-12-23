@@ -1,5 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { once } from "node:events"
+import { mkdirSync, rmSync } from "node:fs"
+import { rm } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import {
@@ -81,23 +83,29 @@ interface Request {
 }
 
 /** The bridge rig. `withdrawing`, where given, holds each withdrawal's record back from the
- *  session's turn state until `written` settles, saying `entered` as each one comes. With
- *  `receipts`, Dispatch answers each accept and each recovery with a pending write receipt, so the
- *  session holds a reservation of every Send it accepted. `recovered`, asked as each recovery
- *  comes, gives what Dispatch's recovery answer says beside that. `restored` is the turn state the
- *  server starts from, in `stateFile` where given, as a restarted server reads a file a server
- *  before it wrote. `nativeRows` is the restore's read of Claude Code's transcript: the user rows
- *  it found, or the read that failed, whose `read` each recovery pass makes again
- *  (`userTurnState`). `thread`, where given, is the attempts Dispatch's thread of a message holds
- *  (`DispatchClient.getMessageThread`). `now` is the clock the turn state times its withdrawals
- *  by. A card whose event cut its body is read whole from a Dispatch whose HTTP answer the rig
- *  holds back until the test sends it (`wholeRead`), and the card holds its place in claude-envoy's
- *  queue until then, as a card does while Dispatch is slow to answer that read. */
+ *  session's turn state until `written` settles, saying `entered` as each one comes.
+ *  `atWithdrawal`, where given, runs on the session's turn state as each withdrawal's record
+ *  comes, just before the turn state takes it. With `receipts`, Dispatch answers each accept and
+ *  each recovery with a pending write receipt, so the session holds a reservation of every Send
+ *  it accepted. With `receiptBridge`, the bridge takes receipts (`createInboxNotifier`), and the
+ *  session keeps a turn state of receipts; the receipts connection's own lines are not among
+ *  `requests`. `recovered`, asked as each recovery comes, gives what Dispatch's recovery answer
+ *  says beside that. `restored` is the turn state the server starts from, in `stateFile` where
+ *  given, as a restarted server reads a file a server before it wrote. `nativeRows` is the
+ *  restore's read of Claude Code's transcript: the user rows it found, or the read that failed,
+ *  whose `read` each recovery pass makes again (`userTurnState`). `thread`, where given, is the
+ *  attempts Dispatch's thread of a message holds (`DispatchClient.getMessageThread`). `now` is the
+ *  clock the turn state times its withdrawals by. A card whose event cut its body is read whole
+ *  from a Dispatch whose HTTP answer the rig holds back until the test sends it (`wholeRead`), and
+ *  the card holds its place in claude-envoy's queue until then, as a card does while Dispatch is
+ *  slow to answer that read. */
 async function bridge(
   beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>,
   withdrawing?: { readonly entered: () => void; readonly written: Promise<void> },
   options: {
     readonly receipts?: boolean
+    readonly receiptBridge?: boolean
+    readonly atWithdrawal?: (state: UserTurnState) => void
     readonly restored?: UserTurnStateFile
     readonly stateFile?: string
     readonly now?: () => number
@@ -133,6 +141,7 @@ async function bridge(
       for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
         const line = JSON.parse(buffer.slice(0, end)) as Request
         buffer = buffer.slice(end + 1)
+        if (line.kind === "receipts" || line.kind === "ack") continue
         const request: InboxRequest = {
           line,
           answer: (answer) => socket.write(`${JSON.stringify({ id: line.id, ...answer })}\n`),
@@ -165,7 +174,7 @@ async function bridge(
   const notifier = createInboxNotifier(
     socketPath,
     socketPath,
-    undefined,
+    options.receiptBridge === true ? socketPath : undefined,
     options.waiting === true ? { waiting: socketPath } : {},
   )
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
@@ -179,18 +188,32 @@ async function bridge(
     options.restored ?? { handled: [], commands: [], rows: [] },
     options.now,
     options.nativeRows,
+    undefined,
+    {
+      receiptBridge: options.receiptBridge === true,
+      warn: (text) => logs.push(`envoy-channel: ${text}\n`),
+    },
   )
-  const state: typeof recorded =
-    withdrawing === undefined
-      ? recorded
-      : {
-          ...recorded,
-          withdraw: async (key, reason) => {
-            withdrawing.entered()
-            await withdrawing.written
-            await recorded.withdraw(key, reason)
-          },
-        }
+  const { atWithdrawal } = options
+  let state = recorded
+  if (withdrawing !== undefined) {
+    state = {
+      ...recorded,
+      withdraw: async (key, reason) => {
+        withdrawing.entered()
+        await withdrawing.written
+        await recorded.withdraw(key, reason)
+      },
+    }
+  } else if (atWithdrawal !== undefined) {
+    state = {
+      ...recorded,
+      withdraw: (key, reason) => {
+        atWithdrawal(recorded)
+        return recorded.withdraw(key, reason)
+      },
+    }
+  }
   const router = createUserTurnRouter({
     taken: options.taken ?? (async () => undefined),
     state,
@@ -390,6 +413,31 @@ function cutCard(sequence: number) {
   return send(sequence, { kind: "session", cut: true })
 }
 
+/** Has every save of the turn file `file` fail until the answer is called: a directory takes the
+ *  file's path, and no save renames a file over it. Synchronous, so a step of the turn state's
+ *  write queue can make it between two saves. */
+function refuseSaves(file: string): () => Promise<void> {
+  rmSync(file, { force: true })
+  mkdirSync(file)
+  return () => rm(file, { recursive: true })
+}
+
+/** Whether the session's stderr says that a save of a Stop's records failed
+ *  (`UserTurnState.withdraw`). */
+function stopSaveFailed(logs: readonly string[]): boolean {
+  return logs.some((line) => line.startsWith("envoy-channel: could not save a Stop's records"))
+}
+
+/** `stopped`, the outcome of a Stop the test answers next, with whether it has come yet. */
+function watched<T>(stopped: Promise<T>): { readonly outcome: Promise<T>; answered(): boolean } {
+  let answered = false
+  const outcome = stopped.then((value) => {
+    answered = true
+    return value
+  })
+  return { outcome, answered: () => answered }
+}
+
 test("each kind of session answers whether it can be stopped, and why", async () => {
   const rig = await bridge()
   try {
@@ -570,6 +618,196 @@ test("a Stop's answer waits until its withdrawal is on disk, however slow the re
     release.resolve()
     written.resolve()
     rig.close()
+  }
+})
+
+// A Stop names nothing of a Send whose line is still on its way to the bridge, and covers it while
+// this process's write holds it, so that no frame hands it over after the Stop. The save of that
+// cover fails: the cover stays in memory, and the save goes again on the turn file's write queue
+// until one lands; only then does the Stop answer, with no error reply. The session then restarts,
+// and the line on its way is lost with it: the restart reads the cover as the Stop's unknown mark,
+// the frame that comes back hands the bridge nothing, and the cannot-tell reply comes at the Send's
+// bound. Controls: a cover save whose failure only logs (`cover-save-logs`); a Stop that answers
+// before its save lands (`stop-answers-unsaved`); a save that does not go again (`save-once`).
+for (const receiptBridge of [false, true]) {
+  test(`a Stop whose save of its cover fails answers once a later save lands, and the covered Send is handed over no more after a session restart, its cannot-tell reply at its bound (${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"})`, async () => {
+    const id = messageId(1)
+    const key = `${id}#1`
+    const since = Date.now()
+    let clock = since
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      receiptBridge,
+      now: () => clock,
+    })
+    const sent = rig.delivery.enqueue(send(1), openDelivery).catch(() => undefined)
+    let restored: UserTurnStateFile | undefined
+    try {
+      await rig.next(0)
+      const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
+      const stop = await rig.next(1)
+      const allowSaves = refuseSaves(rig.stateFile)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+      await until(
+        "the Stop's answer or its failed save",
+        () => stopped.answered() || stopSaveFailed(rig.logs),
+      )
+      expect(stopped.answered()).toBe(false)
+      expect(rig.state.coveredByStop(key)).toBe(true)
+      await allowSaves()
+      expect(await stopped.outcome).toEqual({
+        outcome: "stopped",
+        withdrawn: [],
+        withdrawn_attempts: [],
+      })
+      expect(rig.replies).toEqual([])
+      restored = await readUserTurnState(rig.stateFile)
+    } finally {
+      rig.close()
+    }
+    // The session restarts from the file this process saved, beside a bridge that lost the line on
+    // its way; what this process does as it ends goes to no file the next one reads.
+    await sent
+    const resumed = await bridge(undefined, undefined, {
+      receipts: true,
+      receiptBridge,
+      now: () => clock,
+      restored,
+    })
+    const cannotTell = () =>
+      resumed.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY).length
+    try {
+      expect(resumed.state.leftUnknownByStop(key)).toBe(true)
+      await sendAgain(resumed.requests, () => resumed.delivery.enqueue(send(1), openDelivery))
+      expect(resumed.requests).toEqual([])
+      clock = since + UNKNOWN_SEND_BOUND_MS - 1
+      await resumed.router.recover()
+      await resumed.router.idle()
+      expect(cannotTell()).toBe(0)
+      clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+      await resumed.router.recover()
+      await resumed.router.idle()
+      expect(cannotTell()).toBe(1)
+      expect(resumed.requests).toEqual([])
+    } finally {
+      resumed.close()
+    }
+  })
+}
+
+// A restarted process holds a Send's reservation whose frame has not come back, and a Stop
+// withdraws it by the session's own record. The save of that withdrawal fails: the withdrawal
+// stays in memory while the save goes again on the turn file's write queue, so the frame that comes
+// back meanwhile reads it and hands the bridge nothing, and the Stop names the Send once a save
+// lands, with no error reply. Controls: a failed save that takes the withdrawal back
+// (`save-takes-back`); a Stop that answers before its save lands (`stop-answers-unsaved`); a save
+// that does not go again (`save-once`).
+test("a Stop whose save of its withdrawal of a restored reservation fails keeps the withdrawal, so the frame coming back hands the bridge nothing, and names the Send once a later save lands", async () => {
+  const id = messageId(1)
+  const key = `${id}#1`
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: reservedAttempt(id, 1),
+    nativeRows: new Set(),
+  })
+  try {
+    const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
+    const stop = await rig.next(0)
+    const allowSaves = refuseSaves(rig.stateFile)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    await until(
+      "the Stop's answer or its failed save",
+      () => stopped.answered() || stopSaveFailed(rig.logs),
+    )
+    expect(stopped.answered()).toBe(false)
+    expect(rig.state.withdrawal(key)).toBe("")
+    await sendAgain(rig.requests, () => rig.delivery.enqueue(send(1), openDelivery))
+    expect(rig.requests).toHaveLength(1)
+    await allowSaves()
+    expect(await stopped.outcome).toEqual({
+      outcome: "stopped",
+      withdrawn: [id],
+      withdrawn_attempts: [1],
+    })
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[key, ""]])
+    expect(rig.replies).toEqual([])
+    expect(rig.requests).toHaveLength(1)
+  } finally {
+    rig.close()
+  }
+})
+
+// Beside a bridge that takes receipts, the bridge refuses a Send's line having written nothing,
+// and the frame goes back to the relay. A Stop withdraws the reservation by the session's own
+// record. A save queued before the Stop's own takes its snapshot once the withdrawal is in memory,
+// so it lands the withdrawal, and the Stop's own save then fails. The withdrawal stays in memory,
+// so the frame that comes back hands the bridge nothing, and the Stop names the Send once a later
+// save lands: the Send never runs, and its one answer is the Stop's, also after a restart.
+// Controls: a failed save that takes the withdrawal back (`save-takes-back`); a Stop that answers
+// before its save lands (`stop-answers-unsaved`); a save that does not go again (`save-once`).
+test("beside a bridge that takes receipts, a Stop's withdrawal that an earlier save landed and whose own save then fails is kept, so the Send never runs, and the Stop names it once a later save lands", async () => {
+  const id = messageId(1)
+  const key = `${id}#1`
+  const stateFile = join(scratch(), "turns.json")
+  let allowSaves: (() => Promise<void>) | undefined
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    receiptBridge: true,
+    stateFile,
+    atWithdrawal: (state) => {
+      void state.queuedAtHost(`${messageId(2)}#1`)
+      // A step of the write queue between that save and the Stop's own, which starts no command.
+      void state.startCommand(
+        `${messageId(3)}#1`,
+        () => {
+          allowSaves ??= refuseSaves(stateFile)
+          return false
+        },
+        () => undefined,
+      )
+    },
+  })
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery)
+    ;(await rig.next(0)).answer({ ok: false, error: "Claude Code did not take this delivery" })
+    await sent.catch(() => undefined)
+    expect(rig.router.canWithdraw(key)).toBe(true)
+    const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
+    const stop = await rig.next(1)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    await until(
+      "the Stop's answer or its failed save",
+      () => stopped.answered() || stopSaveFailed(rig.logs),
+    )
+    expect(stopped.answered()).toBe(false)
+    expect(rig.state.withdrawal(key)).toBe("")
+    await sendAgain(rig.requests, () => rig.delivery.enqueue(send(1), openDelivery))
+    expect(rig.requests).toHaveLength(2)
+    await allowSaves?.()
+    expect(await stopped.outcome).toEqual({
+      outcome: "stopped",
+      withdrawn: [id],
+      withdrawn_attempts: [1],
+    })
+    expect(rig.replies).toEqual([])
+    expect(rig.requests).toHaveLength(2)
+  } finally {
+    rig.close()
+  }
+  const restarted = await bridge(undefined, undefined, {
+    receipts: true,
+    receiptBridge: true,
+    restored: await readUserTurnState(stateFile),
+    nativeRows: new Set(),
+  })
+  try {
+    await restarted.router.recover()
+    await restarted.router.idle()
+    expect(restarted.state.withdrawal(key)).toBe("")
+    expect(restarted.replies).toEqual([])
+    expect(restarted.requests).toEqual([])
+  } finally {
+    restarted.close()
   }
 })
 
@@ -853,47 +1091,45 @@ test("a Stop of a message whose attempt a restored file of receipt states watche
 })
 
 // The Stop names a Send only once the session's record of its withdrawal is on disk, since Dispatch
-// marks Not run every message the answer names. A Send whose record could not be written is left
-// out of the answer, and its frame, which has read the withdrawal already, never writes it: the
-// Send is answered with an error reply on its attempt instead, so the person is told it did not run.
-test("a Stop whose withdrawal record could not be written leaves the Send out of its answer and answers it with an error reply", async () => {
+// marks Not run every message the answer names. A save of that record that fails goes again on the
+// turn file's write queue until one lands, with the withdrawal kept meanwhile, so the frame, which
+// has read it, never writes the Send: the Stop answers once the save lands, naming the Send, and no
+// error reply is posted. Controls: a Stop that answers before its save lands
+// (`stop-answers-unsaved`); a save that does not go again (`save-once`).
+test("a Stop whose save of its withdrawal of a waiting Send fails names the Send once a later save lands, with no error reply", async () => {
   const acceptance = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const written = Promise.withResolvers<void>()
-  void written.promise.catch(() => undefined)
-  const rig = await bridge(
-    async () => {
-      acceptance.resolve()
-      await release.promise
-    },
-    { entered: () => written.reject(new Error("the disk is full")), written: written.promise },
-  )
+  const rig = await bridge(async () => {
+    acceptance.resolve()
+    await release.promise
+  })
   try {
     const sent = rig.delivery.enqueue(send(1), openDelivery)
     await acceptance.promise
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
     const stop = await rig.next(0)
+    const allowSaves = refuseSaves(rig.stateFile)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
-    expect(rig.logs).toContain(
-      `envoy-channel: could not record that a Stop withdrew message ${messageId(1)} — the disk is full\n`,
+    await until(
+      "the Stop's answer or its failed save",
+      () => stopped.answered() || stopSaveFailed(rig.logs),
     )
-    // The error reply is one action on the attempt's owner, which the open accept holds.
+    expect(stopped.answered()).toBe(false)
+    await allowSaves()
+    expect(await stopped.outcome).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1)],
+      withdrawn_attempts: [1],
+    })
+    expect(await sent).toBe("withdrawn")
     release.resolve()
-    expect(await sent).toBe("refused")
-    expect(rig.replies).toEqual([
-      {
-        id: messageId(1),
-        error:
-          "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
-      },
-    ])
     // The next line the bridge is handed is this notice: the Send never reached it.
     const notice = rig.delivery.notice("non-person message")
     const next = await rig.next(1)
     expect(next.line.content).toBe("non-person message")
     next.answer({ ok: true })
     await notice
+    expect(rig.replies).toEqual([])
   } finally {
     release.resolve()
     rig.close()
@@ -2005,33 +2241,38 @@ test("a Send a not_taken Stop gave back gets no withdrawal record and no reply",
   }
 })
 
-// A Send the bridge withdrew whose withdrawal this server could not record is left out of the
-// Stop's answer, so Dispatch does not mark it Not run: its frame posts the bridge's reason as the
-// refusal instead, and no answer names a Send a restart could find unrecorded.
-test("a Send the bridge withdrew whose withdrawal record could not be written is left out of the Stop's answer and refused with the bridge's reason", async () => {
-  const written = Promise.withResolvers<void>()
-  void written.promise.catch(() => undefined)
+// The bridge keeps no record of a Send it withdrew, so the Stop names it once this server's own
+// record of the withdrawal is on disk. A save of that record that fails goes again until one lands,
+// with the withdrawal kept meanwhile: the Stop names the Send then, and its frame settles in
+// silence, with neither the bridge's reason nor the Stop's error reply. Controls: a Stop that
+// answers before its save lands (`stop-answers-unsaved`); a save that does not go again
+// (`save-once`).
+test("a Send the bridge withdrew whose withdrawal's save fails is named by the Stop once a later save lands, and its frame settles with no reply", async () => {
   const id = messageId(302)
   const reason = `withdrawn by a stop of turn ${TURN}`
-  const rig = await bridge(undefined, {
-    entered: () => written.reject(new Error("the disk is full")),
-    written: written.promise,
-  })
+  const rig = await bridge()
   try {
     const sent = rig.delivery.enqueue(send(302), openDelivery)
     const line = await rig.next(0)
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
     const stop = await rig.next(1)
+    const allowSaves = refuseSaves(rig.stateFile)
     line.answer({ ok: false, code: "withdrawn", error: reason })
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
-    expect(await sent).toBe("refused")
-    expect(rig.replies).toEqual([{ id, error: expect.stringContaining(reason) }])
-    expect(rig.logs).toContain(
-      `envoy-channel: could not record that a Stop withdrew message ${id} — the disk is full\n`,
+    await until(
+      "the Stop's answer or its failed save",
+      () => stopped.answered() || stopSaveFailed(rig.logs),
     )
+    expect(stopped.answered()).toBe(false)
+    await allowSaves()
+    expect(await stopped.outcome).toEqual({
+      outcome: "stopped",
+      withdrawn: [id],
+      withdrawn_attempts: [1],
+    })
+    expect(await sent).toBe("withdrawn")
+    expect(rig.replies).toEqual([])
   } finally {
-    written.resolve()
     rig.close()
   }
 })
@@ -3353,9 +3594,10 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
 })
 
 // The mod's commit names every waiting message the withdrawal was armed with. As on the bridge
-// path, the stop's answer names one of them only once its withdrawal's record is on disk: one
-// whose record could not be written is left out, so Dispatch does not mark it Not run.
-test("a tmux stop's answer leaves out each armed waiting message whose withdrawal record is not on disk", async () => {
+// path, the stop's answer names those the queue's records name (`StopQueueMark.finish`), and no
+// other: one the queue leaves out, as past the most an answer can name, is not named, so Dispatch
+// does not mark it Not run.
+test("a tmux stop's answer leaves out each armed waiting message the queue's records leave out", async () => {
   const terminal = terminalStop({
     mark: () => ({
       ids: async () => [20, 21].map((sequence) => ({ id: messageId(sequence), attempt: 1 })),
@@ -3647,10 +3889,9 @@ for (const [scenario, title, attempts, expectedAttempts] of [
 /** A terminal session's queue over a router whose mod takes each person's Send as `write` says,
  *  by default storing it as an unread row (`keep`). `unread` holds the message of each row the mod
  *  stored, and `written` each message the mod was handed, in order. `restored` is an attempt the
- *  session holds reserved from before a restart. `withdraw`, where given, stands in for the turn
- *  state's record of a Stop's withdrawal. `stateFile` resumes that file, and `now` times its
- *  withdrawals. Dispatch answers each accept and each recovery with a pending write receipt; its
- *  thread holds attempt 1 delivered, with no reply, and withdrawn at `withdrawnAt` where given,
+ *  session holds reserved from before a restart. `stateFile` resumes that file, and `now` times
+ *  its withdrawals. Dispatch answers each accept and each recovery with a pending write receipt;
+ *  its thread holds attempt 1 delivered, with no reply, and withdrawn at `withdrawnAt` where given,
  *  as Dispatch records a Stop's answer that named it (`withdrawn_at`). Each recovery of an
  *  attempt waits for `recovering`, then merges `recovered` into its answer. Replies wait for
  *  `replying` before they enter `replies`; `replyAttempts` records their actual attempt keys.
@@ -3661,7 +3902,6 @@ async function terminalSession(
     readonly write?: (
       keep: () => ModCallResults["session.message"],
     ) => Promise<ModCallResults["session.message"]>
-    readonly withdraw?: UserTurnState["withdraw"]
     readonly stateFile?: string
     readonly now?: () => number
     readonly replying?: () => void | Promise<void>
@@ -3678,9 +3918,14 @@ async function terminalSession(
   const unread: string[] = []
   const written: ModCallArguments["session.message"][] = []
   const stateFile = input.stateFile ?? join(scratch(), "turns.json")
-  const recorded = userTurnState(stateFile, await readUserTurnState(stateFile), input.now)
-  const state: UserTurnState =
-    input.withdraw === undefined ? recorded : { ...recorded, withdraw: input.withdraw }
+  const state = userTurnState(
+    stateFile,
+    await readUserTurnState(stateFile),
+    input.now,
+    undefined,
+    undefined,
+    { warn: (text) => logs.push(`envoy-channel: ${text}\n`) },
+  )
   const session = modSession({
     link: {
       connected: () => true,
@@ -3941,39 +4186,6 @@ test("a tmux Stop records the withdrawal of an attempt whose row the mod withdre
   }
 })
 
-// The answer names an attempt whose row the mod withdrew once the record of its withdrawal is on
-// disk, so that no frame of it under another event id writes the Send again. Here the mod stored
-// the row, the router posted its write receipt, and the record could not be written. No frame can
-// write a Send whose receipt Dispatch holds (`receiptConfirmed`), and the mod's note told the agent
-// not to act on the row: the answer names the attempt all the same, so Dispatch marks it Not run
-// rather than showing it delivered with no reply ever to come.
-test("a tmux Stop names an attempt whose row the mod withdrew and whose write is confirmed, though its withdrawal record could not be written", async () => {
-  const id = messageId(351)
-  const key = `${id}#1`
-  const session = await terminalSession({
-    withdraw: async () => {
-      throw new Error("the disk is full")
-    },
-  })
-  expect(await session.delivery.enqueue(send(351), openDelivery)).toBe(true)
-  expect(session.state.receiptConfirmed(key)).toBe(true)
-  const terminal = terminalStop({
-    mark: session.delivery.markWaitingPersonMessages,
-    unread: () => [...session.unread],
-  })
-  const pending = terminal.stop.stopTurn(TURN)
-  const { token } = await terminal.armed
-  await terminal.keyed
-  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id], rows: [id] } })
-  expect(await pending).toEqual({ outcome: "stopped", withdrawn: [id], withdrawn_attempts: [1] })
-  expect(session.logs).toContain(
-    `envoy-channel: could not record that a Stop withdrew message ${id} — the disk is full\n`,
-  )
-  expect(session.state.withdrawal(key)).toBeUndefined()
-  await settled()
-  expect(session.replies).toEqual([])
-})
-
 // Dispatch confirmed the native write, but never received the Stop's answer. The saved withdrawal
 // owes that answer apart from the write receipt, after its original window, not the restart's.
 test("a confirmed unread row whose Stop answer is lost across a restart gets the error reply after the saved window and not before", async () => {
@@ -4122,28 +4334,29 @@ test("a row whose write is recorded after the Stop withdrew and named it, and wh
 })
 
 // The mod stored the row of a person's Send and its answer to that write was lost, so no write of
-// the attempt is recorded, and the record of the Stop's withdrawal could not be written either. A
-// frame of the attempt under another event id could still write the Send, so the answer leaves the
-// attempt out, and Dispatch does not mark it Not run. The mod's note told the agent not to act on
-// the row, and no recovery pass reads a withdrawal that is not recorded, so the Stop answers the
-// attempt with its error reply itself.
-test("a tmux Stop leaves out of its answer an attempt whose row the mod withdrew, whose write is not recorded and whose withdrawal record could not be written, and answers it with the Stop's error reply", async () => {
-  const id = messageId(360)
+// the attempt is recorded. A Stop's note withdraws the row, and the save of the Stop's record of
+// that withdrawal fails: the record stays in memory and goes again until a save lands, and the
+// Stop's answer names the attempt only then, with no error reply. A frame of the attempt under
+// another event id reads that record and hands the mod nothing. Controls: a Stop that answers
+// before its save lands (`stop-answers-unsaved`); a save that does not go again (`save-once`).
+test("a tmux Stop whose save of its record of a row the mod withdrew, whose write is not recorded, fails names the attempt once a later save lands, with no error reply, and a frame of it under another event id hands the mod nothing", async () => {
+  const sequence = 360
+  const id = messageId(sequence)
   const key = `${id}#1`
   const asked = Promise.withResolvers<void>()
   const lost = Promise.withResolvers<void>()
+  let writes = 0
   const session = await terminalSession({
     write: async (keep) => {
-      keep()
+      const row = keep()
+      writes += 1
+      if (writes > 1) return row
       asked.resolve()
       await lost.promise
       throw new Error("the mod link closed before the mod answered")
     },
-    withdraw: async () => {
-      throw new Error("the disk is full")
-    },
   })
-  const first = session.delivery.enqueue(send(360), openDelivery)
+  const first = session.delivery.enqueue(send(sequence), openDelivery)
   void first.catch(() => undefined)
   try {
     await asked.promise
@@ -4151,22 +4364,36 @@ test("a tmux Stop leaves out of its answer an attempt whose row the mod withdrew
       mark: session.delivery.markWaitingPersonMessages,
       unread: () => [...session.unread],
     })
-    const pending = terminal.stop.stopTurn(TURN)
+    const pending = watched(terminal.stop.stopTurn(TURN))
     const { token } = await terminal.armed
     await terminal.keyed
+    const allowSaves = refuseSaves(session.stateFile)
     terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [id], rows: [id] } })
-    expect(await pending).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    await until(
+      "the Stop's answer or its failed save",
+      () => pending.answered() || stopSaveFailed(session.logs),
+    )
+    expect(pending.answered()).toBe(false)
+    expect(session.state.withdrawal(key)).toBe("")
+    await allowSaves()
+    expect(await pending.outcome).toEqual({
+      outcome: "stopped",
+      withdrawn: [id],
+      withdrawn_attempts: [1],
+    })
     expect(session.state.nativeWritten(key)).toBe(false)
-    expect(session.state.receiptConfirmed(key)).toBe(false)
-    await waitFor(
-      async () => session.replies.length > 0,
-      "the Stop's error reply on the attempt its answer left out",
-    )
-    expect(session.replies).toEqual([{ id, error: STOP_WITHDREW_SEND }])
-    expect(session.state.withdrawal(key)).toBeUndefined()
-    expect(session.logs).toContain(
-      `envoy-channel: could not record that a Stop withdrew message ${id} — the disk is full\n`,
-    )
+    lost.resolve()
+    await expect(first).rejects.toThrow()
+    expect(
+      await session.delivery.enqueue(
+        send(sequence, { eventId: `event-${sequence}-again` }),
+        openDelivery,
+      ),
+    ).toBe("withdrawn")
+    expect(session.written).toHaveLength(1)
+    await session.router.recover()
+    expect(session.replies).toEqual([])
+    expect((await readUserTurnState(session.stateFile)).withdrawn).toEqual([[key, ""]])
   } finally {
     lost.resolve()
     await first.catch(() => undefined)

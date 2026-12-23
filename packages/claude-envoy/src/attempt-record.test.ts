@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { mkdir, rename, rm } from "node:fs/promises"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import {
   type AttemptRecord,
   type CannotTellCause,
@@ -579,16 +580,6 @@ const SAVES: readonly (readonly [
     { frame: "cannot-tell", pass: "cannot-tell" },
   ],
   [
-    "a Stop's withdrawal of a reserved attempt: the record is reserved again, so its frame hands it over",
-    async () => undefined,
-    (state) => state.withdraw(KEY, "withdrawn by a stop of turn t1"),
-    (state) => {
-      expect(state.record(KEY)?.state).toBe("reserved")
-      expect(state.withdrawal(KEY)).toBeUndefined()
-    },
-    { frame: "hand-over", pass: "nothing" },
-  ],
-  [
     "given-up, before its reply: the record goes back as it was, so no pass posts a reply the file does not hold",
     async () => undefined,
     (state) => state.oweGivenUpReply(KEY, "hook"),
@@ -613,6 +604,41 @@ test.each(SAVES)("a failed save of %s", async (_name, setup, act, after, next) =
     card: "none",
   })
   expect([decision.frame, decision.pass]).toEqual([next.frame, next.pass])
+})
+
+// A Stop's withdrawal is saved before the Stop answers. A save of it that fails leaves it in
+// memory and goes again until one lands, so the record reads withdrawn meanwhile, and the next
+// frame and pass of the attempt refuse it; the save that lands holds it. Control: a failed save
+// that takes the withdrawal back (`save-takes-back`).
+test("a failed save of a Stop's withdrawal of a reserved attempt: the record stays withdrawn, so its frame refuses it, and the save goes again until it lands", async () => {
+  const file = userTurnStateFile(turns(), "session")
+  const warnings: string[] = []
+  const state = userTurnState(
+    file,
+    await readUserTurnState(file),
+    undefined,
+    undefined,
+    undefined,
+    {
+      warn: (text) => warnings.push(text),
+    },
+  )
+  await state.handle(KEY)
+  await rm(file)
+  await mkdir(file)
+  const withdrawn = state.withdraw(KEY, "withdrawn by a stop of turn t1")
+  await until("the failed save", () => warnings.length > 0)
+  expect(state.record(KEY)?.state).toBe("withdrawn")
+  const decision = decide({
+    ...state.attemptFacts(KEY),
+    live: NOT_LIVE,
+    command: NO_COMMAND,
+    card: "none",
+  })
+  expect([decision.frame, decision.pass]).toEqual(["refuse", "nothing"])
+  await rm(file, { recursive: true })
+  await withdrawn
+  expect(userTurnState(file, await readUserTurnState(file)).record(KEY)?.state).toBe("withdrawn")
 })
 
 test("a failed save of cannot-tell owed, before its reply: no reply posts, and the record goes back to its link", async () => {
