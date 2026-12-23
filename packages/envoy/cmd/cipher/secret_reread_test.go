@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/secret_reread_test.go
-//
-// The reread a secret form sends after its write: signed by this process's broker identity where
-// it has one, since the broker says what it now serves only to a session, and sent with no proof
-// where it has none, which the broker takes all the same and answers 202, saying nothing more.
 package main
 
 import (

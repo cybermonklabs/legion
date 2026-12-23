@@ -68,8 +68,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rigHeadListener builds the checkout's listener and verifies its embedded revision and dirty bit.
-// Only the retry proof uses it, until the production listener pin carries the conditional route.
 func rigHeadListener(t *testing.T) (string, string) {
 	t.Helper()
 	root := proofCheckoutRoot(t)
@@ -103,30 +101,15 @@ func rigHeadListener(t *testing.T) (string, string) {
 	return binary, revision
 }
 
-// rigRoleStateHome is the state home a claim's panes keep, every generation the same one, as the
-// sandbox runtime keeps a role's under its scratch volume.
 func rigRoleStateHome(stateDir string, token claim.Token) string {
 	return filepath.Join(stateDir, "role-state", string(token))
 }
 
-// endRoleProcesses kills every process that generation left under stateHome, each whose
-// environment names stateHome as its XDG_STATE_HOME and generation as its LEGION_GENERATION, which
-// every process a pane starts inherits, and waits up to 5 s for them to go: what the generation's
-// PID namespace's end takes with it in a pod (internal/launcher's role-init, Kill(-1, SIGKILL) at
-// the generation's end), which a process-group kill does not reach — Oh My Pi's worker-daemon
-// broker and the named services it runs, each in a session of its own. The state home is the
-// claim's, every generation the same one, so the generation keeps the sweep to the namespace that
-// ended: a later generation of the claim that runs beside an earlier one's process keeps its
-// processes, as its own namespace does in a pod. It runs once the pane's process group has ended,
-// before the pane is reported gone, so no next launch of the claim starts while they run. It
-// answers the pids it killed.
 func endRoleProcesses(stateHome string, generation uint64) []int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
 	}
-	// Each variable as /proc/<pid>/environ holds it: NUL-terminated, and the first one or one after
-	// a NUL.
 	wanted := [][]byte{
 		[]byte("XDG_STATE_HOME=" + stateHome + "\x00"),
 		[]byte("LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + "\x00"),
@@ -155,10 +138,6 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 	return killed
 }
 
-// rigSecretFiles are the files the spec's secrets beside its boot token are written to, under
-// runtime.SecretsDir, each named as the tmux runtime names it (its secretFiles):
-// `<claim>-<lowercased name>`, sorted by name. The launch writes the boot token's itself, as
-// `<claim>` (bootTokenFile).
 func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	files := make([]runtime.SecretFile, 0, len(spec.Secrets))
 	for _, name := range slices.Sorted(maps.Keys(spec.Secrets)) {
@@ -171,16 +150,8 @@ func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFil
 	return files
 }
 
-// killGroup SIGKILLs the process group pid leads, as a person ends a process on its node.
 func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 
-// ---- the worker-stream relay ---------------------------------------------------------------------
-
-// rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
-// of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
-// (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. Unarmed, it carries every byte as it was sent; a proof may
-// arm it once to drop one claim's next plain agent_end line (dropTurnEnd).
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
@@ -190,29 +161,20 @@ type rigRelay struct {
 	mu    sync.Mutex
 	links []*relayLink
 	seq   int
-	// ends is the one armed drop, nil while none is, so a relay no proof arms reads no shim frame.
-	ends atomic.Pointer[relayEnds]
+	ends  atomic.Pointer[relayEnds]
 }
 
-// relayEnds is what the relay did with the plain agent_end lines claim's shims sent the daemon
-// once a proof armed the drop: the channel the drop is sent on, nil once the drop is made, and
-// when it carried each agent_end line after the drop. drop and carried are held under the
-// relay's mu.
 type relayEnds struct {
 	claim   claim.Token
 	drop    chan relayDrop
 	carried []time.Time
 }
 
-// relayDrop is the agent_end the relay dropped: when, and the connection that sent it.
 type relayDrop struct {
 	at   time.Time
 	conn string
 }
 
-// relayConn is the record of one connection the relay carried, named by the launch its boot
-// token was minted for (the token itself is never printed): what a check reads, as a copy
-// (connsOf).
 type relayConn struct {
 	id         int
 	bootToken  string
@@ -225,9 +187,6 @@ type relayConn struct {
 	toShim     []relayFrame
 }
 
-// relayLink is one connection while the relay carries it: its record and its two sockets. Its
-// own lock orders the daemon's socket arriving against an end, so an end that lands while the
-// relay is still dialling the daemon closes that socket too.
 type relayLink struct {
 	rec          relayConn
 	mu           sync.Mutex
@@ -235,13 +194,11 @@ type relayLink struct {
 	shim, daemon net.Conn
 }
 
-// relayFrame is one line the daemon sent a shim: when the relay carried it, and its type.
 type relayFrame struct {
 	at  time.Time
 	typ string
 }
 
-// label names a connection as a note prints it.
 func (c relayConn) label() string {
 	if !c.known {
 		return fmt.Sprintf("connection %d (a boot token the rig's launches never minted)", c.id)
@@ -249,8 +206,6 @@ func (c relayConn) label() string {
 	return fmt.Sprintf("connection %d (%s generation %d)", c.id, c.claim, c.generation)
 }
 
-// newRigRelay listens on a socket of its own, under a short directory: a unix socket's path is
-// bounded at about a hundred bytes. The test's cleanup closes it and every connection it carries.
 func newRigRelay(t *testing.T) *rigRelay {
 	t.Helper()
 	path := filepath.Join(shortTempDir(t), "relay.sock")
@@ -265,7 +220,6 @@ func newRigRelay(t *testing.T) *rigRelay {
 	return r
 }
 
-// setUpstream is the daemon's stream address, which every daemon boot hands its runtime.
 func (r *rigRelay) setUpstream(address string) { r.upstream.Store(address) }
 
 func (r *rigRelay) accept() {
@@ -288,7 +242,6 @@ func (r *rigRelay) close() {
 	}
 }
 
-// end closes both of the link's sockets, the daemon's once it has one.
 func (c *relayLink) end() {
 	c.mu.Lock()
 	c.ended = true
@@ -302,7 +255,6 @@ func (c *relayLink) end() {
 	}
 }
 
-// withDaemon records the daemon's socket, and answers false when the link has already ended.
 func (c *relayLink) withDaemon(daemon net.Conn) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -313,8 +265,6 @@ func (c *relayLink) withDaemon(daemon net.Conn) bool {
 	return true
 }
 
-// carry reads the shim's hello, names the connection by its boot token, dials the daemon, and
-// copies both ways until either side ends.
 func (r *rigRelay) carry(shim net.Conn) {
 	c := &relayLink{shim: shim, rec: relayConn{opened: time.Now()}}
 	r.mu.Lock()
@@ -372,8 +322,6 @@ func (r *rigRelay) carry(shim net.Conn) {
 	<-done
 }
 
-// copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
-// Of a shim's lines it drops the one agent_end line a proof armed a drop for (dropsEnd).
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
 	for {
 		line, err := from.ReadBytes('\n')
@@ -399,16 +347,8 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	}
 }
 
-// dropTurnEnd arms the relay to drop the next plain agent_end line a shim of token sends the
-// daemon, so the daemon never reads that turn's end, and fails t where a drop is already armed.
-// The channel receives the drop once it is made; endsCarried is every agent_end line of token's
-// the relay carried after it. Only a line whose own type is agent_end is dropped or recorded: an
-// agent_end too large for one line crosses as an rpc_chunk sequence, which the relay carries
-// whole, and then the channel stays empty.
 func (r *rigRelay) dropTurnEnd(t testing.TB, token claim.Token) <-chan relayDrop {
 	t.Helper()
-	// The caller's copy of the channel: once the record is published, dropsEnd sets its drop to
-	// nil under the relay's mu, so the record's field is no longer this function's to read.
 	drop := make(chan relayDrop, 1)
 	ends := &relayEnds{claim: token, drop: drop}
 	if !r.ends.CompareAndSwap(nil, ends) {
@@ -417,8 +357,6 @@ func (r *rigRelay) dropTurnEnd(t testing.TB, token claim.Token) <-chan relayDrop
 	return drop
 }
 
-// endsCarried is when the relay carried each agent_end line of token's to the daemon after the
-// one it dropped (dropTurnEnd), oldest first.
 func (r *rigRelay) endsCarried(token claim.Token) []time.Time {
 	ends := r.ends.Load()
 	if ends == nil || ends.claim != token {
@@ -429,10 +367,6 @@ func (r *rigRelay) endsCarried(token claim.Token) []time.Time {
 	return slices.Clone(ends.carried)
 }
 
-// dropsEnd reads one line c's shim sent and answers whether the relay drops it: the armed claim's
-// first agent_end line since the drop was armed. It records each later agent_end line of that
-// claim's, which the relay carries. c's claim is read without the lock: carry sets it before it
-// starts either copy.
 func (r *rigRelay) dropsEnd(c *relayLink, line []byte) bool {
 	ends := r.ends.Load()
 	if ends == nil || c.rec.claim != ends.claim {
@@ -453,8 +387,6 @@ func (r *rigRelay) dropsEnd(c *relayLink, line []byte) bool {
 	return true
 }
 
-// relayFrameOf is the record of one line: its type, read without the frame's own rules, so a line
-// no frame decodes is still recorded.
 func relayFrameOf(line []byte) relayFrame {
 	var head struct {
 		Type string `json:"type"`
@@ -463,7 +395,6 @@ func relayFrameOf(line []byte) relayFrame {
 	return relayFrame{at: time.Now(), typ: head.Type}
 }
 
-// connsOf is a copy of the record of every connection bootToken's shims made, oldest first.
 func (r *rigRelay) connsOf(bootToken string) []relayConn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -478,7 +409,6 @@ func (r *rigRelay) connsOf(bootToken string) []relayConn {
 	return conns
 }
 
-// firstFrame is the first frame of typ the daemon sent c, and whether there was one.
 func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 	for _, f := range c.toShim {
 		if f.typ == typ {
@@ -488,15 +418,6 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 	return relayFrame{}, false
 }
 
-// ---- the listener's front ------------------------------------------------------------------------
-
-// rigFront is the address every pane and the daemon reach the listener at: a reverse proxy that
-// carries every request to the real listener unchanged, but where a check blocks a session's
-// registrations (blockRegistrations): its registration and its role claim
-// (`/v1/interests/subscribe`, `/v1/roles/set`, each naming the session in its body) end with the
-// connection closed and no answer, as a listener the session cannot reach ends them, while every
-// other session and every read go through. A check can instead hold a role claim without closing
-// its connection (blockRole), until it releases the request.
 type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
@@ -509,15 +430,12 @@ type rigFront struct {
 	roleReset    *rigRoleReset
 }
 
-// rigFrontRefusal is one request the front ended for a blocked session.
 type rigFrontRefusal struct {
 	at      time.Time
 	session string
 	path    string
 }
 
-// rigRoleReset holds the first selected claim until the test records the worker's identity, then
-// resets two attempts of that call. A single reset is not enough: main retries once in the client.
 type rigRoleReset struct {
 	role         string
 	remaining    int
@@ -552,8 +470,6 @@ func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
 	return slices.Clone(r.conditionals)
 }
 
-// newRigFront serves the front at a loopback address of its own (testport.ListenLoopback,
-// docs/testing/the-fixtures-a-test-takes-rather-than-copies.md) until the test ends.
 func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Helper()
 	target, err := url.Parse(listenerURL)
@@ -566,8 +482,6 @@ func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	}
 	f := &rigFront{proxy: httputil.NewSingleHostReverseProxy(target), blocked: map[string]bool{}, blockedRoles: map[string]chan struct{}{}, roleSeen: map[string]bool{}}
 	server := httptest.NewUnstartedServer(f)
-	// The unstarted server has bound 127.0.0.1 itself, which a stray client of another test can
-	// reach; that socket is closed unused, and the front serves on its own address.
 	_ = server.Listener.Close()
 	server.Listener = listener
 	server.Start()
@@ -633,9 +547,6 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		if blocked {
-			// The connection is closed with nothing written on it, as an unreachable listener
-			// leaves the request. A writer that cannot be hijacked is aborted instead, which the
-			// server ends the same way.
 			if hijacker, ok := w.(http.Hijacker); ok {
 				if conn, _, err := hijacker.Hijack(); err == nil {
 					if injected != nil {
@@ -658,21 +569,18 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	f.proxy.ServeHTTP(w, req)
 }
 
-// blockRegistrations ends every registration and role claim of session until unblock.
 func (f *rigFront) blockRegistrations(session string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.blocked[session] = true
 }
 
-// unblock lets session's registrations and role claims through again.
 func (f *rigFront) unblock(session string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.blocked, session)
 }
 
-// blockRole holds claims of role until the proof lets them through.
 func (f *rigFront) blockRole(role claim.Token) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -704,7 +612,6 @@ func (f *rigFront) heldRole(role claim.Token) bool {
 	return f.roleSeen[string(role)]
 }
 
-// refusals is every request the front ended for session, oldest first.
 func (f *rigFront) refusals(session string) []rigFrontRefusal {
 	f.mu.Lock()
 	defer f.mu.Unlock()

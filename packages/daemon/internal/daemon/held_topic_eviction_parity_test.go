@@ -75,7 +75,6 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 	publisher := &holderPublisher{}
 	publisher.holdBy(func() string { return "ses-listener" })
 	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
-	// Start from a captured publish to isolate the held-topic gate on both attempts.
 	row := mustOutboxRow(t, "LEGION-209", record.RoleMessage{Role: string(token), Body: "message"}, time.Time{})
 	row.FirstPublish = &record.FirstPublish{Message: "message", Payload: `"payload"`, DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 	topic := notify.RoleTopicPrefix + string(token)

@@ -22,24 +22,17 @@ import (
 	"time"
 )
 
-// bucket stands in for one Cloud Storage bucket as the store reaches it: the S3 calls ClickHouse's
-// BACKUP and RESTORE make of the XML API, path-style (/<bucket>/<key>), with any signature; the two
-// calls the backup script makes of the JSON API, a listing of a prefix, a page at a time, and the
-// delete of an object, each with the token the stand-in's metadata server gives; and that metadata
-// server. A call it does not serve fails the test.
 type bucket struct {
 	URL string
 	t   *testing.T
 
-	mu      sync.Mutex
-	objects map[string][]byte
-	uploads map[string]map[int][]byte
-	deleted int
-	// laterPage, when set, is the body every page of a listing but the first answers, with 200.
+	mu        sync.Mutex
+	objects   map[string][]byte
+	uploads   map[string]map[int][]byte
+	deleted   int
 	laterPage *string
 }
 
-// setLaterPage has every later page of a listing answer page, with 200, until clearLaterPage.
 func (b *bucket) setLaterPage(page string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -52,10 +45,8 @@ func (b *bucket) clearLaterPage() {
 	b.laterPage = nil
 }
 
-// bucketToken is the token the stand-in's metadata server gives and its JSON API requires.
 const bucketToken = "stand-in-token"
 
-// bucketPage is how many names one page of a listing holds, few, so the script reads more than one.
 const bucketPage = 2
 
 func newBucket(t *testing.T) *bucket {
@@ -66,7 +57,6 @@ func newBucket(t *testing.T) *bucket {
 	return b
 }
 
-// names are the objects' names, sorted.
 func (b *bucket) names() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -78,7 +68,6 @@ func (b *bucket) names() []string {
 	return names
 }
 
-// deletes counts the JSON API's deletes.
 func (b *bucket) deletes() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -119,7 +108,6 @@ func (b *bucket) token(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"access_token": bucketToken, "expires_in": 3599, "token_type": "Bearer"})
 }
 
-// jsonAPI serves a listing (rest empty) and a delete (rest /<escaped name>).
 func (b *bucket) jsonAPI(w http.ResponseWriter, r *http.Request, rest string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -163,8 +151,6 @@ func (b *bucket) jsonAPI(w http.ResponseWriter, r *http.Request, rest string) {
 	}
 }
 
-// s3 serves the object calls of the XML API: a put, a multipart upload's start, parts, end and
-// abort, a head, a get with or without a range, and a delete.
 func (b *bucket) s3(w http.ResponseWriter, r *http.Request, key string) {
 	query := r.URL.Query()
 	body, err := io.ReadAll(r.Body)
@@ -246,7 +232,6 @@ func (b *bucket) s3(w http.ResponseWriter, r *http.Request, key string) {
 	}
 }
 
-// list serves ListObjectsV2 of a prefix, whole.
 func (b *bucket) list(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

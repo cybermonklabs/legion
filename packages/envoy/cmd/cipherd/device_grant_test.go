@@ -1,10 +1,3 @@
-// device_grant_test.go drives the REAL compiled broker in both states BROKER_MACHINE_LOGIN_URL
-// puts it in, over HTTP on a real Postgres: with no page for a person to type a code into the
-// broker starts, serves no device authorization route at all and says so in its RFC 8414
-// metadata; with one it serves the device grant as it always has and names it there. It also
-// drives the other kind of listed caller, a machine holding a Google identity token, through the
-// introspection route the Envoy listener reads tokens back on. Nothing here is a unit test — the
-// binary is the one cmd/cipherd builds and every request crosses a socket.
 package main
 
 import (

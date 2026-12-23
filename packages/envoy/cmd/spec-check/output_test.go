@@ -35,11 +35,6 @@ func (w *failsOnceWriter) Write(p []byte) (int, error) {
 	return w.took.Write(p)
 }
 
-// A standard output that fails one write and takes the next ones gets no text after the failed
-// write, and the subcommand exits 2 with the one line that names that write: output keeps the
-// first error and takes no write after it. compare over not-in-files writes three lines. The test
-// sets GITHUB_ACTIONS to the empty value, so compare runs in a CI job too, and it does not run in
-// parallel, since it changes the environment.
 func TestAStandardOutputThatFailsOnceTakesNoLaterText(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "")
 	dir := fixture(t, "compare", "not-in-files")
@@ -52,12 +47,6 @@ func TestAStandardOutputThatFailsOnceTakesNoLaterText(t *testing.T) {
 	}
 }
 
-// Standard output is the product of each subcommand but print: the lines that a caller reads and
-// the JSON of checks; print's product is the spec files, and its standard output names what it
-// wrote. So a subcommand whose standard output takes none of its text, or a part, exits 2 with one
-// line on standard error that names it, and its other lines stay as they are. A standard output
-// that takes the text gets it byte for byte. The test sets GITHUB_ACTIONS to the empty value, so
-// compare runs in a CI job too, and it does not run in parallel, since it changes the environment.
 // If this test fails because it is brittle, delete it.
 func TestEachSubcommandReportsAStandardOutputThatTakesNoText(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "")
@@ -98,9 +87,6 @@ func TestEachSubcommandReportsAStandardOutputThatTakesNoText(t *testing.T) {
 	}
 }
 
-// The built command reports a standard output on a full device, /dev/full, as the deep review
-// found print did not: exit 2 and the line on standard error. A system with no /dev/full skips the
-// test, and fails it in a CI job, whose runner has the device (skipOutsideCI).
 func TestTheBuiltBinaryReportsAFullStandardOutput(t *testing.T) {
 	t.Parallel()
 	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)

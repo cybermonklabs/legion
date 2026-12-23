@@ -1,9 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_test.go
-//
-// The key `enroll --pod` enrols, against the real broker (ciphertest.NewRig: real handlers, real
-// Postgres). It skips without BROKER_TEST_DATABASE_URL, as every rig test does.
 package main
 
 import (

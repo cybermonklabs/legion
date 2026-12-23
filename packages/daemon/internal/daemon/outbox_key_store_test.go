@@ -27,12 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// streamStandIn is the Envoy listener in front of the notification stream, as a controller notice
-// meets it: every role lookup names ses_controller, live, and a publish is stored under the message
-// id of its dedupe key unless the stream holds a message under that id already, which it answers
-// as a duplicate and stores nothing (packages/envoy/cmd/listener's ForwardMsgID and KeptMsgID, and
-// the stream's 72-hour duplicate window). With maybeStored, the first publish of each key is
-// stored and answered 503 maybe_stored, as a listener whose bus did not acknowledge the write.
 type streamStandIn struct {
 	mu          sync.Mutex
 	maybeStored bool
@@ -72,16 +66,12 @@ func (s *streamStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{}`)
 }
 
-// publishes is every publish the stand-in was sent, in order, and how many messages the stream
-// stored.
 func (s *streamStandIn) publishes() ([]controllerRolePublish, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]controllerRolePublish(nil), s.sent...), len(s.stored)
 }
 
-// streamOutbox is an outbox over a store of its own, cloned from the package's migrated template,
-// with a registered controller, publishing to the stand-in at url.
 func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -90,20 +80,15 @@ func streamOutbox(t *testing.T, url string, now func() time.Time) *outbox {
 		notices: notify.New(url, ""), project: "legion", now: now}
 }
 
-// rowReader is what reads one row of the store: a pool of either kind, or a transaction.
 type rowReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// rowKey is the key outbox row id must go out under: legion-outbox:<id>:<created_at>, its
-// created_at as Postgres stored it, in integer microseconds since the epoch. It reads the row, so
-// it is called while the row is still queued.
 func rowKey(t testing.TB, pool rowReader, id int64) string {
 	t.Helper()
 	return fmt.Sprintf("legion-outbox:%d:%d", id, rowCreatedAt(t, pool, id).UnixMicro())
 }
 
-// rowCreatedAt is outbox row id's created_at as Postgres stored it.
 func rowCreatedAt(t testing.TB, pool rowReader, id int64) time.Time {
 	t.Helper()
 	var createdAt time.Time
@@ -129,14 +114,6 @@ func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at
 	return row
 }
 
-// A store made afresh behind the same daemon, or cloned from the same template or backup, counts
-// its outbox rows on from the same number, so its first notice to a role has the id the other
-// store's first notice had. The listener forwards and keeps a role message under the message id of
-// its dedupe key, and the stream drops a second message under one message id inside its 72-hour
-// duplicate window, answering it with the first one's copy: a dedupe key that names the row's id
-// alone would lose the second store's notice to the first one's. So each notice goes under its row's
-// id and its created_at, which Postgres stamped (the rows here take the database's now(), since
-// mustOutboxRow gives no created_at), and both are stored.
 func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -175,10 +152,6 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	}
 }
 
-// A row the outbox runs again, here after the listener stored its first publish and answered it
-// 503 maybe_stored, goes out under the key its first attempt had, though the runner's clock moved
-// an hour between them: the key is built from the row's stored created_at, never from the clock, so
-// the stream drops the retry as a duplicate and the holder receives the notice once.
 func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{maybeStored: true}
@@ -211,8 +184,6 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	}
 }
 
-// Two rows one transaction writes share its now(), so their created_at is one; their ids still
-// differ, and so do their keys: both notices are stored.
 func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -267,9 +238,6 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	}
 }
 
-// A store restored from a backup taken after a row was written holds that row again, with its id
-// and its created_at. The old store published it already, so the restored store's publish goes out
-// under the same key, and the stream drops it as the duplicate it is.
 func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -310,11 +278,6 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	}
 }
 
-// A listener reports a forward it could not complete under the dedupe key the publish carried. A
-// report of a publish this daemon made before a restart is held again by the runner after it, on
-// the same store: the store keeps the key it published under. A report naming the same row's id
-// with another time is another store's row of that id, and queues nothing. The copy goes out under
-// the key of the row it copies, so a session that did get the forward recognises it.
 func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -367,10 +330,6 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	}
 }
 
-// The controller reads a notice back by the key its delivery named: its row's id and created_at,
-// or the row's id alone, the key a release before this one published. A key that names the row's
-// id with another time is another store's row of that id, and the daemon published no notice under
-// it (NOTICE_NOT_FOUND).
 func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
 	t.Parallel()
 	clock := time.Now().UTC()
@@ -419,11 +378,6 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	}
 }
 
-// A notice row can retry for most of the stream's 72 hours before a publish of it is forwarded, and
-// the listener can report that forward up to 72 hours after it. Each attempt keeps the row's key
-// afresh (store.KeepPublishedNoticeKey), so the report finds it kept: here the retry comes 71 hours
-// after the first attempt and the report two hours after the retry, 73 hours after the first
-// attempt, and the notice is queued again.
 func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
