@@ -496,8 +496,8 @@ function retiredClaimRefusal(error: unknown): boolean {
  * end when it is in a turn (`refreshPlugin` and `sendPending` in the daemon's
  * `internal/supervise/`). A Claude Code role in a pod installs no plugin (`NoPluginInstall`): its
  * plugin is its image's own claude-envoy, which only a pod update round or the issue's next pod
- * replaces. An operator's stop and retry of an Oh My Pi claim also relaunches its process onto the
- * daemon's plugin. A process below the daemon gets a newer build only in one of these ways. A
+ * replaces. Any other launch of an Oh My Pi claim, such as an operator's stop and retry or the
+ * start after a project pause, also runs the daemon's plugin; waiting alone updates nothing. A
  * process above the daemon is told that the daemon is
  * older and nothing of a cure: an Oh My Pi process the daemon relaunches goes onto the daemon's
  * plugin even where that plugin is older than this build. */
@@ -506,7 +506,7 @@ function contractStanding(mine: number, daemon: number | undefined): string {
     return `This build speaks daemon API contract ${mine}. The daemon stated no contract, so this build cannot say which side is behind.`;
   }
   if (mine < daemon) {
-    return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. This process is behind the daemon. Nothing updates it while it waits: it moves to a newer build only when the daemon relaunches it for a task that needs a newer contract, when its pod is replaced, or when an operator stops and retries its claim.`;
+    return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. This process is behind the daemon, and waiting does not update it. If its launch installs the daemon's plugin, its next launch runs the newer build: the relaunch the daemon makes for a task that needs a newer contract, or any other, such as after a project pause or an operator's stop and retry. A Claude Code role in a pod runs its image's plugin and gets a newer build only when its pod is replaced.`;
   }
   if (mine > daemon) {
     return `This build speaks daemon API contract ${mine}. The daemon speaks ${daemon}. The daemon is older than this build.`;

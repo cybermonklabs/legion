@@ -1608,10 +1608,10 @@ async function refusalFrom(daemonContract: number | undefined): Promise<Error> {
 /** A value only the body carries: no refusal message may quote it. */
 const BODY_SECRET = fixtureSecret("body");
 
-/** What a refusal tells a process below the daemon: waiting does not update it, and the three
- * ways it moves to a newer build. */
+/** What a refusal tells a process below the daemon: waiting does not update it, which launch runs
+ * the newer build, and that a Claude Code role in a pod waits for its pod's replacement. */
 const BEHIND_THE_DAEMON =
-  "This process is behind the daemon. Nothing updates it while it waits: it moves to a newer build only when the daemon relaunches it for a task that needs a newer contract, when its pod is replaced, or when an operator stops and retries its claim.";
+  "This process is behind the daemon, and waiting does not update it. If its launch installs the daemon's plugin, its next launch runs the newer build: the relaunch the daemon makes for a task that needs a newer contract, or any other, such as after a project pause or an operator's stop and retry. A Claude Code role in a pod runs its image's plugin and gets a newer build only when its pod is replaced.";
 
 test("a refusal from a build below the daemon says waiting does not update the process", async () => {
   const refused = await refusalFrom(CONTRACT + 1);
