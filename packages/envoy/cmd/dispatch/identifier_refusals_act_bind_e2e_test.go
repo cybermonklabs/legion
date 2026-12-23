@@ -2382,7 +2382,8 @@ func TestActRowAgentPinsBindTheirOwnRequestsRead(t *testing.T) {
 // token stamps the token's last_used_at again once a minute has passed, so the row as the exchange
 // left it binds while a later form's read and a read when the comparison runs both hold that later
 // stamp; a read that holds the later stamp, an answer that matches neither read, and no read each
-// leave last_used_at a difference.
+// leave last_used_at a difference. Each token's expires_at binds to its own side's row
+// (actRowBindOwnRowTS), and an expiry another than its row's stays a difference.
 func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
 	t.Parallel()
 	const seq = 3242039
@@ -2393,31 +2394,32 @@ func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
 	lCreated, rCreated := start.Add(-2*time.Hour), start.Add(-90*time.Minute)
+	lExpires, rExpires := lCreated.Add(90*24*time.Hour), rCreated.Add(90*24*time.Hour)
 	lUsed, rUsed := lWin.Start.Add(time.Second), rWin.Start.Add(time.Second)
 	restamp := func(at time.Time) time.Time { return at.Add(90 * time.Second) }
 	lRows := func(used time.Time) actRowTokenRows {
-		return actRowTokenRows{name: {table: "agent_tokens", id: lID, prefix: lPrefix, createdAt: lCreated, lastUsedAt: &used}}
+		return actRowTokenRows{name: {table: "agent_tokens", id: lID, prefix: lPrefix, createdAt: lCreated, lastUsedAt: &used, expiresAt: &lExpires}}
 	}
 	rRows := func(used time.Time) actRowTokenRows {
-		return actRowTokenRows{name: {table: "agent_tokens", id: rID, prefix: rPrefix, createdAt: rCreated, lastUsedAt: &used}}
+		return actRowTokenRows{name: {table: "agent_tokens", id: rID, prefix: rPrefix, createdAt: rCreated, lastUsedAt: &used, expiresAt: &rExpires}}
 	}
-	item := func(id, prefix string, created, used time.Time) string {
-		return fmt.Sprintf(`{"id":%q,"name":%q,"prefix":%q,"created_at":%q,"last_used_at":%q}`,
-			id, name, prefix, created.Format(time.RFC3339Nano), used.Format(time.RFC3339Nano))
+	item := func(id, prefix string, created, used, expires time.Time) string {
+		return fmt.Sprintf(`{"id":%q,"name":%q,"prefix":%q,"created_at":%q,"last_used_at":%q,"expires_at":%q}`,
+			id, name, prefix, created.Format(time.RFC3339Nano), used.Format(time.RFC3339Nano), expires.Format(time.RFC3339Nano))
 	}
 	routes := []struct {
-		name  string
-		entry identifierInventoryEntry
-		path  string
-		body  func(item string) []byte
+		name        string
+		entry       identifierInventoryEntry
+		path, owned string
+		body        func(item string) []byte
 	}{
 		{
-			name: "v1-list", path: "$[0].last_used_at",
+			name: "v1-list", path: "$[0].last_used_at", owned: "$[0].expires_at",
 			entry: identifierInventoryEntry{Method: http.MethodGet, Pattern: "/api/v1/me/agent-tokens", Version: 1, Branch: "person-token"},
 			body:  func(item string) []byte { return []byte("[" + item + "]\n") },
 		},
 		{
-			name: "v2-list-head", path: "$.items[0].last_used_at",
+			name: "v2-list-head", path: "$.items[0].last_used_at", owned: "$.items[0].expires_at",
 			entry: identifierInventoryEntry{Method: http.MethodHead, Pattern: "/api/v2/me/agent-tokens", Version: 2, Branch: "person-token"},
 			body:  func(item string) []byte { return []byte(`{"items":[` + item + "]}\n") },
 		},
@@ -2446,7 +2448,7 @@ func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
 		// stack holds for the case. Each stack also holds the later stamp a later form's exchange read
 		// under that form's own key, and for a HEAD the HEAD's own read, made before its paired GET;
 		// the case's hook reads each stack's rows as they stand when it is called, the later stamp.
-		compare := func(t *testing.T, lReads, rReads []identifierExchangeRead, rAnswered time.Time) identifierComparisonResult {
+		compare := func(t *testing.T, lReads, rReads []identifierExchangeRead, rAnswered, rExpiry time.Time) identifierComparisonResult {
 			t.Helper()
 			lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
 			later := map[*identifierRoleStack]actRowTokenRows{lStack: lRows(restamp(lUsed)), rStack: rRows(restamp(rUsed))}
@@ -2466,35 +2468,41 @@ func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
 			now := func(_ context.Context, at identifierExchangePoint) (any, error) { return later[at.Stack], nil }
 			built := identifierBuiltRequest{Method: route.entry.Method, ExchangeHook: identifierExchangeHook{Key: hook.Key, Read: now}}
 			binder := newIdentifierIDBinder()
-			lBody := route.body(item(lID, lPrefix, lCreated, lUsed))
-			rBody := route.body(item(rID, rPrefix, rCreated, rAnswered))
+			lBody := route.body(item(lID, lPrefix, lCreated, lUsed, lExpires))
+			rBody := route.body(item(rID, rPrefix, rCreated, rAnswered, rExpiry))
 			actRowBindRouteComparison(route.entry, seq)(t, &built, lStack, rStack,
 				httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder)
 			return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, nil, nil), actRowEffectAnswer(rBody, nil, rWin, nil, nil), built, binder)
 		}
 		t.Run(route.name, func(t *testing.T) {
 			t.Run("the-row-as-its-exchange-left-it-binds", func(t *testing.T) {
-				res := compare(t, own(lRows(lUsed)), own(rRows(rUsed)), rUsed)
+				res := compare(t, own(lRows(lUsed)), own(rRows(rUsed)), rUsed, rExpires)
 				if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
 					return b.Path == route.path && b.Kind == "preexisting-timestamp" && b.Source == "agent_tokens.last_used_at"
+				}) || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+					return b.Path == route.owned && b.Kind == "own-row-timestamp" && b.Source == "agent_tokens.expires_at"
 				}) {
-					t.Fatalf("each side's token as its own exchange left it must bind %s: %v", route.path, res.Differences)
+					t.Fatalf("each side's token as its own exchange left it must bind %s and %s: %v %v", route.path, route.owned, res.Differences, res.Bindings)
 				}
 			})
 			for _, c := range []struct {
 				name        string
 				left, right []identifierExchangeRead
 				answered    time.Time
+				expiry      time.Time
+				path        string
 			}{
-				{"a-read-holding-the-later-stamp-fails", own(lRows(lUsed)), own(rRows(restamp(rUsed))), rUsed},
-				{"an-answer-matching-neither-read-fails", own(lRows(lUsed)), own(rRows(rUsed)), rUsed.Add(30 * time.Second)},
-				{"no-read-fails", own(lRows(lUsed)), nil, rUsed},
+				{"a-read-holding-the-later-stamp-fails", own(lRows(lUsed)), own(rRows(restamp(rUsed))), rUsed, rExpires, route.path},
+				{"an-answer-matching-neither-read-fails", own(lRows(lUsed)), own(rRows(rUsed)), rUsed.Add(30 * time.Second), rExpires, route.path},
+				{"no-read-fails", own(lRows(lUsed)), nil, rUsed, rExpires, route.path},
+				{"an-expiry-another-than-its-row's-fails", own(lRows(lUsed)), own(rRows(rUsed)), rUsed, rExpires.Add(time.Microsecond), route.owned},
 			} {
 				t.Run(c.name, func(t *testing.T) {
-					res := compare(t, c.left, c.right, c.answered)
-					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, route.path+" ") }) {
-						t.Fatalf("%s must stay a difference: %v", route.path, res.Differences)
+					res := compare(t, c.left, c.right, c.answered, c.expiry)
+					if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, c.path+" ") }) {
+						t.Fatalf("%s must stay a difference: %v", c.path, res.Differences)
 					}
+					t.Logf("must-fail control %s: %v", c.name, res.Differences)
 				})
 			}
 		})

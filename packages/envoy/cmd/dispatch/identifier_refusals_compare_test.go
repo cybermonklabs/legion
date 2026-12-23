@@ -1231,15 +1231,25 @@ func TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
 		})
 	}
 	t.Run("a-stored-copy-binds-as-the-answer's", func(t *testing.T) {
-		var res identifierComparisonResult
-		storedTokenExpiry("stored", at(lPerson), at(rPerson), nil, &res)
-		if len(res.Differences) != 0 || len(res.Bindings) != 1 || res.Bindings[0].Kind != "token-expiry" {
-			t.Fatalf("each side's own stored expiry must bind: %+v", res)
+		start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+		lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+		rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+		const key = "login=idref,idempotency_key=k1"
+		keyed := func(win identifierTimeWindow, expires string) identifierObservedAnswer {
+			row := r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"idempotency_key": "k1", "headers": map[string]any{identifierTokenExpiresHeader: []any{expires}},
+			}}}
+			delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"request_keys": {row}}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win}
+			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: delta}
 		}
-		res = identifierComparisonResult{}
-		storedTokenExpiry("stored", at(lPerson), at(rRead), nil, &res)
-		if len(res.Differences) != 1 {
-			t.Fatalf("a stored expiry of another token must stay a difference: %+v", res)
+		stored := "table:request_keys[" + key + "].after.headers." + identifierTokenExpiresHeader + "[0]"
+		res := compareIdentifierAnswersUnrecorded(keyed(lWin, at(lPerson)), keyed(rWin, at(rPerson)), identifierComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == stored && b.Kind == "token-expiry" }) {
+			t.Fatalf("each side's own stored expiry must bind %s: %v %v", stored, res.Differences, res.Bindings)
+		}
+		res = compareIdentifierAnswersUnrecorded(keyed(lWin, at(lPerson)), keyed(rWin, at(rRead)), identifierComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, stored+" ") }) {
+			t.Fatalf("a stored expiry of another token must stay a difference at %s: %v", stored, res.Differences)
 		}
 		t.Logf("must-fail control a stored expiry of another token: %v", res.Differences)
 	})
