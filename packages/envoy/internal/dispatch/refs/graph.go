@@ -1236,7 +1236,7 @@ func scanStoreNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
 // issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(read nodeRead, kind string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
-	return read.query(kind, issueNodesStatement(`i.key = any($1)`, "$2"),
+	return read.query(kind, issueNodesStatement(`($1::text[] is null or i.key = any($1))`, "$2"),
 		func(rows pgx.Rows) error { return scanIssueNodes(rows, nodes) }, keys, read.credential)
 }
 
