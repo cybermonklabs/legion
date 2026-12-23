@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -141,7 +142,9 @@ func TestAWritersPublishOnEachLaneIsStoredInTheRig(t *testing.T) {
 		t.Fatalf("the notice lane: %v", err)
 	}
 	for _, lane := range []string{wake, notice} {
-		ack, err := js.Publish(lane, []byte("{}"), natsgo.MsgId("writer-"+lane), natsgo.Context(testnats.Context(t)))
+		// A publish the server refuses gets no answer, so the wait for the store's is bounded well
+		// above the milliseconds a stored publish takes on the rig.
+		ack, err := js.Publish(lane, []byte("{}"), natsgo.MsgId("writer-"+lane), natsgo.AckWait(10*time.Second))
 		if err != nil || ack.Stream != bus.Stream {
 			t.Fatalf("store the writer's publish on %s: %+v, %v; want it stored in %s", lane, ack, err, bus.Stream)
 		}
