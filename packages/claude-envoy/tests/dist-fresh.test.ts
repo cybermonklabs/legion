@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { cp, mkdtemp, rm, stat } from "node:fs/promises"
+import { cp, mkdtemp, readFile, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"

@@ -34,6 +34,7 @@ _RUNTIME = glob(
 ) + [
     "package.json",
     "tsconfig.json",
+    "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
 ]
@@ -177,7 +178,11 @@ bun_test(
     name = "bun_test_shell",
     size = "small",
     srcs = _SHELL_TESTS,
-    data = _TEST_DATA,
+    data = [
+        "src/send-arguments.ts",
+        "//packages/envoy-client:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
     script = "test:main",
     tmpdir_left_empty = True,
     tools = ["zsh"],

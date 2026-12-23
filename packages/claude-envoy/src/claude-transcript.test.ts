@@ -28,8 +28,8 @@ import {
   type ClaudeAgentStreamDeps,
   createClaudeAgentStream,
 } from "./agent-stream-claude"
-import * as transcript from "./claude-transcript"
 import {
+  type ClaudeTranscriptRead,
   createClaudeTranscript,
   pruneClaudeTranscriptAnnotations,
   TRANSCRIPT_READ_FAILED,
@@ -140,7 +140,7 @@ function messagesOf(frames: readonly AgentStreamFrame[]) {
   return frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
 }
 
-function placesOf(read: transcript.ClaudeTranscriptRead | undefined) {
+function placesOf(read: ClaudeTranscriptRead | undefined) {
   return [...(read?.messages ?? [])].map((message) => ({
     at: read?.positionOf?.(message)?.at,
     tag: "tag" in message ? message.tag : undefined,
