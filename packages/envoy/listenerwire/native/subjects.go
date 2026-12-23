@@ -319,3 +319,48 @@ func Families() []string {
 		RetirePrefix + ">",
 	}
 }
+
+// BrokerWakeSubject is the secrets broker's wake of session sid, notifications.envoy.brokerwake.<sid>,
+// which only the broker-wake kind publishes.
+func BrokerWakeSubject(sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return BrokerWakePrefix + sid, nil
+}
+
+// ParseBrokerWakeSubject is the session BrokerWakeSubject named in subject, and false for any other
+// subject.
+func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
+	sid, ok = strings.CutPrefix(subject, BrokerWakePrefix)
+	if !ok || !ValidNativeSessionID(sid) {
+		return "", false
+	}
+	return sid, true
+}
+
+// NoticeSubject is the listener's notice to session sid under project, a project key or the
+// project-less token: notifications.envoy.notice.<project>.<sid>.
+func NoticeSubject(project, sid string) (string, error) {
+	if project != noProject && !projectKeyPattern.MatchString(project) {
+		return "", fmt.Errorf("native: %q is not a project key", project)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return NoticePrefix + project + "." + sid, nil
+}
+
+// ParseNoticeSubject is the project token, a key or the project-less token, and the session
+// NoticeSubject named in subject, and false for any other subject.
+func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, NoticePrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}

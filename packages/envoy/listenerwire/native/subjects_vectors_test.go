@@ -144,6 +144,8 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
+	"brokerWakeSubject":              oneText(native.BrokerWakeSubject),
+	"noticeSubject":                  twoTexts(native.NoticeSubject),
 }
 
 // sessionIDBuilders are the builders that take a session id, each in the session_id_bound
@@ -151,11 +153,13 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 var sessionIDBuilders = []string{
 	"agentInputSubject",
 	"agentSubject",
+	"brokerWakeSubject",
 	"contextSubject",
 	"deadLetterSubject",
 	"legacyPositionKeySubject",
 	"nativePositionDirectGetSubject",
 	"nativePositionKeySubject",
+	"noticeSubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
 	"roleCatchupSubject",
@@ -248,6 +252,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 		project, repo, ok := contracts.SubjectProject(row.Want)
 		switch {
+		case row.Fn == "noticeSubject":
+			if project != row.Args[0] || !ok {
+				t.Errorf("SubjectProject(%q) = %q, %t; want the project %v it was built under", row.Want, project, ok, row.Args[0])
+			}
 		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
 			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)

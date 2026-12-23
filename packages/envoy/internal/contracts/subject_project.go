@@ -162,6 +162,18 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		// The listener's notice to a session (native.NoticePrefix), named under its project as the
+		// token after the prefix, NoProject for none; a name without the session after it names
+		// none.
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
+			}
+			return NoProject, ""
+		}},
+		// The secrets broker's wake of one session (native.BrokerWakePrefix), which names a session
+		// and no project.
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		// Where a deleted session consumer stopped, which names a session and no project.
 		{family: "notifications.envoy.resume.>", read: noProject},
 		// A role a session took from another, named by its claim's key (RoleClaimKey) before the
@@ -225,13 +237,14 @@ func familyRest(family, subject string) (string, bool) {
 // the issue, document, project and server families of notifications.dispatch (the document and
 // project families already carry the project as token 4, so neither is renamed); agent; role; the
 // legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
-// the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. The native families and the transfer keys
-// answer NoProject. Every other family the stream carries - slack, whatsapp, ghostwispr, team -
-// and any subject this build does not know answer NoProject, never "unknown": a reader that
-// cannot name a family must not be free to guess. A wildcard where a project would be answers
-// NoProject too. ok is false only for a subject that no row names and that is no notification
-// topic at all (it does not begin notifications.), which no delivery carries.
+// the name it wraps; the listener's notice to a session, under its project token; and GitHub, whose
+// project is "" with its sanitized "owner/name" in repo, resolved against the private-projects
+// bucket. The native families, the broker's wake lane and the transfer keys answer NoProject.
+// Every other family the stream carries - slack, whatsapp, ghostwispr, team - and any subject this
+// build does not know answer NoProject, never "unknown": a reader that cannot name a family must
+// not be free to guess. A wildcard where a project would be answers NoProject too. ok is false only
+// for a subject that no row names and that is no notification topic at all (it does not begin
+// notifications.), which no delivery carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	for _, row := range subjectProjectRows {
 		if rest, named := familyRest(row.family, subject); named {

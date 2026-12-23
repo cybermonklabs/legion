@@ -51,6 +51,7 @@ go_test(
         "receipts_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
+        "subjects_parse_test.go",
         "subjects_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
