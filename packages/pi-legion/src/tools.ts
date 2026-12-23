@@ -1546,14 +1546,13 @@ export function createLegionTool(deps: {
               claim: active,
               build: BUILD,
               handoffReport,
+              engineWait: a2,
               branchHead,
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
-            a2 && operation === "declare_wait" && parameters.ends_on === undefined
-              ? { ...parameters, ends_on: [] }
-              : parameters
+            parameters
           );
           // `ready_for_update` answers the pod's update message, and the worker then waits for its
           // process to be replaced rather than working, so the turn it ends after answering earns
@@ -1958,7 +1957,7 @@ export function createLegionTool(deps: {
     ...tool,
     description:
       (reporting ? `${REPORT_WORK_DESCRIPTION} ` : "") +
-      "Use declare_wait when you are waiting for work, or read_build to inspect the plugin and daemon builds.",
+      "Use declare_wait with a waitId and a nonempty endsOn list when waiting, or read_build to inspect the builds.",
     parameters: z.object({
       op: z.enum(reporting ? workerOps : architectOps),
       waiting_on: phaseOp.waiting_on,

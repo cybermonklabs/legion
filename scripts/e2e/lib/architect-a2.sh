@@ -10,6 +10,8 @@ Architect: use the issue branch for the implementer and `legion/<issue-key>.over
 
 For the retry control, submit the first decision file twice unchanged using `dispatch work decide`. Save the JSON answers to `$LEGION_E2E_RUN/architect-a2-first-decision.json` and `$LEGION_E2E_RUN/architect-a2-replayed-decision.json`.
 
+For each new `declare_wait` call, use a fresh `waitId` from `uuidgen` and `endsOn: [{"type":"work.obligation_opened"}]`; retry a lost reply with the same fields.
+
 Request verified close with the pull request bound but still open, before giving the merger permission. Request verified close again after Dispatch records the merge, while the after-merge check is still pending. The driver releases that check only after the second refusal. Follow your role instructions from there.
 EOF
 }

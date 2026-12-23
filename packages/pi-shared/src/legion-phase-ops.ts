@@ -17,7 +17,7 @@ import {
   LEGION_REVIEW_EVENTS,
   LegionInstant,
   type LegionIssue,
-  LegionWaitRequest,
+  LegionWaitEnd,
   legionHandoffReportRules,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
@@ -301,8 +301,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
         "wake_at",
         "declare_wait's wake_at must be an RFC 3339 time with seconds"
       ),
-      ends_on: LegionWaitRequest.shape.ends_on,
-      wait_id: LegionWaitRequest.shape.wait_id,
+      endsOn: z.array(LegionWaitEnd).optional(),
+      waitId: z.string().optional(),
     }),
     operation("handoff_complete", {
       summary: requiredString("handoff_complete", "summary"),
@@ -434,7 +434,7 @@ type KeysOf<T> = T extends unknown ? keyof T : never;
 /** The fields the phase ops take, every op's but `op` itself. */
 export type PhaseOpField = Exclude<
   KeysOf<z.input<typeof PhaseOpArguments>>,
-  "op" | "ends_on" | "wait_id"
+  "op" | "endsOn" | "waitId"
 >;
 
 /**
@@ -449,7 +449,7 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   const fields: Record<string, z.ZodType> = {};
   for (const option of PhaseOpArguments.options) {
     for (const [name, declared] of Object.entries(option.shape)) {
-      if (name === "op" || name === "ends_on" || name === "wait_id") continue;
+      if (name === "op" || name === "endsOn" || name === "waitId") continue;
       fields[name] = hostField(api, name, declared).optional();
     }
   }
@@ -458,11 +458,17 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   return byField;
 }
 
+const engineWaitFields = {
+  endsOn: z.array(LegionWaitEnd).min(1),
+  waitId: z.string().trim().min(1),
+};
+const EngineWaitArguments = z.object(engineWaitFields);
+
 export function typedWaitParameters(host: unknown) {
   const api = zodSchemaApi(host);
   return {
-    ends_on: hostField(api, "ends_on", LegionWaitRequest.shape.ends_on).optional(),
-    wait_id: hostField(api, "wait_id", LegionWaitRequest.shape.wait_id).optional(),
+    endsOn: hostField(api, "endsOn", engineWaitFields.endsOn).optional(),
+    waitId: hostField(api, "waitId", engineWaitFields.waitId).optional(),
   };
 }
 
@@ -894,6 +900,7 @@ export function pluginBuildOf(
 export interface PhaseOpRuntime {
   readonly daemon: LegionDaemonClient;
   readonly claim: ClaimCapability;
+  readonly engineWait?: boolean;
   /** The build this process loaded, which `read_build` answers with (`pluginBuildOf`). */
   readonly build: PluginBuild;
   /** The pane's own issue and working-copy environment. */
@@ -1091,8 +1098,7 @@ export async function executePhaseOp(
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(args.ends_on === undefined ? {} : { ends_on: args.ends_on }),
-        ...(args.wait_id === undefined ? {} : { wait_id: args.wait_id }),
+        ...(runtime.engineWait ? EngineWaitArguments.parse(args) : {}),
       });
       await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
