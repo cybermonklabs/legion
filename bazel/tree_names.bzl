@@ -26,8 +26,6 @@ def _tree_names_impl(ctx):
     for file in ctx.files.srcs:
         path = file.short_path
 
-        # A file of another repository's short_path starts ../<repository>/; its runfiles path is
-        # <repository>/..., from the runfiles root.
         if path.startswith("../"):
             root_symlinks[path[len("../"):]] = empty
         else:

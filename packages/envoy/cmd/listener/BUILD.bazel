@@ -178,6 +178,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -423,6 +424,7 @@ go_test(
         "daemon_caller_test.go",
         "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
+        "daemon_outbox_key_test.go",
         "delegation_rig_test.go",
         "delegation_test.go",
         "delivery_role_forward_test.go",
@@ -1122,7 +1124,10 @@ go_test(
         "go",
         "source_tree",
     ],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )
 
 # WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy

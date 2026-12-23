@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Run the requested steps inside the build Job. verdict.tsv is uploaded last.
 set -euo pipefail
 
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
-  # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
-  # from a file.
   jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
     --argjson count_skips "$count_skips" '
     $names[0] as $names |
@@ -42,7 +39,6 @@ daemon_go_results() {
   ' "$log"
 }
 
-# Captures both statuses: a log write failure must not be reported as a test result.
 daemon_go_run_tests() {
   local log=$1 err=$2
   shift 2
@@ -62,12 +58,6 @@ daemon_go_shared_executable() {
     chmod 0555 "$path.part" && mv -f "$path.part" "$path"
 }
 
-# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server that
-# packages/envoy/go.mod of the checkout in the current directory names (daemon_go_nats_build).
-# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the build
-# the client made of the tested tree's packages/envoy/go.mod and go.sum with daemon_go_nats_build,
-# with no cgo, and keeps in the build bucket, held to the SHA-256 the client read, so the Job
-# fetches nothing through the cluster's NAT. Otherwise it builds the server here.
 daemon_go_nats_server() {
   local dir=$1 config=${2:-} copy=''
   [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
@@ -176,14 +166,6 @@ daemon_go_jj() {
   daemon_go_jj_matches "$dest" "$sha" "$version"
 }
 
-# daemon_go_postgres <config> <key> <dsn>: holds the database at <dsn> to the settings the config's
-# <key> lists: postgres_settings, the command line every CI Postgres service runs
-# (.github/scripts/postgres-service-settings.sh --command), or postgres_pg_stat_settings, those of
-# //bazel/postgres:server_pg_stat. As that script's read-back holds a CI service, each `show` must
-# print the value the list gives, and the role must be a superuser. It reads the database's locale
-# too, which comes from the image, and sets server, the caller's variable, to what it read, for
-# run.json. A list that names nothing is refused: a read-back of no setting would pass any server.
-# It prints one line of what it read, or an error naming each value that differs and returns 1.
 daemon_go_postgres() {
   local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
   local -a settings=() shows=() values=()
@@ -210,7 +192,6 @@ daemon_go_postgres() {
 
 daemon_go_module_downloads() {
   [ -d "$1" ] || return 0
-  # Go writes lock files and checksums even when it uses only the tar's files.
   find "$1" -type f -path '*/@v/*' \( -name '*.info' -o -name '*.mod' -o -name '*.zip' \) -printf '%P\n' |
     LC_ALL=C sort
 }
@@ -225,17 +206,11 @@ daemon_go_main() {
   local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
   local cache_baseline=$scratch/module-downloads-before
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
-  # The databases are CI's: its Postgres service, at the URL ci.yaml's jobs export, and its pg_stat
-  # server, at the variable //bazel/postgres:server_pg_stat's targets read, both run beside this
-  # container (daemon-go-job.yaml's postgres and postgres-pg-stat containers).
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
   local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
   export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
-  # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
-  # client copied into the Job's input. It is set only once the copy has the digest the client read
-  # beside that build.
   local strace
   strace=$(jq -c '.prepush_strace // empty' "$config")
   if [ -n "$strace" ]; then
@@ -269,18 +244,14 @@ daemon_go_main() {
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
     if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
-      # Daemon grants use the bundled helper even when the tested tree has its own.
       install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
       export JOB_NATS_SERVER="$scratch/bin/nats-server"
       daemon_helper=natsimage
     fi
-    # The log exists before the start: the server's own redirect opens it in the background child,
-    # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
     "$scratch/bin/nats-server" -js -a 127.0.0.1 -p -1 -m -1 -sd "$scratch/nats" >>"$out/nats.log" 2>&1 &
     nats_pid=$!
     for _ in {1..120}; do
-      # The backgrounded server opens nats.log, so the first iteration may find it absent and must not grep it.
       if [ -f "$out/nats.log" ] && grep -q 'Server is ready' "$out/nats.log"; then break; fi
       kill -0 "$nats_pid" || { cat "$out/nats.log" >&2; return 3; }
       sleep 0.5
@@ -291,7 +262,6 @@ daemon_go_main() {
     reported_port "$out/nats.log" 'Starting http monitor on [^ ]*:' port || { cat "$out/nats.log" >&2; return 3; }
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
-    # The tested tree's helper runs the same module build for non-daemon steps if it supports process mode.
     if [ -f packages/envoy/internal/testnats/cmd/natsimage/process.go ] &&
       jq -e 'any(.steps[]; .dir != "packages/daemon")' "$config" >/dev/null; then
       local release
@@ -330,7 +300,6 @@ daemon_go_main() {
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
-      # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
         "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
@@ -356,8 +325,6 @@ daemon_go_main() {
       pg_names=$(jq -c --slurpfile names <(printf '%s' "$names") '
         [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
       pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
-      # A large package can have too many names for one -run argument. Exclude only the pg_stat
-      # names from the ordinary server, then run those names together on their own server.
       if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$names")" ]; then
         local -a skip=()
         [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
@@ -384,7 +351,8 @@ daemon_go_main() {
         "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi
-    if [ "$dir" = packages/envoy ]; then
+    if [[ $dir == packages/envoy &&
+      ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
       python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \

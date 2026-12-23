@@ -5,14 +5,6 @@ import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import { messageFor } from "../errors";
 
-// `dispatch followers`: with `--comment`, the sessions that follow the thread that comment is in,
-// as Dispatch's `GET /api/v1/comments/{id}/followers` lists them, one line each with how the
-// session follows the thread; with `--issue`, the sessions subscribed to the issue, as
-// `GET /api/v1/issues/{key}/subscribers` lists them, one line each with the state the Envoy
-// listener holds for the session. Each case drives `executeDispatchTool` over the shared fake
-// Dispatch (`test/fake-dispatch.ts`) as a fetch, and reads the text a host is handed whole, so a
-// command that printed nothing for a thread or an issue with a follower fails it.
-
 const config = {
   enabled: true,
   url: "http://dispatch.test",
@@ -20,32 +12,26 @@ const config = {
   error: null,
 };
 
-/** The comment whose thread the rows read, and the prefix of its id a caller may name it by. */
 const COMMENT = "3f0c8a52-6d1e-4b7a-9c2d-4e8f1a6b7c90";
 const PREFIX = "3f0c8a52";
 
 const THREAD_FOLLOWERS = `/api/v1/comments/${COMMENT}/followers`;
 const ISSUE_SUBSCRIBERS = "/api/v1/issues/LEG-1/subscribers";
 
-/** The session that wrote in the thread, with the title it stamped. */
 const writer: CommentThreadFollower = {
   session_id: "ses-writer",
   title: "Implement the retry",
   how: "writer",
 };
 
-/** A session that followed the thread with `dispatch follow --comment` and stamped no title. */
 const follower: CommentThreadFollower = { session_id: "ses-follower", title: "", how: "explicit" };
 
-/** A session the spec of the comment's issue credits, which Dispatch lists while that issue has no
- *  route and no session claimant. */
 const specWriter: CommentThreadFollower = {
   session_id: "ses-spec",
   title: "Write the retry spec",
   how: "spec",
 };
 
-/** A live session subscribed to LEG-1's topics, as Dispatch reads it from the listener. */
 const subscriber: Subscriber = {
   session_id: "ses-subscriber",
   title: "Watch LEG-1 land",
@@ -56,11 +42,8 @@ const subscriber: Subscriber = {
   removable: true,
 };
 
-/** The comment as `GET /api/v1/comments/{id}` answers it, by its id or by a prefix of it. */
 const commentRead = { comment: { id: COMMENT, issue_key: "LEG-1" }, replies: [] };
 
-/** `dispatch followers` with `args` over `dispatch`, a fake Dispatch as a fetch, in a checkout
- *  whose environment is `env`. The client waits no time before it asks again. */
 function runFollowers(
   dispatch: FakeDispatchFetch,
   args: Record<string, unknown>,
@@ -82,14 +65,12 @@ function runFollowers(
   });
 }
 
-/** Each request the fake saw, as `<method> <pathname>`. */
 function requests(dispatch: FakeDispatchFetch): string[] {
   return dispatch.calls.map((call) => `${call.method} ${call.url.pathname}`);
 }
 
 describe("dispatch followers --comment", () => {
   test("prints each session the thread lists, then no longer the one that left", async () => {
-    // The routes are read at each request, so the row changes what Dispatch lists between runs.
     const routes: Record<string, unknown> = {
       [THREAD_FOLLOWERS]: { followers: [writer, follower] },
     };
@@ -156,10 +137,7 @@ describe("dispatch followers --comment", () => {
   });
 
   test.each([
-    // A bare prefix is read from Dispatch, whose prefix layer resolves it to the whole id.
     ["a bare prefix", PREFIX, [`GET /api/v1/comments/${PREFIX}`]],
-    // A reference resolves its prefix among its issue's comments, then reads the comment to hold
-    // it to that issue.
     [
       "a reference",
       `dispatch://LEG-1/comment/${PREFIX}`,

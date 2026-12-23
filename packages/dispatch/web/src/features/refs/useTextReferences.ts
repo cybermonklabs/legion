@@ -1,4 +1,4 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
@@ -100,16 +100,9 @@ export function useTextReferences(
   // A word shaped like an issue key whose prefix is no project the page holds is asked nothing
   // (`project-keys.ts`).
   const projects = useProjectKeys();
-  const client = useQueryClient();
   const keys = useMemo(
-    () =>
-      writtenKeys.filter(
-        (key) =>
-          !knownIssues.includes(key) &&
-          (keyMayNameIssue(key, projects) ||
-            client.getQueryState(issueSummaryQuery(key).queryKey)?.status === "success")
-      ),
-    [client, knownIssues, projects, writtenKeys]
+    () => writtenKeys.filter((key) => !knownIssues.includes(key) && keyMayNameIssue(key, projects)),
+    [knownIssues, projects, writtenKeys]
   );
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
@@ -120,15 +113,7 @@ export function useTextReferences(
   const together = useReadsTogether();
   const issues = useQueries({
     queries: keys.map((key) =>
-      readTogetherOptions(
-        {
-          ...issueSummaryQuery(key),
-          ...REFERENCE_READ,
-          enabled: keyMayNameIssue(key, projects),
-          retry: false,
-        },
-        together
-      )
+      readTogetherOptions({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false }, together)
     ),
     combine: (summaries): readonly string[] =>
       keys.filter((_, index) => summaries[index]?.isSuccess === true),

@@ -200,8 +200,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
 		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
 		// upsert.
-		"20261222141451_github_rate_limits_shared_until": {
+		"20261222194400_github_rate_limits_shared_until": {
 			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
 		},
 	}
 

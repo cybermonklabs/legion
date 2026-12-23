@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The cap on a document's queued conditional edits holds across envoy-dispatch processes (plan D9,
-// migration 20261101181502): each process writes how many it has admitted to
-// doc_conditional_edit_queue, and an admission sums the counts of the member processes under the
-// document's queue lock. The tests here run two services on one database, each on a pool of its
-// own and each with its room sync running, so each is a member, as two envoy-dispatch processes
-// are.
-
-// queuedAcrossProcesses is the sum of every process's row of artifactID's queue.
 func queuedAcrossProcesses(t *testing.T, database *store.Store, artifactID string) (queued, rows int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -67,7 +59,6 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	waitFor(t, roomWait(t), "32 conditional edits admitted across both processes", func() bool {
 		select {
 		case result := <-results:
-			// Task B's first edit takes its turn at once; every other one waits for a turn.
 			if result.err != nil {
 				t.Fatalf("a conditional edit within the cap: %v", result.err)
 			}
@@ -94,7 +85,6 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	for range maxQueuedConditionalEdits - 1 - len(held) {
 		result := <-results
 		if result.err == nil {
-			// A waiter whose turn came as its context ended may take the turn.
 			result.release()
 		} else if !errors.Is(result.err, context.Canceled) {
 			t.Fatalf("a waiting conditional edit ended with %v, want its context's cancellation", result.err)
@@ -153,12 +143,9 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
 	t.Parallel()
 	const storm = 20
-	// pileUpWindow is how long the test leaves the admissions to pile onto the lock: far longer
-	// than twenty goroutines take to reach Begin, and it is only the passing case that waits it out.
 	const pileUpWindow = time.Second
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	// The service's pool is its own, so its acquired connections are the admissions' alone.
 	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -230,9 +217,6 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		}()
 	}
 	storetest.WaitForLockWaiters(t, holder, 1)
-	// A reading, not a wait for a fact: the admissions get pileUpWindow to pile onto the lock, and
-	// a correct run never queues a second, so a loaded machine only shortens what the window sees
-	// and cannot fail it.
 	waiting := 0
 	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
 		count, err := storetest.LockWaiters(context.Background(), holder)

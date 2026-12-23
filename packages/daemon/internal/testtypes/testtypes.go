@@ -14,7 +14,6 @@ package testtypes
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -30,6 +29,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // lists is the go command's answer for each list of patterns asked of it in this process, keyed by
@@ -82,12 +82,8 @@ func listExports(patterns []string) (importer.Lookup, error) {
 	}
 	list := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Export"}, patterns...)...)
 	list.Dir = dir
-	listed, err := list.Output()
+	listed, err := testgo.Output(list)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return nil, fmt.Errorf("ask the go command where the dependencies of %s were compiled: %w: %s", named, err, exit.Stderr)
-		}
 		return nil, fmt.Errorf("ask the go command where the dependencies of %s were compiled: %w", named, err)
 	}
 	exports := make(map[string]string)

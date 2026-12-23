@@ -1151,6 +1151,23 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
 	}
+	// Give the traversal probe a plan to read, without running a worker in
+	// this route-table fixture. Its proposed title is never applied.
+	tag, err := database.Pool.Exec(t.Context(), `
+		with saved as (
+			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+			values ($1::uuid, 1, 1, 'waiting', 'A traversal fixture', 'traversal-fixture', '{}')
+			returning run_id, plan
+		)
+		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		select run_id, plan, 0,
+			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
+				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
+		from saved`, owned.goingRun, owned.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed one stored command plan row: %v (%v)", tag, err)
+	}
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record
 	// by its id answers, which at a placeholder id answers 404 and reads nothing.

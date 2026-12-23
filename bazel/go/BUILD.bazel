@@ -51,7 +51,10 @@ exports_files(
 # (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
 exports_files(
     ["module-proxy.sh"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 # module-proxy.sh's check of the module files around the download, with a stand-in go: in
@@ -86,11 +89,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Check runtime shard assignment; the shell harness also reads this binary's listings.
+# Check runtime shard assignment; the shell harness also reads this binary's listings. It is a
+# plain go_test, so it holds //:bazel_pins (.bazelversion) itself, as the test macros give theirs.
 _go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
+    data = ["//:bazel_pins"],
     shard_count = 3,
 )
 
@@ -99,8 +104,8 @@ harness_test(
     src = "shard-partition-check.test.sh",
     args = ["$(rootpath :shard_fixture_test)"],
     data = [
-        ":shard_fixture_test",
         "shard-partition-check.sh",
+        ":shard_fixture_test",
     ],
 )
 

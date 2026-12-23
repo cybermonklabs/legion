@@ -1,18 +1,3 @@
-// Rewrites a checkout's packages/dispatch/web/src/features/margin/card-stack.ts so that each
-// card-stack pass records its time, for the timed dashboard the build Job builds for this
-// measurement alone.
-// Each pass pushes {kind, ms, nested} onto window.__cardStackWork:
-//   kind    "commit" (the pass after a React commit), "report" (the pass at a placement report) or
-//           "card-resize" (the stack's own ResizeObserver callback, which can run a commit pass
-//           inside it);
-//   nested  true when the pass ran inside another timed pass, or inside a callback the timed rows
-//           already time (window.__placementTimedDepth > 0), so a reader adds only the passes that
-//           are not nested (placement-timing.e2e.ts).
-// It knows three forms of the file: a `place` ref that both the commit and a report listener call;
-// the pass inline in a layout effect with its own ResizeObserver; and a `measure` callback that a
-// layout effect and a ResizeObserver call. It exits 1, changing nothing, when no form's every
-// anchor is in the file exactly once.
-//   node time-card-stack.cjs <path to card-stack.ts>
 const fs = require("node:fs");
 
 const path = process.argv[2];
