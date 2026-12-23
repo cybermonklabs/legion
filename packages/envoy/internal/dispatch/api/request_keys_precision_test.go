@@ -67,7 +67,7 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 // after it runs again on its next attempt.
 func TestARequestWriteStepsLockMarksNoWriteThatChangedNothing(t *testing.T) {
 	t.Parallel()
-	var lockedWithAnID atomic.Bool
+	var lockedWithAnID, attempted, madeDurable atomic.Bool
 	var rig *keyedRig
 	rig = newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		ctx := store.WithBeforeRequestWriteCommit(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
@@ -94,6 +94,10 @@ func TestARequestWriteStepsLockMarksNoWriteThatChangedNothing(t *testing.T) {
 			t.Errorf("commit the write that changed nothing: %v", err)
 		}
 		if run == 1 {
+			if attempt := store.AttemptFrom(ctx); attempt != nil {
+				attempted.Store(true)
+				madeDurable.Store(attempt.MadeDurable())
+			}
 			WriteJSON(w, http.StatusInternalServerError, errorBody{Code: "AFTER_THE_COMMIT", Error: "failed after the commit"})
 			return
 		}
@@ -108,6 +112,10 @@ func TestARequestWriteStepsLockMarksNoWriteThatChangedNothing(t *testing.T) {
 	}
 	if !lockedWithAnID.Load() {
 		t.Fatal("the request-write step did not run, or its lock gave the transaction no id")
+	}
+	if !attempted.Load() || madeDurable.Load() {
+		t.Errorf("the first run's commit: attempt seen=%t, made durable=%t; want its attempt made durable in nothing",
+			attempted.Load(), madeDurable.Load())
 	}
 	var marked int
 	if err := rig.database.Pool.QueryRow(context.Background(),
