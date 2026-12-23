@@ -1,0 +1,106 @@
+import Engine.Proofs.Outbox.DrainBirth
+
+namespace Engine.V7.Contracts.Proofs.R9ADelivery
+
+open Engine.V6 TimedFleet
+
+private theorem nativeConclusionPrestate {s t : NativeDrain.State} {f g : TimedFleet.State} {p event}
+    (step : NativeDrain.Step s f p event t g) :
+    match event with
+    | .abortSwitch issue _ | .finishSwitch issue _ _ => ∃ old target, (s.ledger f issue).phase = .draining old target
+    | _ => True := by
+  cases step <;> first | exact True.intro | exact ⟨_, _, by assumption⟩
+
+private theorem opaqueConclusionPrestate {rules : OpaqueModeDrain.Variant} {s t : OpaqueModeDrain.State} {p event}
+    (step : OpaqueModeDrain.Step rules s p event t) :
+    match event with
+    | .abortSwitch _ | .finishSwitch _ _ => ∃ old target, s.phase = .draining old target
+    | _ => True := by
+  cases step <;> first | exact True.intro | exact ⟨_, _, by assumption⟩
+
+private theorem attachedConclusionPrestate {s t : RuleRunner.State} {p event issue limits}
+    (step : RuleRunner.Step Original s p (.mode event) t)
+    (configured : s.native.limits = some limits) (attached : s.modeIssue = some issue)
+    (mirrors : NativeDrain.mirrorsControl event = true)
+    (kind : (∃ epoch target, event = .finishSwitch epoch target) ∨ ∃ epoch, event = .abortSwitch epoch) :
+    ∃ old target, (s.native.drain.ledger s.fleet issue).phase = .draining old target := by
+  have agree := step.attachedControlAgreesAtPhaseEdge configured attached mirrors
+  have opaque : ∃ final, OpaqueModeDrain.Step Original.mode s.mode p event final := by
+    cases step
+    exact ⟨_, by assumption⟩
+  obtain ⟨final, actual⟩ := opaque
+  have phase := opaqueConclusionPrestate actual
+  rcases kind with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ <;> rw [agree.1] <;> exact phase
+
+private theorem selectedConclusionPrestate (r : Runner Original) (n issue generation : Nat) {limits : Limits}
+    (configured : (r.state n).native.limits = some limits)
+    (selected : Ownership.Concludes (r.state n) (r.event n) issue generation) :
+    ∃ old target, ((r.state n).native.drain.ledger (timed (r.state n)) issue).phase = .draining old target := by
+  rcases selected with ⟨_, _, label, _⟩ | ⟨_, label, _⟩ | ⟨attached, ⟨_, _, label, _⟩ | ⟨_, label, _⟩⟩
+  · exact nativeConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)).drainEffect
+  · exact nativeConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)).drainEffect
+  · apply attachedConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)) configured attached rfl
+    exact Or.inl ⟨_, _, rfl⟩
+  · apply attachedConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)) configured attached rfl
+    exact Or.inr ⟨_, rfl⟩
+
+def NativeWindowAt (s : RuleRunner.State) (issue epoch : Nat) : Prop :=
+  (∃ row, (world s).dispatch.issues issue = some row ∧ row.modeEpoch = epoch) ∧
+  (s.native.drain.ledger (timed s) issue).phase = .active .a2 ∧
+  (s.native.drain.ledger (timed s) issue).epoch = epoch
+
+#print axioms NativeWindowAt
+
+private theorem fenceOrSameWindow (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (m issue epoch : Nat)
+    (prior : NativeWindowAt (r.state m) issue epoch) :
+    NativeWindowAt (r.state (m + 1)) issue epoch ∨
+      ∃ target, IssueFenceAt r issue epoch m .a2 target ∧
+        ((r.state (m + 1)).native.drain.ledger (timed (r.state (m + 1))) issue).epoch = epoch + 1 := by
+  obtain ⟨⟨row, known, epochRow⟩, phase, epochLedger⟩ := prior
+  have config := (r.configurationIsImmutable m).trans configured
+  rcases Ownership.runPhaseMove r m issue config with ordinary | ⟨_, target, fence, _, _⟩ | ⟨generation, conclude⟩
+  · obtain ⟨after, found, _⟩ := R9.issueModeEpochNeverBackwards r limits configured m issue row known (m + 1) (Nat.le_succ _)
+    have sameEpoch := (ordinary.1 row after known found).1.symm
+    obtain ⟨samePhase, sameStamp, _⟩ := (R9.composedWindow configured (.start, 0) .a2
+      (by intro _ h; cases h) phase known found sameEpoch).1
+    exact Or.inl ⟨⟨after, found, sameEpoch.trans epochRow⟩, samePhase.trans phase, sameStamp.trans epochLedger⟩
+  · have next := Outbox.fenceAdvancesExactEpoch r m issue target config fence row known
+    rw [epochRow] at next
+    exact Or.inr ⟨target, ⟨phase, epochLedger, fence⟩, next⟩
+  · obtain ⟨_, _, wrongPhase⟩ := selectedConclusionPrestate r m issue generation config conclude
+    cases phase.symm.trans wrongPhase
+
+/-- A later different issue-mode stamp after an active native cut has a
+real intervening fence of that native generation. A later conclusion or
+unrelated issue's switch cannot serve as this fence. -/
+theorem firstFenceAfterNativeWindow (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (start last issue epoch : Nat) (later : start ≤ last)
+    (prior : NativeWindowAt (r.state start) issue epoch)
+    (changed : ∃ row, (world (r.state last)).dispatch.issues issue = some row ∧ row.modeEpoch ≠ epoch) :
+    ∃ fence, start ≤ fence ∧ fence < last ∧ ∃ target,
+      IssueFenceAt r issue epoch fence .a2 target ∧
+      ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
+  have travel (k : Nat) : NativeWindowAt (r.state (start + k)) issue epoch ∨
+      ∃ fence, start ≤ fence ∧ fence < start + k ∧ ∃ target,
+        IssueFenceAt r issue epoch fence .a2 target ∧
+        ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
+    induction k with
+    | zero => exact Or.inl prior
+    | succ k ih =>
+      rcases ih with same | ⟨fence, lower, upper, target⟩
+      · rcases fenceOrSameWindow r configured (start + k) issue epoch same with current | recorded
+        · exact Or.inl current
+        · exact Or.inr ⟨start+k, by omega, by omega, recorded⟩
+      · exact Or.inr ⟨fence, lower, by omega, target⟩
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  rcases travel k with ⟨⟨before, known, stamp⟩, _⟩ | actual
+  · obtain ⟨after, found, different⟩ := changed
+    have same := Option.some.inj (known.symm.trans found)
+    subst after
+    exact (different stamp).elim
+  · exact actual
+
+#print axioms firstFenceAfterNativeWindow
+
+end Engine.V7.Contracts.Proofs.R9ADelivery

@@ -4,6 +4,7 @@ import Engine.Proofs.Ownership.Release
 import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.Ownership.Mode
 import Engine.Proofs.R9.NativeStampFrame
+import Engine.Proofs.R9ADelivery.FirstFence
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -302,5 +303,62 @@ theorem sentAttemptUsesOwnedMode (r : Runner Original) (input : InputTrace)
     freshSendQueuesExactExecutionGrant r send id row.modeEpoch ticket configSend stored sent saved⟩
 
 #print axioms sentAttemptUsesOwnedMode
+
+private theorem nativeStartEffectKeepsWindow (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits)
+    (n issue id old : Nat) (kind : OpaqueModeDrain.Kind) (e : TimedFleet.Event)
+    (notGrant : ∀ generation, kind ≠ .admissionGrant generation)
+    (label : (r.event n).capturedFleet = some e)
+    (effect : ((r.state n).native.drain.rows issue).effects (kind, id) = some ⟨id, kind, .a2, old⟩)
+    (consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n + 1))) e issue (kind, id) = true) :
+    NativeWindowAt (r.state (n + 1)) issue old := by
+  have config := (r.configurationIsImmutable n).trans configured
+  have enabled : (r.state n).native.limits.isSome = true := by rw [config]; rfl
+  have edge := r.nativeStepAt n _ rfl (by intro _ sender; rw [sender] at label; cases label)
+  have uniform : r.policy n = Original := by simp [Runner.policy]
+  rw [uniform] at edge
+  have gate := (edge.captureEdge enabled label).1
+  obtain ⟨row, found, normal, _, _, _⟩ := (gate.2.2 issue (kind, id) consumed).1 _ effect
+  have active := normal.resolve_right (by intro mutant; cases mutant.1)
+  obtain ⟨after, published, same, _⟩ := gate.1 issue row found
+  have window := (R9.composedWindow configured (kind, id) .a2 notGrant active.2.1 found published same).1
+  exact ⟨⟨after, published, same.trans active.2.2.2.1⟩, window.1.trans active.2.1,
+    window.2.1.trans active.2.2.1⟩
+
+/-- A mode invalidation of a sent architect ticket traces to an actual
+intervening fence of that ticket's native generation. The exact sent
+execution grant is still addressable when the fence takes effect. -/
+theorem freshReadyOrExactNativeFence (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) {n send id : Nat} {ticket : StartClock} {duty : DutyId}
+    (first : FirstExecutable r n ticket.key duty) (after : n ≤ send)
+    (service : ReadyFrameService r (project r input)) (ticketRole : ticket.role = .architect)
+    (available : RuntimeAvailable r (project r input) send id ticket) :
+    DeliveryOutcome r (project r input) n ticket.key duty ∨
+      (∃ m > send, Seen r m (.connected id) ∧ (world (r.state (m + 1))).currentArchitect ticket.key id) ∨
+      ∃ old fence target, send < fence ∧ IssueFenceAt r ticket.key.issue old fence .a2 target ∧
+        ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) ticket.key.issue).epoch = old + 1 ∧
+        ((r.state fence).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
+          some ⟨id, .executionGrant, .a2, old⟩ := by
+  rcases freshReadyOutcomeOrModeChange r input causal first after service ticketRole available with outcome | ⟨m, later, settled⟩
+  · exact Or.inl outcome
+  rcases settled with accepts | ⟨row, rowAt, changed⟩
+  · exact Or.inr (Or.inl ⟨m, later, accepts⟩)
+  obtain ⟨old, authorMode, queued, execution⟩ := sentAttemptUsesOwnedMode r input boot causal send id ticket available.1 available.2.1
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  obtain ⟨actual, pending, _, _⟩ := Ownership.sendWrites r send id available.2.1.1
+  have same := Option.some.inj (pending.1.symm.trans available.1)
+  subst actual
+  have consumed := Ownership.sendAppliedHasCapture r send ticket.key.issue id available.2.1.1 ⟨_, pending.2.2, rfl⟩
+  have window := nativeStartEffectKeepsWindow r configured send ticket.key.issue id old .start (.send id)
+    (by intro _ h; cases h) (Ownership.observedSendCaptured r send id available.2.1.1) queued consumed
+  rw [← authorMode] at changed
+  obtain ⟨fence, lower, _, target, exactFence, next⟩ :=
+    firstFenceAfterNativeWindow r configured (send + 1) m ticket.key.issue old (Nat.succ_le_of_lt later)
+      window ⟨row, rowAt, changed⟩
+  exact Or.inr (Or.inr ⟨old, fence, target, lower, exactFence, next,
+    R9.queuedEffectPersists r (send + 1) ticket.key.issue (.executionGrant, id) ⟨id, .executionGrant, .a2, old⟩
+      execution fence lower⟩)
+
+#print axioms freshReadyOrExactNativeFence
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
