@@ -1824,7 +1824,6 @@ ARG GO_VERSION
 ARG GOPLS_VERSION
 ARG BAZELISK_VERSION
 ARG BAZEL_VERSION
-ARG GITLEAKS_VERSION
 COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
@@ -1900,12 +1899,12 @@ RUN set -eu; \
     curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json)"; \
     curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD)"; \
     printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$BAZEL_VERSION" "$BAZEL_VERSION" > /in/bazel-libraries
-# GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION, the three tar pins, azure-cli's lock and the tar
-# stage's licences come in after the fetches, which read none of them; the assembly RUN below is
-# what reads them. BuildKit puts every ARG declared before a RUN into that RUN's environment, and
-# so into its cache key, and a COPY before a RUN changes the layer it runs on, so above the
-# fetches a gcloud, CPython or tar bump or a new lock would rerun the thirty-four reads.
+# GCLOUD_VERSION, GITLEAKS_VERSION, AZURE_CLI_PYTHON_VERSION, the tar pins, the
+# Azure CLI lock and the tar licenses are read only by the assembly RUN below.
+# Declare these ARGs and COPY those files after the network reads so the fetch
+# RUN does not depend on the assembly inputs declared in this stage.
 ARG GCLOUD_VERSION
+ARG GITLEAKS_VERSION
 ARG AZURE_CLI_PYTHON_VERSION
 ARG TAR_VERSION
 ARG TAR_ORIG_SHA256

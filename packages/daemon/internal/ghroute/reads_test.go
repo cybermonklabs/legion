@@ -184,7 +184,7 @@ func TestCheckedOnlyReadsStayOnGitHub(t *testing.T) {
 // fails here until the tag, the sha256 and that port all move.
 func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	t.Parallel()
-	const prove = "follow the pin update steps in reads.go, including xcheck4069 against the candidate checker"
+	const prove = "follow the pin update steps in reads.go and cross-check the new Python checker"
 	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
 	if err != nil {
 		t.Fatal(err)

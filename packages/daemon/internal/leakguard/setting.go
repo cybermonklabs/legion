@@ -313,7 +313,7 @@ func readHeldCheck(check, tag string) (heldCheck, error) {
 		// A home install under tmux has no worker image tag. If it ships
 		// a scanner config, verify and copy it under the deployment's digest.
 		if _, err := os.Lstat(filepath.Join(dir, gitleaksConfig)); !errors.Is(err, os.ErrNotExist) {
-			files = files[:5]
+			files = append(files, gitleaksConfig)
 		}
 	}
 	held := heldCheck{files: make(map[string][]byte, len(files)), dir: dir}

@@ -15,11 +15,14 @@ import (
 // this (leakguard.GhRequest.ProvenCheck), so a pod under another pin, a tmux pane's check of
 // another version, and a check edited under the same tag get the whole guard. A bump of the pin
 // fails that test until the tag, the SHA-256 and the test oracle all move. Compare the new check's
-// mode_gh and its read classification with the old tag, port the changes to PinnedCheckReads, and
-// run xcheck4069 against the new Python file with zero mismatches before updating the pins.
-// Also compare the check's own GitHub callbacks with the exact argument and environment matchers
-// in cmd/legion/gh_visibility.go. In particular, the wrapper must answer the visibility callback
-// before the check's subprocess bound expires.
+// mode_gh and its read classification with the old tag, and port the changes to PinnedCheckReads.
+// Run TestGhReadsOnlyWhatTheSharedCheckReadsAsARead in this package and cross-check the real
+// Python checker with the harness at dispatch://INFRA-3562/artifact/xcheck4069-tar-gz.
+// Require zero mismatches before updating the pins. In agent-infra, compute the new digest with
+// `git show <tag>:leak-check/public_leak_check.py | sha256sum`.
+// Compare the check's GitHub callbacks with the matchers in cmd/legion/gh_visibility.go. Update
+// the visibility lookup instructions in docs/deployment.md if the callbacks change. The wrapper
+// must answer the visibility callback before the check's subprocess bound expires.
 const (
 	ReadsProvenCheckTag    = "leak-check-v69"
 	ReadsProvenCheckSHA256 = "60e49a675a7fdf5760be6c952f32e29f0c3e63c646309a7bea29a248b90c4599"
@@ -342,6 +345,8 @@ func readGrammar(args []string, options map[string]bool, api bool) bool {
 	return !api || arguments == 1
 }
 
+// readURLOnGitHub admits plain arguments and URLs on GitHub's public hosts.
+// Other URLs keep a call under the whole guard.
 func readURLOnGitHub(word string) bool {
 	if !strings.Contains(word, "://") {
 		return true
@@ -358,6 +363,8 @@ func readURLOnGitHub(word string) bool {
 	}
 }
 
+// readRepoOnGitHub admits unqualified repository selectors and selectors
+// qualified by github.com or www.github.com. Other hosts need the whole guard.
 func readRepoOnGitHub(value string) bool {
 	if scheme, rest, ok := strings.Cut(value, "://"); ok &&
 		(strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {

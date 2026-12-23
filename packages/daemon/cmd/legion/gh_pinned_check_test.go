@@ -91,8 +91,8 @@ const ghGuardLookup = "visibility api --hostname github.com repos/acme/widgets -
 //
 // End to end, the call stays guarded whole even if the pinned check classifies it as a read.
 // The literal counts below check the two decisions separately: the shared check's visibility
-// callback and the wrapper's independent visibility read. A batch in xcheck4069 checks the
-// former classification against the real Python check; this test checks what the resulting
+// callback and the wrapper's independent visibility read. The real-checker harness linked
+// in ghroute/reads.go checks the former classification against Python. This test checks what the
 // calls do through `legion gh`.
 func TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 	t.Parallel()
