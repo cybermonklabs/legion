@@ -51,9 +51,8 @@ private theorem liftReply (s : RuleRunner.State) (t : TimedFleet.State) {e : Tim
         refine ⟨?_, missing⟩
         intro effect saved
         obtain ⟨row, found, active, receipt, disposal⟩ := known effect saved
-        have finalGate : match e with | .send _ | .connected _ => row.stepless = true | _ => True := by
-          cases kind <;> trivial
-        exact ⟨row, found, Or.inl active, receipt, disposal, finalGate⟩
+        refine ⟨row, found, Or.inl active, receipt, disposal, ?_⟩
+        cases kind <;> trivial
   cases gap : s.gap with
   | none =>
     exact ⟨.fleet e, _, rfl, .fleet s (.native step) (RuleRunner.State.keepsModeAtOfKeepsMode keep)
@@ -118,9 +117,9 @@ private theorem answerKeepsModes (s : Admission.State) (res : Admission.Reservat
   intro i row found
   by_cases owns : i = res.key.issue
   · subst i
-    have same := Option.some.inj (found.symm.trans ‹s.world.dispatch.issues res.key.issue = some _›)
+    have same := Option.some.inj (found.symm.trans heq)
     subst row
-    exact ⟨_, by simp [put], rfl, rfl⟩
+    exact ⟨_, rfl, rfl, rfl⟩
   · exact ⟨row, by simpa [put, owns] using found, rfl, rfl⟩
 
 /-- A reservation's current generation authorizes the real canonical reply;
@@ -130,7 +129,8 @@ theorem grantReplyEnabledAtOwnedStamp (s : RuleRunner.State) (id : Nat) (res : A
     (pending : (fleet s).grantReplies id = none) (quiet : s.native.pendingInput = none)
     (mode : s.keepsMode s.fleet)
     (stamp : let a := (fleet s).admission
-      let next := (fleet s).applyAdmission { a with world := (a.answer res).2,
+      let next := (fleet s).applyAdmission { a with
+        world := (a.answer res).2
         replies := put a.replies id (some (a.answer res).1) }
       CanConsume s (s.fleet.afterBase (.admission (.reply id)) next) (grantEvent id)) :
     ∃ e after, timedEvent e = some (grantEvent id) ∧ RuleRunner.Step Original s .dispatch e after ∧
@@ -152,6 +152,31 @@ theorem grantReplyEnabledAtOwnedStamp (s : RuleRunner.State) (id : Nat) (res : A
   change after.fleet.fleet.grantReplies id = _
   rw [stored, TimedFleet.afterBaseFleet]
   simp [f, target, Fleet.State.applyAdmission, put]
+
+private theorem grantCaptureMatches {s : RuleRunner.State} {t : TimedFleet.State} {id issue : Nat}
+    {res : Admission.Reservation} {addr : NativeDrain.Addr}
+    (sent : (fleet s).grants id = some res)
+    (seen : NativeDrain.captureCommit s.fleet t (grantEvent id) issue addr = true) :
+    ∃ row, (world s).dispatch.issues issue = some row ∧
+      addr = (.admissionGrant row.modeEpoch, id) ∧ issue = res.key.issue := by
+  obtain ⟨kind, number⟩ := addr
+  cases kind <;> try cases seen
+  rename_i generation
+  have marked := (Bool.and_eq_true_iff.mp seen)
+  have earlier := Bool.and_eq_true_iff.mp marked.1
+  have numberIsId : id = number := (of_decide_eq_true (Bool.and_eq_true_iff.mp earlier.1).1).1
+  subst number
+  have owner : res.key.issue = issue := by
+    have owned := earlier.2
+    change ((fleet s).grants id).any (fun row => decide (row.key.issue = issue)) = true at owned
+    simpa [sent] using owned
+  have stamped := marked.2
+  change ((world s).dispatch.issues issue).any (fun row => decide (row.modeEpoch = generation)) = true at stamped
+  cases saved : (world s).dispatch.issues issue with
+  | none => simp [saved] at stamped
+  | some row =>
+    have activeGen : row.modeEpoch = generation := by simpa [saved] using stamped
+    exact ⟨row, rfl, by rw [activeGen], owner.symm⟩
 
 #print axioms workReplyEnabledAtOwnedStamp
 #print axioms grantReplyEnabledAtOwnedStamp

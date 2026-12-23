@@ -275,6 +275,151 @@ theorem canonicalRequestsPersist (r : Runner Original) (n : Nat) :
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
     exact runs k
 
+private inductive ReplyLabel : TimedFleet.Event → Prop where
+  | grant (id : Nat) : ReplyLabel (grantAnswer id)
+  | work (id : Nat) : ReplyLabel (workAnswer id)
+
+private theorem replyRouting {e : RuleRunner.Event} {label : TimedFleet.Event}
+    (kind : ReplyLabel label) (seen : timedEvent e = some label) :
+    e = .fleet label ∨ e = .gap (.fleet label) := by
+  cases e <;> try contradiction
+  case fleet e => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
+  case gap e =>
+    cases e <;> try contradiction
+    exact Or.inr (congrArg (fun a => RuleRunner.Event.gap (.fleet a)) (Option.some.inj seen))
+  case duties e =>
+    cases e with
+    | delivery duty id => cases duty <;> cases kind <;> cases seen
+    | _ => cases kind <;> cases seen
+  all_goals cases kind <;> cases seen
+
+private theorem replyObservationImpossible {s t : TimedFleet.State} {label : TimedFleet.Event}
+    (kind : ReplyLabel label) (observed : AdmissionControls.DispatchObservation s label t) : False := by
+  cases kind <;> cases observed
+
+private theorem replyTimedStep {s t : RuleRunner.State} {part event label}
+    (move : RuleRunner.Step Original s part event t) (kind : ReplyLabel label)
+    (seen : timedEvent event = some label) : TimedFleet.Step s.fleet part label t.fleet := by
+  rcases replyRouting kind seen with rfl | rfl
+  · cases move with
+    | fleet => exact Audit.originalStep (by assumption)
+    | admission =>
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _›
+      · assumption
+      · exact (replyObservationImpossible kind (by assumption)).elim
+      · contradiction
+    | parent =>
+      rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with step | ⟨_, obs⟩
+      · exact step
+      · exact (replyObservationImpossible kind obs).elim
+  · cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    assumption
+
+private theorem selectedReplyTimed (r : Runner Original) (n : Nat) {label : TimedFleet.Event}
+    (kind : ReplyLabel label) (seen : Seen r n label) :
+    TimedFleet.Step (timed (r.state n)) (r.owner n) label (timed (r.state (n + 1))) := by
+  change timedEvent (r.event n) = some label at seen
+  have actual := r.nativeStepAt n (r.event n) rfl (by
+    intro a wrong
+    rw [wrong] at seen
+    cases seen)
+  have original : r.policy n = Original := by simp [Runner.policy]
+  rw [original] at actual
+  exact replyTimedStep actual kind seen
+
+private theorem grantHandlerWrites {s t : Fleet.State} {p id}
+    (move : Fleet.Step s p (.admission (.reply id)) t) : t.grantReplies id ≠ none := by
+  cases move
+  cases ‹Admission.Step _ _ _ _›
+  simp [Fleet.State.applyAdmission, put]
+
+private theorem workHandlerWrites {s t : Fleet.State} {p id}
+    (move : Fleet.Step s p (.work (.answer id)) t) : t.workReplies id ≠ none := by
+  cases move
+  cases ‹WorkStep _ _ _ _› <;> simp [Fleet.State.applyWork, put]
+
+theorem selectedGrantReplyWrites (r : Runner Original) (n id : Nat) (seen : Seen r n (grantAnswer id)) :
+    (fleet (r.state (n + 1))).grantReplies id ≠ none :=
+  grantHandlerWrites (TimedFleet.projectsFleet (selectedReplyTimed r n (.grant id) seen))
+
+theorem selectedWorkReplyWrites (r : Runner Original) (n id : Nat) (seen : Seen r n (workAnswer id)) :
+    (fleet (r.state (n + 1))).workReplies id ≠ none :=
+  workHandlerWrites (TimedFleet.projectsFleet (selectedReplyTimed r n (.work id) seen))
+
+/-- Use actual recurring legality of an exact pending Dispatch handler. The
+canonical row remains intact until the first reply, which is validated by the
+real writing edge, not by fairness. -/
+theorem fairPendingWorkReply (r : Runner Original) (dispatch : DispatchService r) (n id : Nat)
+    (duty : DispatchDuty) (sent : (fleet (r.state n)).workRequests id = some duty)
+    (pending : (fleet (r.state n)).workReplies id = none)
+    (available : ∀ k ≥ n,
+      (∀ m ≥ k, (fleet (r.state m)).workReplies id = none) →
+      ∃ m ≥ k, ∃ e t, timedEvent e = some (workAnswer id) ∧
+        RuleRunner.Step (r.policy m) (r.state m) .dispatch e t ∧
+        RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e) :
+    ∃ m ≥ n, Seen r m (workAnswer id) ∧ (fleet (r.state m)).workRequests id = some duty ∧
+      (fleet (r.state m)).workReplies id = none ∧
+      ∃ reply, (fleet (r.state (m + 1))).workReplies id = some reply ∧
+        WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) duty reply := by
+  apply Classical.byContradiction
+  intro noReply
+  have saved (m : Nat) (later : n ≤ m) : (fleet (r.state m)).workRequests id = some duty :=
+    (canonicalRequestsPersist r n).2 id duty sent m later
+  have excludes (m : Nat) (later : n ≤ m) (openAt : (fleet (r.state m)).workReplies id = none) :
+      (fleet (r.state (m + 1))).workReplies id = none := by
+    apply Classical.byContradiction
+    intro written
+    have h := workReplyHasExactHandler r m id duty (saved m later) openAt written
+    exact noReply ⟨m, later, h.1, saved m later, openAt, h.2⟩
+  have openAlways (k : Nat) : (fleet (r.state (n + k))).workReplies id = none := by
+    induction k with
+    | zero => exact pending
+    | succ k prior => exact excludes (n + k) (by omega) prior
+  have still (m : Nat) (later : n ≤ m) : (fleet (r.state m)).workReplies id = none := by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    exact openAlways k
+  obtain ⟨m, later, _, chosen⟩ := dispatch.1 (workAnswer id) trivial n (fun k after =>
+    available k after fun m past => still m (Nat.le_trans after past))
+  exact selectedWorkReplyWrites r m id chosen (excludes m later (still m later))
+
+theorem fairPendingGrantReply (r : Runner Original) (dispatch : DispatchService r) (n id : Nat)
+    (res : Admission.Reservation) (sent : (fleet (r.state n)).grants id = some res)
+    (pending : (fleet (r.state n)).grantReplies id = none)
+    (available : ∀ k ≥ n,
+      (∀ m ≥ k, (fleet (r.state m)).grantReplies id = none) →
+      ∃ m ≥ k, ∃ e t, timedEvent e = some (grantAnswer id) ∧
+        RuleRunner.Step (r.policy m) (r.state m) .dispatch e t ∧
+        RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e) :
+    ∃ m ≥ n, Seen r m (grantAnswer id) ∧ (fleet (r.state m)).grants id = some res ∧
+      (fleet (r.state m)).grantReplies id = none ∧
+      (fleet (r.state (m + 1))).grantReplies id = some ((fleet (r.state m)).admission.answer res).1 := by
+  apply Classical.byContradiction
+  intro noReply
+  have saved (m : Nat) (later : n ≤ m) : (fleet (r.state m)).grants id = some res :=
+    (canonicalRequestsPersist r n).1 id res sent m later
+  have excludes (m : Nat) (later : n ≤ m) (openAt : (fleet (r.state m)).grantReplies id = none) :
+      (fleet (r.state (m + 1))).grantReplies id = none := by
+    apply Classical.byContradiction
+    intro written
+    have h := grantReplyHasExactHandler r m id res (saved m later) openAt written
+    exact noReply ⟨m, later, h.1, saved m later, openAt, h.2⟩
+  have openAlways (k : Nat) : (fleet (r.state (n + k))).grantReplies id = none := by
+    induction k with
+    | zero => exact pending
+    | succ k prior => exact excludes (n + k) (by omega) prior
+  have still (m : Nat) (later : n ≤ m) : (fleet (r.state m)).grantReplies id = none := by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    exact openAlways k
+  obtain ⟨m, later, _, chosen⟩ := dispatch.1 (grantAnswer id) trivial n (fun k after =>
+    available k after fun m past => still m (Nat.le_trans after past))
+  exact selectedGrantReplyWrites r m id chosen (excludes m later (still m later))
+
+#print axioms selectedGrantReplyWrites
+#print axioms selectedWorkReplyWrites
+#print axioms fairPendingWorkReply
+#print axioms fairPendingGrantReply
+
 #print axioms grantReplyHasExactHandler
 #print axioms workReplyHasExactHandler
 #print axioms canonicalRequestsPersist

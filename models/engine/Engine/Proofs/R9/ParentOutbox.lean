@@ -107,7 +107,8 @@ private theorem coreFrame {s t : V7.State} {p e}
       subst key_1
       rw [new] at sent
       cases sent
-    exact Or.inl ⟨by simpa [put, other] using sent, fresh, waiting, by intro h; cases h, by intro h; cases h⟩
+    exact Or.inl ⟨(by simpa [put, other] using sent), fresh, waiting,
+      (by intro h; cases h), (by intro h; cases h)⟩
   case reportRepeatedFailure =>
     expose_names
     have other : key ≠ key_1 := by
@@ -115,7 +116,8 @@ private theorem coreFrame {s t : V7.State} {p e}
       subst key_1
       rw [new] at sent
       cases sent
-    exact Or.inl ⟨by simpa [put, other] using sent, fresh, waiting, by intro h; cases h, by intro h; cases h⟩
+    exact Or.inl ⟨(by simpa [put, other] using sent), fresh, waiting,
+      (by intro h; cases h), (by intro h; cases h)⟩
   case commitDuty =>
     expose_names
     by_cases same : key = key_1
@@ -123,14 +125,14 @@ private theorem coreFrame {s t : V7.State} {p e}
       have exactId := Option.some.inj (sent.symm.trans sent_1)
       subst duty_1
       exact Or.inr (Or.inl (by simp [put]))
-    · exact Or.inl ⟨sent, by simpa [put, same] using fresh, waiting,
-        (fun h => same (V7.Action.commit.inj h).symm), by intro h; cases h⟩
+    · exact Or.inl ⟨sent, (by simpa [put, same] using fresh), waiting,
+        (fun h => same (V7.Action.commit.inj h).symm), (by intro h; cases h)⟩
   case refuseStaleDuty =>
     expose_names
     by_cases same : key = key_1
     · subst key_1
       exact Or.inr (Or.inr ⟨by simp [put], stale⟩)
-    · exact Or.inl ⟨sent, fresh, by simpa [put, same] using waiting, by intro h; cases h,
+    · exact Or.inl ⟨sent, fresh, (by simpa [put, same] using waiting), (by intro h; cases h),
         (fun h => same (V7.Action.refuseStaleDuty.inj h).symm)⟩
 
 private def FleetParentFrame (s t : Fleet.State) (label : Fleet.Action) (key : ParentDutyKey)
@@ -150,6 +152,12 @@ private theorem fleetParentFrame {s t : Fleet.State} {part label}
     · exact Or.inl ⟨⟨sent, fresh, no⟩, fun h => notCommit (Fleet.Action.engine.inj h),
         fun h => notRefuse (Fleet.Action.engine.inj h)⟩
     · exact Or.inr done
+  case work =>
+    cases ‹WorkStep _ _ _ _› <;>
+      first | exact Or.inl ⟨old, (by intro h; cases h), (by intro h; cases h)⟩ | contradiction
+  case terminal =>
+    cases ‹TerminalStep _ _ _ _› <;>
+      first | exact Or.inl ⟨old, (by intro h; cases h), (by intro h; cases h)⟩ | contradiction
 
 private def ParentFrame (s t : Fleet.State) (commits refuses : Prop)
     (key : ParentDutyKey) (duty : ParentDuty) : Prop :=
@@ -219,8 +227,9 @@ private theorem dutyKeepsEnvelope {s next : NativeDuties.State} {z z' : NativeFi
     exact finalizationKeepsEnvelope recorded pending
 private theorem gapParentLabel {e : GapControls.Event} {event : TimedFleet.Event}
     (h : timedEvent (.gap e) = some event) : e = .fleet event := by
-  cases e <;> try cases h
-  exact congrArg GapControls.Event.fleet (Option.some.inj h)
+  cases e with
+  | fleet label => exact congrArg GapControls.Event.fleet (Option.some.inj h)
+  | _ => cases h
 
 
 private theorem nativeParentFrame {s t : RuleRunner.State} {part label}
