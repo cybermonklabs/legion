@@ -75,6 +75,11 @@ TAR_BUILD=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f
 TAR_BUILD_NEXT=sha256:93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
 TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
 TAR_LABEL=legion.tar-build-image.source-sha256
+RUNNER=sha256:a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
+RUNNER_DOCKERFILE=.github/runner-image/runner.Dockerfile
+RUNNER_LABEL=legion.runner-image.source-sha256
+TOOL_DIGEST=1b2c3d4e5f60718293a4b5c6d7e8f9011b2c3d4e5f60718293a4b5c6d7e8f901
+BAZEL_NEXT=2c3d4e5f60718293a4b5c6d7e8f9011b2c3d4e5f60718293a4b5c6d7e8f9011b
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
@@ -155,6 +160,8 @@ fixture() {
   git init -q -b main "$root"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
+  ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
@@ -476,6 +483,45 @@ tar_row() {
 YAML
 }
 
+# tool_manifest <root> [<bazel digest> [<gh version>]]: a .github/ci-tools.yaml of the four rows
+# the runner's BuiltImage lists and one row of another tool.
+tool_manifest() {
+  cat > "$1/.github/ci-tools.yaml" <<YAML
+tools:
+  - name: bazel
+    version: 8.9.0
+    digest: ${2:-$TOOL_DIGEST}
+  - name: bazel-aarch64
+    version: 8.9.0
+    digest: $TOOL_DIGEST
+  - name: bazelisk
+    version: 1.31.0
+    digest: $TOOL_DIGEST
+  - name: bazelisk-aarch64
+    version: 1.31.0
+    digest: $TOOL_DIGEST
+  - name: gh
+    version: ${3:-2.98.0}
+    digest: $TOOL_DIGEST
+YAML
+}
+
+runner_row() {
+  printf '%s\n' '**' '!ci-tools.yaml' '!scripts/ci-tools.sh' > "$1/$RUNNER_DOCKERFILE.dockerignore"
+  tool_manifest "$1"
+  printf 'ci_tools_fetch() { :; }\n' > "$1/.github/scripts/ci-tools.sh"
+  cat > "$1/$RUNNER_DOCKERFILE" <<YAML
+FROM $REGISTRY@$NATS
+RUN ci_tools_fetch bazelisk /usr/local/bin/bazel; ci_tools_fetch bazel /usr/local/bin/real-bazel
+RUN ci_tools_fetch bazelisk-aarch64 /usr/local/bin/bazel; ci_tools_digest 'bazel-aarch64'
+YAML
+  cat >> "$1/.github/ci-images.yaml" <<YAML
+  - built: $RUNNER_DOCKERFILE
+    tag: runner-${RUNNER:7:8}
+    digest: $RUNNER
+YAML
+}
+
 # tar_stage <root> <digest> [<checked base> [<copy stage>]]: appends the two tar stages and
 # the runtime COPY.
 tar_stage() {
@@ -489,7 +535,7 @@ YAML
 }
 
 # recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the
-# Dockerfile's own path, every file of the directory it sits in and the build workflow — which is
+# Dockerfile's own path, the files of its build context and the build workflow — which is
 # what the build stamps into the image it pushes and what rule 10 holds that label to. The rule
 # is .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
 # because a second copy of the rule here would be a hash this test demands and no build ever
@@ -927,6 +973,135 @@ check "and the pgvector-textsearch row" \
 check "with the branch dispatch as their remedy" \
   "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
 
+echo "case: rule 10 — the runner recipe holds its admitted files and the rows it reads, not every file under .github"
+root=$(fixture runner-recipe)
+runner_row "$root"
+published=$(recipe "$root" "$RUNNER_DOCKERFILE")
+browser_published=$(recipe "$root")
+pgvector_published=$(recipe "$root" "$PGVECTOR_DOCKERFILE")
+tar_published=$(recipe "$root" "$TAR_DOCKERFILE")
+LABELS="$RUNNER:$RUNNER_LABEL=$published" run_check package "$root"
+check "accepts the runner's recipe on both platforms" "$(is "$status" 0)"
+printf '\n# later output pin\n' >> "$root/.github/ci-images.yaml"
+printf 'name: Unrelated workflow\n' > "$root/.github/workflows/unrelated.yaml"
+printf 'not admitted\n' > "$root/.github/runner-image/unrelated.txt"
+check "output pins, workflow noise and ignored neighboring files leave the recipe unchanged" \
+  "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")"
+printf '\n# a comment of the manifest\n' >> "$root/.github/ci-tools.yaml"
+check "a manifest comment leaves the recipe unchanged" \
+  "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")"
+tool_manifest "$root" "$TOOL_DIGEST" 2.99.0
+check "another tool's row leaves the recipe unchanged" \
+  "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")"
+tool_manifest "$root" "$BAZEL_NEXT"
+check "a field of a row the build reads moves the recipe" \
+  "$(is "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")" false)"
+tool_manifest "$root"
+printf '\n# changed fetch helper\n' >> "$root/.github/scripts/ci-tools.sh"
+check "the fetch helper moves the recipe" \
+  "$(is "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")" false)"
+check "the browser recipe keeps its directory context" "$(is "$(recipe "$root")" "$browser_published")"
+check "the pgvector recipe keeps its directory context" \
+  "$(is "$(recipe "$root" "$PGVECTOR_DOCKERFILE")" "$pgvector_published")"
+check "the tar-build recipe keeps its directory context" \
+  "$(is "$(recipe "$root" "$TAR_DOCKERFILE")" "$tar_published")"
+LABELS="$RUNNER:$RUNNER_LABEL=$published" run_check package "$root"
+check "refuses the runner image built without the changed tool input" "$(is "$status" 1)"
+check "names the files and the rows in the recipe diagnostic" \
+  "$(contains "$out" 'the files .*\.github/scripts/ci-tools.sh, every field of the rows bazel, bazel-aarch64, bazelisk, bazelisk-aarch64 of \.github/ci-tools.yaml')"
+published=$(recipe "$root" "$RUNNER_DOCKERFILE")
+LABELS="$RUNNER:$RUNNER_LABEL=$published" run_check package "$root"
+check "accepts the rebuilt runner recipe" "$(is "$status" 0)"
+printf '!runner-image/unrelated.txt\n' >> "$root/$RUNNER_DOCKERFILE.dockerignore"
+before=$(recipe "$root" "$RUNNER_DOCKERFILE")
+printf 'changed admitted input\n' >> "$root/.github/runner-image/unrelated.txt"
+check "a file the ignore file admits moves the recipe with its bytes" \
+  "$(is "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$before")" false)"
+before=$(recipe "$root" "$RUNNER_DOCKERFILE")
+printf '\n# changed shared publisher\n' >> "$root/$BUILT_WORKFLOW"
+check "the shared build workflow still changes the runner recipe" \
+  "$(is "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$before")" false)"
+
+echo "case: rule 14 — a built row's Dockerfile reads by name exactly the rows its BuiltImage lists"
+root=$(fixture runner-tool-rows)
+runner_row "$root"
+runner_text=$(cat "$root/$RUNNER_DOCKERFILE")
+run_check tree "$root"
+check "the tree mode passes the four listed rows" "$(is "$status" 0)"
+printf '%s\n' "$runner_text" '# ci_tools_fetch gh is no call of this build' > "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "a comment line naming another row is no call" "$(is "$status" 0)"
+printf '%s\n' "$runner_text" 'RUN ci_tools_fetch gh /usr/bin/gh' > "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "refuses a row the list leaves out" "$(is "$status" 1)"
+check "naming the line, the row and the listed rows" \
+  "$(contains "$out" "^$RUNNER_DOCKERFILE:4: .ci_tools_fetch gh. reads the row gh of .github/ci-tools.yaml, .* (bazel, bazel-aarch64, bazelisk, bazelisk-aarch64)")"
+printf '%s\n' "$runner_text" 'RUN ci_tools_digest "$row"' > "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "refuses a row named by an expansion" "$(is "$status" 1)"
+check "naming the call and what it names" \
+  "$(contains "$out" "^$RUNNER_DOCKERFILE:4: .ci_tools_digest. names its row as \"\$row\", which is not a row name written out")"
+printf '%s\n' "FROM $REGISTRY@$NATS" \
+  'RUN ci_tools_fetch bazelisk /b; ci_tools_fetch bazel /c; ci_tools_fetch bazelisk-aarch64 /d' \
+  > "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "refuses a listed row no call reads" "$(is "$status" 1)"
+check "naming the row and the Dockerfile's row" \
+  "$(contains "$out" "^\.github/ci-images\.yaml:[0-9]*: \.github/scripts/ci_images\.py lists the row bazel-aarch64 of \.github/ci-tools\.yaml in tool_rows for $RUNNER_DOCKERFILE")"
+check "and no other row" "$(is "$(grep -c 'lists the row' <<<"$out")" 1)"
+
+echo "case: rule 14 — only shell commands read rows, with each argument read as one whole word"
+root=$(fixture runner-tool-commands)
+runner_row "$root"
+runner_text=$(cat "$root/$RUNNER_DOCKERFILE")
+cat >> "$root/$RUNNER_DOCKERFILE" <<'DOCKER'
+LABEL description="ci_tools_fetch gh"
+ENV EXAMPLE="ci_tools_digest gh"
+RUN echo "ci_tools_fetch gh"; printf '%s\n' 'ci_tools_digest gh'; echo done # ci_tools_field gh version
+RUN ["echo", "ci_tools_fetch gh"]
+DOCKER
+run_check tree "$root"
+check "quoted text, JSON arguments, non-RUN instructions and inline comments read no row" "$(is "$status" 0)"
+cat > "$root/$RUNNER_DOCKERFILE" <<DOCKER
+FROM $REGISTRY@$NATS
+RUN --network=none ci_tools_fetch bazelisk /b; \\
+    ci_tools_field "bazel" version; \\
+    ci_tools_fetch bazelisk-aarch64 /d
+DOCKER
+printf 'RUN\tci_tools_digest\t\\\n\t"bazel-aarch64"\n' >> "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "RUN flags, tabs, continuations and quoted literal row names are read" "$(is "$status" 0)"
+for argument in 'bazel"$suffix"' '"bazel"$suffix' '"${row}"' 'bazel`printf suffix`' 'bazel*' ''; do
+  printf '%s\nRUN ci_tools_digest %s\n' "$runner_text" "$argument" > "$root/$RUNNER_DOCKERFILE"
+  run_check tree "$root"
+  check "refuses the whole nonliteral or missing row argument <$argument>" "$(is "$status" 1)"
+  check "diagnoses <$argument> as a nonliteral row, not a literal prefix" \
+    "$(contains "$out" 'ci_tools_digest. names its row as .*which is not a row name written out')"
+done
+for instruction in \
+  'RUN ["bash", "-c", "ci_tools_fetch gh /gh"]' \
+  'RUN echo "$(ci_tools_digest gh)"'; do
+  printf '%s\n%s\n' "$runner_text" "$instruction" > "$root/$RUNNER_DOCKERFILE"
+  run_check tree "$root"
+  check "refuses an unlisted row in <$instruction>" "$(is "$status" 1)"
+  check "names the nested command's unlisted row" "$(contains "$out" 'reads the row gh of .github/ci-tools.yaml')"
+done
+printf '%s\n' "$runner_text" "RUN <<'SH'" 'ci_tools_fetch gh /gh' 'SH' > "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "refuses an unlisted row in a RUN shell heredoc" "$(is "$status" 1)"
+check "names the heredoc command's unlisted row" "$(contains "$out" 'reads the row gh of .github/ci-tools.yaml')"
+printf '%s\n' "$runner_text" 'RUN bash <<SH' 'ci_tools_fetch gh /gh' 'SH' > "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "refuses a heredoc form whose commands it cannot read" "$(is "$status" 1)"
+check "names the unreadable RUN without a traceback" \
+  "$(contains "$out" 'cannot read this Dockerfile.s tool row calls: .*unsupported RUN heredoc')"
+printf '%s\n' "$runner_text" > "$root/$RUNNER_DOCKERFILE"
+printf 'RUN ci_tools_digest bazel\\\n"$suffix"\n' >> "$root/$RUNNER_DOCKERFILE"
+run_check tree "$root"
+check "refuses a row expression split across a Dockerfile continuation" "$(is "$status" 1)"
+check "does not treat the literal prefix before that continuation as the whole row" \
+  "$(contains "$out" 'word split across a Dockerfile continuation')"
+
 echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
 # row. The package mode holds that stage to the tar-build row, whose image alone main builds.
@@ -1064,6 +1239,21 @@ build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD_NEXT"
 check "the image a run on main built takes the recipe tag" "$(is "$out" "$recipe_tag")"
 build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD"
 check "and the row's own image, which the run reused, takes none" "$(is "$out" "")"
+
+echo "case: the runner build accepts its registered .github context alone"
+root=$(fixture runner-build-context)
+runner_row "$root"
+build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github
+check "accepts the runner context" "$(is "$status" 0)"
+build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github/runner-image
+check "refuses the context that cannot supply the manifest and helper" "$(is "$status" 1)"
+check "prints no build outputs on refusal" "$(is "$out" "")"
+check "names the required context" \
+  "$(contains "$err" "must be .github, the registered build context for $RUNNER_DOCKERFILE")"
+for dockerfile in .github/docker/browser.Dockerfile "$PGVECTOR_DOCKERFILE" "$TAR_DOCKERFILE"; do
+  build_out refs/heads/main push "$dockerfile" .github
+  check "$dockerfile still refuses the broader context" "$(is "$status" 1)"
+done
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)

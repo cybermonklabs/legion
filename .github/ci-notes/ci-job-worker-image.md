@@ -81,7 +81,7 @@ gh 2.98 refuses a certificate-identity mismatch and a self-hosted runner with on
 The browser and pgvector-textsearch rows accept any ref of this repository, so a pull request that changes their recipe pins its own dispatch's digest, and such a pin's provenance names the ref and commit that built it, which need not be on `main`.
 A push to `main` publishes only a changed recipe, so a dispatch of `image-publish.yaml` on `main` publishes the tar-build image whatever recipe its row's image carries: that is how a tar-build pin that `main` did not build gets a digest `main` built and attested.
 Rule 13 of the same check holds `tar` to the tar-build row's digest, requires `tar-checked` to build from `tar`, and requires the runtime stage to copy `/usr/bin/tar` from `tar-checked`.
-The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file of a recipe's directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
+The tar-build recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file under that directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
 
 ## Why the workflow has build-only and attest-only calls
 

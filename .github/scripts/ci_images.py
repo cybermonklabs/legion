@@ -131,13 +131,17 @@ BUILT = "built"
 class BuiltImage(NamedTuple):
     """A Dockerfile's row: the image label its build writes the recipe hash into, the
     platforms the image is built for, each on a runner of its own architecture, the workflow
-    whose attestation of a digest vouches that this repository built it, and the source ref
-    that attestation must name, or None for any ref of the repository."""
+    whose attestation of a digest vouches that this repository built it, the source ref
+    that attestation must name, or None for any ref of the repository, an optional build
+    context wider than the Dockerfile's directory, narrowed by its Dockerfile-specific ignore
+    file, and the rows of TOOLS_MANIFEST that the build's `ci_tools_*` calls read."""
 
     label: str
     platforms: tuple[str, ...]
     signer: str
     source_ref: str | None
+    context: str | None = None
+    tool_rows: tuple[str, ...] = ()
 
 
 # Each registered Dockerfile, its recipe label, the platforms the row must run on, its signer and
@@ -149,6 +153,9 @@ class BuiltImage(NamedTuple):
 # tar-build row builds the tar of the worker image that production runs, so it takes only a
 # digest that main published, and build_outputs refuses to build its image on any other ref.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
+# The tool manifest a build reads through .github/scripts/ci-tools.sh. A recipe holds the rows its
+# BuiltImage names rather than the whole file: a pin of another tool changes nothing the build reads.
+TOOLS_MANIFEST = ".github/ci-tools.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
         "legion.browser-image.source-sha256", ("linux/amd64",), BUILT_WORKFLOW, None
@@ -164,6 +171,8 @@ BUILT_IMAGES = {
         ("linux/amd64", "linux/arm64"),
         BUILT_WORKFLOW,
         None,
+        context=".github",
+        tool_rows=("bazel", "bazel-aarch64", "bazelisk", "bazelisk-aarch64"),
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256",
@@ -271,11 +280,160 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 
 
 # ---------------------------------------------------------------- a built row's build recipe
+def recipe_files(dockerfile: str) -> tuple[Path, ...]:
+    source = Path(dockerfile)
+    if not source.is_file():
+        raise FileNotFoundError(
+            f"{dockerfile} is not a file of this tree, so there is no build recipe to hash"
+        )
+    image = built_image(dockerfile)
+    manifest = Path(TOOLS_MANIFEST) if image is not None and image.tool_rows else None
+    if image is None or image.context is None:
+        return tuple(sorted(
+            (path for path in source.parent.rglob("*") if path.is_file() and path != manifest),
+            key=lambda path: path.as_posix(),
+        ))
+
+    # Bazel targets that read only the reference grammar ship this file without workflow_paths.py.
+    from workflow_paths import dockerignore_filter
+
+    context = Path(image.context)
+    ignore = Path(f"{dockerfile}.dockerignore")
+    ignored = dockerignore_filter(ignore.as_posix())
+    files = {source, ignore}
+    files.update(
+        path for path in context.rglob("*")
+        if path.is_file()
+        and path != manifest
+        and not ignored(path.relative_to(context).as_posix())
+    )
+    return tuple(sorted(files, key=lambda path: path.as_posix()))
+
+
+def recipe_tool_rows(dockerfile: str) -> list[tuple[str, dict]]:
+    """Each TOOLS_MANIFEST row the Dockerfile's BuiltImage names, by name. A named row the
+    manifest lacks, or holds twice, raises: its fields are part of the recipe."""
+    image = built_image(dockerfile)
+    if image is None or not image.tool_rows:
+        return []
+    import yaml
+
+    rows: dict[str, list[dict]] = {}
+    for row in yaml.safe_load(Path(TOOLS_MANIFEST).read_text())["tools"]:
+        rows.setdefault(row["name"], []).append(row)
+    found = []
+    for name in sorted(image.tool_rows):
+        if len(rows.get(name, [])) != 1:
+            raise ValueError(
+                f"{TOOLS_MANIFEST} holds {len(rows.get(name, []))} rows named {name}, which "
+                f"BuiltImage lists for {dockerfile}; its recipe needs exactly one"
+            )
+        found.append((name, rows[name][0]))
+    return found
+
+
+RUN_FLAGS = re.compile(r"^(?:--[A-Za-z][\w-]*(?:=\S*)?\s+)*")
+RUN_HEREDOC = re.compile(r"<<(-?)(?:'(\w+)'|\"(\w+)\"|(\w+))")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[\"']?[A-Za-z_]")
+ROW_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+
+
+def tool_row_calls(dockerfile: str) -> list[tuple[int, str, str | None, str]]:
+    """The RUN line, function suffix, literal row name (or None), and JSON first argument of
+    each `ci_tools_*` command. shell_commands.py finds command position. An unsupported heredoc
+    or a word joined across a Dockerfile continuation raises DockerfileUnreadable."""
+    from shell_commands import command_of, commands_of
+    from workflow_paths import (
+        DockerfileUnreadable,
+        docker_lines,
+        dockerfile_instructions,
+        read_docker_file,
+    )
+
+    text = read_docker_file(dockerfile)
+    lines = docker_lines(text)
+    calls = []
+    heredoc_end = 0
+    for line, instruction, arguments in dockerfile_instructions(text):
+        # The instruction reader has no heredoc state, so its body must not count as instructions.
+        if line <= heredoc_end or instruction != "RUN":
+            continue
+        # The shared instruction reader inserts a space at each continuation. It cannot preserve a
+        # joined shell word, so refuse that spelling instead of accepting only its literal prefix.
+        for raw in lines[line - 1 :]:
+            stripped = raw.rstrip()
+            if not stripped or stripped.lstrip().startswith("#"):
+                continue
+            if not stripped.endswith("\\"):
+                break
+            if len(stripped) > 1 and not stripped[-2].isspace():
+                raise DockerfileUnreadable(
+                    f"line {line}: word split across a Dockerfile continuation. "
+                    f"Keep each shell word on one line and put a space before its continuation"
+                )
+        body = RUN_FLAGS.sub("", arguments, count=1)
+        heredoc = RUN_HEREDOC.fullmatch(body)
+        if heredoc:
+            delimiter = next(word for word in heredoc.groups()[1:] if word is not None)
+            first = next(
+                (
+                    index
+                    for index in range(line - 1, len(lines))
+                    if lines[index].rstrip().endswith(heredoc.group(0))
+                ),
+                len(lines),
+            )
+            end = first + 1
+            while end < len(lines) and (
+                lines[end].lstrip("\t") if heredoc.group(1) else lines[end]
+            ) != delimiter:
+                end += 1
+            if end >= len(lines):
+                raise DockerfileUnreadable(
+                    f"line {line}: this RUN heredoc has no line {delimiter} that ends it"
+                )
+            body = "\n".join(lines[first + 1 : end])
+            heredoc_end = end + 1
+        if HEREDOC.search(body):
+            raise DockerfileUnreadable(
+                f"line {line}: unsupported RUN heredoc form; write the commands after one "
+                f"`<<WORD` that follows the RUN's flags"
+            )
+        words = None
+        if body.startswith("["):
+            try:
+                words = json.loads(body)
+            except json.JSONDecodeError:
+                pass
+        if isinstance(words, list) and all(isinstance(word, str) for word in words):
+            commands = command_of(words)
+        else:
+            commands = commands_of(body)
+        for command in commands:
+            if not command[0].startswith("ci_tools_"):
+                continue
+            argument = command[1] if len(command) > 1 else None
+            name = argument if argument is not None and ROW_NAME.fullmatch(argument) else None
+            calls.append((
+                line,
+                command[0].removeprefix("ci_tools_"),
+                name,
+                "" if argument is None else json.dumps(argument),
+            ))
+    return calls
+
+
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
-    path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and the registered platform list if any.
-    Both paths are relative to the repository root, which is where every reader runs.
+    path, its effective context files, every field of the TOOLS_MANIFEST rows its BuiltImage
+    names, the workflow file that runs the build, and the registered platform list if any. The
+    context defaults to every file under the Dockerfile's directory. A registered wider context
+    hashes only the files its Dockerfile-specific ignore file keeps, plus the Dockerfile, ignore
+    file and context path. In either context, named rows replace the whole TOOLS_MANIFEST in the
+    hash, though BuildKit receives that whole file. The runner's .github context keeps
+    .github/ci-images.yaml out of its recipe: pin-built rewrites the runner's row there, so
+    hashing it would move the recipe that the pin records.
+    Paths are relative to the repository root, which is where every reader runs.
 
     Each file is folded in as its path and the sha256 of its bytes, in the order those paths
     sort, so a byte changed in any of them moves the hash, and so do a file added to the
@@ -295,10 +453,13 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     Each of these decides the bytes that get pushed. The Dockerfile and
     every other file of the context, because the build reads them: a `COPY` takes a context
     file into the image, and a context file no `COPY` names today is one the next edit of the
-    Dockerfile can name. The workflow, because the build is more than its Dockerfile: its
-    `labels:`, `outputs:`, `platforms:`, `provenance:` and build-args, the pin of the action
-    that runs the build and the pin of the BuildKit image it runs in each decide what the push
-    leaves in the package while no file of the context has moved.
+    Dockerfile can name. The named rows, because the build fetches their assets by their
+    digests and sources; rule 14 of .github/scripts/check-ci-images.sh holds the list to the
+    rows the Dockerfile's `ci_tools_*` calls name, so no fetched row is left out. The workflow,
+    because the build is more than its Dockerfile: its `labels:`, `outputs:`, `platforms:`,
+    `provenance:` and build-args, the pin of the action that runs the build and the pin of the
+    BuildKit image it runs in each decide what the push leaves in the package while no file of
+    the context has moved.
 
     One function, and three readers of it: .github/workflows/ci-image-build.yaml hashes the
     recipe to decide whether this head's image is the published one, stamps the hash it got
@@ -312,14 +473,7 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     directory that is not there yields nothing, and the hash of nothing is a perfectly good
     hash of the wrong recipe."""
     source = Path(dockerfile)
-    if not source.is_file():
-        raise FileNotFoundError(
-            f"{dockerfile} is not a file of this tree, so there is no build recipe to hash"
-        )
-    context = sorted(
-        (path for path in source.parent.rglob("*") if path.is_file()),
-        key=lambda path: path.as_posix(),
-    )
+    context = recipe_files(dockerfile)
     folded = hashlib.sha256()
     # Which file of the context the build builds, before the files themselves, closed by a NUL
     # like each of them: no path can hold one, so no pair of recipes folds to the same bytes.
@@ -330,6 +484,9 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         # A table-only change to the platform list must not reuse the old published digest.
         folded.update(json.dumps(image.platforms).encode())
         folded.update(b"\0")
+        if image.context is not None:
+            folded.update(image.context.encode())
+            folded.update(b"\0")
     for path in (*context, Path(workflow)):
         # The path and the bytes both, each closed by a NUL: a hash folding bytes alone would
         # not move when two context files swapped names, and the file's own digest is what
@@ -337,6 +494,11 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         folded.update(path.as_posix().encode())
         folded.update(b"\0")
         folded.update(hashlib.sha256(path.read_bytes()).hexdigest().encode())
+        folded.update(b"\0")
+    for name, row in recipe_tool_rows(dockerfile):
+        folded.update(f"{TOOLS_MANIFEST}#{name}".encode())
+        folded.update(b"\0")
+        folded.update(json.dumps(row, sort_keys=True).encode())
         folded.update(b"\0")
     return folded.hexdigest()
 
@@ -375,8 +537,12 @@ def build_outputs(dockerfile: str, context: str) -> None:
     image = BUILT_IMAGES.get(dockerfile)
     if image is None:
         raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
-    if context != Path(dockerfile).parent.as_posix():
-        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+    expected_context = image.context or Path(dockerfile).parent.as_posix()
+    if context != expected_context:
+        raise SystemExit(
+            f"::error::{context} must be {expected_context}, "
+            f"the registered build context for {dockerfile}"
+        )
     ref = os.environ.get("GITHUB_REF", "")
     if image.source_ref is not None and ref != image.source_ref:
         raise SystemExit(

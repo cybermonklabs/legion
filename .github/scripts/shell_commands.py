@@ -2,8 +2,8 @@
 
 check-release-credentials.sh imports it from the repository it checks, running
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3` from that
-repository's root, and classifies each command commands_of returns. check-go-work-sum.sh imports
-it the same way.
+repository's root, and classifies each command commands_of returns. check-go-work-sum.sh and
+ci_images.tool_row_calls import it the same way.
 
 Command position is found by one quote-aware scan of the `run:` (its `${{ … }}` expressions
 elided first), as bash reads it: a `#` starts a comment only at word start — the start of the run,
@@ -15,8 +15,9 @@ whatever the number of backslashes before it (an escaped backslash is a characte
 ends its command, `printf 'x' \\\\\\` continues it, and `a\\` + newline + `#` glues `a#`); a quote
 carries across newlines, and `;`, `&`, `|` and `#` inside one are literal; `$(…)`, `<(…)`, `(…)`
 and backticks open a command of their own, inside a double-quoted string too, and the string
-resumes at the close; an unquoted `;`, `&`, `|`, `(`, `)` or newline ends a command, and a
-redirection's target (`>/dev/null`, `>> "$GITHUB_OUTPUT"`, `2>&1`) is not one of its words. Each
+resumes at the close. An opening backtick joined to an argument leaves a backtick in that word,
+so the argument cannot look literal. An unquoted `;`, `&`, `|`, `(`, `)` or newline ends a command,
+and a redirection's target (`>/dev/null`, `>> "$GITHUB_OUTPUT"`, `2>&1`) is not one of its words. Each
 command sheds its leading `VAR=value` assignments and the keywords that precede a command (if,
 then, for, do, time, exec, env, `{`, `}`, …), and the first word left is the command; an
 interpreter there (one of INTERPRETERS: bash, sh, dash, zsh, source, `.`) is looked through, past
@@ -91,6 +92,13 @@ class Scanner:
                 else:
                     self.add(char)
             elif char == "`":
+                if (
+                    self.started
+                    and not (open_subs and open_subs[-1][0] == "tick")
+                    and command_of(list(self.words))
+                ):
+                    # Keep an argument's substitution visible without changing command names.
+                    self.add(char)
                 self.end_command()
                 if open_subs and open_subs[-1][0] == "tick":
                     quote = open_subs.pop()[1]

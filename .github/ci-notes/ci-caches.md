@@ -903,11 +903,40 @@ docker run --rm -v "$PWD:/src:ro" -w /src "$registry@$digest" \
   //packages/envoy/internal/dispatch/boardrank:boardrank_test
 ```
 
-To rebuild it, dispatch the **Build CI Image** workflow for
-`.github/runner-image/runner.Dockerfile` with `.github/runner-image` as its
-context. Record its published digest in the manifest. When changing a
-Bazel, Bazelisk, or Zig pin, update the image's version and download digest
-alongside the Bazel configuration.
+To rebuild it, push the recipe and dispatch **Image Publish** on that branch:
+
+```sh
+gh workflow run image-publish.yaml --ref <branch>
+```
+
+The runner job builds `.github/runner-image/runner.Dockerfile` with `.github` as
+its context. Its Dockerfile-specific ignore file admits only the whole tool
+manifest and fetch helper. The Dockerfile and ignore file also reach BuildKit.
+The recipe hash includes the Dockerfile, its ignore file, the fetch helper,
+every field of the `bazel`, `bazel-aarch64`, `bazelisk` and `bazelisk-aarch64`
+rows of `.github/ci-tools.yaml` (the runner's `tool_rows` in
+`ci_images.BUILT_IMAGES`), the registered platforms, and the shared build workflow.
+It does not hash the whole manifest. Another tool's row, the runner's own pin in
+`ci-images.yaml` and unrelated workflows do not move it. The Dockerfile names
+each row it reads as a literal. `check-ci-images.sh` refuses calls with nonliteral
+or unlisted rows and listed rows that no call reads.
+
+After both native builds and attestation succeed, use the published index digest:
+
+```sh
+.github/scripts/mirror-ci-images.sh pin-built .github/runner-image/runner.Dockerfile <digest>
+```
+
+The command verifies both platforms' recipe labels and the build attestation
+before it updates the row and any tracked consumers. Push those pin changes
+after publication.
+
+Bazelisk and Bazel use their architecture rows in `.github/ci-tools.yaml`, so a
+change to one of those four rows or to the fetch helper needs a rebuild and
+`pin-built` in the same pull request. Keep the Dockerfile's `ARG BAZEL_VERSION`, used by the final
+image's fallback version, equal to the Bazel rows. The build refuses a mismatch.
+Zig keeps its version and per-architecture digests in the Dockerfile, equal to
+the release selected by `hermetic_cc_toolchain` in `MODULE.bazel`.
 
 ## The Bazel caches
 

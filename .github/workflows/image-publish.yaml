@@ -131,7 +131,7 @@ jobs:
     permissions: *image-build
     with:
       dockerfile: .github/runner-image/runner.Dockerfile
-      context: .github/runner-image
+      context: .github
 
   # tar-build is built on main alone (ci_images.BUILT_IMAGES' source_ref), and ci_images.py
   # refuses it in the build's prepare job on any other ref. This `if:` skips the call on such a

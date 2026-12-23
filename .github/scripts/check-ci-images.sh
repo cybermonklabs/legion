@@ -147,6 +147,15 @@
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
 #      `-`-separated part of that loader's tag: `const <name> = "<reference>"` in Go and
 #      TypeScript, `<name>=<reference>` at the start of a line in a shell script.
+#  14. a `ci_tools_*` command of a RUN in the Dockerfile of a `built` row whose first argument
+#      is not a literal row name, or names a row of .github/ci-tools.yaml its BuiltImage does not
+#      list in tool_rows; a listed row no such command reads; a word joined across a Dockerfile
+#      continuation; and a RUN heredoc other than one `<<WORD`, whose commands this rule cannot
+#      read. It finds commands as
+#      .github/scripts/shell_commands.py does, so a comment, quoted text or another instruction
+#      is no call. Rule 10's recipe holds every field of the listed rows in place of the whole
+#      manifest, so a row outside the list would be a pin whose change does not rebuild the image.
+#      This rule is numbered after the package mode's 13, because other files cite those by number.
 #
 # IN PACKAGE MODE:
 #
@@ -168,8 +177,13 @@
 #      NETWORK" below says which tries are made again, and for how long.
 #  10. a `built` row whose published image was built from another build recipe than the one
 #      this tree holds. THE RECIPE IS NOT THE DOCKERFILE ALONE: it is the row's own Dockerfile
-#      path, every file of the build context directory that Dockerfile sits in,
-#      .github/workflows/ci-image-build.yaml, and the registered platforms. One function hashes it,
+#      path, the effective context files, every field of the .github/ci-tools.yaml rows its
+#      BuiltImage lists in tool_rows (rule 14 holds that list to the rows the Dockerfile reads),
+#      .github/workflows/ci-image-build.yaml, and the registered platforms. A wider registered
+#      context includes its Dockerfile-specific ignore file and only the files that ignore file
+#      admits. Other contexts include every file under the Dockerfile's directory. In either
+#      context, named tool rows replace the raw manifest in the hash, though BuildKit receives
+#      the whole file. One function hashes it,
 #      .github/scripts/ci_images.py's recipe_sha256, whose docstring is where what the recipe
 #      holds and why each part of it is in there are written; that workflow stamps the hash
 #      into the image it pushes, under the label BUILT_IMAGES registers for that Dockerfile, and
@@ -377,12 +391,16 @@ from ci_images import (
     UPSTREAM,
     built_image,
     canonical_host,
+    TOOLS_MANIFEST,
+    recipe_files,
     recipe_sha256,
     row_kind,
     row_tag,
+    tool_row_calls,
     split_reference,
     upstream_parts,
 )
+from workflow_paths import DockerfileUnreadable
 
 
 class LineLoader(yaml.SafeLoader):
@@ -1109,6 +1127,48 @@ for row in readable:
             f"path is in it). This is that refusal in the tree mode, which reads "
             f"this tree alone. Name a registered Dockerfile, or register {one_line(row.source)} "
             f"in BUILT_IMAGES and give it an image-publish.yaml job that calls {BUILT_WORKFLOW}."
+        )
+
+
+# Rule 14: rule 10 cannot see a changed pin of a row the Dockerfile reads outside tool_rows.
+for row in readable:
+    image = built_image(row.source) if row.kind == BUILT else None
+    if image is None or not Path(row.source).is_file():
+        continue
+    listed = set(image.tool_rows)
+    fetched: set[str] = set()
+    try:
+        calls = tool_row_calls(row.source)
+    except DockerfileUnreadable as error:
+        problems.append(
+            f"{row.source}: cannot read this Dockerfile's tool row calls: {one_line(error)}. "
+            f"Rule 14 cannot tell which rows of {TOOLS_MANIFEST} this build reads."
+        )
+        continue
+    for line, function, name, argument in calls:
+        if name is None:
+            problems.append(
+                f"{row.source}:{line}: `ci_tools_{function}` names its row as "
+                f"{one_line(argument) or 'nothing'}, which is not a row name written out. "
+                f"Rule 10 cannot include the row's fields in the recipe hash. "
+                f"Use a literal row name, such as `ci_tools_{function} <row>`."
+            )
+        elif name in listed:
+            fetched.add(name)
+        else:
+            problems.append(
+                f"{row.source}:{line}: `ci_tools_{function} {name}` reads the row {name} of "
+                f"{TOOLS_MANIFEST}, which this Dockerfile's BuiltImage in "
+                f".github/scripts/ci_images.py does not list in tool_rows "
+                f"({', '.join(sorted(listed)) or 'none'}), so rule 10's recipe leaves that row "
+                f"out and a change to it would not rebuild the image. Add {name} to tool_rows."
+            )
+    for name in sorted(listed - fetched):
+        problems.append(
+            f"{CI_IMAGES}:{row.line}: .github/scripts/ci_images.py lists the row {name} of "
+            f"{TOOLS_MANIFEST} in tool_rows for {row.source}, and no `ci_tools_*` call of that "
+            f"Dockerfile reads it, so rule 10's recipe moves with a row this build does not read. "
+            f"Remove {name} from tool_rows, or read it in the Dockerfile."
         )
 
 
@@ -1877,7 +1937,16 @@ if MODE == PACKAGE:
                     f"label with. Restore that workflow, or delete the row nothing builds."
                 )
                 continue
-            recipe = Path(source).parent.as_posix()
+            recipe = f"every file of {Path(source).parent.as_posix()}"
+            if image.context is not None or image.tool_rows:
+                recipe = "the files " + ", ".join(
+                    one_line(path) for path in recipe_files(source)
+                )
+            if image.tool_rows:
+                recipe += (
+                    f", every field of the rows {', '.join(sorted(image.tool_rows))} of "
+                    f"{TOOLS_MANIFEST}"
+                )
             tree_sha256 = recipe_sha256(source, BUILT_WORKFLOW)
             carried = read.trouble
             if not carried:
@@ -1917,7 +1986,7 @@ if MODE == PACKAGE:
             )
             problems.append(
                 f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) is not the image this tree's "
-                f"build recipe makes: the name {one_line(source)}, every file of {recipe} and "
+                f"build recipe makes: the name {one_line(source)}, {recipe} and "
                 f"{BUILT_WORKFLOW} hash to sha256 {tree_sha256} as this tree holds them "
                 f"with platforms {', '.join(image.platforms)}, and "
                 f"{carried}. "

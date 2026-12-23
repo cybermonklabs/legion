@@ -46,12 +46,13 @@ _CI_IMAGES_REACH = [
     "//tools/quality/internal/tools:sqruff.go",
 ]
 
-# What check-ci-images.sh's package mode reads: the image list, the reference grammar, the build
-# workflow and every registered build context (rule 10 hashes them), the Bun pin and the worker
-# Dockerfile its rule 3 reads the pinned Bun and Go from (the Dockerfile is in the reach below),
-# and every file of CI's reach, whose pins rule 9 reads.
+# What check-ci-images.sh's package mode reads: the image list, the image and Dockerfile readers,
+# the build workflow and registered recipe inputs, the Bun pin and worker Dockerfile its rule 3
+# reads the pinned Bun and Go from, and every file of CI's reach, whose pins rule 9 reads.
 _CI_IMAGES_PACKAGE_DATA = [
     "ci_images.py",
+    "shell_commands.py",
+    "workflow_paths.py",
     "//.github/actions:tree",
     "//:.bun-version",
     "//:.github/ci-images.yaml",
@@ -168,8 +169,9 @@ def images_targets():
     # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
     # every file of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
+    # tar-build image), or for the runner image the .github files its ignore file admits with
+    # its named tool rows in place of the manifest, and .github/workflows/ci-image-build.yaml,
+    # the build workflow, and whose pins it reads in every file of CI's reach.
     tool_harness_test(
         name = "check_ci_images_test",
         src = "check-ci-images.test.sh",
@@ -357,9 +359,10 @@ def images_targets():
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch, .github/runner-image and .github/tar-build)
-    # and .github/workflows/ci-image-build.yaml, the build workflow. Every
-    # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
+    # .github/pgvector-textsearch and .github/tar-build), or for the runner image the .github files
+    # its ignore file admits with its named tool rows in place of the manifest, and
+    # .github/workflows/ci-image-build.yaml, the build workflow. Every workflow, action and file
+    # of REACH is in its data, so a change to any pin selects it. Rule 10
     # admits a row only main builds at the digest the change base pins, which it reads from
     # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
     # outside Bazel, in .github/workflows/image-publish.yaml.

@@ -2011,6 +2011,21 @@ check "exits 1" "$(is "$status" 1)"
 check "names the command inside \$(…)" "$(contains "$out" "step 'Dollar paren' runs 'bun'")"
 check "names the command inside backticks" "$(contains "$out" "step 'Backticks' runs 'bun'")"
 
+echo "case: a backtick substitution leaves the outer argument visibly dynamic"
+out=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
+import json
+
+from shell_commands import commands_of
+
+print(json.dumps(commands_of('ci_tools_digest bazel`printf suffix`')))
+print(json.dumps(commands_of('bun`true` install')))
+PY
+)
+check "keeps the argument's substitution marker and still finds its inner command" \
+  "$(contains "$out" '^\[\["ci_tools_digest", "bazel`"\], \["printf", "suffix"\]\]$')"
+check "leaves a command word joined to backticks as it was" \
+  "$(contains "$out" '^\[\["bun"\], \["true"\], \["install"\]\]$')"
+
 echo "case: a redirection's target is not a command; the same path in command position is"
 root=$(fixture redirect-target)
 add_run_step "$root" 'Write a file' $'          echo x > out/x.txt\n'

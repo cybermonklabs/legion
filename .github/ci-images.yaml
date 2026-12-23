@@ -51,8 +51,11 @@
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first, then dispatch image-publish.yaml on that branch. Rule 10 of check-ci-images.sh
-# says what the recipe holds. The workflow builds the image, pushes it into the package and
-# attests it. A later push adds the row by hand, or, for a row that exists, moves it with
+# says what the recipe holds. A BuiltImage's tool_rows names the .github/ci-tools.yaml rows its
+# Dockerfile's ci_tools_* calls read: the recipe holds every field of those rows, not the whole
+# manifest, and rule 14 holds that list to the calls, so another tool's pin moves no image.
+# The workflow builds the image, pushes it into the package and attests it. A later push adds
+# the row by hand, or, for a row that exists, moves it with
 # `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>`: that command reads each
 # registered platform's recipe label and runs `gh attestation verify` on the digest the build
 # printed, refuses a digest of another recipe, another image, or another signer than this
