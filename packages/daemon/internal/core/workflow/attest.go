@@ -1419,7 +1419,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	start := Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID}
 	if !carried {
 		start.RestartFrom, start.RestartReason = from, rejoinReason
-		if step.Phase == Step && t.PullState == "" && len(t.Needs) == 1 && !Merges(t) {
+		if step.Phase == StepPhase && t.PullState == "" && len(t.Needs) == 1 && !Merges(t) {
 			start.RestartReason = readOnlyRecheckReason
 		}
 	}
