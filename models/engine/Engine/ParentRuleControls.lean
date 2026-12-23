@@ -194,7 +194,8 @@ theorem parentStopCascadesControl :
     replies := put stopSubmitted.fleet.finalReplies 7 (some .committed) }
   let stopped := stopSubmitted.afterBase (.terminal (.answer 7)) (stopSubmitted.fleet.applyTerminal answer)
   have submit : Step childLive .agent (.base (.terminal (.submit 7))) stopSubmitted :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 7 stopRequest rfl) trivial) trivial trivial
+    .base _ _ _ _ (.terminal _ _ _ _
+      (.submit _ 7 stopRequest rfl ⟨parent, rfl, rfl, rfl, rfl, by intro _ h; cases h⟩) trivial) trivial trivial
   have stop : TerminalCommit stopRequest world after :=
     .stop world parentKey (.person 0) 0 0 parent rfl rfl (Or.inl rfl) rfl rfl (by intro _ h; cases h)
   have commit : Step stopSubmitted .dispatch (.base (.terminal (.answer 7))) stopped :=
