@@ -85,8 +85,7 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
         rw [found]
         rfl
       · change ((world before).dispatch.obligations id).map _ = _
-        rw [found, exactKey]
-        rfl
+        simp only [found, Option.map_some, exactKey]
     | refusal id =>
       obtain ⟨d, found, exactKey, _⟩ := owed
       refine ⟨⟨key, 0, d.nextBy, none⟩, rfl, ?_, ?_⟩
@@ -94,8 +93,7 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
         rw [found]
         rfl
       · change (before.fleet.refusalDuties id).map _ = _
-        rw [found, exactKey]
-        rfl
+        simp only [found, Option.map_some, exactKey]
     | parent parent =>
       obtain ⟨exactKey, _, ⟨d, found⟩, _, _⟩ := owed
       refine ⟨⟨key, d.owedSince, d.deadline, none⟩, rfl, ?_, ?_⟩
@@ -123,7 +121,8 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
         (before.native.drain.ledger before.fleet key.issue).phase
         (before.native.drain.ledger before.fleet key.issue).epoch (some none) = _
       rw [phase, modeEpoch]
-      simp [RuleRunner.Rules.afterDutyDrain, configured]
+      have beforeConfig : before.native.limits = some limits := configured
+      simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
     · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
       have uniform : r.policy fence = Original := by simp [Runner.policy]
       rw [uniform] at step
@@ -131,7 +130,8 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
       rw [attachedDrainWritesDutyLedger step attachment]
       change Original.afterDutyDrain before key.issue before.mode.phase before.mode.epoch (some none) = _
       rw [← agree.1, ← agree.2.1, phase, modeEpoch]
-      simp [RuleRunner.Rules.afterDutyDrain, configured]
+      have beforeConfig : before.native.limits = some limits := configured
+      simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
   refine ⟨debt, keyEq, clock, ?_⟩
   rw [frame]
   simp [NativeDutyDrain.State.fence, eligible]

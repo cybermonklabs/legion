@@ -158,6 +158,8 @@ private theorem earlierAuthorizedReaderWasActive (r : Runner Original) (boot : B
   rcases currentStamp with fresh | ⟨_, missing⟩
   · have epochs := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj (durable.symm.trans fresh))
     change epoch = ((r.state m).native.drain.ledger (timed (r.state m)) key.issue).epoch at epochs
+    have exactEpoch : row.modeEpoch = epoch := sameEpoch.symm.trans epochs.symm
+    rw [beforeEpoch, exactEpoch] at grows
     omega
   · cases durable.symm.trans missing
 
@@ -202,11 +204,11 @@ theorem stableAccountableReaderDelivers (r : Runner Original) (input : InputTrac
   | refusal id => exact ⟨unread, trivial⟩
   | parent parent =>
     refine ⟨unread, ?_⟩
-    have matches := configuredParentMarksMatch r boot configured m parent attempt
-    rw [unread] at matches
+    have markersAgree := configuredParentMarksMatch r boot configured m parent attempt
+    rw [unread] at markersAgree
     cases marker : (timed (r.state m)).deliveries (parent, attempt) with
     | none => rfl
-    | some receipt => rw [marker] at matches; cases matches
+    | some receipt => (try rw [marker] at markersAgree); cases markersAgree
 
 #print axioms stableAccountableReaderDelivers
 
@@ -301,6 +303,7 @@ theorem nativeDeliveryOrActualInterruption (r : Runner Original) (input : InputT
   have native (m : Nat) (later : n ≤ m) : RuleRunner.nativeDeciderOwns
       (r.state m).native.drain (timed (r.state m)) key := by
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    clear later
     induction k with
     | zero => exact owned
     | succ k prior =>
@@ -320,6 +323,7 @@ theorem nativeDeliveryOrActualInterruption (r : Runner Original) (input : InputT
         kept.2.1.trans (wasAligned.trans sameEpoch.symm)⟩
   have stillRunning (m : Nat) (later : n ≤ m) : (world (r.state m)).currentArchitect key attempt := by
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    clear later
     induction k with
     | zero => exact live
     | succ k ih => exact Classical.byContradiction (fun lost => departed ⟨n + k, by omega, ih, lost⟩)

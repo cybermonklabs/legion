@@ -80,6 +80,46 @@ private theorem fenceOrSameWindow (r : Runner Original) {limits : Limits}
 /-- A later different issue-mode stamp after an active native cut has a
 real intervening fence of that native generation. A later conclusion or
 unrelated issue's switch cannot serve as this fence. -/
+theorem firstFenceWithStableNativePrefix (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (start last issue epoch : Nat) (later : start ≤ last)
+    (prior : NativeWindowAt (r.state start) issue epoch)
+    (changed : ∃ row, (world (r.state last)).dispatch.issues issue = some row ∧ row.modeEpoch ≠ epoch) :
+    ∃ fence, start ≤ fence ∧ fence < last ∧
+      (∀ j, start ≤ j → j ≤ fence → NativeWindowAt (r.state j) issue epoch) ∧
+      ∃ target, IssueFenceAt r issue epoch fence .a2 target ∧
+        ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
+  have travel (k : Nat) : (∀ j, start ≤ j → j ≤ start + k → NativeWindowAt (r.state j) issue epoch) ∨
+      ∃ fence, start ≤ fence ∧ fence < start + k ∧
+        (∀ j, start ≤ j → j ≤ fence → NativeWindowAt (r.state j) issue epoch) ∧
+        ∃ target, IssueFenceAt r issue epoch fence .a2 target ∧
+          ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
+    | zero =>
+      refine Or.inl ?_
+      intro j later earlier
+      have same : j = start := by omega
+      subst j
+      exact prior
+    | succ k ih =>
+      rcases ih with same | ⟨fence, lower, upper, stable, target⟩
+      · rcases fenceOrSameWindow r configured (start + k) issue epoch (same _ (by omega) (Nat.le_refl _)) with current | recorded
+        · refine Or.inl ?_
+          intro j later earlier
+          by_cases before : j ≤ start + k
+          · exact same j later before
+          · have lastOne : j = start + k + 1 := by omega
+            subst j
+            exact current
+        · exact Or.inr ⟨start+k, by omega, by omega, same, recorded⟩
+      · exact Or.inr ⟨fence, lower, by omega, stable, target⟩
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  rcases travel k with same | actual
+  · obtain ⟨after, found, different⟩ := changed
+    obtain ⟨⟨before, known, stamp⟩, _⟩ := same (start + k) (by omega) (Nat.le_refl _)
+    have same := Option.some.inj (known.symm.trans found)
+    subst after
+    exact (different stamp).elim
+  · exact actual
+
 theorem firstFenceAfterNativeWindow (r : Runner Original) {limits : Limits}
     (configured : (r.state 0).native.limits = some limits) (start last issue epoch : Nat) (later : start ≤ last)
     (prior : NativeWindowAt (r.state start) issue epoch)
@@ -87,26 +127,11 @@ theorem firstFenceAfterNativeWindow (r : Runner Original) {limits : Limits}
     ∃ fence, start ≤ fence ∧ fence < last ∧ ∃ target,
       IssueFenceAt r issue epoch fence .a2 target ∧
       ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
-  have travel (k : Nat) : NativeWindowAt (r.state (start + k)) issue epoch ∨
-      ∃ fence, start ≤ fence ∧ fence < start + k ∧ ∃ target,
-        IssueFenceAt r issue epoch fence .a2 target ∧
-        ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) issue).epoch = epoch + 1 := by
-    induction k with
-    | zero => exact Or.inl prior
-    | succ k ih =>
-      rcases ih with same | ⟨fence, lower, upper, target⟩
-      · rcases fenceOrSameWindow r configured (start + k) issue epoch same with current | recorded
-        · exact Or.inl current
-        · exact Or.inr ⟨start+k, by omega, by omega, recorded⟩
-      · exact Or.inr ⟨fence, lower, by omega, target⟩
-  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-  rcases travel k with ⟨⟨before, known, stamp⟩, _⟩ | actual
-  · obtain ⟨after, found, different⟩ := changed
-    have same := Option.some.inj (known.symm.trans found)
-    subst after
-    exact (different stamp).elim
-  · exact actual
+  obtain ⟨fence, lower, upper, _, target⟩ :=
+    firstFenceWithStableNativePrefix r configured start last issue epoch later prior changed
+  exact ⟨fence, lower, upper, target⟩
 
+#print axioms firstFenceWithStableNativePrefix
 #print axioms firstFenceAfterNativeWindow
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

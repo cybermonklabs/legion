@@ -5,6 +5,8 @@ import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.Ownership.Mode
 import Engine.Proofs.R9.NativeStampFrame
 import Engine.Proofs.R9ADelivery.FirstFence
+import Engine.Proofs.R9ADelivery.ExecutionHistory
+import Engine.Proofs.R9.NativeRowProvenance
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -18,6 +20,18 @@ private theorem capturedSend {event : RuleRunner.Event} {id : SessionId}
     cases actual <;> try cases seen
     cases ‹NativeDuties.Duty› <;> cases seen
 
+private theorem exactSendQueue (r : Runner Original) (n id old : Nat) (ticket : StartClock)
+    (known : (timed (r.state n)).starts id = some ticket) (sent : StartSent r n id ticket.key)
+    (queued : ((r.state n).native.drain.rows ticket.key.issue).effects (.start, id) = some ⟨id, .start, .a2, old⟩) :
+    NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n)) (timed (r.state (n + 1)))
+      (.send id) ticket.key.issue (.executionGrant, id) = some ⟨id, .executionGrant, .a2, old⟩ := by
+  obtain ⟨actual, pending, _, _⟩ := Ownership.sendWrites r n id sent.1
+  have same := Option.some.inj (pending.1.symm.trans known)
+  subst actual
+  have found : (NativeDrain.world (timed (r.state n))).daemon.attempts id =
+      some ⟨ticket.key, ticket.role, .pending⟩ := pending.2.2
+  simp [NativeDrain.captureQueue, found, queued, sent.2.1]
+
 /-- A composed send queues the execution grant under the exact stamp
 of the pending intent. It does not borrow the reservation's grant stamp
 or the epoch of a later ready receipt. -/
@@ -29,9 +43,7 @@ theorem freshSendQueuesExactExecutionGrant (r : Runner Original) (n id old : Nat
       some ⟨id, .start, .a2, old⟩) :
     ((r.state (n + 1)).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
       some ⟨id, .executionGrant, .a2, old⟩ := by
-  obtain ⟨actual, pending, _, _⟩ := Ownership.sendWrites r n id sent.1
-  have same := Option.some.inj (pending.1.symm.trans known)
-  subst actual
+  have captured := exactSendQueue r n id old ticket known sent queued
   have label := capturedSend sent.1
   have edge := r.nativeStepAt n _ rfl (by
     intro action impossible
@@ -40,9 +52,21 @@ theorem freshSendQueuesExactExecutionGrant (r : Runner Original) (n id old : Nat
   rw [(edge.captureEdge config label).2.1]
   change (NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n))
     (timed (r.state (n + 1))) (.send id) ticket.key.issue (.executionGrant, id)).orElse _ = _
-  have found : (NativeDrain.world (timed (r.state n))).daemon.attempts id =
-      some ⟨ticket.key, ticket.role, .pending⟩ := pending.2.2
-  simp [NativeDrain.captureQueue, found, queued, sent.2.1]
+  rw [captured] <;> rfl
+
+private theorem freshSendStartsUndisposed (r : Runner Original) (boot : Boots r) (n id old : Nat) (ticket : StartClock)
+    (config : (r.state n).native.limits.isSome = true)
+    (known : (timed (r.state n)).starts id = some ticket) (sent : StartSent r n id ticket.key)
+    (queued : ((r.state n).native.drain.rows ticket.key.issue).effects (.start, id) = some ⟨id, .start, .a2, old⟩) :
+    ((r.state (n + 1)).native.drain.rows ticket.key.issue).dispositions (.executionGrant, id) = none := by
+  have captured := exactSendQueue r n id old ticket known sent queued
+  have label := capturedSend sent.1
+  have edge := r.nativeStepAt n _ rfl (by intro _ impossible; rw [impossible] at label; cases label)
+  have frame := edge.captureEdge config label
+  have vacant := (frame.1.2.1 ticket.key.issue (.executionGrant, id) _ captured).2.1
+  have absent := (R9.nativeRowsHaveProvenance r boot n ticket.key.issue (.executionGrant, id) vacant).2
+  rw [frame.2.1]
+  exact absent
 
 #print axioms freshSendQueuesExactExecutionGrant
 
@@ -350,7 +374,8 @@ theorem freshReadyOrExactNativeFence (r : Runner Original) (input : InputTrace)
       ∃ old fence target, send < fence ∧ IssueFenceAt r ticket.key.issue old fence .a2 target ∧
         ((r.state (fence + 1)).native.drain.ledger (timed (r.state (fence + 1))) ticket.key.issue).epoch = old + 1 ∧
         ((r.state fence).native.drain.rows ticket.key.issue).effects (.executionGrant, id) =
-          some ⟨id, .executionGrant, .a2, old⟩ := by
+          some ⟨id, .executionGrant, .a2, old⟩ ∧
+        ((r.state (fence + 1)).native.drain.rows ticket.key.issue).dispositions (.executionGrant, id) = none := by
   rcases freshReadyOutcomeOrModeChange r input causal first after service ticketRole available with outcome | ⟨m, later, settled⟩
   · exact Or.inl outcome
   rcases settled with accepts | ⟨row, rowAt, changed⟩
@@ -364,12 +389,16 @@ theorem freshReadyOrExactNativeFence (r : Runner Original) (input : InputTrace)
   have window := nativeStartEffectKeepsWindow r configured send ticket.key.issue id old .start (.send id)
     (by intro _ h; cases h) (Ownership.observedSendCaptured r send id available.2.1.1) queued consumed
   rw [← authorMode] at changed
-  obtain ⟨fence, lower, _, target, exactFence, next⟩ :=
-    firstFenceAfterNativeWindow r configured (send + 1) m ticket.key.issue old (Nat.succ_le_of_lt later)
+  obtain ⟨fence, lower, _, prefixWindow, target, exactFence, next⟩ :=
+    firstFenceWithStableNativePrefix r configured (send + 1) m ticket.key.issue old (Nat.succ_le_of_lt later)
       window.1 ⟨row, rowAt, changed⟩
   exact Or.inr (Or.inr ⟨old, fence, target, lower, exactFence, next,
     R9.queuedEffectPersists r (send + 1) ticket.key.issue (.executionGrant, id) ⟨id, .executionGrant, .a2, old⟩
-      execution fence lower⟩)
+      execution fence lower,
+    noExecutionDispositionInActiveInterval r (send + 1) (fence + 1) ticket.key.issue id (by omega)
+      (freshSendStartsUndisposed r boot send id old ticket
+        (by rw [configuredFromCausal r input causal send]; rfl) available.1 available.2.1 queued)
+      (fun j fromSend beforeFence => (prefixWindow j fromSend (by omega)).2.1)⟩)
 
 #print axioms freshReadyOrExactNativeFence
 
@@ -407,5 +436,40 @@ theorem acceptedSentAttemptIsAccountable (r : Runner Original) (input : InputTra
   exact stillStamped
 
 #print axioms acceptedSentAttemptIsAccountable
+
+/-- A covered conclusion cannot hand over an execution grant as though
+it were an admission grant. With an exact duty settlement on this fence,
+its paired execution-grant disposition traces to an actual handler on
+the same drain, before the conclusion. -/
+theorem freshPairedAtCoveredConclusion (r : Runner Original)
+    {n send id old fence settled : Nat} {key : EscalationKey} {duty : DutyId}
+    {target : OpaqueModeDrain.Mode} {abort : Bool}
+    (sentBefore : send < fence) (fenceBefore : fence < settled)
+    (dutyExit : DutyModeDispositionAt r n key duty old fence)
+    (sentStamp : ((r.state (send + 1)).native.drain.rows key.issue).effects (.executionGrant, id) =
+      some ⟨id, .executionGrant, .a2, old⟩)
+    (freshAtFence : ((r.state (fence + 1)).native.drain.rows key.issue).dispositions (.executionGrant, id) = none)
+    (scope : ∀ j, fence < j → j < settled → DutyDrainAt (r.state j) key.issue old)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) .a2 target abort) :
+    ∃ old fence, DutyModeDispositionAt r n key duty old fence ∧ SentAttemptModeDisposition r send key id old fence := by
+  let address : NativeDrain.Addr := (.executionGrant, id)
+  let effect : OpaqueModeDrain.Effect := ⟨id, .executionGrant, .a2, old⟩
+  have queued := R9.queuedEffectPersists r (send + 1) key.issue address effect sentStamp settled (by omega)
+  obtain ⟨_, _, _, _, covered, _⟩ := cutover
+  have actual : ∃ outcome, ((r.state settled).native.drain.rows key.issue).dispositions address = some outcome := by
+    rcases covered.2 address effect queued with found | ⟨other, eq, _⟩
+    · exact found
+    · have kind := congrArg Prod.fst eq
+      change OpaqueModeDrain.Kind.executionGrant = .admissionGrant _ at kind
+      cases kind
+  obtain ⟨outcome, stored⟩ := actual
+  obtain ⟨m, later, earlier, absent, recorded, ran⟩ :=
+    executionDispositionHasExactOrigin r (fence + 1) settled key.issue id (by omega) freshAtFence stored
+  have exactScope := scope m (by omega) earlier
+  have stampAt := R9.queuedEffectPersists r (send + 1) key.issue address effect sentStamp m (by omega)
+  exact ⟨old, fence, dutyExit, sentBefore, dutyExit.1, sentStamp, m, later, outcome, exactScope, stampAt,
+    absent, recorded, ran⟩
+
+#print axioms freshPairedAtCoveredConclusion
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
