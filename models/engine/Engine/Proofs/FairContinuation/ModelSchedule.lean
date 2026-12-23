@@ -56,6 +56,7 @@ inductive ScopedNeed : (RuleRunner.State → RuleRunner.Event → Prop) → Prop
   | conclusion issue epoch : ScopedNeed (conclusionSelects issue epoch)
   | nativeDisposition issue epoch address source : ScopedNeed (NativeDispositionSelects issue epoch address source)
   | attachedDisposition issue epoch source : ScopedNeed (AttachedDispositionSelects issue epoch source)
+  | dutyDisposition issue epoch duty : ScopedNeed (DutyDispositionSelects issue epoch duty)
 
 inductive SenderNeed : Part → SenderAction → Prop where
   | offer req : SenderNeed .dispatch (.offer req)
@@ -74,7 +75,8 @@ def SenderOffer (rules : Rules) (cut : Cut) (part : Part) (action : SenderAction
 def DutyOffer (rules : Rules) (cut : Cut) (duty : NativeDuties.Duty) (attempt : SessionId) : Prop :=
   (∃ next fleet finalization,
     NativeDuties.Step cut.state.native.duties cut.state.fleet cut.state.native.finalization .daemon
-      (.delivery duty attempt) next fleet finalization ∧ cut.state.keepsMode fleet) ∧
+      (.delivery duty attempt) next fleet finalization ∧ cut.state.keepsMode fleet ∧
+      (∀ key, next.reads (duty, attempt) = some key → ActiveDeliveryReader cut.state key attempt)) ∧
     RuleRunner.NativeUrgency.permits rules cut.state (.dutyInput duty attempt)
 
 /-- A caller can restrict allowed effects, not the contract's notion of an
@@ -139,7 +141,8 @@ theorem temporalOfServices {rules : Rules} {r : Runner rules}
       fun i => native (.drainBoot i), fun _ _ => native .attachedBoot, fun key => native (.choice key),
       fun i a => native (.authorizeCancel i a), ?_,
       fun i ep addr effect => stateService (.nativeDisposition i ep addr effect),
-      fun i ep effect => stateService (.attachedDisposition i ep effect)⟩
+      fun i ep effect => stateService (.attachedDisposition i ep effect),
+      fun i ep duty => stateService (.dutyDisposition i ep duty)⟩
     intro issue epoch
     simpa only [ServicesAt, Services, conclusionSelects, attachment] using stateService (.conclusion issue epoch)
   · exact ⟨fun id => native (.receive id), fun id => native (.publishReply id), native .reconnect,
