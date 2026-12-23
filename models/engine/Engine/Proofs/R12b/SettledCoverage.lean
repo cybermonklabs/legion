@@ -23,7 +23,7 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   noRetry : ∀ key, (fleet s).engine.retries key = none
   noWake : ∀ i id, (world s).daemon.personWaits i = some id → (world s).dispatch.personAnswers id ≠ some ()
   askCommitted : ∀ id ask, (world s).agents.personAskIntents id = some ask → (world s).dispatch.personAsks id ≠ none
-  noReport : ∀ id, (world s).agents.reports id = none
+  reportClosed : ∀ id r, (world s).agents.reports id = some r → (world s).dispatch.recordedReports id ≠ none
   decisionClosed : ∀ id d, (world s).agents.decisions id = some d → (world s).dispatch.decided id ≠ none
   workAnswered : ∀ id duty, (fleet s).workRequests id = some duty → (fleet s).workReplies id ≠ none
   noParentPending : ∀ key, (fleet s).engine.pending key = none
@@ -78,7 +78,9 @@ theorem emptyReleaseQuiet {s : RuleRunner.State} (empty : (fleet s).occupied = [
 
 private theorem noWorkReady {s mail} (q : CutQuiet s mail) (duty : DispatchDuty) : ¬ duty.effect.ready (world s) := by
   cases duty with
-  | deliver id => rintro ⟨_, _, found, _⟩; exact impossible (q.noReport id) found
+  | deliver id =>
+    rintro ⟨_, _, found, _, _, unrecorded, _, _⟩
+    exact q.reportClosed id _ found unrecorded
   | commit id _ =>
     rintro ⟨_, _, _, _, _, _, found, _, undecided, _⟩
     exact q.decisionClosed id _ found undecided
@@ -210,7 +212,7 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
 only the admissibility of its own service, not the clock schedule. -/
 inductive Profile where
   | original | staleBlocker | unsolicited | lostSlot | stopRace | protectedVerdict | preGrant | prematureRelease
-  | missingRetry | wrongRetry
+  | missingRetry | wrongRetry | orphanReport
 
 def Profile.rules : Profile → Rules
   | .original => Original
@@ -223,6 +225,7 @@ def Profile.rules : Profile → Rules
   | .prematureRelease => { fleet := .releasesSlotOnRegisteredWait }
   | .missingRetry => { request := .dropsTimedOutRetry }
   | .wrongRetry => { request := .removesRetryContract }
+  | .orphanReport => { fleet := .dropsReportObligation }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
@@ -236,6 +239,8 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
       exact q.grantAnswered res.id res asked waiting
     case releasesSlotOnRegisteredWait =>
       exact q.noAdmitted _ ⟨_, (by assumption), rfl, (by assumption)⟩
+    case dropsReportObligation =>
+      exact noDispatchTimed q (by assumption) selected
     all_goals first
       | exact noNativeTimed q (by assumption) selected release (by assumption)
       | exact slotImpossible q _ (by assumption)
@@ -402,7 +407,7 @@ private theorem quietAtClock {s mail} (q : CutQuiet s mail) (n : Nat) : CutQuiet
   { unattached := q.unattached, ungapped := q.ungapped,
     unbuffered := q.unbuffered, unqueued := q.unqueued, ready := q.ready, noReleaseActor := q.noReleaseActor,
     ended := q.ended, noCandidate := q.noCandidate, noAdmitted := q.noAdmitted, noAge := q.noAge,
-    noRetry := q.noRetry, noWake := q.noWake, askCommitted := q.askCommitted, noReport := q.noReport,
+    noRetry := q.noRetry, noWake := q.noWake, askCommitted := q.askCommitted, reportClosed := q.reportClosed,
     decisionClosed := q.decisionClosed, workAnswered := q.workAnswered, noParentPending := q.noParentPending,
     noParentOwed := q.noParentOwed, noParentChoice := q.noParentChoice, noParentDecision := q.noParentDecision,
     noFailure := q.noFailure, noWorkerDue := q.noWorkerDue, noSavedReady := q.noSavedReady,

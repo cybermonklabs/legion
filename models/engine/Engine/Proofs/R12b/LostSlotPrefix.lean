@@ -243,7 +243,7 @@ theorem stoppedQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) receive
     noAdmitted := quietNoAdmitted faulty, noAge := ?_, noRetry := ?_,
     noWake := (fun _ _ waiting => by cases faulty <;> cases waiting),
     askCommitted := (fun _ _ intent => by cases faulty <;> cases intent),
-    noReport := ?_,
+    reportClosed := (fun _ _ found => by cases faulty <;> cases found),
     decisionClosed := (fun _ _ found => by cases faulty <;> cases found),
     workAnswered := (fun _ _ found => by cases faulty <;> cases found),
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
