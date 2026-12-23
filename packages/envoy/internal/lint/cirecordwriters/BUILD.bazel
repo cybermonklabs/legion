@@ -14,14 +14,11 @@ go_library(
 
 go_analysis_test(
     name = "cirecordwriters_test",
+    size = "small",
     srcs = ["cirecordwriters_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":cirecordwriters",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

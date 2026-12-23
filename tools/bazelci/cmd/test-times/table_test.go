@@ -12,9 +12,6 @@ import (
 
 const candidate = "2222222222222222222222222222222222222222"
 
-// result is one TestResult event. aborted writes the event Bazel posts for an attempt it announced
-// and did not run, as an interrupted leg does: an aborted payload and no testResult. status is the
-// attempt's status, PASSED where it is empty.
 type result struct {
 	label                   string
 	shard, attempt          int
@@ -62,17 +59,11 @@ func (f *fixture) write(path, value string) {
 	}
 }
 
-// run writes a named-job dispatch's run.json, a leg artifact for each stream, and
-// ci-targets/selection.json in the shape the targets job writes it: run_id and run_attempt
-// strings, every test job with at least one leg (a job no stream is of gets one empty leg its
-// route did not start), and each stream's job started, its leg's labels the targets the stream
-// ran. manifest, where given, replaces the manifest's keys it names.
 func (f *fixture) run(id int, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
 	f.runEvent(id, "workflow_dispatch", head, streams, manifest...)
 }
 
-// runEvent is run for a run of the given event.
 func (f *fixture) runEvent(id int, event, head string, streams map[string][]result, manifest ...map[string]any) {
 	f.t.Helper()
 	meta, _ := json.Marshal(map[string]any{"id": id, "event": event, "head_sha": head, "path": workflowPath})
@@ -117,8 +108,6 @@ func (f *fixture) supplement(args ...string) (*table, int, string, string) {
 	return f.command("supplement", args...)
 }
 
-// command runs test-times <name> on the fixture's runs with table.json as its output, and reads
-// the table it wrote.
 func (f *fixture) command(name string, args ...string) (*table, int, string, string) {
 	f.t.Helper()
 	out := filepath.Join(f.dir, "table.json")
@@ -248,7 +237,6 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	if err != nil || len(legs) != 0 || why != "run 100's pull-request gate decided held, so it started no test job" {
 		t.Fatalf("held: legs %v, why %q, err %v", legs, why, err)
 	}
-	// The gate's own decisions, then those an earlier gate wrote for a run that tested nothing.
 	for _, decision := range []string{"draft", "stale", "held", "unapproved", "testing-now", "tested-before"} {
 		legs, why, err := startedLegs(write(t, map[string]string{"ci-gate-1/gate.json": attempt("1", decision)}), "100")
 		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
@@ -272,14 +260,12 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 	}
 	for gate, want := range map[string]string{
 		`{"run_id": "101", "run_attempt": "1", "decision": "held"}`: "is no gate record of run 100",
-		// A record of another attempt, or of a decision no gate writes, suppresses no leg.
 		`{"run_id": "100", "run_attempt": "2", "decision": "held"}`: "names attempt 2, not the 1 its artifact does",
 		`{"run_id": "100", "run_attempt": "1", "decision": "chek"}`: `holds the decision "chek", which no gate writes`,
 		`{"run_id": "100", "run_attempt": "1", "decision": ""}`:     `holds the decision "", which no gate writes`,
 		`{"run_id": "100", "run_attempt": "1"}`:                     "is no gate record of run 100",
-		// Not JSON, and no gate.json in its artifact.
-		`{`: "ci-gate-1/gate.json",
-		"":  "ci-gate-1/gate.json",
+		`{`:                                                         "ci-gate-1/gate.json",
+		"":                                                          "ci-gate-1/gate.json",
 	} {
 		files := map[string]string{"ci-gate-1/gate.json": gate}
 		if gate == "" {
@@ -293,7 +279,6 @@ func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
 
 func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	for name, c := range map[string]struct{ manifest, want string }{
-		// The three cases leg_selection.py refuses and this reader once read differently.
 		"no labels key": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {}}}}`, "leg 1 of test-arm64 holds no labels"},
 		"a job with no leg": {`{"run_id": "100", "complete": true, "started": ["test-arm64"], "legs": {"test-arm64": {"1": {"labels": ["//:x"]}}, "test-browser": {}}}`,
 			"holds no legs.<job>.<leg>"},
@@ -312,7 +297,6 @@ func TestRunWithNoCompleteSelectionOfItsOwnIsRefused(t *testing.T) {
 	}
 }
 
-// previousTable is a committed table that supplement folds runs into, in marshalTable's format.
 const previousTable = `{
   "head": "2222222222222222222222222222222222222222",
   "runs": {

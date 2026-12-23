@@ -202,9 +202,9 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 
 // deleteIssueSecrets deletes the Secrets that the issue Sandbox s owns, the provisioning Secret
 // (secretName) and the role Secret (roleSecretName) of each of its roles (sandboxRoles): the
-// runtime's issue roles, Legion's six and each role of the deployment, and each other slot its
-// stored template names, whatever added it (sandboxRoles), whose Secret still holds its launcher
-// token and the gh files of its App; each one already gone counted as deleted. A slot dropped
+// runtime's issue roles, Legion's six, and each other slot its stored template names, whatever
+// added it, whose Secret still holds its launcher token and the gh files of its App; each one
+// already gone counted as deleted. A slot dropped
 // before the pod's last replacement has no Secret left to delete: that replacement deleted it
 // (deleteRoleSecrets in relaunch). It forgets what is held of each slot it deletes. Its
 // caller holds the pod's launch turn, so no launch writes one of them in between. It is the delete

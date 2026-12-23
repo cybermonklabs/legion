@@ -1,36 +1,20 @@
-// The readers of the live check of a message too large to relay
-// (scripts/e2e/relay-too-large-sessions.sh). Each reader below takes one external format, and these
-// are all the formats the check reads: the harness's serve banner, a held-port.py port file,
-// natsd's log, a curl -D header block and its JSON body, natscli's publish output,
-// `nats consumer info --json`, `nats stream get --json`, GET /v1/sessions, natsd's /varz, the three
-// /healthz bodies, the Oh My Pi and Claude Code transcripts, the Codex rollout and listener
-// shared's log, each with its fixture (scripts/e2e/testdata/relay-too-large/). A reader throws a
-// ParseError naming the fault.
-
-/** The first words of the summary of every notice of a message too large to relay. */
 export const NOTICE_SUMMARY = "a message too large to deliver:";
 
-/** Listener shared's WARN line for each notice it sends in place of such a message. */
 export const NOTICE_WARN =
   "session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message";
 
-/** Main's WARN line for the same message, which it acknowledges with no notice. */
 export const LEGACY_WARN =
   "session relay acknowledged a message too large to relay; the session does not receive it";
 
-/** The words the harness's serving line ends with, after its timestamp. */
 const SERVING = "] serving; this run publishes nothing and judges nothing until it is stopped";
 
 export type Label = "pi" | "cc" | "codex";
-/** Every session the harness can start, in the order it starts them. */
 export const LABELS: readonly Label[] = ["pi", "cc", "codex"];
 
-/** VALUE as a label of a session the harness can start, or null where it names none. */
 export function labelOf(value: unknown): Label | null {
   return LABELS.find((label) => label === value) ?? null;
 }
 
-/** A fault in what a reader was given: why it is not the reader's format. */
 class ParseError extends Error {}
 
 export function fault(message: string): never {
@@ -82,7 +66,6 @@ function flagOf(record: Record<string, unknown>, key: string, what: string): boo
 
 export type Path = readonly (string | number)[];
 
-/** The value at PATH of a parsed JSON document, or undefined where there is none. */
 export function at(root: unknown, path: Path): unknown {
   let node: unknown = root;
   for (const key of path) {
@@ -95,15 +78,12 @@ export function at(root: unknown, path: Path): unknown {
   return node;
 }
 
-/** TEXT's newline-ended lines: a last line with no newline, which its writer may be partway
- *  through, is none of them. */
 export function endedLines(text: string): string[] {
   const lines = text.split("\n");
   lines.pop();
   return lines;
 }
 
-/** The JSON object of each newline-ended line of TEXT, a JSON lines file. */
 function jsonRecords(text: string, what: string): Record<string, unknown>[] {
   return endedLines(text).map((line, index) => {
     const where = `line ${index + 1} of ${what}`;
@@ -111,19 +91,12 @@ function jsonRecords(text: string, what: string): Record<string, unknown>[] {
   });
 }
 
-// ---- the serve banner ---------------------------------------------------------------------------
-
-/** One session the serve banner names: its id, the directory its transcript lies under where the
- *  banner prints one (a Claude Code session's CLAUDE_CONFIG_DIR, a Codex session's CODEX_HOME; an
- *  Oh My Pi session has none), and its transcript. */
 export interface BannerSession {
   id: string;
   home?: string;
   transcript: string;
 }
 
-/** What envoy-session-delivery.sh --serve prints of its run between `== serve` and its serving
- *  line, field by field: the sessions are those the banner names, by label, whichever they are. */
 export interface ServeBanner {
   dispatchUrl: string;
   sessions: Partial<Record<Label, BannerSession>>;
@@ -131,9 +104,6 @@ export interface ServeBanner {
   harnessPid: number;
 }
 
-/** The harness's own label of each banner line it prints (its printf text). The `stop it with`
- *  line is printed in every run and names the harness's pid; the `restart Claude Code` line only
- *  where a Claude Code session runs, and it names the same pid. */
 export const BANNER = {
   dispatch: "Dispatch             ",
   pi: "Oh My Pi session     ",
@@ -147,20 +117,16 @@ export const BANNER = {
   transcript: "  transcript         ",
 } as const;
 
-/** The banner lines of each session: its own line, and the line under it that names the directory
- *  its transcript lies under, where the harness prints one. */
 const SESSION_LINES: Readonly<Record<Label, { session: string; home: string | null }>> = {
   pi: { session: BANNER.pi, home: null },
   cc: { session: BANNER.cc, home: BANNER.config },
   codex: { session: BANNER.codex, home: BANNER.codexHome },
 };
 
-/** The pid the `stop it with` line names: `Ctrl-C, or kill <pid>: the teardown ...`. */
 const STOP_PID = /^Ctrl-C, or kill ([1-9][0-9]*): /;
 
 const COUNT_WORDS = ["none", "one", "two", "three"];
 
-/** The lines between the one `== serve` line of TEXT and the serving line after it. */
 function bannerBlock(text: string): string[] {
   const lines = text.split("\n");
   const starts = lines.filter((line) => line === "== serve").length;
@@ -171,12 +137,10 @@ function bannerBlock(text: string): string[] {
   return lines.slice(start + 1, end);
 }
 
-/** How many lines of BLOCK start with LABEL. */
 function bannerCount(block: string[], label: string): number {
   return block.filter((line) => line.startsWith(label)).length;
 }
 
-/** The rest of the one line of BLOCK that starts with LABEL. */
 function bannerField(block: string[], label: string): string {
   const values: string[] = [];
   for (const line of block) {
@@ -189,7 +153,6 @@ function bannerField(block: string[], label: string): string {
   return values[0];
 }
 
-/** The rest of the one LABEL line that comes right after a line that starts with BEFORE. */
 function bannerAfter(block: string[], before: string, label: string): string {
   const values: string[] = [];
   for (let index = 1; index < block.length; index++) {
@@ -204,9 +167,6 @@ function bannerAfter(block: string[], before: string, label: string): string {
   return values[0];
 }
 
-/** The sessions BLOCK names: each whose own line, or a line only its session has (the directory
- *  line under it, and for Claude Code its restart line), the banner holds. Such a session must
- *  have its own line once, not empty. */
 function namedSessions(block: string[]): Label[] {
   const named: Label[] = [];
   for (const label of LABELS) {
@@ -269,9 +229,6 @@ export function parseServeBanner(text: string): ServeBanner {
   return { dispatchUrl, sessions, evidenceDir, harnessPid: Number(stopPid) };
 }
 
-// ---- port files and natsd's log -----------------------------------------------------------------
-
-/** VALUE as a port in 1..65535 written in decimal digits alone. */
 function portOf(value: string, what: string): number {
   if (!/^[1-9][0-9]{0,4}$/.test(value)) {
     fault(`${what} holds '${value}', not one decimal port in 1..65535`);
@@ -281,7 +238,6 @@ function portOf(value: string, what: string): number {
   return port;
 }
 
-/** A held-port.py port file: one decimal port in 1..65535 on one newline-ended line. */
 export function parsePortFile(text: string | undefined): number {
   if (text === undefined) fault("the port file is missing");
   if (text === "") fault("the port file is empty");
@@ -296,7 +252,6 @@ export interface NatsdPorts {
   monitorPort: number;
 }
 
-/** The ports from the HOST:PORT lines that lib/rig.sh's report_address reads. */
 export const NATSD_CLIENT = /Listening for client connections on \S*:([0-9]+)/;
 export const NATSD_MONITOR = /Starting http monitor on \S*:([0-9]+)/;
 
@@ -313,10 +268,6 @@ export function parseNatsdLog(text: string): NatsdPorts {
   };
 }
 
-// ---- HTTP answers -------------------------------------------------------------------------------
-
-/** A 413's refusal: the physical size the head names (with the message's headers), the relay
- *  frame it names, main's envelope-only size, or other words. */
 export type Refusal =
   | { kind: "physical"; bytes: number; maxPayload: number }
   | { kind: "relay"; bytes: number; frame: number; maxPayload: number }
@@ -361,8 +312,6 @@ function refusalOf(body: Record<string, unknown>): Refusal | null {
   return { kind: "other", text };
 }
 
-/** An answer as curl kept it: its -D header block (CRLF lines ending in an empty one) and its
- *  body, a JSON object of the Content-Length the headers name, where they name one. */
 export function parseHttpResponse(headersText: string, bodyText: string): HttpAnswer {
   const lines = headersText.split("\r\n");
   if (lines.length < 3 || lines[lines.length - 1] !== "" || lines[lines.length - 2] !== "") {
@@ -386,8 +335,6 @@ export function parseHttpResponse(headersText: string, bodyText: string): HttpAn
   return { status: Number(status[1]), body, refusal: refusalOf(body) };
 }
 
-/** What the check reads of an answer: its status, its refusal, and the fields of a message the
- *  route took. */
 export interface AnswerFacts {
   status: number;
   refusal: Refusal | null;
@@ -412,8 +359,6 @@ export function answerFacts(answer: HttpAnswer): AnswerFacts {
   };
 }
 
-// ---- natscli ------------------------------------------------------------------------------------
-
 export interface StoredPublish {
   stream: string;
   seq: number;
@@ -421,8 +366,6 @@ export interface StoredPublish {
 
 const STORED = /Stored in Stream: (\S+) Sequence: (\S+)$/;
 
-/** `nats pub --jetstream`'s acknowledgement, which natscli v0.5.2 prints on stderr: the one
- *  `Stored in Stream: <stream> Sequence: <seq>` line of its stdout and stderr. */
 export function parseStoredPublish(stdout: string, stderr: string): StoredPublish {
   const found: RegExpExecArray[] = [];
   for (const line of `${stdout}\n${stderr}`.split("\n")) {
@@ -448,7 +391,6 @@ export interface ConsumerInfo {
   numAckPending: number;
 }
 
-/** `nats consumer info <stream> <consumer> --json`. */
 export function parseConsumerInfo(text: string): ConsumerInfo {
   const what = "the consumer info";
   const info = objectOf(parseJson(text, what), what);
@@ -481,7 +423,6 @@ function base64Of(value: unknown, what: string): Buffer {
   return Buffer.from(value, "base64");
 }
 
-/** The value of the one NAME header of a NATS header block, or null where it holds none. */
 function natsHeader(block: string, name: string): string | null {
   const lines = block.split("\r\n");
   if (!lines[0].startsWith("NATS/1.0")) fault("the stored message's hdrs do not start NATS/1.0");
@@ -490,8 +431,6 @@ function natsHeader(block: string, name: string): string | null {
   return values.length === 0 ? null : values[0].slice(name.length + 2);
 }
 
-/** `nats stream get <stream> --last-for <subject> --json`: the stored envelope, read from its
- *  base64 data, and the Nats-Msg-Id of its base64 headers. */
 export function parseStreamGet(text: string): StoredMessage {
   const what = "the stored message";
   const message = objectOf(parseJson(text, what), what);
@@ -510,14 +449,11 @@ export function parseStreamGet(text: string): StoredMessage {
   };
 }
 
-// ---- the listener's, Dispatch's and natsd's own answers -----------------------------------------
-
 export interface SessionRow {
   sessionId: string;
   delivery: string | null;
 }
 
-/** GET /v1/sessions: each row's session_id and delivery. */
 export function parseSessions(text: string): SessionRow[] {
   const rows = parseJson(text, "GET /v1/sessions");
   if (!Array.isArray(rows)) fault("GET /v1/sessions is not a JSON array");
@@ -549,7 +485,6 @@ export type Healthz =
   | { kind: "dispatch"; ok: boolean; nats: boolean }
   | { kind: "natsd"; status: string };
 
-/** The /healthz body of listener shared, Dispatch or natsd: the fields the harness waits on. */
 export function parseHealthz(kind: HealthzKind, text: string): Healthz {
   const what = `the ${kind} /healthz body`;
   const body = objectOf(parseJson(text, what), what);
@@ -574,11 +509,6 @@ export function healthzHealthy(health: Healthz): boolean {
   }
 }
 
-// ---- transcripts and listener shared's log ------------------------------------------------------
-
-/** The texts a transcript is searched for: the injection the notice names, and the first lines of
- *  the later message, the calibration and the probes; and the session whose transcript it is, which
- *  a Codex rollout names in its first line. */
 export interface TranscriptTargets {
   sessionId: string;
   eventId: string;
@@ -591,25 +521,14 @@ export interface TranscriptTargets {
 
 export type TranscriptTarget = "notice" | "noticeLike" | "later" | "calibration" | "probe";
 
-/** The route the Codex plugin put a message into the conversation by: `queue`, a turn `codex queue`
- *  started while the session was idle, and `hook`, the PostToolUse hook's additional context in a
- *  turn that ran (packages/claude-envoy/src/codex/codex-delivery.ts). */
 export type CodexRoute = "queue" | "hook";
 
-/** One occurrence of a target in a Codex rollout: the line of its record, the character offset of
- *  the match in that record's text, and the route the record came by. */
 export interface CodexPlace {
   line: number;
   offset: number;
   route: CodexRoute;
 }
 
-/** The line (1-based) of each conversation record of a transcript that holds each target: for
- *  notice, the whole summary of the injection's notice; for noticeLike, the first words of any
- *  notice's summary (NOTICE_SUMMARY). An Oh My Pi or Claude Code record is one message, so it is
- *  listed once whatever it holds. A Codex hook record can quote several messages, so a Codex
- *  rollout lists each occurrence of a target, and places holds each one's offset and route, in the
- *  same order. */
 export interface TranscriptReading {
   lines: number;
   conversation: number;
@@ -621,14 +540,9 @@ export interface TranscriptReading {
   places?: Record<TranscriptTarget, CodexPlace[]>;
 }
 
-/** The first line of the text the Codex plugin's PostToolUse hook hands the model for the messages
- *  it took mid-turn (inboxContext, packages/claude-envoy/src/codex/codex-inbox.ts): a hook record
- *  that opens with it carries Envoy deliveries. */
 export const CODEX_INBOX_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):";
 
-/** The text of a content field: a string, or the text of each of its blocks (each `text` block
- *  alone where TYPED), as envoy-session-delivery.sh reads them. */
 function contentText(content: unknown, typed: boolean): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -641,10 +555,6 @@ function contentText(content: unknown, typed: boolean): string {
   return texts.join("\n");
 }
 
-/** The text of RECORD where it is an entry that shows the session a message: Oh My Pi's
- *  envoy-message cards and user messages; Claude Code's user messages (not meta lines) and the
- *  prompts it queued mid-turn. Every other record (an assistant turn, a custom bookkeeping entry,
- *  last-prompt, a system line) is null. */
 function conversationText(kind: "pi" | "cc", record: Record<string, unknown>): string | null {
   const message = asObject(record.message);
   if (kind === "pi") {
@@ -668,13 +578,6 @@ function conversationText(kind: "pi" | "cc", record: Record<string, unknown>): s
   return null;
 }
 
-/** A Codex rollout record that is the session's one canonical record of a message put into its
- *  conversation, and the route it came by: a `queue` turn as Codex records it, an `event_msg`
- *  `item_completed` whose item is a `UserMessage` with an id (the record
- *  packages/claude-envoy/src/codex/codex-transcript.ts reads as a user turn), and a `hook` record,
- *  a `developer` message of the hook's additional context (content kind `hooks.additional_context`)
- *  that opens with CODEX_INBOX_HEADER. Every other record is null: the model-facing `user` copy of
- *  a queued turn and every assistant record among them, so no copy or echo of a message counts. */
 function codexEntry(
   record: Record<string, unknown>
 ): { route: CodexRoute; item?: string; text: string } | null {
@@ -694,9 +597,6 @@ function codexEntry(
   return text.startsWith(CODEX_INBOX_HEADER) ? { route: "hook", text } : null;
 }
 
-/** A Codex rollout: its first record must be its session_meta naming the session, and each target
- *  is counted at each occurrence in each canonical record (codexEntry), a queued item once however
- *  many times its record recurs. */
 function codexReading(
   records: Record<string, unknown>[],
   summary: string,
@@ -756,18 +656,12 @@ function codexReading(
   };
 }
 
-/** An Oh My Pi (`pi`) or Claude Code (`cc`) session's JSON lines transcript, or a Codex session's
- *  (`codex`) rollout. */
 export function parseTranscript(
   kind: Label,
   text: string,
   targets: TranscriptTargets
 ): TranscriptReading {
   const records = jsonRecords(text, `the ${kind} transcript`);
-  // The injection's notice holds the summary the relay writes of it (tooLargeMessage.notice in
-  // packages/envoy/cmd/listener/relay_too_large.go). Its event id, its topic and its size are
-  // each bounded by the words around them, so a record that holds one of them only inside a longer
-  // event id, topic or size holds no such summary.
   const summary = `${NOTICE_SUMMARY} ${targets.eventId} on ${targets.topic}, ${targets.size} bytes`;
   if (kind === "codex") return codexReading(records, summary, targets);
   const reading: TranscriptReading = {
@@ -795,7 +689,6 @@ export function parseTranscript(
   return reading;
 }
 
-/** One relay WARN line of listener shared's log (its topic is main's `subject` field). */
 export interface WarnLine {
   line: number;
   sessionId: string;
@@ -810,8 +703,6 @@ export interface SharedLogReading {
   legacy: WarnLine[];
 }
 
-/** Listener shared's JSON lines log: its notice WARN lines (NOTICE_WARN) and main's
- *  silent-acknowledgement WARN lines (LEGACY_WARN). */
 export function parseSharedListenerLog(text: string): SharedLogReading {
   const records = jsonRecords(text, "listener shared's log");
   const reading: SharedLogReading = { lines: records.length, notices: [], legacy: [] };

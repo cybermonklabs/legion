@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// compareFlow runs flow on both sides from the same stored history and compares what each left.
 func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs) {
 	defer func() {
 		for _, side := range sides {
@@ -34,8 +33,6 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 		t.FailNow()
 	}
 	if flow.corrupt != nil {
-		// The builders write with clients of their own, so the corruption is made on one side
-		// and its rows copied to the other.
 		if err := flow.corrupt(context.Background(), sides[0].database, ids.artifact); err != nil {
 			t.Fatal(err)
 		}
@@ -55,9 +52,6 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	}
 }
 
-// inParallel runs run on both sides at once, in subtests named for them, and reports whether both
-// passed. The two sides share their parent's test slot: t.Parallel would queue each side, and then
-// their parent again, behind the package's other tests at every setup and run boundary.
 func inParallel(t *testing.T, name string, sides [2]*equivalenceSide, run func(*testing.T, int, *equivalenceSide)) bool {
 	t.Helper()
 	return t.Run(name, func(t *testing.T) {
@@ -73,10 +67,7 @@ func inParallel(t *testing.T, name string, sides [2]*equivalenceSide, run func(*
 	})
 }
 
-// flowObservation is everything one side's flow left that the two sides compare.
 type flowObservation struct {
-	// Err is the error the flow returned, nil for one that committed. The sides compare it as
-	// observeError describes it; checkFlow holds it to the flow's refusal with errors.Is.
 	Err        error
 	Operations []observedOperation
 	Sequences  []int
@@ -89,8 +80,6 @@ type flowObservation struct {
 	Rendering  string
 }
 
-// observedError is a flow's error as the two sides compare it: its message, and each sentinel it
-// is, so a side that wrapped a different sentinel under the same message still differs.
 type observedError struct {
 	Is      []string
 	Message string
@@ -119,22 +108,13 @@ func observeError(err error) *observedError {
 }
 
 type observedOperation struct {
-	Name   string
-	Result string
-	Events []string
-	// Refreshed is the number of anchored rows the operation's anchor refreshes refreshed, which
-	// the side counts whether or not the transaction goes on to append their events
-	// (equivalenceSide.refreshes).
+	Name      string
+	Result    string
+	Events    []string
 	Refreshed int
-	// from and to are how many events the transaction had appended when the operation began and
-	// when it ended (flowRun.eventBoundary), -1 for a flow refused before its write phase ran.
-	from, to *int
+	from, to  *int
 }
 
-// readEvents takes each operation's events off the ledger's appended events, once the write phase
-// has run them: a transaction appends its events then (INFRA-636), in the order their appends were
-// queued, which is the order the operations made them. An operation whose boundaries the write
-// phase never reached appended nothing.
 func (observed *flowObservation) readEvents(t *testing.T, appended []model.Event) {
 	t.Helper()
 	for index := range observed.Operations {
@@ -152,15 +132,10 @@ func (observed *flowObservation) readEvents(t *testing.T, appended []model.Event
 			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
 			operation.Events = append(operation.Events, encodeObserved(event))
 		}
-		// refreshAnchors reads the open anchors in no order, so one operation's events are
-		// compared as a set; the operations keep their order.
 		slices.Sort(operation.Events)
 	}
 }
 
-// observedWrite is the transaction's write to the document as its last operation left it, before
-// commit: the rendering it keeps for a version and the anchors it refreshed against, the credits
-// and the ask bookkeeping its commit hands the room.
 type observedWrite struct {
 	Cold              bool
 	Appended          int
@@ -208,9 +183,6 @@ func observeWrite(write *liveWrite) *observedWrite {
 	return observed
 }
 
-// rowEffect is one doc_updates row the flow's transaction appended: the class it is stored with,
-// and the document it leaves when applied, with the rows before it, to the stored document the
-// flow started from.
 type rowEffect struct {
 	ContentChanged bool
 	Marks          string
@@ -222,8 +194,6 @@ type rowEffect struct {
 	Deleted        []string
 }
 
-// run is flow on the side, from history, the stored document both sides start from: in a joined
-// transaction, committed when the flow succeeds, and what it left before and after the commit.
 func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs, history []historyRow) flowObservation {
 	t.Helper()
 	ctx := context.Background()
@@ -247,8 +217,6 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	observed.Err = flowErr
 	write := joinedLiveWrite(joined, ids.artifact)
 	observed.Write = observeWrite(write)
-	// A refused flow rolls back, so the rows its transaction appended are not stored; how many it
-	// appended before the refusal is the write's own (observedWrite.Appended).
 	var versions []int64
 	var client crdt.ClientID
 	if write != nil && flowErr == nil {
@@ -304,9 +272,6 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	return observed
 }
 
-// rowEffects applies the rows at versions, in order, to the stored document history leaves, and
-// records what each leaves. client is the flow's transaction's own client id, named "txn" so the
-// two sides' compare.
 func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
 	t.Helper()
 	if len(versions) == 0 {
@@ -371,7 +336,6 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 	return effects
 }
 
-// idRanges is set's id ranges, client's named "txn".
 func idRanges(set *crdt.IDSet, client crdt.ClientID) []string {
 	var ranges []string
 	for _, owner := range set.Clients() {
@@ -387,7 +351,6 @@ func idRanges(set *crdt.IDSet, client crdt.ClientID) []string {
 	return ranges
 }
 
-// anchors is each of the flow's comment rows with its anchor and whether it is resolved.
 func (side *equivalenceSide) anchors(t *testing.T, ids flowIDs) []string {
 	t.Helper()
 	rows, err := side.database.Pool.Query(context.Background(), `
@@ -404,7 +367,6 @@ func (side *equivalenceSide) anchors(t *testing.T, ids flowIDs) []string {
 	return anchors
 }
 
-// encodeObserved is value as the sides compare it: itself for a string, its JSON otherwise.
 func encodeObserved(value any) string {
 	if text, ok := value.(string); ok {
 		return text
@@ -416,8 +378,6 @@ func encodeObserved(value any) string {
 	return string(encoded)
 }
 
-// compareObservations reports every difference between what the margin write and the
-// whole-document write left.
 func compareObservations(t *testing.T, document *equivalenceDocument, margin, whole flowObservation) {
 	t.Helper()
 	differ := func(what string, left, right any) {
@@ -502,9 +462,6 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	differ("the rendering the room keeps", margin.Rendering, whole.Rendering)
 }
 
-// checkFlow fails a flow that did not test what it is for: a refusal that did not refuse, a write
-// that did not commit, or an anchor refresh that wrote nothing where the browser edit had moved
-// anchors for it.
 func (observed flowObservation) checkFlow(t *testing.T, document *equivalenceDocument, side string, flow equivalenceFlow) {
 	t.Helper()
 	switch {
@@ -522,9 +479,6 @@ func (observed flowObservation) checkFlow(t *testing.T, document *equivalenceDoc
 				refreshed += operation.Refreshed
 			}
 		}
-		// The rows the refresh refreshed, not the events it appended: a flow the record bound
-		// refuses never runs its write phase, so it appends none of them, and its refresh is
-		// tested all the same.
 		if refreshed == 0 {
 			t.Errorf("the %s's %s refreshed no anchor, so the flow does not test the refresh", side, name)
 		}
