@@ -329,6 +329,14 @@ private theorem selectedReplyTimed (r : Runner Original) (n : Nat) {label : Time
   rw [original] at actual
   exact replyTimedStep actual kind seen
 
+/-- A seen grant reply is the actual timed admission handler, including
+when routed through the replay cursor. -/
+theorem selectedGrantReplyTimed (r : Runner Original) (n id : Nat) (seen : Seen r n (grantAnswer id)) :
+    TimedFleet.Step (timed (r.state n)) (r.owner n) (grantAnswer id) (timed (r.state (n + 1))) :=
+  selectedReplyTimed r n (.grant id) seen
+
+#print axioms selectedGrantReplyTimed
+
 private theorem grantHandlerWrites {s t : Fleet.State} {p id}
     (move : Fleet.Step s p (.admission (.reply id)) t) : t.grantReplies id ≠ none := by
   cases move

@@ -22,7 +22,8 @@ private theorem explicitEndWritesAttempt {s t : Fleet.State} {id : Nat} {ticket 
   cases ‹V7.Step _ _ _ _›
   cases ‹Move _ _ _ _›
   expose_names
-  have same := Option.some.inj (current.symm.trans pending)
+  have known : s.engine.world.daemon.attempts id = some a := by assumption
+  have same := Option.some.inj (known.symm.trans pending)
   subst a
   simp [put]
 
@@ -149,15 +150,19 @@ def ObservedEndedTicket {rules : Rules} (r : Runner rules) (k id : Nat) (ticket 
          NativeTiming.retires ((r.policy k).stopFromView before stop) ⟨ticket.key, ticket.role, .pending⟩) ∧
     (timed after).results id = some (.obsolete (timed before).now)))
 
-private theorem actualQueueExpiry {s t : RuleRunner.State} {p id ticket}
-    (edge : RuleRunner.Step Original s p (.queueExpired id) t) (pending : s.fleet.pending id ticket) :
+private theorem actualQueueExpiry {s t : RuleRunner.State} {p id}
+    (edge : RuleRunner.Step Original s p (.queueExpired id) t) :
     s.fleet.sent id = none ∧ EndedAt s.fleet t.fleet p id .queueExpired := by
-  cases edge
-  expose_names
-  exact ⟨by assumption, rfl, by simp [NativeTiming.expireQueue, put], fun _ supplied => by
-    have same := Option.some.inj (pending.1.symm.trans supplied.1)
-    subst_vars
-    simp [NativeDuties.world, NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]⟩
+  cases edge with
+  | expireQueue s id actual _ _ before unsent _ _ _ =>
+    refine ⟨unsent, rfl, ?_, ?_⟩
+    · change (NativeTiming.expireQueue s.fleet id actual).results id = _
+      simp [NativeTiming.expireQueue, put]
+    · intro named stored
+      have same := Option.some.inj (before.1.symm.trans stored.1)
+      subst named
+      change (NativeDuties.world (NativeTiming.expireQueue s.fleet id actual)).daemon.attempts id = _
+      simp [NativeDuties.world, NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]
 
 private theorem timeoutAtSettlementWasSent (r : Runner Original) (input : InputTrace) (k id : Nat) (ticket : StartClock)
     (label : Seen r k (.timeout id)) (settled : StartSettled r (project r input) k id ticket) :
@@ -197,7 +202,7 @@ theorem settledWakeTicketRecorded (r : Runner Original) (input : InputTrace) (k 
       exact Or.inr ⟨facts.1, still, facts.2.2 ticket pending, Or.inr (Or.inr (Or.inr ⟨Or.inl seen, facts.2.1⟩))⟩
   · have edge := r.nativeStepAt k _ expiry (by intro a bad; cases bad)
     rw [pin] at edge
-    obtain ⟨unsent, who, result, ended⟩ := actualQueueExpiry edge pending
+    obtain ⟨unsent, who, result, ended⟩ := actualQueueExpiry edge
     exact Or.inr ⟨who, still, ended ticket pending, Or.inl ⟨expiry, unsent, result⟩⟩
   · have edge := r.nativeStepAt k _ older (by intro a bad; cases bad)
     obtain ⟨who, attempt, row, known, _, _, _, after⟩ := edge.retireOlderEffect
