@@ -199,8 +199,8 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	defer tx.Rollback(ctx)
-	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
-	if !s.mayChangeAccess(w, r, by, owner, err) {
+	if _, err := access.LockForAccessWrite(ctx, tx, key, "", removed); err != nil {
+		s.writeAccessError(w, r, err)
 		return
 	}
 	answer, appended, err := write(ctx, tx, key)
