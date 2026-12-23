@@ -104,29 +104,25 @@ const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-count
 // guard's input locks and its count in every other process's load signal
 // (textversions.ReadLoadSignal).
 //
-// The bounds and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
-// protocol, which takes a statement list, and Postgres bounds each statement of a list by the
-// statement_timeout in force when it starts, so the lock's wait is bounded too. The error of a
-// failed Exec names them together.
+// BEGIN, the bounds and the optional lock go in one simple-query message, so a process stopped
+// before its next message leaves no unbounded transaction. Postgres bounds each statement of the
+// list by the statement_timeout in force when it starts, including the lock's wait.
 func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, locked bool, fn func(pgx.Tx) error) error {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
 	left := deadline.Sub(c.Now())
 	setup := store.StatementTimeoutSetting(left) + "; " + idleTimeoutSetting(store.StatementTimeout(left)+coverageRollbackTimeout)
 	failed := "bound the statements and the idle time"
 	if locked {
 		setup, failed = setup+"; "+countsLock, "bound the statements and the idle time and take the counts lock"
 	}
-	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + setup})
+	if err != nil {
+		return fmt.Errorf("begin and %s: %w", failed, err)
 	}
+	defer func() {
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
 	if err := fn(tx); err != nil {
 		return err
 	}
@@ -392,7 +388,9 @@ type upkeepRecount struct {
 
 func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time, c clock.Clock) (upkeepRecount, error) {
 	var measured upkeepRecount
-	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	begin := "begin isolation level repeatable read read only; " +
+		store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout)
+	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 	if err != nil {
 		return measured, err
 	}
@@ -401,9 +399,6 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(c.Now()))+"; "+idleTimeoutSetting(upkeepMeasureIdleTimeout)); err != nil {
-		return measured, err
-	}
 	// Do not wait behind an ACCESS EXCLUSIVE waiter on a lock already held by the
 	// guard connection. Leave the guard and let the truncate proceed instead.
 	if _, err := tx.Exec(ctx, upkeepRecountInputs+` nowait`); err != nil {

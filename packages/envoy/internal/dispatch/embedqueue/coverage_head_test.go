@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -280,68 +281,124 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	}
 }
 
-// A recount stalled where both of its transactions are open, the guard and the measurement, as a
-// stopped process leaves them: the server ends both at their idle bounds (countsTransaction,
-// upkeepMeasureIdleTimeout), so neither keeps its locks or its count in another process's load
-// signal, and the next recount repairs the counts.
+// A stalled caller sends neither another statement nor its deferred rollback. The server must
+// end its transactions even if it stops at creation, before any subsequent client statement.
 func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
-	mustExec(t, db.Pool, kepttriggers.DropSQL)
-	seedIssue(t, db, "STALL", "STALL-1", "A current issue")
-	withCoverageWrite(t, db, func(tx pgx.Tx) { saveHeadIssueVector(t, tx, "STALL-1", configuredIdentity) })
-	stop := headCoverageWorker(t, db, nil)()
-	waitForHeadCoverage(t, db)
-	stop()
-	withTableTriggersOff(t, db, "issues", func(q querier) {
-		mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'STALL-1'`)
-	})
-	open := func() int {
-		var n int
-		if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
-			where datname = current_database() and pid <> pg_backend_pid()
-			and backend_type = 'client backend' and xact_start is not null`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
+	for _, stage := range []struct {
+		name  string
+		begin int
+	}{
+		{"guard-created", 1},
+		{"measurement-created", 2},
+		{"inputs-locked", 0},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			mustExec(t, db.Pool, kepttriggers.DropSQL)
+			seedIssue(t, db, "STALL", "STALL-1", "A current issue")
+			withCoverageWrite(t, db, func(tx pgx.Tx) { saveHeadIssueVector(t, tx, "STALL-1", configuredIdentity) })
+			stop := headCoverageWorker(t, db, nil)()
+			waitForHeadCoverage(t, db)
+			stop()
+			withTableTriggersOff(t, db, "issues", func(q querier) {
+				mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'STALL-1'`)
+			})
+			open := func() int {
+				var n int
+				if err := db.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+					where datname = current_database() and pid <> pg_backend_pid()
+					and backend_type = 'client backend' and xact_start is not null`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			drifted := func() []string {
+				rows, err := db.Pool.Query(t.Context(), upkeepIssueDrift, []string{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return keys
+			}
+			if keys := drifted(); !slices.Equal(keys, []string{"STALL-1"}) {
+				t.Fatalf("before the stalled recount the issue states that differ from their source are %v, want STALL-1's", keys)
+			}
+			stalled := false
+			stall := func() {
+				stalled = true
+				want := 2
+				if stage.begin == 1 {
+					want = 1
+				}
+				if n := open(); n != want {
+					t.Fatalf("the stalled recount holds %d open transactions, want %d", n, want)
+				}
+				testwait.Eventually(t, "the server to end the stalled recount's transactions", func() bool { return open() == 0 })
+			}
+			deps := CountsDeps{Store: db, recountBound: 5 * time.Second}
+			if stage.begin == 0 {
+				deps.measuring = stall
+			} else {
+				tracer := &recountBeginStall{at: stage.begin, stall: stall}
+				// A login's default must not hide a missing bound in the code under test.
+				deps.Store = &store.Store{Pool: storetest.Traced(t, db.Pool, tracer, map[string]string{
+					"idle_in_transaction_session_timeout": "0",
+					"transaction_timeout":                 "0",
+				})}
+			}
+			if _, err := deps.recountUpkeep(t.Context()); err == nil || !stalled {
+				t.Fatalf("the stalled recount returned %v (stalled: %t), want an error", err, stalled)
+			}
+			if keys := drifted(); !slices.Equal(keys, []string{"STALL-1"}) {
+				t.Fatalf("after the stalled recount the issue states that differ from their source are %v, want STALL-1's still", keys)
+			}
+			active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context())
+			if err != nil || !active {
+				t.Fatalf("the next recount returned active=%t, %v", active, err)
+			}
+			if keys := drifted(); len(keys) != 0 {
+				t.Fatalf("after the next recount the issue states that differ from their source are %v, want none", keys)
+			}
+			requireHeadAnswer(t, db, "after the stalled recount and the next", true)
+		})
 	}
-	drifted := func() []string {
-		rows, err := db.Pool.Query(t.Context(), upkeepIssueDrift, []string{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return keys
+}
+
+type recountBeginKey struct{}
+
+// The recount sends its guard and measurement statements in order on one goroutine. The tracer
+// arms when BEGIN ends and stalls before pgx sends the next message; the caller has registered its
+// rollback by then, so a failed assertion can still release the acquired pool connection.
+type recountBeginStall struct {
+	at, began int
+	pending   *pgx.Conn
+	stall     func()
+}
+
+func (s *recountBeginStall) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if s.pending == conn {
+		s.pending = nil
+		s.stall()
 	}
-	if keys := drifted(); !slices.Equal(keys, []string{"STALL-1"}) {
-		t.Fatalf("before the stalled recount the issue states that differ from their source are %v, want STALL-1's", keys)
+	if strings.HasPrefix(data.SQL, "begin") {
+		return context.WithValue(ctx, recountBeginKey{}, true)
 	}
-	stalled := false
-	deps := CountsDeps{Store: db, recountBound: 5 * time.Second, measuring: func() {
-		stalled = true
-		if n := open(); n != 2 {
-			t.Fatalf("the stalled recount holds %d open transactions, want its guard and its measurement", n)
-		}
-		testwait.Eventually(t, "the server to end the stalled recount's guard and measurement", func() bool { return open() == 0 })
-	}}
-	if _, err := deps.recountUpkeep(t.Context()); err == nil || !stalled {
-		t.Fatalf("the stalled recount returned %v (stalled: %t), want an error", err, stalled)
+	return ctx
+}
+
+func (s *recountBeginStall) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(recountBeginKey{}) != true || data.Err != nil {
+		return
 	}
-	if keys := drifted(); !slices.Equal(keys, []string{"STALL-1"}) {
-		t.Fatalf("after the stalled recount the issue states that differ from their source are %v, want STALL-1's still", keys)
+	s.began++
+	if s.began == s.at {
+		s.pending = conn
 	}
-	deps.measuring, deps.recountBound = nil, 0
-	active, err := deps.recountUpkeep(t.Context())
-	if err != nil || !active {
-		t.Fatalf("the next recount returned active=%t, %v", active, err)
-	}
-	if keys := drifted(); len(keys) != 0 {
-		t.Fatalf("after the next recount the issue states that differ from their source are %v, want none", keys)
-	}
-	requireHeadAnswer(t, db, "after the stalled recount and the next", true)
 }
 
 func TestTheAgeFillMatchesTheWindows(t *testing.T) {
