@@ -20,19 +20,21 @@ private theorem workCommitFinishes {duty : DispatchDuty} {s t : World}
   cases duty with
   | deliver id =>
     cases act
-    exact ⟨_, _, by simp [put], by simp [put], rfl⟩
+    expose_names
+    exact ⟨r, ⟨r.key, now, deadline⟩, by simp [put], by simp [put], rfl⟩
   | commit issue number =>
     cases act
     expose_names
     unfold V3.writeWork at check
     split at check
     · split at check
-      · subst record
-        exact ⟨_, by simp [EngineDuty.completed, DispatchDuty.effect, put]⟩
+      · have updated := Option.some.inj check
+        subst record
+        exact ⟨d.work, by simp [EngineDuty.completed, DispatchDuty.effect, put]⟩
       · split at check
         · have preserved := Option.some.inj check
           subst record
-          exact ⟨_, by simp only [DispatchDuty.effect, EngineDuty.completed, ite_eq_left rfl]; assumption⟩
+          exact ⟨_, by assumption⟩
         · cases check
     · cases check
 
@@ -78,7 +80,7 @@ private theorem admissionReplyFrame {s : Fleet.State} {t : Admission.State} {p a
       have linked := Option.some.inj (known.symm.trans sent)
       subst payload
       exact Or.inr ⟨rfl, by simp [Fleet.State.applyAdmission, put]⟩
-    · exact Or.inl (by simpa [Fleet.State.applyAdmission, put, same] using openReq)
+    · exact Or.inl (by simpa [Fleet.State.applyAdmission, Fleet.State.admission, put, same] using openReq)
 
 private theorem workReplyFrame {s : Fleet.State} {t : WorkState} {p a}
     (move : WorkStep s.work p a t) :
@@ -96,12 +98,11 @@ private theorem workReplyFrame {s : Fleet.State} {t : WorkState} {p a}
     · subst asked
       have linked := Option.some.inj (known.symm.trans sent)
       subst payload
-      refine Or.inr ⟨rfl, _, by simp [Fleet.State.applyWork, put], ?_⟩
       first
-      | exact workCommitFinishes commit
-      | exact completed
-      | exact ⟨notReady, notCommitted⟩
-    · exact Or.inl (by simpa [Fleet.State.applyWork, put, same] using openReq)
+      | exact Or.inr ⟨rfl, .committed, by simp [Fleet.State.applyWork, put], workCommitFinishes commit⟩
+      | exact Or.inr ⟨rfl, .committed, by simp [Fleet.State.applyWork, put], completed⟩
+      | exact Or.inr ⟨rfl, .preconditionFailed, by simp [Fleet.State.applyWork, put], ⟨notReady, notCommitted⟩⟩
+    · exact Or.inl (by simpa [Fleet.State.applyWork, Fleet.State.work, put, same] using openReq)
 
 private theorem fleetReplyFrame {s t : Fleet.State} {p a} (step : Fleet.Step s p a t) :
     ReplyFrame s t (fun id => a = .admission (.reply id)) (fun id => a = .work (.answer id)) := by
@@ -160,7 +161,9 @@ private theorem dutyReplyFrame {s next : NativeDuties.State} {z z' : NativeFinal
   case finalized =>
     expose_names
     have frame := finalizationReplyFrame recorded
-    exact frame
+    exact ⟨frame.grantSticks, frame.workSticks,
+      fun id res known pending => Or.inl ((frame.grantWrite id res known pending).resolve_right (fun h => h.1)),
+      fun id duty known pending => Or.inl ((frame.workWrite id duty known pending).resolve_right (fun h => h.1))⟩
 
 private theorem nativeReplyFrame {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) : ReplyFrame s.fleet.fleet t.fleet.fleet
