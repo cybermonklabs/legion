@@ -1852,17 +1852,14 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   daemon reads the claim's row again, and the mark it still holds is tried at the probe interval.
   An end also clears the mark: a stop, a close, or a move out of the workflow, such as to backlog.
   If the line keeps coming, look at the database.
-- **`503 STORE_UNAVAILABLE`**, with `Retry-After`, from `legion claims spawn`, `legion claims
-  retry`, the controller's `retry` or fresh session, or an architect's `assign_review` (whose
-  assignment is recorded), means the claim's writes are held for the window after a claim write
-  the daemon's Postgres refused, so the request launched nothing and wrote nothing. Ask again after
-  `Retry-After` seconds, once the window is over. A fresh session stops nothing in the window: the
-  agent keeps running. The daemon makes its own launches again at the window's end: the outbox
-  runs a workflow start's row again, and the boot's relaunch is tried again (the line above). If the
-  answer keeps coming, look at the database, and at the refused writes the daemon logs (`supervise:
-  a claim write the store refused`). A caller older than the daemon's store-unavailable contract
-  entry (20261222160531), such as an older plugin, gets `500` with no `Retry-After` for the same
-  wait: ask it again after `probe_interval_seconds`.
+- **`supervise: the claim is admitted; its launch waits out the window after a refused claim write
+  and is made at the window's end`**, with `request=` and `writesWaitUntil=`, means a person, the
+  controller or an architect asked a start — `legion claims spawn`, `legion claims retry`, the
+  controller's `retry` or fresh session, or an architect's `assign_review` — while the claim's
+  writes were held after a claim write the daemon's Postgres refused. The request is done: the
+  claim is written `launching` with no process at once, and its process starts at
+  `writesWaitUntil`, at most `probe_interval_seconds` later. A daemon restart before then
+  relaunches it.
 - **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
   the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
   daemon makes right before it starts an agent's process: the claim's state, the launch's saved

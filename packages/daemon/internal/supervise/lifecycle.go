@@ -219,11 +219,15 @@ func (m *Machine) specialStartHolds(ctx context.Context, start StartWork) (bool,
 // claim write it saw answered (rowState): a write whose commit's answer was lost leaves that guess
 // wrong.
 //
-// A revive in the window after a refused claim write's read makes no write and answers the
-// window's wait (writesHeldUntil), so its requester makes it again at the window's end: the outbox
-// runs a start's row again then, the end of a decision of the boot's relaunch arms that relaunch
-// at the window's end (endBootRelaunch), and a launch the machine makes for itself waits for it
-// (admitForOpenRun). A person's request answers the wait.
+// A revive in the window after a refused claim write's read of a start the daemon raised makes no
+// write and answers the window's wait (writesHeldUntil), so whoever raised it makes it again at the
+// window's end: the outbox runs a start's row again then, the end of a decision of the boot's
+// relaunch arms that relaunch at the window's end (endBootRelaunch), and a launch the machine makes
+// for itself waits for it (admitForOpenRun). A start a person, the controller or an architect asked
+// (askedNow) is done when asked: its admission passes the window (withheld), and its launch is made
+// at the window's end, as a launch whose launching write the window held is made after it
+// (relaunchLater): the claim is written launching with no process at once, so a restart inside the
+// window relaunches it, and no process starts inside the window.
 //
 // from is where the launch the revive raises came from (LaunchFrom), which the launch gate weighs
 // at each of its tries (admitTry).
@@ -236,8 +240,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 			return err
 		}
 	}
-	if until, waits := m.writesWait(); waits {
-		return m.writesHeld(until)
+	if until, waits := m.writesWait(); waits && !m.askedNow() {
+		return writesHeldUntil(until)
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first
 	// (carryPending, writeCarried).
@@ -314,6 +318,13 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	if admitted != nil {
 		admitted()
+	}
+	if until, waits := m.writesWait(); waits {
+		m.log.Info("supervise: the claim is admitted; its launch waits out the window after a refused claim write and is made at the window's end",
+			"request", request, "writesWaitUntil", until)
+		m.relaunchLater(until.Sub(m.deps.Clock.Now()), m.pluginRelaunch.waitsUnder(), from, m.retryHolding(m.pluginRelaunch,
+			func(ctx context.Context) error { return m.launchAfter(ctx, false, exempt, true, nil, noEnd, from) }))
+		return m.persist(ctx)
 	}
 	return m.launchAfter(ctx, false, exempt, true, place, noEnd, from)
 }
@@ -765,7 +776,8 @@ type waitingRelaunch struct {
 // interval, a start the session store could not answer or that waits for its pod's update
 // round, each at its own minute (startWaitsForStore, startWaitsForPodRound), a row the rebuild
 // after a refused claim write found naming a launch no process carries, at the probe interval
-// (rebuild), and a launch held
+// (rebuild), a start a person, the controller or an architect asked in the window after a
+// refused claim write, at the window's end (revive), and a launch held
 // for its claim's failed launches, at the moment the oldest of them is an hour old
 // (waitOutLaunchFailures). Nothing else would relaunch such a claim before a restart, which takes
 // it up from what the store last holds.
@@ -798,6 +810,8 @@ type waitingRelaunch struct {
 //     takes one, and a credit held that long would stop the lane.
 //   - rebuild passes WakeLaunch: it has given back the plugin intent with everything else the
 //     refused decision held (giveBackHeld).
+//   - revive, for a start asked in the window, reads it off the machine's intent, which its retry
+//     restores (retryHolding).
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, from LaunchFrom, relaunch func(context.Context) error) {
 	m.claim.State, m.claim.LaunchFrom = StateLaunching, from
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}

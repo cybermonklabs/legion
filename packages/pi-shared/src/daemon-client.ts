@@ -414,10 +414,8 @@ export interface LegionDaemonClient {
    * issue's repository at one head, while the issue's own pull request is not open. The daemon
    * records it in place of the issue's last assignment and retries the issue's reviewer where its
    * claim failed under cause `assigned_head_moved`, a moved head of an earlier assignment, answering
-   * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry,
-   * and 503 `STORE_UNAVAILABLE` with the assignment recorded where the claim's writes were held
-   * after a claim write the daemon's store refused (the store-unavailable entry), so assign it
-   * again then; a push to that pull request needs another assignment. */
+   * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry;
+   * a push to that pull request needs another assignment. */
   readonly reviewAssign: (
     input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;

@@ -10,10 +10,12 @@ body: |-
     role left `queued` and its row recording that the relaunch is owed, so a restart meanwhile
     relaunches it too, and writes no start of its own for it. A launch that meets the window
     after a refused claim write is no longer held in memory for the window's end, where a second
-    refused write or a restart could lose it: the request is answered the window's wait with
-    nothing written, and whoever asked makes it again at the window's end — the outbox for a
-    workflow start, the daemon for the boot's relaunch, the person for a retry or a fresh session,
-    which stops nothing in the window. Every end of a role's work — an operator's or the
+    refused write or a restart could lose it. A start the daemon raised is answered the window's
+    wait with nothing written, and is made again at the window's end — by the outbox for a
+    workflow start, by the daemon for the boot's relaunch. A start a person, the controller or an
+    architect asks — a spawn, a retry, a fresh session, a review assignment's retry — is done when
+    asked: the role is admitted and written `launching` at once, so a restart relaunches it, and
+    its process starts at the window's end. Every end of a role's work — an operator's or the
     controller's stop, a close, or a move of its issue out of the workflow, such as to backlog —
     now ends the boot's relaunch owed, also for a role that runs nothing, so neither that relaunch
     nor a restart launches the role. Every launch now reads the role's row and its issue once more
@@ -32,8 +34,7 @@ body: |-
     entry and that claim worked several tasks in the run, it is dropped, instead of going to the
     task the claim works now. A retro, retro wake, check look, or checker wake uses its own
     record, not the issue's status alone. A refused boot release does not reserve an extra
-    pacing turn. A retry during a refused-write window records no restart, even when the claim
-    has nothing to clear.
+    pacing turn.
     If an operator takes over a paused launch, the claim records the retry before continuing.
     A launch refused while preparing a new Claude Code profile keeps the old session.
     Launches recorded by an older daemon have no start row the new daemon can trust. On
@@ -57,8 +58,10 @@ body: |-
     starts nothing; trying the launch again at the probe interval`, `supervise: the tree's
     lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session`,
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
-    holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
-    admission at the open epoch waits; trying the relaunch again at the probe interval`.
+    holds a task of the open run; admitting it at the open epoch for that task`, `supervise: the
+    admission at the open epoch waits; trying the relaunch again at the probe interval`, and
+    `supervise: the claim is admitted; its launch waits out the window after a refused claim write
+    and is made at the window's end`.
     Three store migrations add the fields: `20261222160527_claims_relaunch_owed`,
     `20261222160529_claims_launch_from`, and `20261222160530_claims_start_fence`. The daemon builds
     one index over the first of them,

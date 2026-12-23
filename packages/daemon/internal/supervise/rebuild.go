@@ -75,42 +75,60 @@ func (m *Machine) refused() error {
 // write (repair). Every claim write asks it first: the writes through writeClaim and
 // writeDelivery, revive's admission and ReleaseNames' release.
 //
-// The window holds back no claim write of a decision a person or the controller asked an end in
-// (asksAnEnd). It is the decision, not the end's own write: withheld answers by the event the
-// decision runs (Machine.Deciding), and handle sets that before the repair at the decision's
-// head, so the repair of an earlier owed write passes the window too. That repair writes what
-// memory already holds, which the window's end would write anyway, so such a decision makes at
-// most one write more than the request's own.
+// The window holds back no claim write of a request a person, the controller or an architect asked
+// (askedNow): an end they asked, and a start they asked, with the preparation of an asked retry
+// (PrepareAskedRetry). It is the decision, not the request's own write: withheld answers by the
+// event the decision runs (Machine.Deciding), or by the locked section of that preparation, and
+// handle sets the event before the repair at the decision's head, so the repair of an earlier owed
+// write passes the window too. That repair writes what memory already holds, which the window's
+// end would write anyway, so such a decision makes at most one write more than the request's own.
+// An asked start still starts no process inside the window: its admission and the claim written
+// launching are made at once, and its launch at the window's end (revive).
 //
 // The pacing is there so that a claim whose every write the store refuses tries one write in each
-// probe interval and starts no process. A request of a person's or the controller's makes one
-// write and one read of the row, and comes no faster than its asker. Holding one back costs what
-// the window was never for: the asker is answered that the claim's writes wait, the end is owed
-// in memory alone, and a daemon that stops inside the window loses it, leaving the row the claim
-// as it was — the session still listed in Dispatch, with no process behind it (the `stale` run of
-// scripts/e2e/role-holders-real-sessions.sh). A refusal the decision has already met still stands
-// above this: it is read first, so an asked end whose own write the store has just refused is not
-// sent twice in one decision.
+// probe interval and starts no process. A request of a person's, the controller's or an
+// architect's makes its few writes and one read of the row, and comes no faster than its asker.
+// Holding one back costs what the window was never for: the asker's request is owed in memory
+// alone or not made at all, and a daemon that stops inside the window loses it, leaving the row
+// the claim as it was — after an end, the session still listed in Dispatch with no process behind
+// it (the `stale` run of scripts/e2e/role-holders-real-sessions.sh). A refusal the decision has
+// already met still stands above this: it is read first, so an asked request whose own write the
+// store has just refused is not sent twice in one decision.
 func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
 	}
-	if _, waits := m.writesWait(); waits && !asksAnEnd(m.Deciding()) {
+	if _, waits := m.writesWait(); waits && !m.askedNow() {
 		return errWritesWait
 	}
 	return nil
 }
 
-// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop their
-// route originated (RequestStop.Asked), or the operator's close, which only the operator's close
-// route sends and so carries no flag. Every other event is the daemon's own or the agent's,
-// whatever source it names, and is paced by the window as every decision of the daemon's own is.
-func asksAnEnd(ev Event) bool {
+// askedNow is whether the decision now running handles a request a person, the controller or an
+// architect asked (asked), or the locked section now running is an asked retry's preparation
+// (PrepareAskedRetry), which only such a request runs. The caller holds mu.
+func (m *Machine) askedNow() bool {
+	return asked(m.Deciding()) || m.section == prepareAskedRetrySection
+}
+
+// asked is whether ev is a request a person, the controller or an architect asked of the claim:
+// a stop their route originated (RequestStop.Asked); the operator's close, which only the
+// operator's close route sends and so carries no flag; a retry or a fresh session they asked,
+// which only their routes send; and the operator's spawn and the retry of an architect's review
+// assignment, which their routes send as an asked launch (AskedLaunch). Every other event is the
+// daemon's own or the agent's, whatever source it names, and is paced by the window as every
+// decision of the daemon's own is: a workflow start's row, which the outbox runs again at the
+// window's end, among them.
+func asked(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
 		return r.Asked
-	case RequestOperatorClose:
+	case RequestOperatorClose, RequestAskedRetry, RequestFreshSession:
 		return true
+	case RequestSpawn:
+		return r.From.Origin == launchAsked
+	case RequestRetry:
+		return r.From.Origin == launchAsked
 	}
 	return false
 }
@@ -216,10 +234,11 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // in each probe interval, and a
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
-// launching write the window held is tried again at the probe interval, a request's revive the
-// window holds answers its wait to its requester, who asks again at the window's end (revive), and
-// a release of an unfinished launch waits for that end (ReleaseUnfinishedLaunch), which the boot's
-// sweep tries again. No act of
+// launching write the window held is tried again at the probe interval, the revive of a start the
+// daemon raised answers the window's wait, and whoever raised it makes it again at the window's
+// end, a start a person, the controller or an architect asked is admitted at once and launched at
+// the window's end (revive), and a release of an unfinished launch waits for that end
+// (ReleaseUnfinishedLaunch), which the boot's sweep tries again. No act of
 // a decision is dropped either: one whose write the window held and left owed keeps its acts and
 // its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
 // armWindowEnd).

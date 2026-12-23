@@ -34,10 +34,7 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
-		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now. "+
-			"If the daemon answers 503 STORE_UNAVAILABLE for a claim, that claim was not retried: the store refused an earlier write for it. "+
-			"The error says how many seconds to wait; after that, run the command again.",
-			claimsRetry, stdout, stderr),
+		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now", claimsRetry, stdout, stderr),
 		claimsCommand("compact", "compact a claim's Oh My Pi session and send it the task it owes again", claimsCompact, stdout, stderr),
 		claimsCommand("release-names", "free the names of a claim's other sessions once the secrets broker carries nothing of them", claimsReleaseNames, stdout, stderr),
 		claimsCommand("close", "close a tree no workflow issue backs, through its root claim", claimRequest("close"), stdout, stderr),
@@ -569,11 +566,6 @@ func printCompaction(w io.Writer, answer []byte) error {
 // refused turns (supervise's freshSession): a new session is the operator's or the controller's
 // choice, for an agent wedged in a way no budget counts, or a session its provider keeps refusing
 // when a new one would not be.
-//
-// A retry asked while a claim write the daemon's store refused holds the claim's writes made
-// nothing, and the daemon answers it 503 STORE_UNAVAILABLE with a Retry-After (the API's
-// store-unavailable entry): the command prints the daemon's sentence, which says when to ask
-// again, and fails, and under --failed it goes on to the next claim.
 func claimsRetry(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (this, or --failed)")
 	failed := c.flags.Bool("failed", false, "retry every claim the daemon holds failed")

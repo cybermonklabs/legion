@@ -2900,12 +2900,7 @@ const legionDeliveryView = z.object({
  * of a phase worker that failed to start or is queued, whose phase's start waits for its issue's
  * admission slot, which the issue does not hold, so the claim stays as it is until the slot comes;
  * the sentence names the issue, and the issues it waits on where there are any. It is absent on
- * every other answer, and a caller below that entry is served the answer without it. A retry, or a
- * `claims/fresh-session` of an agent that runs, asked while the claim's writes are held after a
- * claim write the daemon's store refused, made nothing and wrote nothing, and is
- * `STORE_UNAVAILABLE` (503, with `Retry-After`, the store-unavailable entry): ask again then; a
- * fresh session stops nothing then. A caller below that entry is answered `500`, where before that
- * entry it was answered `200` with the launch made at the window's end. */
+ * every other answer, and a caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
   claim: nonEmptyString.optional(),
@@ -3006,12 +3001,9 @@ export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
  * /legion/v1/operator/claims`, `…/{token}/deliver|stop|retry|close`):
  * the claim as its supervisor holds it, but its hashes, its `state` one of the four claim words and
  * `inTurn` whether its agent is in a turn, as a claim view serves them from the claim-words entry
- * on. `phaseNotRestarted` appears only in a `retry` that asked for a fresh session. The spawn and
- * a `retry` asked while the claim's writes are held after a claim write the daemon's store refused
- * made nothing and wrote nothing, and are `STORE_UNAVAILABLE` (503, with `Retry-After`, the
- * store-unavailable entry): ask again then. The Go CLI reads this answer and the plugin's client
- * parses it nowhere, so a field the daemon always writes stays required here and the read-set
- * census never reaches it.
+ * on. `phaseNotRestarted` appears only in a `retry` that asked for a fresh session. The Go CLI
+ * reads this answer and the plugin's client parses it nowhere, so a field the daemon always writes
+ * stays required here and the read-set census never reaches it.
  */
 export const LegionOperatorClaimResponse = z.object({
   token: nonEmptyString,
@@ -3884,9 +3876,7 @@ export const LegionChildRequest = z.strictObject({
  * request is not open, its reviewer launches at that head; a push to the pull request needs another
  * assignment, which also retries a reviewer that failed on the moved head (cause
  * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
- * daemon's stop refused that retry, and 503 `STORE_UNAVAILABLE` (with `Retry-After`, the
- * store-unavailable entry), the assignment recorded, where the claim's writes were held after a
- * claim write the daemon's store refused, so the retry made nothing. It takes an architect of the issue's tree alone
+ * daemon's stop refused that retry. It takes an architect of the issue's tree alone
  * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
  * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
  * (`REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`OWN_PULL_REQUEST_OPEN`),

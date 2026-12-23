@@ -3342,7 +3342,7 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
-		return false, m.writesHeld(until)
+		return false, writesHeldUntil(until)
 	}
 	restored := m.claim.State
 	m.claim.State, m.claim.RelaunchOwedAt = StateQueued, m.deps.Clock.Now()
@@ -3504,7 +3504,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 	}
 	m.repair(ctx)
 	if m.refusal != nil {
-		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, m.writesHeld(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
+		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
 	}
 	switch {
 	case m.claim.UpdateRound != round:
@@ -3546,44 +3546,18 @@ func (m *Machine) askHeld() error {
 		return fmt.Errorf("%w: %w", ErrMachineBusy, err)
 	}
 	if until, waits := m.writesWait(); waits {
-		return fmt.Errorf("%w: %w", ErrMachineBusy, m.writesHeld(until))
+		return fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(until))
 	}
 	return nil
 }
 
-// writesHeld is the wait of a request whose claim's writes are held back until at after a claim
-// write the store refused: an ask (askHeld, PublishUpdateAsk), the release of an unfinished
-// launch (ReleaseUnfinishedLaunch), a revive and a fresh session (revive, freshSessionOf). It is a
-// wait until at (wait.Until), so the outbox runs a row it answers again then, and it carries what
-// is left of the window by the machine's clock, which a person's request is answered as its
-// Retry-After (WritesHeld).
-func (m *Machine) writesHeld(at time.Time) error {
-	return &writesHeldError{
-		error: wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
-			at.UTC().Format(time.RFC3339))),
-		left: max(at.Sub(m.deps.Clock.Now()), 0),
-	}
-}
-
-// writesHeldError is writesHeld's wait: the wait.Until it wraps, and what was left of the window
-// when the machine answered it.
-type writesHeldError struct {
-	error
-	left time.Duration
-}
-
-func (e *writesHeldError) Unwrap() error { return e.error }
-
-// WritesHeld is whether err holds the wait of a claim whose writes are held after a claim write
-// the store refused (writesHeld), and how long was left of that window when the machine answered:
-// the request made nothing and wrote nothing, and is made once the window is over. The daemon API
-// answers a person's request so (503 STORE_UNAVAILABLE, with that wait as its Retry-After).
-func WritesHeld(err error) (left time.Duration, held bool) {
-	var e *writesHeldError
-	if !errors.As(err, &e) {
-		return 0, false
-	}
-	return e.left, true
+// writesHeldUntil is the wait of a request whose claim's writes are held back until at after a
+// claim write the store refused: an ask (askHeld, PublishUpdateAsk), the release of an unfinished
+// launch (ReleaseUnfinishedLaunch), and the revive of a start the daemon raised (revive). It is a
+// wait until at (wait.Until), so the outbox runs a row it answers again then.
+func writesHeldUntil(at time.Time) error {
+	return wait.Until(at, fmt.Sprintf("its claim writes are held after a claim write the store refused, until %s",
+		at.UTC().Format(time.RFC3339)))
 }
 
 // markRound stamps mark, one of this claim's own update-round marks, at the clock, for round
@@ -5045,7 +5019,9 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // starts waiting in the pod (podQueue.next). It travels with the launch as cause does, captured
 // in the work the wake gate may run at its turn, never on the machine, where another launch
 // could read it. A retry raised anew from the top — the lifecycle check's (again) and every one
-// relaunchLater arms — is a request's no longer, and passes false.
+// relaunchLater arms — is a request's no longer, and passes false, but for the launch of a start
+// asked in the window after a refused claim write, which is that request's own launch made at the
+// window's end (revive).
 //
 // place is the place the caller already took for this launch in the wake pacing, nil for every
 // launch that took none, which the gate decides by the rule RequestSpawn.Place states. Only the
