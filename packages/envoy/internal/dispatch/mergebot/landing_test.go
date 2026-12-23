@@ -261,7 +261,6 @@ func (g *landingGitHub) SquashMerge(_ context.Context, _ string, number int, hea
 	}
 	sha := g.apply(number)
 	if message != "" {
-		// GitHub writes the title, the repository's squash setting's, then the request's message.
 		c := g.commits[sha]
 		c.Message += "\n\n" + message
 		g.commits[sha] = c
