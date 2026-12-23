@@ -26,6 +26,7 @@ type relayRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
+	served   *server
 	issue    string
 	post     string
 	kind     relayPost
@@ -36,9 +37,9 @@ type relayRig struct {
 // mentions it, an issue message or a direct message.
 func newRelayRig(t *testing.T, project string, kind relayPost) relayRig {
 	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, project, "A relay behind its post's list", "A spec.\n")
-	rig := relayRig{handler: handler, database: database, deps: deps, issue: issue.Key, kind: kind}
+	rig := relayRig{handler: handler, database: database, deps: deps, served: served, issue: issue.Key, kind: kind}
 	switch kind {
 	case relayMention:
 		rig.post = createThreadComment(t, handler, issue.Key, map[string]any{
