@@ -36,6 +36,7 @@ import Engine.Proofs.R9.WakeAnswerSnapshot
 import Engine.Proofs.R9.WakePendingContinuation
 import Engine.Proofs.R9.WakeDrainOrigin
 import Engine.Proofs.R9.PendingDrainStamp
+import Engine.Proofs.R9.WakeDrainSettlement
 import Engine.Proofs.R9.WakeLegacyOrigin
 import Engine.Proofs.R9.FrozenCutCertificate
 import Engine.Proofs.R9A.SentPendingProgress

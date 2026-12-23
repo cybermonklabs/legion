@@ -39,7 +39,7 @@ private theorem attachedAbortBefore {s t : RuleRunner.State} {p epoch}
   cases ‹OpaqueModeDrain.Step _ _ _ _ _›
   exact ⟨_, _, by assumption⟩
 
-private theorem actualConclusion (r : Runner Original) (boot : Boots r) {limits : Limits}
+theorem actualConclusion (r : Runner Original) (boot : Boots r) {limits : Limits}
     (config : (r.state 0).native.limits = some limits) (n issue generation : Nat)
     (chosen : Ownership.Concludes (r.state n) (r.event n) issue generation) :
     ∃ epoch old target abort, CutoverConclusion r n issue epoch old target abort ∧
@@ -70,7 +70,7 @@ private theorem actualConclusion (r : Runner Original) (boot : Boots r) {limits 
     exact ⟨epoch, old, target, true, attachedSelectedCutoverRecords r boot n issue epoch old target true
       data.owner bound limits configured label (agrees.1.trans before), rfl⟩
 
-private theorem exitConcludes {s : RuleRunner.State} {e : RuleRunner.Event} {issue : Nat}
+theorem exitConcludes {s : RuleRunner.State} {e : RuleRunner.Event} {issue : Nat}
     (exit : Outbox.DrainExitLabel s e issue) : ∃ generation, Ownership.Concludes s e issue generation := by
   rcases exit with ⟨epoch, target, selected⟩ | ⟨epoch, selected⟩ |
     ⟨bound, ⟨epoch, target, selected⟩ | ⟨epoch, selected⟩⟩
