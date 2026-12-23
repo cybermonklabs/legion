@@ -15,20 +15,16 @@ type options struct {
 	log    *slog.Logger
 }
 
-// Option configures a pool.
 type Option func(*options)
 
-// WithTracer installs tracer on connections opened by Open.
 func WithTracer(tracer pgx.QueryTracer) Option {
 	return func(o *options) { o.tracer = tracer }
 }
 
-// WithLog selects the pool's diagnostic logger.
 func WithLog(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
 }
 
-// Open builds a pool and waits for the server to answer.
 func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 	var o options
 	for _, opt := range opts {
@@ -54,8 +50,6 @@ func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 	return pool, nil
 }
 
-// The idle bound returns connections abandoned inside transactions to the pool.
-// It does not limit a statement that is still running.
 const (
 	idleBoundParam = "idle_in_transaction_session_timeout"
 	idleBound      = 30 * time.Second

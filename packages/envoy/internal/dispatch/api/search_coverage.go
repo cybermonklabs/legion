@@ -9,35 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 )
 
-// searchCoverageReaderSQL is whether the viewer bound at $1 may read every project there is: the
-// one reader the coverage report, which counts the items of every project, can answer.
 var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
-// searchCoverage answers GET /api/v1/search/coverage and GET /api/v2/search-coverage: how much of
-// what meaning search ranks has a current vector from the embedder search embeds its queries with,
-// and how many items each kind search covers nothing of holds (embedqueue.Coverage), read in one
-// statement from the counts the writes keep, so every number reads one snapshot. The identity is
-// Deps.Embedder's, the client cmd/dispatch builds and never wraps for search, so it is the identity
-// search filters candidates by; with no embedder configured it is empty, the report's identity,
-// place and model are null and nothing counts as current.
-//
-// The statement runs under a statement_timeout of its own (embedqueue.CoverageStatementTimeout,
-// 10 s), which ends it while the caller still waits - the coverage probe waits 30 s - and holds
-// where the cancel pgx sends when a caller leaves cannot arrive: that CancelRequest needs a
-// connection of its own, which a saturated server may refuse. A statement ended at that bound
-// did not finish, so its counts are unknown, and the route answers it 503 SEARCH_COVERAGE_TIMEOUT
-// in words that say so, so that a reader does not take it for counts of zero. Until the counts
-// loop's first fill ends (embedqueue.RunCounts) there are no counts to read, and the route answers
-// 503 SEARCH_COVERAGE_NOT_FILLED; with more delta rows waiting for the fold than the read reads
-// (embedqueue's coverageDeltaBound) it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each tells a caller
-// to ask again later rather than read a failure; every other error answers as the handler's errors
-// do.
-//
-// The report counts the items of every project, and a count holds what a private project holds,
-// so it is answered only to a caller that may read every project now (callerViewer,
-// searchCoverageReaderSQL). Any other caller is answered 404 NOT_FOUND, as a read nobody holds,
-// before any count is read. While no project is private, a caller such as a restricted member or
-// a login with no people row is refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

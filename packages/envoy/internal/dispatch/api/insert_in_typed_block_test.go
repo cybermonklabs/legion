@@ -7,14 +7,10 @@ import (
 	"time"
 )
 
-// typedInsertSpec is a spec marking one requirement, r1, beside an ask, a1, whose question comes
-// before its two options, and a closing paragraph at the document's own level.
 const typedInsertSpec = ":::requirement{#r1}\nThe read succeeds.\n:::\n\n" +
 	":::ask{#a1 urgency=\"med\"}\nWhich transport?\n\n- NATS\n- HTTP\n:::\n\n" +
 	"After.\n"
 
-// paragraphIDOf is the id of the block GET …/blocks lists whose markdown is text alone: a
-// paragraph, which a typed block holding it lists apart from itself.
 func paragraphIDOf(t *testing.T, handler http.Handler, artifactID, text string) string {
 	t.Helper()
 	for markdown, id := range blockIDsByText(t, handler, artifactID) {
@@ -26,7 +22,6 @@ func paragraphIDOf(t *testing.T, handler http.Handler, artifactID, text string) 
 	return ""
 }
 
-// insertAfter posts one insert of markdown after the block holding text alone, as the session.
 func insertAfter(t *testing.T, handler http.Handler, artifactID, text, markdown string) (int, string, string) {
 	t.Helper()
 	return postEdits(t, handler, artifactID, []map[string]any{{
@@ -34,22 +29,14 @@ func insertAfter(t *testing.T, handler http.Handler, artifactID, text, markdown 
 	}})
 }
 
-// An insert anchored on a block inside a typed block lands next to that block, inside the typed
-// block. Each row reads the block back where its anchor put it, and for the requirement and the
-// check the coverage reading still finds the requirement, holding the inserted words and served by
-// its one check.
 func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// verification is true where the insert is into the Verification document's check rather
-		// than into the spec.
+		name             string
 		verification     bool
 		anchor, markdown string
-		// holds is the stretch of the document that holds the insert inside its typed block.
-		holds string
-		// requirement is what the coverage reading's r1 must hold, "" where the row reads none.
-		requirement string
+		holds            string
+		requirement      string
 	}{
 		{
 			name:        "a requirement",
@@ -101,12 +88,6 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	}
 }
 
-// An insert anchored inside a typed block whose content rule cannot hold its markdown there is
-// refused 400 INSERT_DOES_NOT_FIT, naming the block, its rule and what breaks it, and the
-// document keeps its text and its versions: a requirement holds paragraphs alone, and an ask
-// holds no paragraph after its options, which an insert anchored on the options list's own block
-// writes (one anchored on an option's text lands in that option's item, beside its text). Nothing
-// settles the spec while the row runs, so its versions are the ones the row read.
 func TestAnInsertATypedBlockCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -149,9 +130,6 @@ func TestAnInsertATypedBlockCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// An insert anchored on a block at the document's own level lands beside it there, as it always
-// has: after a paragraph, and after a typed block named by its own id rather than by a block
-// inside it.
 func TestAnInsertAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -177,16 +155,11 @@ func TestAnInsertAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 	}
 }
 
-// typedMoveSpec is a spec holding the paragraph the rows move, a requirement, r1, holding one
-// paragraph, a heading, and a closing paragraph at the document's own level; typedMovePlan is a
-// plan holding the paragraph the rows move and a plan task, t1, holding one paragraph.
 const (
 	typedMoveSpec = "Moved.\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\n## Latency\n\nAfter.\n"
 	typedMovePlan = "Moved.\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nDo the change.\n:::\n"
 )
 
-// moveBeside posts one move of the block holding moved alone, in field, "after" or "before", of
-// anchor, as the session; a block: anchor names its id by the text its block holds alone.
 func moveBeside(t *testing.T, handler http.Handler, artifactID, moved, field, anchor string) (int, string, string) {
 	t.Helper()
 	if text, ok := strings.CutPrefix(anchor, "block:"); ok {
@@ -197,21 +170,13 @@ func moveBeside(t *testing.T, handler http.Handler, artifactID, moved, field, an
 	}})
 }
 
-// A move anchored on a paragraph inside a typed block lands next to that paragraph, inside the
-// typed block, as an insert anchored there does: before it or after it, by its block: anchor or by
-// a quote of it, in a requirement of the spec and in a plan task of a plan document. For the
-// requirement, the coverage reading finds the moved words in it.
 func TestAMoveAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// plan is true where the move is in the plan's task rather than in the spec's requirement.
-		plan bool
-		// field and anchor are the move's anchor, where block:<text> names the block holding text
-		// alone by its id.
+		name          string
+		plan          bool
 		field, anchor string
-		// holds is the stretch of the document that holds the moved paragraph inside its typed block.
-		holds string
+		holds         string
 	}{
 		{
 			name: "before a requirement's paragraph, by its block", field: "before", anchor: "block:The read succeeds.",
@@ -270,29 +235,19 @@ func TestAMoveAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	}
 }
 
-// lastTaskPlan is a plan whose last block is a plan task holding three paragraphs, and
-// strayAfterTask the same plan with a paragraph after the task, at the document's own level.
 const (
 	lastTaskPlan = "Intro.\n\n:::plan_task{#s8f steps=\"implementer reviewer\"}\n**S8f. The scored Job.** It writes the gateway entries.\n\n" +
 		"It carries no compaction role.\n\nChecks: the Job's surface, at each new head.\n:::\n"
 	strayAfterTask = lastTaskPlan + "\nThe pin is the checkout's.\n"
 )
 
-// A plan task that is the plan's last block holds what an insert or a move anchored on one of its
-// paragraphs puts beside that paragraph, so none of it lands at the end of the document: an insert
-// after a paragraph's block: anchor, its middle one or its last, writes the paragraph inside the
-// task; and a move of the paragraph that stands after the task, beside a quote of a paragraph
-// inside it, takes the paragraph into the task and writes a version.
 func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	const pin = "The pin is the checkout's."
 	for _, test := range []struct {
-		name string
-		// plan is the document the row writes; op is "insert" or "move", and anchor the block: text
-		// of an insert's anchor or the quote of a move's.
+		name             string
 		plan, op, anchor string
-		// holds is the stretch of the plan that holds the paragraph inside the task.
-		holds string
+		holds            string
 	}{
 		{
 			name: "an insert after the task's middle paragraph", plan: lastTaskPlan, op: "insert", anchor: "It carries no compaction role.",
@@ -333,11 +288,6 @@ func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T)
 	}
 }
 
-// A move of a block the content rule of the typed block it lands in cannot hold there is refused
-// 400 INSERT_DOES_NOT_FIT, naming the move, its anchor, the block, its rule and what breaks it,
-// and the anchor on the block itself that lands the moved block beside it; the document keeps its
-// text and its versions. Nothing settles the spec while the row runs, so its versions are the ones
-// the row read.
 func TestAMovedBlockATypedBlockCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -376,9 +326,6 @@ func TestAMovedBlockATypedBlockCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// A move of a list item, by the paragraph GET …/blocks lists it as, lands among the items of the
-// innermost list holding its anchor, beside the item the anchor stands in: after a nested item's
-// text, the moved item is the nested list's.
 func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -391,8 +338,6 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	}
 }
 
-// A move anchored on a block at the document's own level lands beside it there: after a paragraph,
-// and after a typed block named by its own id rather than by a block inside it.
 func TestAMoveAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

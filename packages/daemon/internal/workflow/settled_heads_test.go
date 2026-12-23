@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// headSettled is #42's settlement of head: ci, run id, at the listener's generation, failing the
-// checks named.
 func headSettled(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
 	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, CheckRuns: []record.AttemptRun{{Name: "ci", ID: id}},
 		Generation: generation, Snapshot: fmt.Sprintf("%s-%d", head, generation), Failing: append([]string{}, failing...), Cancelled: []string{}}
 }
 
-// settledHeadKinds is how many rows of each kind pull_request_settled_heads holds.
 func settledHeadKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind, count(*) from pull_request_settled_heads group by kind`)
@@ -43,10 +40,6 @@ func settledHeadKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	return kinds
 }
 
-// twoHeadsSettledAndARunOpen seeds LEGION-208 in testing with #42 open at head, and applies
-// head's settlement, the branch's move to head-2 with its push, head-2's settlement, and a move to
-// head-3 whose push is not known: the pull request then remembers the fences of head and head-2,
-// and the head run the move opened remembers both as well.
 func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
 	t.Helper()
 	const dev = "legion-implementer[bot]"
@@ -65,11 +58,6 @@ func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intak
 	return pool, apply
 }
 
-// A reopen keeps what the pull request remembers of its settled heads, its own and its open head
-// run's (classify.Reopen; record.PullRequest.SettledHeads, record.HeadRun.Settled): the rows of
-// both kinds the store holds read the same after it. Here head and head-2 settled, the branch moved
-// on to head-3 with its push not known, which opened a head run, and the pull request was closed at
-// head-3 and reopened there.
 func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 	t.Parallel()
 	pool, apply := twoHeadsSettledAndARunOpen(t)
@@ -84,11 +72,6 @@ func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 	}
 }
 
-// An opened of another pull request number on the branch is a pull request of its own, which
-// replaces none (dispatch://INFRA-5910 D1): its row remembers no settled head and has no head run,
-// and the earlier pull request's row keeps what it remembers, its settled heads and its open head
-// run, with the store's rows of both kinds as they stood. Under the record keyed by the issue and
-// the branch the opened replaced the earlier row, and the rows it remembered went with it.
 func TestAnOpenedOfAnotherNumberKeepsTheEarlierRowAndItsFences(t *testing.T) {
 	t.Parallel()
 	pool, apply := twoHeadsSettledAndARunOpen(t)

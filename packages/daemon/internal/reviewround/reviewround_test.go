@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// A retry can quote an earlier footer without changing the current review head.
 func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 	const (
 		head = "0123456789abcdef0123456789abcdef01234567"

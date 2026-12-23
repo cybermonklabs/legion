@@ -246,11 +246,10 @@ RUNNER = "//bazel/sh:checkout.sh"
 MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
-def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
-    """The lines `bazel query --output=<output>` prints for expression, or None and the last line
-    of its error."""
+def bazel_query(expression: str, output: str = "label", *, flags: tuple[str, ...] = ()) -> tuple[list[str] | None, str]:
+    """The lines the Bazel query prints, or None and the last line of its error."""
     try:
-        return bazel_patterns.query(expression, output=output), ""
+        return bazel_patterns.query(expression, output=output, flags=flags), ""
     except bazel_patterns.QueryFailed as error:
         return None, error.reason
 
@@ -369,8 +368,10 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
+        # A Go analyzer reached through an implicit edge is not image data.
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))',
+            flags=("--noimplicit_deps",),
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
@@ -621,16 +622,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
-    (
-        ".github/workflows/ci-caches.yaml",
-        "worker-tar-cache",
-        "steps.lookup.outputs.cache-hit != 'true'",
-        "This build exports only a BuildKit cache and publishes no image. A hit on the "
-        "Dockerfile, patch inputs and context filter means that an archive for those inputs "
-        "already exists on main; BuildKit still matches each layer by content in the "
-        "worker_image target, which always builds the complete image when selected. "
-        "A missing or incompatible archive leaves the target to compile from source.",
-    ),
     (
         ".github/workflows/ci-image-build.yaml",
         "build",
@@ -1462,23 +1453,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         cache = str(options.get("cache-from", ""))
-        # This one archive is the previous output of the cache-only tar fill on main.
-        # BuildKit checks its records against the same Dockerfile and context we read below.
-        # The Bazel build imports the same archive through packages/daemon/worker-image.sh.
-        tar_cache_only = (
-            str(workflow) == ".github/workflows/ci-caches.yaml"
-            and job_name == "worker-tar-cache"
-            and options.get("file") == "packages/daemon/docker/worker.Dockerfile"
-            and options.get("target") == "tar"
-            and options.get("outputs") == "type=cacheonly"
-            and options.get("push", False) is False
-            and options.get("load", False) is False
-            and cache == (
-                "${{ steps.restore-prior.outputs.cache-matched-key && "
-                "format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}"
-            )
-        )
-        if re.search(r"type=local\b", cache) and not tar_cache_only:
+        if re.search(r"type=local\b", cache):
             problems.append(
                 f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "

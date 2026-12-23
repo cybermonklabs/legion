@@ -105,11 +105,6 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 	}
 }
 
-// A checker's wake is queued while its claim is released. The claim can end before the row runs,
-// including while a project's pause holds it, or after its early fence and before its final state
-// decision. The early refusal records no start. Both refusals leave the end's state, budgets,
-// failed launches and session unchanged, provision no workspace and retry or launch nothing.
-// The rejected wake's unfinished resume closes without a first turn or a later stuck warning.
 func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"stopped", "failed", "stopped-while-paused", "stopped-after-start-fence", "failed-after-start-fence"} {
@@ -162,8 +157,6 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 			endClaim := func() {
 				want := supervise.StateRetired
 				if name == "failed" || name == "failed-after-start-fence" {
-					// An operator's resume whose two launches the runtime refuses spends the
-					// rig's launch budget of two and fails the actual machine.
 					want = supervise.StateFailed
 					refused := fake.SpawnResult{Err: errors.New("the pod did not start")}
 					r.rt.ScriptResume(refused, refused)

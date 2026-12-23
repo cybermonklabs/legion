@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The controller's `replace_pod` guidance says that the bound only ends the wait for roles. A repository cache that the replacement needs can keep the round open past that bound. An `update-stalled` notice names what still holds the replacement.
+  The answer means that the round is open, not that it ended.
+  While a claim's `updateRound` still names the round, an unchanged pod uid means that the pod is not replaced yet, not that the round kept it, and the bound's passing is no reason to call `replace_pod` again.
+time: 2026-12-23T09:48:24Z
+custom:
+    Issue: cache-ready-pod-drift

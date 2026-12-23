@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// gitUsage is the help of `legion git`, which reads its own arguments (passThrough), --help among
-// them.
 const gitUsage = `usage: legion git --real <git> -- <git argument>…
        legion git --after <directory> -- <git argument>…
 
@@ -28,23 +26,8 @@ as true, or GIT_CONFIG_GLOBAL=/dev/null.
                        (the form of the git first on a tmux pane's PATH)
 `
 
-// wrappedGitAt is the loop guard's variable. Each run of `legion git --after` sets it in the
-// environment of the git it runs: the number of runs in this chain that came back through a
-// host's git wrapper, and then the path of each git the chain ran, a script or not, in order, all
-// joined by `:`, which no PATH entry holds. A host's git wrapper that runs the next git on PATH
-// can run the tmux wrapper again, and a listed path that is the same file as a git on PATH tells
-// that run that it came back: it goes on past every git the chain ran and adds nothing. Files are
-// compared (os.SameFile), not PATH indexes or path strings, since a host's wrapper may put an
-// entry in front of PATH or reach a file through another spelling. The count ends a chain whose
-// gits run one another without end. A git that git itself starts (an alias's `!git`, a hook)
-// never reaches either wrapper, because git puts its own exec path first on its children's PATH,
-// so the variable in a real git's environment does no harm. Its name starts with neither LEGION_
-// nor GIT_: fixtureenv.Isolated drops both prefixes, and git reserves GIT_.
 const wrappedGitAt = "WRAPPED_GIT_AT"
 
-// The worker points this command at its compiled Git; a host wrapper delegates to the
-// next Git on PATH. The worker keeps the pre-push hook's GitHub destination independent
-// of the pod's fetch route.
 func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "git", gitUsage, args, stderr); !runs {
 		return status
@@ -84,8 +67,6 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if helper == "" {
 		return execWrapped("legion git", pick.run, gitArgs, env, nil, stderr)
 	}
-	// The helper answers the commit's reads with the chain as it would run it, so a helper that
-	// is a host's compiled wrapper comes back as a re-entry and reaches the git after it.
 	readChain := pick.chain
 	if helper != pick.run {
 		readChain.ran = append(slices.Clone(readChain.ran), helper)
@@ -94,10 +75,6 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	return runCommit(pick.run, stashOnStandardInput, reader, gitArgs[sub+1:], env, stderr)
 }
 
-// runCommit runs git at path with the commit's arguments args as commitWithTrailers makes them,
-// read with reader, whose globals are the caller's global options. route is the way a stash
-// reaches that git (stashRoute). For --after it is stashOnStandardInput, whether path is a script
-// or not. For --real it is stashThroughDescriptor, or stashNone when path is a script.
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {
 	commit, err := commitWithTrailers(reader, route, args, processEnvironment())
 	if err == nil && commit.stdin != nil {
@@ -112,14 +89,6 @@ func runCommit(path string, route stashRoute, reader gitReader, args, env []stri
 	return execWrapped("legion git", path, commit.args, env, commit.keep, stderr)
 }
 
-// gitSubcommand is the index of git's subcommand in args, or -1 when there is none: the first word
-// that is no global option. The options whose value is the next word are the list of the pod's
-// wrapper, packages/daemon/docker/git. Every other word that starts with `-` is an option of its
-// own, the `--opt=value` spellings included. A word that ends git's own options before any
-// subcommand (handle_options, git.c) ends the search with none: --help, -h, --version and -v,
-// which git runs as its help and version commands with what follows as their arguments, and
-// --exec-path without a value, --html-path, --man-path and --info-path, which print a path and
-// end git. So `git --help commit` is no commit.
 func gitSubcommand(args []string) int {
 	value := false
 	for i, arg := range args {

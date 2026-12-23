@@ -28,16 +28,12 @@ func docsFiles(t *testing.T, s split, rev string) map[string]string {
 	return files
 }
 
-// A split whose destination is a glob beside the shared file carries as a split into a
-// directory does: entry by entry where the entry boundaries agree, and merged whole where main
-// moves one inside lines the branch changes. The directory's other files are no entries: the
-// carry merges them as any other file. A later map that writes a path the glob selects may change
-// what the split's files are, so the map then keeps the merge entry by entry.
 func TestCarryAcrossABesideSplit(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	m := besideGuideMap()
 
 	t.Run("entry by entry", func(t *testing.T) {
+		t.Parallel()
 		_, onBranch := splitBranchWork()
 		onBranch["docs/index.md"] = "index, by the branch\n"
 		s := newSplitHistory(t,
@@ -67,6 +63,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 	boundaryBranch := edited(t, wholeGuide, "  value 1c\n", "  value 1c by the branch\n")
 
 	t.Run("merged whole", func(t *testing.T) {
+		t.Parallel()
 		s := newSplitHistory(t,
 			map[string]string{splitShared: wholeGuide, "docs/index.md": "index\n", "README.md": "readme\n"},
 			map[string]string{splitShared: boundaryBranch, "docs/index.md": "index, by the branch\n"}, []mainSplit{{m: m, main: boundaryMain}}, nil)
@@ -86,6 +83,7 @@ func TestCarryAcrossABesideSplit(t *testing.T) {
 	})
 
 	t.Run("a later map that writes a path the glob selects", func(t *testing.T) {
+		t.Parallel()
 		later := manifest.Manifest{
 			ID: "20261201160000-zeta", Kind: manifest.FileRename,
 			Sources: []string{"lib/zeta"}, Destinations: []string{"docs/entry-zeta"},

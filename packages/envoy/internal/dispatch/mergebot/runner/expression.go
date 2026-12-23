@@ -7,8 +7,6 @@ import (
 	"unicode"
 )
 
-// truth is a three-valued reading of an if: on one event: an expression whose value depends on
-// anything but the event (a job's result, a step's output, a status function) reads unknown.
 type truth int
 
 const (
@@ -17,11 +15,6 @@ const (
 	truthTrue
 )
 
-// AdmitsEvent says ci.yaml's if: can hold on a run of event: it is false only where the
-// expression is false whatever the run's other facts. github.event_name is the event, and the
-// inputs context is empty, as GitHub leaves it off a workflow_dispatch; every other context, and
-// every function, is unknown. An if: that cannot be read admits the event, so a job is never left
-// out of the inventory by a reading error.
 func AdmitsEvent(expr, event string) bool {
 	return evaluate(expr, event) != truthFalse
 }
@@ -56,8 +49,6 @@ const (
 	kindString
 )
 
-// value is an operand's value. A value of unknown kind may still have a known truth (t): `a || b`
-// with `a` unknown and `b` truthy is truthy whichever operand it yields.
 type value struct {
 	kind valueKind
 	b    bool
@@ -95,7 +86,6 @@ func truthValue(t truth) value {
 	return value{kind: kindBool, b: t == truthTrue}
 }
 
-// number is GitHub's coercion of a value to a number for a comparison of two types.
 func (v value) number() float64 {
 	switch v.kind {
 	case kindNull:
@@ -158,7 +148,6 @@ func (p *exprParser) or() (value, bool) {
 		if right, ok = p.and(); !ok {
 			break
 		}
-		// GitHub's || yields its left operand when it is truthy, else its right one.
 		switch left.truth() {
 		case truthTrue:
 		case truthFalse:
@@ -181,7 +170,6 @@ func (p *exprParser) and() (value, bool) {
 		if right, ok = p.comparison(); !ok {
 			break
 		}
-		// GitHub's && yields its left operand when it is falsy, else its right one.
 		switch left.truth() {
 		case truthFalse:
 		case truthTrue:
@@ -258,7 +246,6 @@ func (p *exprParser) primary() (value, bool) {
 		}
 		v = value{kind: kindNumber, n: n}
 	case p.peek() == "(":
-		// A function call: its arguments are read and its value is unknown.
 		p.pos++
 		for p.peek() != ")" {
 			if _, ok := p.or(); !ok {
@@ -272,7 +259,6 @@ func (p *exprParser) primary() (value, bool) {
 	default:
 		v = p.context(tok)
 	}
-	// An index into a value reads unknown.
 	for p.peek() == "[" {
 		p.pos++
 		if _, ok := p.or(); !ok || p.peek() != "]" {
@@ -295,8 +281,6 @@ func (p *exprParser) context(name string) value {
 	}
 }
 
-// tokenize splits an expression into tokens; false where a string has no closing quote or a
-// character no rule reads, so the whole expression reads unknown.
 func tokenize(text string) ([]string, bool) {
 	var tokens []string
 	for i := 0; i < len(text); {

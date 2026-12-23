@@ -2,9 +2,6 @@ package mergebot
 
 import "slices"
 
-// runCauseOf fills only cause-derived fields and returns the typed decision too,
-// so a caller need not cast the stored string or recompute Cause.Verdict.
-// Each caller owns run identity, group identity and its clock; neither input is mutated.
 func runCauseOf(record RunCause, cause Cause) (RunCause, CauseVerdict) {
 	verdict, named := cause.Verdict()
 	record.Verdict = string(verdict)

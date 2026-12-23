@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// The store reads the kept tip with select_sequential_consistency and inserts a run's tip with a
-// quorum of every replica, one insert at a time, as the job's login. The control: before settle
-// read the quorum, it refuses the insert and sends nothing.
 func TestCodeSurvivalStoreSendsJSONRowsWithTheJobLogin(t *testing.T) {
 	t.Parallel()
 	const row = `{"repository":"example-org/example-repo","read_at":"2026-01-01 00:00:00.000","tip":"abc","start_at":"2026-01-01 00:00:00.000"}` + "\n"
@@ -129,11 +126,6 @@ func settleStore(replicas ...*fakeReplica) *clickhouseCodeStore {
 	return store
 }
 
-// settle reads which replica answers at each address, then the job's running statements on every
-// replica, kills those it finds and reads again, then syncs the pinned replica's copy of each table
-// a run writes; the quorum is every replica. Each refusal ends it before the next step: a statement
-// that survives its kill, before any sync; a sync that fails, before the quorum is set, so the run
-// can insert nothing.
 func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -175,13 +167,6 @@ func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 	})
 }
 
-// settle refuses the run, before it kills, syncs or sets a quorum, unless the addresses the store's
-// host resolves to reach every replica Keeper registers for events.code_tips, each at one address,
-// naming what does not match. A settle that compares nothing passes the missing address, the two
-// addresses of one replica and the unregistered one, and refuses the address that does not answer
-// only after it read the pinned replica's statements. The control is
-// TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps: an address of each registered replica settles
-// with a quorum of two.
 func TestCodeSurvivalRefusesToStampUnlessItReachesEveryReplica(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -227,8 +212,6 @@ func TestCodeSurvivalRefusesToStampUnlessItReachesEveryReplica(t *testing.T) {
 	}
 }
 
-// A sync that fails or times out stops the run before it stamps or inserts anything, and before it
-// asks GitHub anything.
 func TestCodeSurvivalStopsBeforeAnyInsertWhenTheStoreDoesNotSettle(t *testing.T) {
 	t.Parallel()
 	h := buildSurvivalHistory(t)
@@ -321,8 +304,6 @@ func TestCodeSurvivalTakesPullRequestFactsFromTheStoreThenGitHub(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalFollowsTheFirstParentHistory runs the job across three pushes, each compared with
-// a run over the same branch from an empty store.
 func TestCodeSurvivalFollowsTheFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	h := buildSurvivalHistory(t)
@@ -455,14 +436,6 @@ func requireStampsAbove(t *testing.T, store *fakeCodeStore, written int, stamp s
 	}
 }
 
-// A run that stops after its removals, after its lines, or whose tip the store took but whose
-// answer it lost, and then a run whose clock reads the stopped run's millisecond or a time before
-// it, over the same branch or the branch back at the kept tip. Each case checks two things apart.
-// The raw rows: the stopped run's rows are there, with no tip where the run did not commit, and the
-// next run stamps every row above them, so none shares a stamp with the stopped run's. The committed
-// result: right after the stop it is the last committed run's (10 lines standing, or 8 where the
-// tip landed), and after the next run it equals a run's over the same branch into an empty store,
-// each removal once.
 func TestCodeSurvivalReadsCommittedRunsOnlyAfterARunStops(t *testing.T) {
 	t.Parallel()
 	stopped := at(41).Format(millisLayout)
@@ -524,13 +497,6 @@ func TestCodeSurvivalReadsCommittedRunsOnlyAfterARunStops(t *testing.T) {
 	}
 }
 
-// An earlier run's first insert, whose client lost the answer while its part waited for its
-// quorum, or while the insert still ran, lands after that run stopped. settle takes it in before
-// the next run stamps, by its sync and by its kill, so the next run, with its clock at the stopped
-// run's millisecond or behind it, stamps above it and its committed result equals a run's into an
-// empty store. The control: landing after the stamp, as with no sync and no kill, it is not below
-// the next run's stamp, and in the same millisecond the next run's committed result counts its
-// removal twice.
 func TestCodeSurvivalStampsARunAboveAnEarlierInsertThatLandsLate(t *testing.T) {
 	t.Parallel()
 	stopped := at(41).Format(millisLayout)
@@ -597,8 +563,6 @@ func TestCodeSurvivalStampsARunAboveAnEarlierInsertThatLandsLate(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalMeasuresAgainWhenNoTipIsKept stores rows with no tip, as a run that stopped
-// between its code_lines and code_tips inserts leaves them, and then moves the branch.
 func TestCodeSurvivalMeasuresAgainWhenNoTipIsKept(t *testing.T) {
 	t.Parallel()
 	h := buildSurvivalHistory(t)
@@ -643,12 +607,6 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost measures the small history from an
-// empty store at day 40, when both pull requests are due, under three ways the store can hold
-// GitHub's messages. In each, the direct commit has no message. For the commits before the trusted
-// point the job reads GitHub's list twice and asks GitHub about none of them, storing the direct
-// commit's "merged none"; it asks GitHub about each commit after the trusted point that no message
-// names, the direct commit where it is one.
 func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -684,12 +642,6 @@ func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) 
 	}
 }
 
-// TestCodeSurvivalMeasuresFromAStartTheListMovesEarlier runs the job with the repository listed from
-// day 3, then again from survivalT0, in two ways a start moves earlier: a later list version lowers
-// it, and a second project lists the repository from the earlier start. The second run must write
-// #1 and #2, which merged between the two starts, as a run from an empty store does, measure #3
-// and #4 again, since a moved start is a history change, and keep the new start beside the tip it
-// did not move.
 func TestCodeSurvivalMeasuresFromAStartTheListMovesEarlier(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -726,11 +678,6 @@ func TestCodeSurvivalMeasuresFromAStartTheListMovesEarlier(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalKeepsTheRemovalsOfPullRequestsBeforeARaisedStart measures the whole history, then
-// raises the start past #1, #2 and #3, as a later list version can, and then lands a direct commit
-// dated before #4's mark, which changes the history. Each of the two changes measures the stored
-// pull requests again, and #1's lines that #2 and #3 removed must keep their removal rows, since
-// the lines stay subtracted from what stands.
 func TestCodeSurvivalKeepsTheRemovalsOfPullRequestsBeforeARaisedStart(t *testing.T) {
 	t.Parallel()
 	h := buildSurvivalHistory(t)
@@ -761,10 +708,6 @@ func requireCountedAt(t *testing.T, store *fakeCodeStore, when time.Time, number
 	}
 }
 
-// TestCodeSurvivalKeepsTheRowOfARemoverDatedAtTheStart measures #1, after the start, whose line #2
-// removed with a committer time at the start, before #1's own, and then lands a direct commit dated
-// before #1's mark, which changes the history. #2 is no pull request the job measures, but its
-// removal of #1's line counts, so both runs must write its removal row.
 func TestCodeSurvivalKeepsTheRowOfARemoverDatedAtTheStart(t *testing.T) {
 	t.Parallel()
 	r := newSurvivalRemote(t, survivalRepo)
@@ -793,11 +736,6 @@ func TestCodeSurvivalKeepsTheRowOfARemoverDatedAtTheStart(t *testing.T) {
 	requireView(t, "after a commit dated before #1's mark", store.view(), want)
 }
 
-// TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped measures the small history from a store
-// with no GitHub message, through a first read of the list that skips #1, as a page does when a
-// pull request before it is reopened during the read, and a second read that names it. The job
-// takes #1 from the second read and asks GitHub about no commit, keeps the answers, and the next
-// run asks GitHub nothing.
 func TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped(t *testing.T) {
 	t.Parallel()
 	h := buildSmallHistory(t)
@@ -819,9 +757,6 @@ func TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalMeasuresAPullRequestPushedOnTopOfTheKeptTip pushes, after a run, a pull request
-// whose merge commit is dated long before the run: it came due before the newest stored row was
-// written, but no run examined it, since it lies after the kept tip.
 func TestCodeSurvivalMeasuresAPullRequestPushedOnTopOfTheKeptTip(t *testing.T) {
 	t.Parallel()
 	h := buildSmallHistory(t)
@@ -880,12 +815,6 @@ func TestCodeSurvivalRunsEveryListedRepository(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalStopsTheRunAtAnInsertTheStoreDidNotConfirm lists two repositories: the history's,
-// and after it one whose only commit is before its start, so a run writes it a code_tips row and
-// nothing else. An insert of the first's that the store does not confirm, its answer lost or the
-// insert refused, into any table the run writes, is the last insert the run sends: none follows of
-// the first repository or of the second, and the run fails naming the first. The control: a clone of
-// the first that fails is the first's own failure, and the second still runs and writes its tip.
 func TestCodeSurvivalStopsTheRunAtAnInsertTheStoreDidNotConfirm(t *testing.T) {
 	t.Parallel()
 	const later = "example-org/later-repo"
@@ -940,10 +869,6 @@ func TestCodeSurvivalStopsTheRunAtAnInsertTheStoreDidNotConfirm(t *testing.T) {
 	})
 }
 
-// TestCodeSurvivalGivesGitOnlyItsOwnEnvironment runs the job, with the store's password and the
-// GitHub token in the process's environment, through a wrapper that logs each git's arguments and
-// the environment it was started with: each must hold the names the job gives git alone, the
-// token only as git's http.extraHeader, and neither secret's value.
 func TestCodeSurvivalGivesGitOnlyItsOwnEnvironment(t *testing.T) {
 	t.Setenv("EVENT_JOBS_CLICKHOUSE_PASSWORD", "example-password")
 	t.Setenv("GITHUB_TOKEN", "test-token")
@@ -1004,11 +929,6 @@ func TestCodeSurvivalGivesGitOnlyItsOwnEnvironment(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalLosesNoRowWhenItsLinesInsertFails runs the job over a store that refuses its
-// code_line_versions insert after it took the removals, then over the same store taking it. The
-// failed run leaves its removals, raw rows of its stamp with no tip, and no committed row: the
-// committed view is still empty. The next run stamps above them, and its committed result is each
-// pull request and each removal once.
 func TestCodeSurvivalLosesNoRowWhenItsLinesInsertFails(t *testing.T) {
 	t.Parallel()
 	h := buildSurvivalHistory(t)
@@ -1050,10 +970,6 @@ func TestCodeSurvivalLosesNoRowWhenItsLinesInsertFails(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalCommitsWhatAStoppedFirstRunWrote stops the first run before its tip: every pull
-// request's row is in the store, uncommitted. The next run reads none of them as measured, so it
-// measures each again and commits it. Read as measured, those rows would leave the run nothing to
-// write, and no reader would ever count them.
 func TestCodeSurvivalCommitsWhatAStoppedFirstRunWrote(t *testing.T) {
 	t.Parallel()
 	h := buildSurvivalHistory(t)
@@ -1082,10 +998,6 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &logged
 }
 
-// TestCodeSurvivalAsksGitHubOnceAboutACommitWhoseMessageTheStoreLost measures the small history
-// from a store whose messages begin before #1 merged, with #1's lost, and which refuses the run's
-// code_lines insert. The run asks GitHub about #1's merge commit and the direct commit, and stores
-// both answers before it measures; the next run over the same chain asks GitHub nothing.
 func TestCodeSurvivalAsksGitHubOnceAboutACommitWhoseMessageTheStoreLost(t *testing.T) {
 	t.Parallel()
 	h := buildSmallHistory(t)
@@ -1117,11 +1029,6 @@ func TestCodeSurvivalAsksGitHubOnceAboutACommitWhoseMessageTheStoreLost(t *testi
 	requireView(t, "day 40, from the stored answers", store.view(), h.view())
 }
 
-// TestCodeSurvivalReadsAStoredAnswerForACommitNotYetDue measures #1 of the small history while #2,
-// whose message the store lost, is not due yet but removed a line of #1's by #1's mark: that run
-// asks GitHub about #2's merge commit for the removal. The run that writes #2 takes #2's facts
-// from the stored answer and asks GitHub nothing. Each run's log line counts the commits it asked
-// GitHub about.
 func TestCodeSurvivalReadsAStoredAnswerForACommitNotYetDue(t *testing.T) {
 	logged := captureLog(t)
 	h := buildSmallHistory(t)
@@ -1155,11 +1062,6 @@ func TestCodeSurvivalReadsAStoredAnswerForACommitNotYetDue(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse force-pushes the small history back to
-// #1's merge and lands #9 on it an hour before the run, with no stored message. The history changed,
-// so the run measures #1 again, but #9 is dated after #1's mark, no measurement can use it before
-// it is due, and its message can still arrive: the run asks GitHub nothing about it, and the run at
-// its due time asks once.
 func TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse(t *testing.T) {
 	t.Parallel()
 	h := buildSmallHistory(t)
@@ -1190,10 +1092,6 @@ func TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalKeepsGitHubsAnswersWhenItRefusesALaterCommit measures the small history from a
-// store that lost #1's and #2's messages, with GitHub refusing the read of #2's merge commit, the
-// third the run asks about. The run fails but stores the two answers it had; the next run asks
-// about #2's merge commit alone.
 func TestCodeSurvivalKeepsGitHubsAnswersWhenItRefusesALaterCommit(t *testing.T) {
 	t.Parallel()
 	h := buildSmallHistory(t)
@@ -1222,9 +1120,6 @@ func TestCodeSurvivalKeepsGitHubsAnswersWhenItRefusesALaterCommit(t *testing.T) 
 	requireView(t, "after GitHub answered", store.view(), h.view())
 }
 
-// TestCodeSurvivalGitHubClientSendsNothingOffItsBase serves a list page whose Link names a page on
-// another server, then one on the client's own host over plain HTTP: the client refuses both, so
-// the token reaches neither.
 func TestCodeSurvivalGitHubClientSendsNothingOffItsBase(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -1291,9 +1186,6 @@ func TestCodeSurvivalGitHubClientDoesNotFollowAChangedOrigin(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalRefusesAStoreThatLacksWhatItUses runs the job over stores that lack, for the
-// job's login, a column of a row it writes or a view it reads: each run must fail before it writes
-// anything, naming what is missing.
 func TestCodeSurvivalRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -11,8 +11,6 @@ import (
 
 func init() { addTourSteps("status-writes", statusWritesTourSteps) }
 
-// statusWritesTourSteps are the route tour's steps of the marked status write: a person's move of
-// a new issue to todo, fenced at the sequence the issue stands at, under a UUID of the step's own.
 func statusWritesTourSteps() []tourStep {
 	return []tourStep{{
 		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Status: http.StatusOK,

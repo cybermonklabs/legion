@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// PruneJournal deletes every journal row older than the journal's 30 days, of any repository,
-// decided or not, and every Dispatch change no evaluator journalled within a day; younger rows
-// stay. A prune of the judged repository's decided rows alone keeps the undecided row and the
-// row of a repository the window no longer reads.
 func TestMergeWindowJournalPruneDeletesOldRowsOfEveryRepository(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

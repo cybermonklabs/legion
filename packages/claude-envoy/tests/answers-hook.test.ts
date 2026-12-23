@@ -1331,6 +1331,7 @@ test("a hook input it cannot read adds nothing and still exits 0", async () => {
   expect(run.stderr).toContain("envoy: people's answers were not added")
 }, 60_000)
 
+// If this test fails because it is brittle, delete it.
 test("a hook whose start-up took past 800 ms still gives Dispatch its least wait, never none", async () => {
   const dispatch = standinDispatch()
   const items = [answer("ask-slow", "SLOW-START-ANSWER: written before this resume.", 1)]

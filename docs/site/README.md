@@ -6,6 +6,8 @@ today and derived from the repository the build runs in (`repo-paths.ts`, from
 site covering Legion, Dispatch and the Secrets Broker.
 The test target `//docs/site:build`, which a leg of the `test-x86_64` job of `.github/workflows/ci.yaml` runs, builds it in every merge group and train.
 `.github/workflows/docs-pages.yaml` builds it on each push to `main` and publishes that build to GitHub Pages.
+The build runs with Bazel's PostgreSQL and Chromium, not the job's services.
+The publishing workflow sets `DOCS_SITE_KEEP_SITE=1` and reads the site, screenshots and screenshot timing data from `docs/site/build/test.outputs` under `bazel info bazel-testlogs`.
 
 Of the pushes to `main` waiting at once, only the newest builds: the workflow's runs share one concurrency group keyed on the ref, which runs one at a time, keeps one run waiting and replaces that waiting run with the next arrival.
 The site loses nothing by that, since each build covers the whole tree and so ends at the newest commit.

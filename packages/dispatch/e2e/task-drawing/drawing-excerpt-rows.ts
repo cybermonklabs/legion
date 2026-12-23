@@ -1,8 +1,3 @@
-/** The graph-excerpt rows declared in `task-comment-drawing.e2e.ts`: the Referenced by list, the
- *  picker's block rows, and the excerpts and answer start whose comment must stay drawn. Each
- *  drives its production mount, checks the response tree and the drawing functions' inputs, and
- *  attaches the reads in the row's evidence. */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { type Browser, expect, type TestInfo } from "../test";
@@ -48,16 +43,10 @@ import { storedVersion } from "./seed";
 import { expectBoxAndBlock, markerAbsence, RowEvidence, shownText, watchAnswers } from "./surfaces";
 import { COMMENT, htmlOccurrences } from "./trees";
 
-/** Every node type `tree` holds, the tree's own first. */
 function nodeTypes(tree: DocumentJSON): string[] {
   return [tree.type ?? "", ...(tree.content ?? []).flatMap(nodeTypes)];
 }
 
-/** The display read (`DisplayVersion`) of each of c-drawing's over-wide-table and weighed-limit
- *  texts stored whole as a version. The read refuses the list, whose table has a row wider than
- *  its header, or the whole parse, which the weighed element limit refuses, so its first block is
- *  one paragraph of the list's literal text, the form's first line and comment included, and
- *  nothing in the tree is a list. */
 async function literalDisplayReads(
   literal: ReferencedExcerpts["literal"]
 ): Promise<Record<string, unknown>[]> {
@@ -83,8 +72,6 @@ async function literalDisplayReads(
   return reads;
 }
 
-/** Reads the target's Referenced by list, opens each clamped excerpt, and checks the drawing
- *  against its response tree and the inputs consumed by the production drawing functions. */
 export async function referencedByRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const seeded = await seedReferencedExcerpts();
   const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
@@ -151,8 +138,6 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
   await evidence.attach();
 }
 
-/** Reads the `[[` picker's document, comment and ask-part block rows and the trees each
- *  projected. */
 export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const seeded = await seedReferencedExcerpts();
   const evidence = new RowEvidence(testInfo, "task drawing/picker-block");
@@ -197,8 +182,6 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
   await evidence.attach();
 }
 
-/** Reads the list, picker and ask hit whose cuts keep their comment, with each cut's source
- *  proof and the trees the production drawing functions consumed. */
 export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   const seeded = await seedKeptExcerpts();
   const evidence = new RowEvidence(testInfo, "task drawing/excerpt-kept");
@@ -209,8 +192,6 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     await expectCutsHeld(seeded.citing, "the head");
     await listed.goto(seeded.target.path);
     const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
-    // The trees of the excerpts the list draws whole, which its body draws (`paintBlock`), and of
-    // those it clamps, which its preview alone draws (`paintInlineMarkdown`): a callout mention.
     const listedTrees: Carried[] = [];
     const clampedTrees: Carried[] = [];
     for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
@@ -222,8 +203,6 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
           commentsShown(drawn.text),
           `${excerpt.name}: the comment draws as its tree holds it`
         ).toBe(exactComments(found[0].tree));
-        // A clamped preview (`MarkdownPreview`, `lines={3}`) draws a callout's cut as its first
-        // lines, with no box, on main as on the head: only a whole drawing holds the box and block.
         if (drawn.presentation === "full") await expectBoxAndBlock(drawn.root, excerpt.form);
         evidence.add({
           clause: excerpt.clause,
@@ -246,8 +225,6 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
         tree: found[0].tree,
       });
     }
-    // Each callout mention's comment is decided as the store holds it at this read: on nothing
-    // for the unindexed callout's stored cut, on the block's proven recorded text for the other.
     for (const callout of seeded.callouts) {
       const found = await foundExcerpts(listedAnswers, callout, read);
       evidence.add({
@@ -255,8 +232,6 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
         provenance: await expectCalloutProvenance(callout, seeded.target, found),
       });
     }
-    // The mention inside a form is read before its drawing is asserted, so a read that lists any
-    // block of its document but the heading that holds it fails on that sentence alone.
     const { mention } = seeded;
     const [mentioned] = await drawnExcerpts(referencedByPanel(listed), mention, "the head");
     const mentionReads = await foundExcerpts(listedAnswers, mention, read);
@@ -336,8 +311,6 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
       "the answer's tree keeps the comment, which the words after it leave no form's"
     ).toEqual([{ qualifies: false, value: COMMENT }]);
     const head = answerHead(whole);
-    // Read alone, the start holds the comment as all its task's first paragraph holds: only the
-    // whole tree's reading keeps it shown.
     expect(
       htmlOccurrences(head).map(({ qualifies, value }) => ({ qualifies, value })),
       "the start keeps the comment alone in its task's first paragraph"

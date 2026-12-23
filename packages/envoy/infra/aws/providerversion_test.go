@@ -22,19 +22,12 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The modules whose versions decide what the full-component proof proved: the aws SDK the
-// component registers its children with, the Pulumi SDK that reads the provider's recorded
-// version, and the provider framework that serves Construct.
 const (
 	awsSDKModule     = "github.com/pulumi/pulumi-aws/sdk/v7"
 	pulumiSDKModule  = "github.com/pulumi/pulumi/sdk/v3"
 	goProviderModule = "github.com/pulumi/pulumi-go-provider"
 )
 
-// componentProof is testdata/component-proof.json: the run and head of the last proof of
-// aws:NatsService through the plugin's Construct on the corrected aws plugin, the plugin version
-// it proved, and the versions of the modules the proven plugin was built with. It lives outside
-// aws-provider/, so a commit that records a new proof alone builds no new plugin.
 type componentProof struct {
 	Run       string            `json:"run"`
 	Head      string            `json:"head"`
@@ -42,7 +35,6 @@ type componentProof struct {
 	GoModules map[string]string `json:"goModules"`
 }
 
-// requiredVersions returns the version go.mod at path requires of each of modules.
 func requiredVersions(t *testing.T, path string, modules ...string) map[string]string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -76,10 +68,6 @@ func requiredVersions(t *testing.T, path string, modules ...string) map[string]s
 	return found
 }
 
-// The corrected aws plugin is built from the pulumi-aws release of the aws SDK this module
-// requires, under a version of its own; and the module builds that plugin version on the SDKs and
-// provider framework the last full-component proof proved, so a change of any of them, or a new
-// build number, waits for a new proof.
 func TestThePatchedAWSPluginMatchesTheModuleAndItsProof(t *testing.T) {
 	pins := awsprovider.Read()
 	versions := requiredVersions(t, "../go.mod", awsSDKModule, pulumiSDKModule, goProviderModule)
@@ -100,7 +88,6 @@ func TestThePatchedAWSPluginMatchesTheModuleAndItsProof(t *testing.T) {
 	require.Equal(t, versions, proof.GoModules, "go.mod requires the module versions the last full-component proof proved")
 }
 
-// anotherBuild is a corrected build of the same release under another build number.
 func anotherBuild(t *testing.T, patched string) string {
 	t.Helper()
 	i := strings.LastIndex(patched, ".")
@@ -110,17 +97,12 @@ func anotherBuild(t *testing.T, patched string) string {
 	return fmt.Sprintf("%s.%d", patched[:i], n+1)
 }
 
-// NatsService reads the version the engine recorded for the aws provider it is given, and refuses
-// any but the corrected plugin's before it registers anything, the component itself included.
 func TestNatsServiceRequiresTheCorrectedAWSPlugin(t *testing.T) {
 	patched := awsprovider.Read().Version
 	other := anotherBuild(t, patched)
 	for _, row := range []struct {
-		name string
-		// engine is the version the engine recorded, unset for the version the registration
-		// requests: the SDK's own, 7.50.0, since the provider names none.
-		engine *string
-		// computed replaces the recorded version with a value of another type.
+		name     string
+		engine   *string
 		computed resource.PropertyMap
 		want     string
 	}{
@@ -175,8 +157,6 @@ func TestNatsServiceRequiresTheCorrectedAWSPlugin(t *testing.T) {
 	}
 }
 
-// Through the plugin, NatsService reads the version from the state the SDK reads back for the
-// provider reference Construct is given, and refuses before it registers anything.
 func TestConstructRequiresTheCorrectedAWSPlugin(t *testing.T) {
 	patched := awsprovider.Read().Version
 	other := anotherBuild(t, patched)

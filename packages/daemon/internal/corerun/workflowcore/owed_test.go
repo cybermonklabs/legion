@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// Reload owes what the project's obligation table holds open, not what core_effects keeps: the
-// kept owe_task is only the owed task's detail (its claim). An obligation the table no longer
-// holds is owed by nobody, even with its detail still kept.
 func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

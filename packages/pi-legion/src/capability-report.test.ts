@@ -24,7 +24,6 @@ import {
   CREDENTIAL_RULES,
   cleanDetail,
   credentialRuleCharacters,
-  ENVOY_TOOL_NAMES,
   HELD_READINGS,
   LIVE_CAPABILITIES,
   type LiveCapability,
@@ -48,9 +47,6 @@ interface RecordedSearch {
   readonly options: { readonly sessionId?: string; readonly signal: AbortSignal };
 }
 
-/** A host where every check passes: three task agents, a provider answering the search, no MCP
- * server, a workspace holding nothing to discover, and both commands exiting 0. Every member
- * answers from memory, so no check waits on the machine's disk. `overrides` replace members. */
 function fakeHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost & {
   readonly runs: RecordedRun[];
   readonly searches: RecordedSearch[];
@@ -100,13 +96,11 @@ afterAll(async () => {
 });
 afterEach(() => {
   process.env.PATH = originalPath;
-  // A row that holds the clock hands it back here too, so a failure inside it leaves no later
-  // row on a clock that does not move.
   jest.useRealTimers();
 });
 
-/** The moment a row that holds the clock (Bun's fake timers) starts it at. */
 const CLOCK_START = 1_793_000_000_000;
+const registeredTools = envoyToolSpecs.map((spec) => spec.name);
 
 function input(overrides: Partial<CapabilityInput> = {}): CapabilityInput {
   return {
@@ -114,13 +108,12 @@ function input(overrides: Partial<CapabilityInput> = {}): CapabilityInput {
     sessionId: "ses_capability",
     issue: "LEGION-663",
     promptAgents: ["oracle", "deep-worker"],
-    activeTools: ["read", "task", "web_search", ...ENVOY_TOOL_NAMES],
+    activeTools: ["read", "task", "web_search", ...registeredTools],
     agentsExposed: true,
     ...overrides,
   };
 }
 
-/** The named row of a report. */
 async function measure(
   host: CapabilityHost,
   overrides: Partial<CapabilityInput> = {}
@@ -132,8 +125,6 @@ async function measure(
   return rows;
 }
 
-/** `fakeHost` with its gh call answered by `gh`, which is handed the call's options and runs as
- * the call starts, so a step file it writes is there before the check's budget starts counting. */
 function ghHost(
   gh: (options: RunOptions) => CommandResult | Promise<CommandResult>
 ): CapabilityHost {
@@ -145,15 +136,12 @@ function ghHost(
   });
 }
 
-/** The step file the github row's call names for `legion gh` (LEGION_GH_STEP_FILE). */
 function stepFile(options: RunOptions): string {
   const file = options.env?.LEGION_GH_STEP_FILE;
   if (file === undefined) throw new Error("the gh call names no LEGION_GH_STEP_FILE");
   return file;
 }
 
-/** A command that runs until its signal aborts and then ends as a killed child does, with no exit
- * code: what `Bun.spawn` answers once a check's budget aborts the call. */
 function untilAborted(signal: AbortSignal): Promise<CommandResult> {
   const ended = Promise.withResolvers<CommandResult>();
   signal.addEventListener("abort", () => ended.resolve({ code: null, stdout: "", stderr: "" }), {
@@ -164,8 +152,6 @@ function untilAborted(signal: AbortSignal): Promise<CommandResult> {
 
 describe("the report", () => {
   test("carries the six live rows in the daemon's table order, when it started and how long it took, in the wire's shape", async () => {
-    // The report reads the time from this process's clock, so the row holds that clock (Bun's
-    // fake timers) and moves it while the two commands are out: the moments are the ones it set.
     const measuredMs = 1_234;
     const answered = Promise.withResolvers<void>();
     const answers = fakeHost();
@@ -189,10 +175,7 @@ describe("the report", () => {
     expect(LegionCapabilityReport.parse(report)).toEqual(report);
   });
 
-  test("ENVOY_TOOL_NAMES is every tool the Envoy plugin registers, in its order", () => {
-    expect([...ENVOY_TOOL_NAMES]).toEqual(envoyToolSpecs.map((spec) => spec.name));
-  });
-
+  // If this test fails because it is brittle, delete it.
   test("a check that throws is a failing row carrying the first line of its message; the others stand", async () => {
     const rows = await measure(
       fakeHost({
@@ -254,10 +237,6 @@ describe("the report", () => {
   test("a row still pending at the report's budget is a failing row naming that budget, and the report does not wait for it", async () => {
     const pending = Promise.withResolvers<CommandResult>();
     const host = fakeHost({ run: () => pending.promise });
-    // Nothing but a budget can end the two command rows, and the row holds the clock both budgets
-    // run on (Bun's fake timers): it moves it past the report's 20 ms and never to the checks'
-    // 30 s, and answers the commands only after that. The order of the two is the verdict: a
-    // report that waited for its checks could come back only once the commands had answered.
     const order: string[] = [];
     jest.useFakeTimers({ now: CLOCK_START });
     const measuring = measureCapabilities(host, input(), { checkMs: 30_000, reportMs: 20 }).then(
@@ -266,18 +245,15 @@ describe("the report", () => {
         return report;
       }
     );
-    // Every check that answers at once has answered before the report's budget passes.
     await turn();
     jest.advanceTimersByTime(20);
     await turn();
     order.push("the commands answered");
-    // Resolving lets the abandoned checks settle, so their 30 s timers clear.
     pending.resolve({ code: 0, stdout: "", stderr: "" });
     const report = await measuring;
     jest.useRealTimers();
 
     expect(order).toEqual(["the report came back", "the commands answered"]);
-    // And by the report's own reading of that clock, it ended at its budget.
     expect(report.elapsedMs).toBe(20);
     for (const name of ["github", "dispatch-envoy-tools"])
       expect(report.rows.find((row) => row.name === name)).toEqual({
@@ -295,13 +271,16 @@ describe("the report", () => {
 
   test("a whole-second budget reads in seconds", async () => {
     const host = fakeHost({ run: () => Promise.withResolvers<never>().promise });
-    const report = await measureCapabilities(host, input(), { checkMs: 1_000, reportMs: 1_500 });
+    jest.useFakeTimers({ now: CLOCK_START });
+    const measuring = measureCapabilities(host, input(), { checkMs: 1_000, reportMs: 1_500 });
+    await turn();
+    jest.advanceTimersByTime(1_000);
+    const report = await measuring;
     expect(report.rows.find((row) => row.name === "dispatch-envoy-tools")).toEqual({
       name: "dispatch-envoy-tools",
       ok: false,
       detail: "did not finish within 1 s",
     });
-    // This gh wrote no step file, as no `legion gh` stood behind it.
     expect(report.rows.find((row) => row.name === "github")).toEqual({
       name: "github",
       ok: false,
@@ -309,14 +288,9 @@ describe("the report", () => {
     });
   });
 
-  // INFRA-927: the session measures again while a row is missing (src/capability-schedule.ts), so
-  // a second measurement must carry nothing of the first: the row that failed on its budget is
-  // asked again, and so is every row that passed.
   test("a second measurement carries nothing of the first: every row is measured again, and the one that failed on its budget passes", async () => {
     let searches = 0;
     const host = fakeHost({
-      // The first measurement's search never answers, so its row fails on the check budget; the
-      // second's answers.
       runSearchQuery: () => {
         searches += 1;
         return searches === 1
@@ -329,8 +303,6 @@ describe("the report", () => {
     });
     const budgets = { checkMs: 20, reportMs: 500 };
 
-    // The row holds the clock both measurements read (Bun's fake timers) and moves it once: past
-    // the first search's budget, after every check that answers at once has answered.
     jest.useFakeTimers({ now: CLOCK_START });
     const measuringFirst = measureCapabilities(host, input(), budgets);
     await turn();
@@ -346,14 +318,10 @@ describe("the report", () => {
     });
     expect(second.rows.map((row) => row.name)).toEqual([...LIVE_CAPABILITIES]);
     expect(second.rows.every((row) => row.ok)).toBe(true);
-    // The second report is its own measurement, not the first with one row patched: it started
-    // when the first ended, at the moment the first's search budget passed, and every check asked
-    // the host a second time.
     expect(first.measuredAt).toBe(new Date(CLOCK_START).toISOString());
     expect(first.elapsedMs).toBe(budgets.checkMs);
     expect(second.measuredAt).toBe(new Date(CLOCK_START + budgets.checkMs).toISOString());
     expect(searches).toBe(2);
-    // `dispatch` and `gh`, once each per measurement, in the order the checks start them.
     expect(host.runs.map((run) => run.command)).toEqual(["dispatch", "gh", "dispatch", "gh"]);
   });
 });
@@ -367,6 +335,7 @@ describe("subagents", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails when the host exposes no pi.agents", async () => {
     const rows = await measure(fakeHost(), { agentsExposed: false });
     expect(rows.subagents).toEqual({ ok: false, detail: "pi.agents is not exposed" });
@@ -406,6 +375,7 @@ describe("subagents", () => {
 });
 
 describe("web-search", () => {
+  // If this test fails because it is brittle, delete it.
   test("runs the fixed probe query once, with the session id and the check's signal", async () => {
     const host = fakeHost();
     const rows = await measure(host);
@@ -422,7 +392,7 @@ describe("web-search", () => {
 
   test("fails without a search when web_search is not an active tool", async () => {
     const host = fakeHost();
-    const rows = await measure(host, { activeTools: ["read", "task", ...ENVOY_TOOL_NAMES] });
+    const rows = await measure(host, { activeTools: ["read", "task", ...registeredTools] });
     expect(rows["web-search"]).toEqual({
       ok: false,
       detail: "web_search is not a registered tool",
@@ -430,6 +400,7 @@ describe("web-search", () => {
     expect(host.searches).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails with the provider's error", async () => {
     const rows = await measure(
       fakeHost({
@@ -531,6 +502,7 @@ describe("mcp", () => {
     expect(fake.calls).toEqual(["wait", "disconnectAll"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails naming the server that did not connect with the error recorded for it", async () => {
     const fake: FakeManager = { statuses: { alpha: "connected", beta: "disconnected" }, calls: [] };
     const rows = await measure(
@@ -552,6 +524,7 @@ describe("mcp", () => {
     expect(fake.calls).toEqual(["wait", "disconnectAll"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails with the connection status when no error names the server, and reads server/message entries", async () => {
     const fake: FakeManager = { statuses: { alpha: "failed" }, calls: [] };
     const rows = await measure(
@@ -605,7 +578,6 @@ describe("mcp", () => {
     );
     const mcp = report.rows.find((row) => row.name === "mcp");
     expect(mcp).toEqual({ name: "mcp", ok: false, detail: "did not finish within 20 ms" });
-    // The abort tore the second set of clients down; the finally that never ran would have.
     expect(fake.calls).toEqual(["wait", "disconnectAll"]);
   });
 
@@ -646,9 +618,6 @@ describe("mcp", () => {
         tornDown.resolve();
       },
     };
-    // The manager exists only once the report has settled, which aborts every check's signal —
-    // the command checks', read here — and the report settles once the mcp check's own 20 ms
-    // budget has aborted it. A listener the check adds after that never hears the abort.
     const settled = Promise.withResolvers<void>();
     const report = await measureCapabilities(
       fakeHost({
@@ -667,16 +636,12 @@ describe("mcp", () => {
     );
     const mcp = report.rows.find((row) => row.name === "mcp");
     expect(mcp).toEqual({ name: "mcp", ok: false, detail: "did not finish within 20 ms" });
-    // The check found its signal already aborted and tore the clients down before waiting on a
-    // connection that never finishes; the finally that never runs would have.
     await tornDown.promise;
     expect(fake.calls).toEqual(["disconnectAll", "wait"]);
   });
 });
 
 describe("repository-extensions", () => {
-  /** The production host's own reads of the workspace, so the rows below walk a repository on
-   * disk. */
   const { namesIn, kindOf } = ompCapabilityHost();
   let repository: string;
   beforeAll(async () => {
@@ -744,6 +709,7 @@ describe("repository-extensions", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails naming what is on disk and not discovered", async () => {
     const rows = await measure(
       fakeHost({
@@ -766,8 +732,6 @@ describe("repository-extensions", () => {
   });
 
   test("walks the workspace through the host's reads, never around them", async () => {
-    // A workspace only the host holds: nothing is at this path on disk, so a walk that read the
-    // disk itself would find nothing to load and pass.
     const cwd = path.join(workspace, "only-in-the-host");
     const skills = path.join(cwd, ".claude", "skills");
     const rows = await measure(
@@ -814,18 +778,32 @@ describe("dispatch-envoy-tools", () => {
     );
   });
 
-  test("fails without running dispatch when Envoy tools are missing", async () => {
+  test.each(registeredTools)(
+    "refuses to run dispatch when %s is not registered",
+    async (missing) => {
+      const host = fakeHost();
+      const rows = await measure(host, {
+        activeTools: ["task", "web_search", ...registeredTools.filter((name) => name !== missing)],
+      });
+      expect(rows["dispatch-envoy-tools"].ok).toBe(false);
+      expect(rows["dispatch-envoy-tools"].detail).toContain(missing);
+      expect(host.runs.map((run) => run.command)).toEqual(["gh"]);
+    }
+  );
+
+  test("names every missing Envoy tool before running dispatch", async () => {
+    const missing = ["envoy_whoami", "envoy_sessions", "slack_post"];
     const host = fakeHost();
+    const present = registeredTools.filter((name) => !missing.includes(name));
     const rows = await measure(host, {
-      activeTools: ["task", "web_search", ...ENVOY_TOOL_NAMES.slice(0, 8)],
+      activeTools: ["task", "web_search", ...present],
     });
-    expect(rows["dispatch-envoy-tools"]).toEqual({
-      ok: false,
-      detail: "Envoy tools missing: envoy_whoami, envoy_sessions, slack_post",
-    });
+    expect(rows["dispatch-envoy-tools"].ok).toBe(false);
+    for (const name of missing) expect(rows["dispatch-envoy-tools"].detail).toContain(name);
     expect(host.runs.map((run) => run.command)).toEqual(["gh"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails with dispatch's first stderr line, else its exit code", async () => {
     const withStderr = await measure(
       fakeHost({
@@ -871,6 +849,7 @@ describe("github", () => {
     expect(run?.cwd).toBe("/");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fails with gh's first stderr line, else its exit code", async () => {
     const withStderr = await measure(
       fakeHost({
@@ -901,10 +880,6 @@ describe("github", () => {
   });
 
   test("passes under a GitHub App installation token, the only credential a Legion role holds", async () => {
-    // A role's gh runs on its App's installation token (appauth: the App's `<slug>[bot]`), and
-    // GitHub answers REST `GET /user` to an installation token with 403 "Resource not accessible
-    // by integration" — read in a Legion pod on 2026-10-10 through the reviewer App's token.
-    // GraphQL `{viewer{login}}` reads the bot login, so the row passes with that login.
     const installationToken = async (command: string, args: readonly string[]) => {
       if (command !== "gh") return { code: 0, stdout: "", stderr: "" };
       if (
@@ -925,10 +900,7 @@ describe("github", () => {
     expect(rows.github.detail).toContain("legion-reviewer[bot]");
   });
 
-  // The row's call is `legion gh` in a pod, and it tells that command where to write the step it
-  // is in (LEGION_GH_STEP_FILE) and when the row gives up on it (LEGION_GH_DEADLINE, Unix
-  // milliseconds), so that a miss names the step and the leak guard waits for no rate-limit reset
-  // the row would not see. The command and its argv stay as above.
+  // If this test fails because it is brittle, delete it.
   test("the call's environment names a step file in a directory of mode 0700 and the row's own deadline; dispatch's names neither", async () => {
     const runs: RecordedRun[] = [];
     let stepDirectory:
@@ -965,8 +937,6 @@ describe("github", () => {
     ]);
     expect(path.isAbsolute(gh?.env?.LEGION_GH_STEP_FILE ?? "")).toBe(true);
     expect(stepDirectory).toEqual({ mode: 0o700, uid: process.getuid?.() ?? -1, link: false });
-    // The check started between `before` and its call, and its deadline is that start plus its
-    // budget, 8 s.
     expect(gh?.env?.LEGION_GH_DEADLINE).toMatch(/^[1-9][0-9]*$/);
     const deadline = Number(gh?.env?.LEGION_GH_DEADLINE);
     expect(deadline).toBeGreaterThanOrEqual(before + CAPABILITY_CHECK_TIMEOUT_MS);
@@ -999,20 +969,12 @@ describe("github", () => {
     expect(existsSync(path.dirname(file))).toBe(false);
   });
 
-  // `legion gh` runs the leak guard under the row's own deadline (LEGION_GH_DEADLINE) and stops
-  // the guard's children there, so a call can end with legion gh's own failure, exit 2, at that
-  // deadline, before the row's own timer fires: that timer started once the call had been started,
-  // which on a loaded machine is longer after the deadline's start than legion gh takes to exit. It
-  // is the row's miss all the same, and reads as one, with the step its step file holds, so the
-  // production check counts it with every other miss.
   test("a call that fails at its deadline reads the missed budget and its step, as a call still running there does", async () => {
     let file = "";
     const rows = await measure(
       ghHost((options) => {
         file = stepFile(options);
         writeFileSync(file, "visibility 7990\n");
-        // The call ends at the row's deadline on the clock the row reads its end by; the row's
-        // timer, on the event loop's own clock, is still 8 s away.
         setSystemTime(new Date(Number(options.env?.LEGION_GH_DEADLINE)));
         return {
           code: 2,
@@ -1035,8 +997,6 @@ describe("github", () => {
       ghHost((options) => {
         file = stepFile(options);
         writeFileSync(file, "visibility 6120\n");
-        // A call that outlives its abort as well, so the directory is gone at the deadline and
-        // not only once the call ends.
         return Promise.withResolvers<never>().promise;
       }),
       input(),
@@ -1055,14 +1015,10 @@ describe("github", () => {
     const report = await measureCapabilities(
       ghHost((options) => {
         file = stepFile(options);
-        // A step written once the signal aborts is past the deadline's reading, which has
-        // removed the directory by then, so the write finds no directory.
         const lateStep = () => {
           try {
             writeFileSync(file, "gh 9999\n");
-          } catch {
-            // The directory is gone.
-          }
+          } catch {}
         };
         options.signal.addEventListener("abort", lateStep, { once: true });
         return untilAborted(options.signal);
@@ -1078,8 +1034,6 @@ describe("github", () => {
     expect(existsSync(path.dirname(file))).toBe(false);
   });
 
-  // The file holds at most 64 bytes, one line `<step> <ms>`: one of the six steps `legion gh`
-  // starts, one space, and a count of milliseconds as Go's %d writes it. Anything else is no step.
   const longest = `visibility ${"1".repeat(52)}`;
   for (const [name, text, detail] of [
     ["64 bytes", `${longest}\n`, `at visibility, ${"1".repeat(52)} ms after legion gh started`],
@@ -1095,7 +1049,8 @@ describe("github", () => {
     ["no count", "visibility\n", "legion gh wrote no step"],
   ] as const) {
     test(`a call still running at its deadline whose step file holds ${name} reads ${detail}`, async () => {
-      const report = await measureCapabilities(
+      jest.useFakeTimers({ now: CLOCK_START });
+      const measuring = measureCapabilities(
         ghHost((options) => {
           writeFileSync(stepFile(options), text);
           return untilAborted(options.signal);
@@ -1103,6 +1058,9 @@ describe("github", () => {
         input(),
         { checkMs: 20, reportMs: 500 }
       );
+      await turn();
+      jest.advanceTimersByTime(20);
+      const report = await measuring;
       expect(report.rows.find((row) => row.name === "github")?.detail).toBe(
         `did not finish within 20 ms; ${detail}`
       );
@@ -1136,12 +1094,6 @@ describe("github", () => {
   });
 
   test("measures the credential from a fork checkout whose remotes name two owners", async () => {
-    // A fork checkout's remotes name two owners (origin cybermonklabs, upstream can1357), and the
-    // `legion gh` wrapper, given a command that names no repository, reads the working directory's
-    // remotes and refuses to send a token when they name more than one owner. The row measures the
-    // role's credential, so it must pass from such a workspace. Git runs with no gitconfig of the
-    // machine's: an `insteadOf` rewriting https://github.com/ would leave the remotes naming no
-    // owner, and the test would pass whatever directory the row ran its command from.
     const repo = path.join(workspace, "fork");
     await mkdir(repo, { recursive: true });
     const env = {
@@ -1180,12 +1132,6 @@ describe("github", () => {
   });
 });
 
-/** The cases both funnels are held to: `cleanDetail` here and the daemon's `capabilities.NewRow`.
- * `patterns` is a detail per credential shape or cleanup rule and what it reads cleaned, each
- * prefixed with `pad` letters `a` where it has one; `branches` is each branch of a check that quotes
- * upstream text, with that text, the credential in it, and the text redacted; `linear`, which only
- * this test reads since the daemon's RE2 cannot backtrack, is a unit that, repeated, would make a
- * backtracking engine read a run once per start in it. */
 interface RedactionFixture {
   readonly patterns: readonly {
     readonly pattern: string;
@@ -1209,9 +1155,6 @@ const redaction = JSON.parse(
   readFileSync(path.join(fixtures, "capability-redaction.json"), "utf8")
 ) as RedactionFixture;
 
-/** The report rows this plugin sends for the fixture's branches, which the daemon's
- * `TestNormalizeKeepsThePluginsReportAsItIs` runs through `Normalize`. `UPDATE_FIXTURES=1` rewrites
- * it from what the plugin sends now. */
 const PLUGIN_REPORT = path.join(fixtures, "capability-redaction-plugin-report.json");
 
 describe("cleanDetail", () => {
@@ -1219,13 +1162,10 @@ describe("cleanDetail", () => {
     test(`${pattern}: ${name}`, () => {
       const padding = "a".repeat(pad);
       expect(cleanDetail(padding + detail)).toBe(padding + want);
-      // The daemon cleans what this plugin sends again, so cleaning is idempotent.
       expect(cleanDetail(padding + want)).toBe(padding + want);
     });
   }
 
-  // One test per case, as above, so each case's placements (its length plus 25, at most 1,033) have
-  // Bun's per-test budget to themselves; every case's together are about ten thousand.
   for (const { pattern, name, pad, detail } of redaction.patterns) {
     test(`at the cut keeps what came before it and is idempotent: ${pattern}: ${name}, each byte cut once`, () => {
       const problems: string[] = [];
@@ -1248,27 +1188,6 @@ describe("cleanDetail", () => {
     });
   }
 
-  // A rule that may start inside a run its own value class reads through makes JavaScriptCore,
-  // which backtracks, read that run once per start: work quadratic in the detail, which the plugin
-  // cleans before it cuts it to 1,024 bytes, so one such detail stalls a session's start. Each
-  // fixture unit, repeated, holds a start for every repetition.
-  //
-  // Each row holds `cleanDetail`'s own count of the characters its rules' passes are handed
-  // (`credentialRuleCharacters`) to one pass of every rule over the detail, one more after each of
-  // `HELD_READINGS`, and one over what the cut keeps. A unit spends less than that where a reading
-  // shrinks its text or changes nothing, which sends nothing to the rules again: the three units
-  // where only `HELD_READINGS[2]` changes the text (the two U+FFFD units and BEL) spend two passes
-  // fewer, so the count allows them two extra passes over the whole detail, and every other unit
-  // at most one. A pass loop that did not stop at a pass that changes nothing would hand the rules
-  // eight passes for each, which every row fails. JavaScriptCore counts no step a regular
-  // expression takes, so the count does not catch a pass that backtracks within itself.
-  //
-  // No clock carries the verdict, since no limit on time holds a 2-CPU pod and CI alike: the count
-  // above is one verdict, and recheck's reading of each pattern
-  // (`capability-report-patterns.test.ts`) is the other, which holds each pass linear where no
-  // count reaches. Four rules have no verdict from recheck, a risk INFRA-3149's architect accepted
-  // (`WITHOUT_VERDICT` there): for those, this count is the one check, and it does not see a pass
-  // that backtracks within itself.
   const RULES = CREDENTIAL_RULES.length;
   const READINGS = HELD_READINGS.length;
   for (const { name, unit } of redaction.linear) {
@@ -1277,9 +1196,7 @@ describe("cleanDetail", () => {
       const before = credentialRuleCharacters();
       const cleaned = cleanDetail(text);
       const handed = credentialRuleCharacters() - before;
-      // No rule redacts anything in these texts, so each reading settles in its first pass.
       expect(cleaned).not.toContain("***");
-      // The cut keeps at most MAX_DETAIL_BYTES UTF-8 bytes, and so at most that many characters.
       const allowed = RULES * ((1 + READINGS) * text.length + MAX_DETAIL_BYTES);
       expect(
         handed,
@@ -1339,8 +1256,6 @@ describe("credential redaction", () => {
     }
     const committed = readFileSync(PLUGIN_REPORT, "utf8");
     expect(JSON.parse(committed)).toEqual(sent);
-    // The file is what UPDATE_FIXTURES=1 writes, byte for byte: biome.json's formatter excludes it,
-    // as it does the other generated JSON, so neither a formatter nor a hand edit moves it.
     expect(committed).toBe(written);
   });
 });

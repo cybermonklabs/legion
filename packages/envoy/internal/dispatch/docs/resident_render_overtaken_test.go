@@ -12,10 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A resident read whose build a commit overtakes answers its own reader the version it read and
-// leaves the room no entry of it: the next read answers the commit's version. The test holds the
-// build after it has taken its snapshot inside the live document's read and before it installs its
-// entry, until the commit's note has run, so the build ends after the commit in every run.
+// If this test fails because it is brittle, delete it.
 func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	t.Parallel()
 	const read = "The overtaken build reads this target."
@@ -92,10 +89,6 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	overtakingVersion.check(t, service, id)
 }
 
-// A commit that changes the fragment drops the rendering the room kept for the version before
-// it, with that version's entry: a read after a browser edit whose update observer has not
-// drained answers the edit, not the agent edit before it whose rendering the room had kept.
-//
 //nolint:paralleltest // countRenders installs documentRenders.
 func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.T) {
 	const agent = "The agent changed the target."

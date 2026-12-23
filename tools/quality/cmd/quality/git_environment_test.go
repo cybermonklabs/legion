@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// testgit.Main's guard takes the inherited Git variables out of the test process before the
-// report's Git calls run: the report itself does not, since gitx.Run inherits the process's
-// environment. A child report under an inherited GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and
-// injected configuration reads its own fixture and leaves the decoy untouched.
 func TestMainGuardsTheReportsGitCalls(t *testing.T) {
 	const marker = "QUALITY_TEST_GIT_ENV_REPO"
 	if repo := os.Getenv(marker); repo != "" {

@@ -25,4 +25,5 @@ go_test(
         "solve_test.go",
     ],
     embed = [":cleangroups"],
+    tools = ["git"],
 )

@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// LeaderReadsBefore is the key each stream message get that leaderReads, a subscription on conn,
-// holds names (its last_by_subj, under bucket's KV subject prefix), counted only once a sentinel
-// published on conn after the read under test answered has come back to it. The server hands one
-// connection the messages it publishes in the order it took them, and nats.go files each with its
-// subscription as it reads it, so every request conn sent before the sentinel is held by then and
-// none is still on its way, with no wait on a clock.
 func LeaderReadsBefore(t testing.TB, conn *natsgo.Conn, leaderReads *natsgo.Subscription, bucket string) []string {
 	t.Helper()
 	sentinels := make(chan *natsgo.Msg, 1)
@@ -37,7 +31,6 @@ func LeaderReadsBefore(t testing.TB, conn *natsgo.Conn, leaderReads *natsgo.Subs
 	prefix := KVSubject(bucket, "")
 	keys := make([]string, 0, pending)
 	for range pending {
-		// Each is held already (Pending), so the read takes it at once.
 		request, err := leaderReads.NextMsg(0)
 		if err != nil {
 			t.Fatalf("read a stream message get the subscription holds: %v", err)

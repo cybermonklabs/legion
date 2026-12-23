@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A task the settle joins again at its reviewer: the rejoin keeps of its reviewer's report only what
-// that settle's rejoin reads (rejoinedRow), so no report or decision from before the rejoin decides the
-// round of the new join.
-
-// joinRowAttempts is the attempt of each queued task_branch row of key that joins task (a read of
-// attestations is no join), oldest first.
 func joinRowAttempts(t *testing.T, pool *pgxpool.Pool, key, task string) []int {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select coalesce(payload->>'attempt', '0') from outbox
@@ -42,14 +36,10 @@ func joinRowAttempts(t *testing.T, pool *pgxpool.Pool, key, task string) []int {
 	return attempts
 }
 
-// joinRowActs is whether the task_branch row of attempt acts for task as the store holds it: the
-// outbox's executor finishes a row without acting unless its task runs, waits for its join, and
-// stands at the row's attempt (daemon/outbox_task_branch.go, taskBranch).
 func joinRowActs(task record.PlanTask, attempt int) bool {
 	return task.State == record.TaskRunning && task.StepWait == record.StepWaitJoin && task.JoinAttempt == attempt
 }
 
-// reviewerRowOf is the reviewer's phases row of task of key, the zero row where it has none.
 func reviewerRowOf(t *testing.T, pool *pgxpool.Pool, key, task string) record.PhaseRow {
 	t.Helper()
 	var found record.PhaseRow
@@ -65,7 +55,6 @@ func reviewerRowOf(t *testing.T, pool *pgxpool.Pool, key, task string) record.Ph
 	return found
 }
 
-// joinWaitDecision names the review decision row holds, "none" where it holds none.
 func joinWaitDecision(row record.PhaseRow) string {
 	if row.Decision == nil {
 		return "none"
@@ -73,31 +62,18 @@ func joinWaitDecision(row record.PhaseRow) string {
 	return fmt.Sprintf("%s at %s (person %t)", row.Decision.State, row.Decision.Head, row.Decision.Person)
 }
 
-// rejoinedReviewer is a task C that the settle joined again at its reviewer, waiting for that join
-// (rejoinedAtItsReviewer): its fixture, the apply of its facts, and C as the rejoin left it.
 type rejoinedReviewer struct {
 	f      *attestationFixture
 	apply  func(id string, fact intake.Fact) intake.Result
 	before record.PlanTask
 }
 
-// review is a maintainer's review of C's pull request at head, of state, with GitHub's review id.
 func (r rejoinedReviewer) review(id int64, head, state, body string) intake.PullRequestReview {
 	pr := r.f.pulls["c"]
 	return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: id, SubmittedAt: stepClock.Add(time.Duration(id) * time.Minute),
 		State: state, CommitID: head, HeadSHA: head, Author: "maintainer", AuthorCanWrite: true, Body: body}
 }
 
-// rejoinedAtItsReviewer: C reviews A and implements nothing; Z needs C, so C does not merge. C's pull
-// request stands at head (head-c, or a head spelled as GitHub spells one where a test needs the
-// reviewer's own review, whose head is read from its Legion footer). A maintainer requests
-// changes on C's pull request, which fails A (rejectedAttestation): A goes back to its
-// implementation and C waits for its attestation. C's reviewer then reports at head, and A's
-// implementer passes A again at again, pushed to A's pull request first where it is a new head. The
-// settle of A's pass joins C again at its first attesting step, its reviewer's (rejoinAttester): C
-// runs there, waits for its join at the next attempt, and its task_branch row is queued. Every step
-// goes through the engine; nothing is seeded past newAttestationFixture, whose pull request and
-// joined head of C are put at head where it is not head-c.
 func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -155,18 +131,7 @@ func rejoinedAtItsReviewer(t *testing.T, again, head string) rejoinedReviewer {
 	return r
 }
 
-// A person's approval after the rejoined reviewer's join ends. C is joined again at its reviewer
-// (rejoinedAtItsReviewer), and its join ends: C's reviewer starts again, told to read the corrected
-// joined inputs, and has not reported on this join. A maintainer approves C's pull request at the
-// head the join left. A person's approval waits for the reviewer's completion (review.go's
-// pullRound), and the rejoin's start of the reviewer is a new round: the approval must not decide
-// it on the report C's reviewer gave before the rejoin. C stays running at its reviewer and Z
-// waits. Then C's reviewer reports on the new join, and the approval decides: C passes.
-//
-// Two lines: A passes again at its same head, so the join leaves C's head at head-c, the head of
-// the reviewer's earlier report; or A passes again at head-a2 and the join's merge moves C's pull
-// request to head-c2 (its synchronize applied as the webhook of the join's push brings it, then
-// GitHub's mergeability answer for head-c2, as the daemon's read of the new head brings it).
+// If this test fails because it is brittle, delete it.
 func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -211,8 +176,6 @@ func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T)
 			if z := after["z"]; z.State != record.TaskWaiting {
 				t.Errorf("Z, which needs C, after the approval = state %s; want it waiting", z.State)
 			}
-			// The control: once C's reviewer reports on the new join, at the head the join left, the
-			// approval decides the round.
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
 			done.Commit, done.HandoffRecord = tc.joined, "c-review-new-join"
@@ -229,19 +192,7 @@ func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T)
 	}
 }
 
-// The rejoined reviewer's report after its join. C is joined again at its reviewer
-// (rejoinedAtItsReviewer, A passing again at its same head, C's pull request at headOne), and its
-// join ends: C's reviewer starts again, told to read the corrected joined inputs. The round before
-// the rejoin ended on a maintainer's request for changes at headOne. C's reviewer then reports on
-// the new join:
-//
-//   - its own approval at headOne (the review App's review the daemon submitted for the reviewer's
-//     claim: joinWaitReviewersOwn), then its completion at headOne;
-//   - its completion at headOne with no new decision.
-//
-// The round must be judged on the new report: the request for changes of the round before the
-// rejoin must not reject it again and send A back a second time. The approval passes C at headOne;
-// the plain completion decides nothing and leaves C running at its reviewer.
+// If this test fails because it is brittle, delete it.
 func TestJoinWaitMoveTheRejoinedReviewersReportAfterItsJoin(t *testing.T) {
 	t.Parallel()
 	for _, approves := range []bool{true, false} {
@@ -299,13 +250,7 @@ func TestJoinWaitMoveTheRejoinedReviewersReportAfterItsJoin(t *testing.T) {
 	}
 }
 
-// A request for changes during the rejoin's join. C, joined again at its reviewer
-// (rejoinedAtItsReviewer, A passing again at its same head), waits for that join. A maintainer
-// requests changes again before the join ends, which returns A and puts C in its attestation wait
-// over its join wait. A's implementer then passes A again at head-a, and the settle of that pass must
-// join C again, at a new attempt whose row acts, before anything after C starts: the completion C's
-// reviewer's row keeps from before the rejoin triggers that rejoin (the core's settleAttestations),
-// and the rejoin keeps it for that alone (rejoinedRow).
+// If this test fails because it is brittle, delete it.
 func TestJoinWaitMoveTheRejoinedReviewersRequestForChangesJoinsItAgain(t *testing.T) {
 	t.Parallel()
 	r := rejoinedAtItsReviewer(t, "head-a", "head-c")

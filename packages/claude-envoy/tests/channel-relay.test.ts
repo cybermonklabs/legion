@@ -132,6 +132,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.subs).toEqual([{ session: SESSION, subject: standInDeliverSubject(SESSION) }])
 })
 
+// If this test fails because it is brittle, delete it.
 test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
   useRowGuard(30_000)
   const server = startRelaySocketStandIn()
@@ -172,6 +173,7 @@ test("trades refused before the session starts are said on stderr once, and the 
   ])
 }, 30_000)
 
+// If this test fails because it is brittle, delete it.
 test("a relay socket dialled with the session's stop reading opens no socket again once the stop has begun", async () => {
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())

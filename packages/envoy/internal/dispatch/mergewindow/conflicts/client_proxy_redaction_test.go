@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// A request's proxy URL carries the proxy's password, a credential apart from the fetch token, so
-// no error of the client prints it: not where the worker's refusal echoes the request, and not
-// where it falls across the end of the part of a long refusal the client keeps. The control is the
-// "[redacted]" each error shows where the password was.
 func TestTheClientKeepsTheProxyPasswordOutOfItsErrors(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_fetch_token_apart_0123456789"

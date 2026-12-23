@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipherd/main_test.go
-//
-// main() calls fatal on every failure, which calls os.Exit — so it cannot be driven directly by a
-// test. refusePortZeroPublicURLInProduction is main's own port-0 refusal outside a local run,
-// extracted so this test can drive it without exiting the test process.
 package main
 
 import (
@@ -51,26 +46,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testSecretsPrefix and testSecretsKMSKeyARN are the name prefix every agent secret sits under
-// and the key every one of them is encrypted with on the AWS store, as productionEnv configures
-// every broker these tests start (BROKER_SECRETS_PREFIX, BROKER_SECRETS_KMS_KEY_ARN). A memory
-// secrets file a test writes names its secrets under this prefix, through this constant and not a
-// literal of its own (multiprocess_test.go's memorySecretsJSON): the policy loader refuses a secret
-// under another prefix, which shows up as nothing but a secret never served, and one constant per
-// fact is what leaves no second value to drift from this one.
 const (
 	testSecretsPrefix    = "example/agent-secrets/"
 	testSecretsKMSKeyARN = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 )
 
-// testSignInIssuer is the provider every broker these tests start signs people in at. Nothing
-// dials it: the approval page reads a provider's discovery document at a person's first sign-in,
-// so a broker nobody signs in to never reaches for it. approval_page_test.go's fixture overrides
-// these settings with a local issuer that answers.
 const testSignInIssuer = "https://signin.example"
 
-// signInClientSecretFile writes the sign-in client's secret into a file of t's own and answers
-// its path, the file BROKER_SIGNIN_CLIENT_SECRET_FILE names.
 func signInClientSecretFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "signin-client-secret")
@@ -80,21 +62,8 @@ func signInClientSecretFile(t *testing.T) string {
 	return path
 }
 
-// testMachineLoginURL is the page a person types a machine login's code into, as every broker
-// these tests start that serves the device grant names it (BROKER_MACHINE_LOGIN_URL). It is not
-// in productionEnv: the setting is optional, and the rows that need the device grant ask for it
-// by name, so the broker every other row starts is the one that serves none.
 const testMachineLoginURL = "https://dispatch.example/credentials/machine"
 
-// productionEnv is the configuration every broker needs besides its addresses and database: the
-// namespace it serves, and, unless env names a store of its own (BROKER_SECRETS_STORE, such as the
-// memory store), the AWS store's key every secret there is on, which another store refuses; and
-// the four settings a person signs in to its approval page with, which it refuses to start
-// without. env is the rest of the start's environment. It also empties KUBERNETES_SERVICE_HOST,
-// which Kubernetes sets in every container: a test run in a pod would otherwise hand it to each
-// broker it starts, and every broker with an airlock would refuse to start for want of
-// BROKER_AIRLOCK_CLUSTER_RANGES. A broker these tests start is a local process, outside any
-// cluster, unless its row names KUBERNETES_SERVICE_HOST itself.
 func productionEnv(t *testing.T, env []string) []string {
 	t.Helper()
 	store := []string{"BROKER_SECRETS_KMS_KEY_ARN=" + testSecretsKMSKeyARN}
@@ -111,14 +80,6 @@ func productionEnv(t *testing.T, env []string) []string {
 	)
 }
 
-// TestAnHTTPEdgeURLIsRefusedOutsideALocalRun: a BROKER_EDGE_URL or BROKER_EDGE_MACHINE_LOGIN_URL
-// that is not https, however its scheme is written, refuses a start that is not a local run,
-// naming that setting and never the rest of the URL's text but what redact.URL keeps; https ones
-// start, a broker with no edge is refused nothing, and a local run (a development store, the
-// memory store) may use http for either.
-//
-// The named reverts: drop refuseHTTPEdgeURLsInProduction's scheme check, and the http rows start;
-// check BROKER_EDGE_URL alone, as before, and the plain-http machine login page starts.
 func TestAnHTTPEdgeURLIsRefusedOutsideALocalRun(t *testing.T) {
 	t.Parallel()
 	const edgeURL, machineLoginURL = "https://edge.invalid", "https://dispatch.edge.invalid/credentials/machine"
@@ -143,14 +104,8 @@ func TestAnHTTPEdgeURLIsRefusedOutsideALocalRun(t *testing.T) {
 	}
 }
 
-// portZeroPublicURLs are BROKER_PUBLIC_URLs whose port is 0 as the bind reads a port: each spelling
-// of zero, which the production refusal and main's derive-from-bind rewrite both take as port 0.
 var portZeroPublicURLs = []string{"http://127.0.0.1:0", "http://127.0.0.1:00", "http://[::1]:000", "http://localhost:0000"}
 
-// TestPortZeroPublicURLRefusedInProduction: a BROKER_PUBLIC_URL whose port is 0, however the zero
-// is written, refuses a start that is not a local run.
-//
-// The named revert: compare the port as the text "0", and the ":00" rows load.
 // If this test fails because it is brittle, delete it.
 func TestPortZeroPublicURLRefusedInProduction(t *testing.T) {
 	t.Parallel()
@@ -185,12 +140,6 @@ func TestNonZeroPortPublicURLIsFineInProduction(t *testing.T) {
 	}
 }
 
-// TestThePublicURLsPortIsReadAsTheBindReadsIt holds publicURLPortZero, the one reading of the
-// port that both the production refusal and main's derive-from-bind rewrite take, to the number
-// the bind reads: every spelling of zero is port 0, and a URL naming another port, or none (an
-// empty port included), or not parsing, names no port 0.
-//
-// The named revert: compare the port as the text "0", and the ":00" rows read as no port 0.
 func TestThePublicURLsPortIsReadAsTheBindReadsIt(t *testing.T) {
 	t.Parallel()
 	for _, publicURL := range portZeroPublicURLs {
@@ -205,13 +154,6 @@ func TestThePublicURLsPortIsReadAsTheBindReadsIt(t *testing.T) {
 	}
 }
 
-// TestTheWaitLimitEndsInsideTheRequestDeadline: a held read of the longest wait the broker takes
-// (GET /v1/requests/{id}?wait=) ends before requestDeadline ends its request. A deadline that fell
-// to the limit or under it would end every undecided held read as a 503 DATABASE_UNAVAILABLE,
-// logged at ERROR as `broker: read request failed` and counted failed. A deadline under the limit
-// would also cut such a read before the wait agent-secrets asked had passed, which it answers with
-// its backoff, so R1's second would become up to ten; at the limit exactly the 503 comes after that
-// wait, and agent-secrets reads again at once, but the ERROR line and the failed count remain.
 // If this test fails because it is brittle, delete it.
 func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	t.Parallel()
@@ -220,12 +162,6 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the twenty-one test-only settings of the broker's local stack: the
-// airlock's fourteen, the result grant's one, the time unit's one, project access's one, the proxy
-// chain's three and the judge's one, each as a Config the refusal below reads and as the
-// environment a real broker is started with, with what else that environment needs for the setting
-// to load at all (with). One row per setting: the refusal has to name whichever one it found,
-// since an operator reads from it which setting to take out.
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -266,10 +202,6 @@ func airlockTestSettings() []struct {
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the twenty-one points the broker at
-// a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
-// cache below what production gives it, moves its clock, or turns a check off, so each on its own
-// refuses a start that is not a local run, naming itself.
 func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	t.Parallel()
 	for _, setting := range airlockTestSettings() {
@@ -286,9 +218,6 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all twenty-one at once, on the development store
-// that makes a start a local run, are accepted - and a production start naming none of them is
-// accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 	t.Parallel()
 	var cfg config.Config
@@ -303,13 +232,8 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 	}
 }
 
-// productionStore and localStore are the stores the refusal rows above run on: the default store,
-// on which a start is a production one, and the memory store, the development store a local run
-// is on.
 var productionStore, localStore secretstore.Backend = aws.Backend{}, memory.Backend{}
 
-// awsSecretsConfig is the AWS store's configuration for prefix on the test key, as config.Load
-// parses it for a broker on that store.
 func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 	t.Helper()
 	cfg, err := aws.Backend{}.ParseConfig(prefix, func(name string) string {
@@ -321,11 +245,6 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 	return cfg
 }
 
-// TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the twenty-one, as the port-0 row above drives it: the helper's rows prove it is correct, and
-// this proves the broker runs it at boot, before it migrates the database or binds a socket. The
-// database it is given is unreachable, so a broker that read these settings later would fail on
-// the host instead of on the setting.
 func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -343,9 +262,6 @@ func TestMainRefusesAnAirlockTestSettingInProduction(t *testing.T) {
 	}
 }
 
-// TestBrokerSchedulersUseTheConfiguredTimeUnit pins that both newBrokerSweeper and newServingClock
-// derive their intervals and NotServingAfter from cfg.SweepSeconds * cfg.TimeUnit(), keeping
-// production's seconds when TestSecond is unset and scaling all three together when set.
 func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -387,10 +303,6 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 	}
 }
 
-// TestTheRequestMachineCarriesTheServicesByAccount pins the one place the broker hands
-// BROKER_SERVICES' accounts to the request decisions: the Machine newRequestMachine builds from a
-// config holds the config's ServicesByAccount, keyed by account so one service may have several,
-// without which no pod is ever a service's.
 // If this test fails because it is brittle, delete it.
 func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	t.Parallel()
@@ -492,18 +404,6 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	}
 }
 
-// TestMainRefusesPortZeroPublicURLInProduction drives the REAL compiled binary's main(), not
-// refusePortZeroPublicURLInProduction directly: the helper's own tests above prove only that it is
-// correct, and with this guard's only call site moved to run after st.Migrate, the first Secrets
-// Manager read, and net.Listen, a misconfigured production boot would migrate the production
-// database and bind a socket before ever refusing. This builds cmd/cipherd once, execs it with
-// BROKER_PUBLIC_URL=http://127.0.0.1:0 on the default store, no development store (plus an unreachable
-// BROKER_DATABASE_URL and just enough other required BROKER_* variables for config.Load to succeed
-// — the refusal must run before store.Open, so no real Postgres or AWS credential, and no
-// successful bind, is ever needed), and asserts the process exits non-zero naming the port-0
-// refusal on stderr and never logs "broker listening": a regression that runs the guard after
-// Listen would still refuse eventually, but only after already printing that line and binding a
-// real socket.
 func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
 	t.Parallel()
 	env := append(append(os.Environ(), productionEnv(t, nil)...),
@@ -525,13 +425,6 @@ func TestMainRefusesPortZeroPublicURLInProduction(t *testing.T) {
 	}
 }
 
-// TestMainRefusesAnHTTPEdgeURLInProduction: the binary, with an edge whose BROKER_EDGE_URL is
-// plain http, on the default store, exits non-zero naming the https refusal before it
-// reaches the database or binds a socket (refuseHTTPEdgeURLsInProduction runs beside the port-0
-// refusal, before store.Open), as TestMainRefusesPortZeroPublicURLInProduction holds for that one.
-//
-// The named revert: drop the call of refuseHTTPEdgeURLsInProduction from main, and the broker goes
-// on to dial the unreachable database instead of naming the refusal.
 func TestMainRefusesAnHTTPEdgeURLInProduction(t *testing.T) {
 	t.Parallel()
 	env := append(append(os.Environ(), productionEnv(t, nil)...),
@@ -557,13 +450,8 @@ func TestMainRefusesAnHTTPEdgeURLInProduction(t *testing.T) {
 	}
 }
 
-// rdsTestHost is an Amazon RDS cluster endpoint's form. Nothing resolves it, so a broker that
-// reached the network for it would fail on the lookup, never on the refusal a test wants.
 const rdsTestHost = "example-cluster.cluster-abcdefghijkl.us-west-2.rds.amazonaws.com"
 
-// noAWSEnv strips the AWS SDK's configuration from a broker run: no region, no credentials, no
-// shared files and no instance metadata, so a run that reaches for AWS says so instead of using
-// the machine's own.
 func noAWSEnv(t *testing.T) []string {
 	t.Helper()
 	empty := filepath.Join(t.TempDir(), "aws-config")
@@ -578,15 +466,11 @@ func noAWSEnv(t *testing.T) []string {
 	}
 }
 
-// buildBroker builds cmd/cipherd into a temporary directory and returns its path. Under Bazel,
-// cmdtest takes the declared :cipherd instead (ENVOY_TEST_BINARIES).
 func buildBroker(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker"})
 }
 
-// buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
-// run the broker on BROKER_TEST_SECOND or BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL can use it.
 func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
@@ -595,12 +479,6 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	})
 }
 
-// refusedBrokerEnv is the environment of a broker start that must be refused: the test's own
-// (os.Environ), then the configuration every broker of this package needs (productionEnv), no AWS
-// configuration of the machine's (noAWSEnv) and no Postgres password from outside its URL, then
-// env over all of them. PGPASSWORD is empty and PGPASSFILE an empty file, since a password from
-// either makes an IAM-form BROKER_DATABASE_URL sign in by password (config.databaseIAM), and the
-// IAM refusals these tests read would not come.
 func refusedBrokerEnv(t *testing.T, env []string) []string {
 	t.Helper()
 	noPassfile := writeTempFile(t, "pgpass", nil)
@@ -608,8 +486,6 @@ func refusedBrokerEnv(t *testing.T, env []string) []string {
 		"PGPASSWORD=", "PGPASSFILE="+noPassfile), env...)
 }
 
-// runRefusedBroker runs the broker binary in refusedBrokerEnv(t, env) and returns its output,
-// failing t unless it exits non-zero without ever logging "broker listening".
 func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
 	t.Helper()
 	exit, out := startRefusedBroker(t, binPath, env)
@@ -622,10 +498,6 @@ func runRefusedBroker(t *testing.T, binPath string, env ...string) string {
 	return out
 }
 
-// TestMainRefusesAnIAMURLThatDoesNotVerifyItsHost drives the real binary with an IAM-form
-// BROKER_DATABASE_URL (a user, no password, an RDS endpoint) that asks only sslmode=require,
-// which encrypts and verifies nothing: it refuses at startup naming the host, before it reaches
-// for AWS or the database.
 func TestMainRefusesAnIAMURLThatDoesNotVerifyItsHost(t *testing.T) {
 	t.Parallel()
 	out := runRefusedBroker(t, buildBroker(t),
@@ -639,17 +511,10 @@ func TestMainRefusesAnIAMURLThatDoesNotVerifyItsHost(t *testing.T) {
 	}
 }
 
-// signsInBy reports whether log holds the line the broker logs at boot, before it reaches for AWS
-// or the database, naming how it signs in to its database: method rds-iam or password.
 func signsInBy(log, method string) bool {
 	return len(recordsWith(log, "database sign-in", map[string]any{"severity": "INFO", "method": method})) != 0
 }
 
-// TestMainMintsTokensBeforeOpeningTheDatabase drives the real binary with a verified IAM-form
-// URL and no AWS region: it refuses naming the region, which proves the token minter is built
-// from the AWS config before the database is opened. A broker that opened the database first
-// would fail on the unresolvable host instead. Before the refusal it logs that it signs in by
-// RDS IAM token, and never by password.
 // If this test fails because it is brittle, delete it.
 func TestMainMintsTokensBeforeOpeningTheDatabase(t *testing.T) {
 	t.Parallel()
@@ -665,11 +530,6 @@ func TestMainMintsTokensBeforeOpeningTheDatabase(t *testing.T) {
 	}
 }
 
-// TestMainSignsInToALocalPasswordlessURLAsGiven drives the real binary with a passwordless URL to
-// a local Postgres, with no AWS configuration at all: it is not an RDS endpoint, so the broker
-// mints no token and signs in as the URL says (here with the password libpq's passfile holds), and
-// boots. A broker that took it for IAM would refuse for the missing AWS region. Its boot log says
-// it signs in by password, the one a passfile supplies from outside the URL, and never by token.
 func TestMainSignsInToALocalPasswordlessURLAsGiven(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -754,11 +614,6 @@ func TestTheBrokerLogsTheSessionAccountPairsItRead(t *testing.T) {
 	})
 }
 
-// TestTheBrokerRefusesABadSessionAccountPair drives the real binary with a BROKER_SESSION_ACCOUNT_PAIRS
-// whose second entry pairs an account with itself: it exits non-zero without binding, and its one
-// fatal line names the setting and that entry, not the good pair before it, so an operator knows
-// which entry to fix. The database it is given is unreachable, so a broker that read the setting
-// after opening the store would fail on the host instead of on the entry.
 func TestTheBrokerRefusesABadSessionAccountPair(t *testing.T) {
 	t.Parallel()
 	const (
@@ -780,13 +635,8 @@ func TestTheBrokerRefusesABadSessionAccountPair(t *testing.T) {
 	}
 }
 
-// stopGrace is the broker's full drain and shutdown budget after cleanup sends SIGTERM, when
-// the test binary's deadline leaves that long. cmdtest's cleanup kills a broker still running
-// after stopWait; a test about graceful stop checks the exit itself through AwaitExit.
 const stopGrace = 90 * time.Second
 
-// stopWait leaves cmdtest's exact-child kill and join a cleanup share before the binary's
-// deadline. Under -timeout 0 the broker gets its full graceful-stop budget.
 func stopWait(t *testing.T) time.Duration {
 	deadline, bounded := t.Deadline()
 	if !bounded {
@@ -795,51 +645,23 @@ func stopWait(t *testing.T) time.Duration {
 	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare)
 }
 
-// brokerOptions varies how startBroker starts a broker.
 type brokerOptions struct {
-	// Env is what the broker is started with on top of the test process's own environment and
-	// productionEnv: its addresses, its database, and whatever else the row configures.
-	Env []string
-	// Binary is the broker to start, buildBroker's when empty, which every test of this process
-	// shares (cmdtest.BuildCommand builds each command once per test process).
-	Binary string
-	// NoWaitForListening returns from startBroker as soon as the child is running, before it has
-	// logged "broker listening" — before it has migrated, even. A row about two processes racing
-	// to migrate one database needs both of them started before either has finished, which a
-	// start that waits for that line cannot give it; such a caller calls AwaitListening itself.
+	Env                []string
+	Binary             string
 	NoWaitForListening bool
 }
 
-// brokerProcess is a broker binary a test started and is driving: cmdtest's process — its whole
-// log, its SIGTERM and the code it exited with, as cmd/dispatch's and cmd/listener's own
-// shutdown rows drive theirs — plus what is the broker's alone, the addresses it logged that it
-// bound.
 type brokerProcess struct {
 	*cmdtest.Process
-	// Addr is the address its "broker listening" line named, and Boot its log up to that line.
-	// Both stay empty until AwaitListening has answered, which startBroker does itself unless
-	// NoWaitForListening was asked for.
-	Addr string
-	Boot string
-	// metricsAddr is what MetricsAddr read, once it has.
+	Addr        string
+	Boot        string
 	metricsAddr string
 }
 
-// metricsListenEnv is the metrics port every broker startBroker starts binds: one the kernel
-// picks, since a package's rows run many brokers at once and the default 127.0.0.1:13382 is a
-// port only one of them could hold. It comes before options.Env, so a row may name another.
 const metricsListenEnv = "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0"
 
-// drainEnv is the drain every broker startBroker starts takes: none, so the broker exits once its
-// shutdown returns, since no row but a drain row leaves a request in flight when it ends, and the
-// default drain of five seconds would be waited out at every broker's stop. It comes before
-// options.Env, so a row that tests the drain names its own (os/exec keeps the last value of a
-// variable): the edge's thirty seconds, and the multiprocess fleet's and solo broker's.
 const drainEnv = "BROKER_DRAIN_SECONDS=0"
 
-// startBroker starts the broker binary with productionEnv, metricsListenEnv, drainEnv and
-// options.Env, waits for its "broker listening" line unless options.NoWaitForListening says not
-// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopWait.
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
 	binary := options.Binary
@@ -862,19 +684,10 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	return p
 }
 
-// Log is everything the broker has logged so far, safe to read while it is still running. Its
-// output goes to a buffer os/exec's own copier drains to the end, which is what lets Log answer
-// mid-run and what keeps a chatty child running at all: a child whose pipe nobody reads blocks in
-// its own write once the pipe's buffer fills.
 func (p *brokerProcess) Log() string {
 	return p.Output.String()
 }
 
-// Await answers everything the broker has logged once a whole line carrying want has arrived, one
-// a newline closes, so a test that goes on to read that line's fields reads all of them. The
-// binary logs the rest of its boot — the state of its token exchange — after the bind line
-// startBroker synchronises on, so a test that reads one of those later lines asks Await for it
-// rather than reading Boot.
 func (p *brokerProcess) Await(t *testing.T, want string) string {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the broker to log a whole line carrying %q", want), func() (string, bool) {
@@ -884,9 +697,6 @@ func (p *brokerProcess) Await(t *testing.T, want string) string {
 	})
 }
 
-// AwaitRecord answers the first line the broker has logged whose message is message and that
-// carries every field of fields (recordsWith), once one has arrived. It is Await for a line whose
-// fields a test reads. What it reads is the whole log, so a wait that gives up prints that.
 func (p *brokerProcess) AwaitRecord(t *testing.T, message string, fields map[string]any) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -898,12 +708,6 @@ func (p *brokerProcess) AwaitRecord(t *testing.T, message string, fields map[str
 	return found[0]
 }
 
-// awaitLogCaughtUp waits until broker's log holds every line it wrote while answering what this
-// test has sent it so far, so that a count of a line read next counts all of them. A line is in
-// the log only once the process's stderr has been copied into it, which can come after the answer
-// it was written for has reached the test. So this sends broker one call it refuses, a request
-// with no proof, and waits for that refusal's own line, which the broker writes after every line
-// of the calls answered before it, under the answer id the refusal's body names.
 func awaitLogCaughtUp(t *testing.T, broker *brokerProcess) {
 	t.Helper()
 	pods := podBroker{t: t, base: "http://" + broker.Addr}
@@ -918,10 +722,6 @@ func awaitLogCaughtUp(t *testing.T, broker *brokerProcess) {
 	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": refused.AnswerID})
 }
 
-// MetricsAddr answers the address the broker's "broker metrics listening" line names, waiting for
-// that line as AwaitRecord does the first time it is asked and answering what it read after that.
-// It is how a test finds a broker's own metrics port when every broker it starts binds one the
-// kernel picks (metricsListenEnv).
 func (p *brokerProcess) MetricsAddr(t *testing.T) string {
 	t.Helper()
 	if p.metricsAddr == "" {
@@ -934,10 +734,6 @@ func (p *brokerProcess) MetricsAddr(t *testing.T) string {
 	return p.metricsAddr
 }
 
-// scrapeMetric GETs /metrics at addr, a broker's metrics port, and answers each sample of metric
-// by the label text between its braces - `read="list"` for the sample
-// broker_policy_store_reads_total{read="list"}, "" for a sample with no labels - as the
-// Prometheus text format writes it. It fails t unless the port answers 200.
 func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -979,15 +775,6 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	return samples
 }
 
-// AwaitListening waits for the broker's "broker listening" line and records the address it names
-// in Addr and the log up to it in Boot, and then for the broker's first
-// policy.PolicyRevisionMessage line, written as it publishes the head it committed or adopted, so
-// the head a test reads next is one the broker has adopted; its gauges may take that head a moment
-// later. A broker publishes before it binds, except one staged at a profile generation higher than
-// the head's, which binds first and publishes once it activates (policy.Current.Activate); a broker
-// that exits first is answered at its exit,
-// for the caller to judge. It fails t when the broker exits without ever logging the listening
-// line.
 func (p *brokerProcess) AwaitListening(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the broker's listening line", func() (string, bool) {
@@ -1017,9 +804,6 @@ func (p *brokerProcess) AwaitListening(t *testing.T) {
 	})
 }
 
-// listeningIn finds the broker's first "broker listening" line in log and answers the address it
-// names and the log up to the end of that line, which is the boot log: everything the broker
-// logged before it was serving.
 func listeningIn(log string) (addr, boot string, ok bool) {
 	end := 0
 	for line := range strings.Lines(log) {
@@ -1033,11 +817,6 @@ func listeningIn(log string) (addr, boot string, ok bool) {
 	return "", "", false
 }
 
-// logRecord reads one line of a broker's log as the JSON object logging.NewCloudHandler writes:
-// time, severity and message under those names, and each attribute a field of its own. A line
-// that is not one answers false, and so does a line still being copied out of the child, which
-// is no JSON object until it is whole: half a line never hands back half a value, an address of
-// 127.0.0.1:4 for a broker bound to port 41337 or a duration of 2.2s for one sized at 2.25s.
 func logRecord(line string) (map[string]any, bool) {
 	var record map[string]any
 	if err := json.Unmarshal([]byte(line), &record); err != nil || record == nil {
@@ -1046,9 +825,6 @@ func logRecord(line string) (map[string]any, bool) {
 	return record, true
 }
 
-// recordsWith is every line of log that logRecord reads whose message is message and that carries
-// every field of fields, in the order the broker wrote them; nil fields match every line of that
-// message. It is how a test in this package reads a broker binary's log.
 func recordsWith(log, message string, fields map[string]any) []map[string]any {
 	var found []map[string]any
 	for line := range strings.Lines(log) {
@@ -1073,22 +849,12 @@ func carries(record, fields map[string]any) bool {
 	return true
 }
 
-// rereadRateLine is what one of a broker's "broker reread rate" lines says: the replica count
-// the process counted at a beat of its serving clock, and the shared reread bucket it derived
-// from that count (api.RereadRate.SetReplicas). A process logs one at its first beat and again
-// whenever the count it sees changes, so the LAST such line is the sizing it serves at now.
 type rereadRateLine struct {
 	Replicas int
 	Every    time.Duration
 	Burst    int
 }
 
-// rereadRateIn finds the last "broker reread rate" line in log and answers what it says. The
-// message is matched whole because the warning a count above api.MaxSupportedReplicas logs opens
-// with the same words and carries replicas too, and what tells the two apart is that the
-// warning's message goes on ("above the replica count this sizing supports") where this one ends.
-// every is the duration string the broker's handler writes a time.Duration as (2.25s), which
-// time.ParseDuration reads back.
 func rereadRateIn(log string) (rate rereadRateLine, ok bool) {
 	for _, record := range recordsWith(log, "broker reread rate", nil) {
 		replicas, replicasOK := record["replicas"].(float64)
@@ -1103,8 +869,6 @@ func rereadRateIn(log string) (rate rereadRateLine, ok bool) {
 	return rate, ok
 }
 
-// AwaitExit waits for the broker to exit and answers what its exit was: nil for a clean one, an
-// *exec.ExitError naming the code otherwise, which is what Wait itself answers.
 func (p *brokerProcess) AwaitExit(t *testing.T) error {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the broker at %s to exit after it was asked to stop", p.Addr), func() (string, bool) {
@@ -1121,7 +885,6 @@ func (p *brokerProcess) AwaitExit(t *testing.T) error {
 	return &exec.ExitError{ProcessState: p.Cmd.ProcessState}
 }
 
-// requireHealthy fails t unless GET /healthz at addr answers 200.
 func requireHealthy(t *testing.T, addr string) {
 	t.Helper()
 	if status, body := healthz(t, addr); status != http.StatusOK {
@@ -1129,11 +892,6 @@ func requireHealthy(t *testing.T, addr string) {
 	}
 }
 
-// refusedSecretEnv is what TestMainLogsRealBoundAddress and TestTheBinaryLogsOneJSONObjectPerLine
-// start a broker with: a database of its own, a port the kernel picks, and the memory store
-// holding one secret it serves, one whose owner tag names nobody, which it refuses
-// owner-tag-malformed at boot, and one owned by example-service, which BROKER_SERVICES registers,
-// on the database at databaseURL.
 func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 	t.Helper()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -1155,22 +913,6 @@ func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 	}
 }
 
-// TestMainLogsRealBoundAddress drives the REAL compiled binary with BROKER_LISTEN_ADDR=127.0.0.1:0
-// (dev-broker.sh's own setting after the bind fix) and BROKER_PUBLIC_URL=http://127.0.0.1:0
-// (dev-broker.sh's "derive my public URL from whatever I actually bind" convention, see
-// cmd/cipherd/main.go's own comment beside its url.Parse check). It asserts the "broker listening"
-// log line names a real, nonzero port on 127.0.0.1 — never the configured placeholder — and then
-// proves that exact logged address is the one actually serving, by getting /healthz there and
-// requiring 200. Before this fix, a losing instance in a port collision could print "ready" while
-// a completely different, already-running instance answered its healthz check; binding
-// synchronously before logging anything means the address this test reads can only ever name this
-// process's own listener.
-// It also holds a memory store with one secret whose owner tag names nobody, and asserts
-// the real binary refuses it at boot with one RefusedMessage line, at ERROR with its name, its
-// reason, an empty owner (the tag is the fault) and first_load, and no second one for the boot's
-// catch-up load, which finds it refused as the first load did, while still booting to serve the
-// rest; and one owned by example-service, which BROKER_SERVICES registers, and asserts the binary
-// serves it: the policy loader main builds carries the configured services.
 func TestMainLogsRealBoundAddress(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -1201,16 +943,6 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 	}
 }
 
-// TestTheBinaryLogsOneJSONObjectPerLine drives the REAL compiled binary on
-// TestMainLogsRealBoundAddress's fixture and reads three lines of its log as Cloud Logging reads
-// them: the boot's "broker listening" line at INFO, its refusal of the secret whose owner tag
-// names nobody at ERROR, and the record of a refused answer (answer.RefusalMessage) at WARNING,
-// for a reread of a name no secret can carry sent to the address the listening line names. Each
-// is one JSON object, with time (RFC 3339, in UTC), severity and message under those names and
-// each of its attributes a field of its own, which is what makes an entry's severity its level
-// rather than the stream's. The lines are found by their text, not through startBroker's read of
-// the address, so a broker writing any other shape fails here, naming the line, rather than in a
-// wait for an address it never reads.
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
 	t.Parallel()
 	broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: refusedSecretEnv(t, storetest.URL(t))})
@@ -1257,16 +989,6 @@ func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
 	})
 }
 
-// TestTheBrokerServesItsMetricsOnAPortOfItsOwn drives the REAL compiled binary and reads its
-// metrics where a deployment scrapes them. GET /metrics on the address its "broker metrics
-// listening" line names - a port of its own on 127.0.0.1, which the kernel picked
-// (metricsListenEnv), and never the API's - answers the Prometheus text format, and its
-// broker_policy_store_reads_total holds the boot's whole-namespace loads; one reread through the
-// API is one more read="describe" there and no list. broker_unservable_secrets holds one series,
-// the secret whose owner tag names nobody, labelled by its store id, its reason and the empty
-// owner, and none for the secrets the broker serves. That port answers GET /livez too, 200 for a
-// broker that runs no NATS auth service, and nothing else; the API's address answers GET /metrics
-// and GET /livez 404, so no caller of the API reaches either.
 func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -1322,14 +1044,6 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff drives the REAL compiled binary with
-// BROKER_UPPERCASE_NAMES=off over a memory store of its own, which holds one secret of an uppercase
-// name and one of a dotted name and nothing else, since the switch refuses every uppercase name
-// another fixture's store holds. broker_unservable_secrets holds one series, the uppercase
-// secret's id with name-malformed, so the switch reaches the policy load through the boot
-// (policyLoader); a session's reread of that name answers the same refusal, and its reread of the
-// dotted name answers it served. The dotted secret is owned by the person its namespace names,
-// acme@example.com, and the profiles file declares nothing.
 func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -1358,28 +1072,16 @@ func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
 	}
 }
 
-// profilesFile writes profiles into a file of t's own and answers its path, the file
-// BROKER_PROFILES_FILE names.
 func profilesFile(t *testing.T, profiles string) string {
 	t.Helper()
 	return writeTempFile(t, "profiles.json", []byte(profiles))
 }
 
-// emptyProfilesAt is the BROKER_PROFILES_FILE setting of a file that serves no profile, at
-// generation: what a broker of no profiles file needs when it starts on a database another
-// configuration's broker committed the policy head of, with a configuration of its own, since a
-// changed configuration needs a greater generation (store.CommitPolicyRevision refuses it at the
-// head's).
 func emptyProfilesAt(t *testing.T, generation int64) string {
 	t.Helper()
 	return "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, `{"profiles": []}`, generation))
 }
 
-// airlockCAFiles writes a self-signed certificate authority and its key into files of t's own
-// and answers the two paths, the files BROKER_AIRLOCK_CA_CERT_FILE and
-// BROKER_AIRLOCK_CA_KEY_FILE name. Self-signed, since the boot reads the certificate as a
-// certificate and trusts nothing about who signed it; the key is beside it because the proxy
-// port signs each bound host's certificate with it and refuses to start without it.
 func airlockCAFiles(t *testing.T) (certFile, keyFile string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1415,7 +1117,6 @@ func airlockCAFiles(t *testing.T) (certFile, keyFile string) {
 	return certFile, keyFile
 }
 
-// writeTempFile writes content into a file named name under a directory of t's own.
 func writeTempFile(t *testing.T, name string, content []byte) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -1425,11 +1126,6 @@ func writeTempFile(t *testing.T, name string, content []byte) string {
 	return path
 }
 
-// airlockEnv is what a broker with an airlock is started with besides its profiles file: the proxy
-// the release names, the certificate authority it hands over and the key behind it, without which
-// the boot refuses a broker whose profiles file declares a kind or a dpop block it could not proxy
-// (config.Config.RequireAirlock), and an address of its own for the proxy port, since a fixed one
-// would be a port two rows of this package could not both hold.
 func airlockEnv(t *testing.T) []string {
 	t.Helper()
 	certFile, keyFile := airlockCAFiles(t)
@@ -1441,17 +1137,6 @@ func airlockEnv(t *testing.T) []string {
 	}
 }
 
-// TestMainRefusesAProfilesFileItCannotServe drives the real binary with each kind of profiles
-// file it must refuse — one holding a proxy block of a kind other than dpop, the form the kinds
-// replaced, one whose dpop block still sets a judge, one declaring a kind that names no host, one
-// whose profile has a name no session can ask for, one naming a requester service the deployment
-// does not register (CheckRequesters, the boot's own read), one for each host spelling of
-// ruleHostRows (the rows TestProfilesCheckRefusesAHostTheProxyNeverCompares drives through
-// `profiles check`, which read that the host the grammar reads is the host the file writes),
-// today's airlock rules file, one that is not JSON, and a path that is not there — and asserts it
-// exits non-zero naming the setting and what is wrong with the file, without ever binding. The
-// database it is given is unreachable, so a broker that read the file after opening the store
-// would fail on the host instead of on the file.
 func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -1544,9 +1229,6 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 	})
 }
 
-// TestMainStartsWithAProfilesFile: a file the broker parses and validates is no obstacle to the
-// boot, and the broker goes on to serve: a kind with an allow list, and a profile whose own allow
-// narrows its source at the proxy within the kind's.
 func TestMainStartsWithAProfilesFile(t *testing.T) {
 	t.Parallel()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -1568,10 +1250,6 @@ func TestMainStartsWithAProfilesFile(t *testing.T) {
 	requireHealthy(t, broker.Addr)
 }
 
-// TestMainStartsWithAFileOfProxyBlocks: a broker that reads kinds starts against a deployment's
-// profiles file of proxy blocks and no kinds (testdata/profiles-proxy-blocks.json, the file every
-// deployment ran before the kinds), and goes on to serve: the file declares no kind, so the
-// broker reads its blocks as the broker before the kinds did (policy.ParseProfiles).
 func TestMainStartsWithAFileOfProxyBlocks(t *testing.T) {
 	t.Parallel()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -1594,9 +1272,6 @@ func TestMainStartsWithAFileOfProxyBlocks(t *testing.T) {
 	requireHealthy(t, broker.Addr)
 }
 
-// TestMainStartsWithAProxyHostWrittenAsTheProxyReadsIt is the control of the host rows above:
-// hosts the one grammar a rules host is written in serves, in a case a reader of the file could
-// fold (foldedRuleHosts), are no obstacle to the boot, and the broker goes on to serve.
 func TestMainStartsWithAProxyHostWrittenAsTheProxyReadsIt(t *testing.T) {
 	t.Parallel()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -1614,12 +1289,6 @@ func TestMainStartsWithAProxyHostWrittenAsTheProxyReadsIt(t *testing.T) {
 	requireHealthy(t, broker.Addr)
 }
 
-// TestMainRefusesAnAirlockCertificateItCannotRead drives the real binary with each kind of
-// certificate file it must refuse — a path that is not there, a file that is not PEM, and a PEM
-// block that is a key rather than a certificate — and asserts it exits non-zero naming the
-// variables, without ever binding. The proxy signs every bound host's certificate with this
-// pair and every release hands the command the certificate of it, so the pod that mounted the
-// wrong file has to find out, not the commands it releases to.
 func TestMainRefusesAnAirlockCertificateItCannotRead(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -1657,12 +1326,6 @@ func TestMainRefusesAnAirlockCertificateItCannotRead(t *testing.T) {
 	}
 }
 
-// TestTheReleasesCertificateIsTheAuthoritysOwnAndCarriesNoKey: a release hands the command the
-// one certificate it trusts the proxy by, and that has to be the certificate this process signs
-// each bound host with - not the bytes of the file it was read from. A certificate and its key
-// in one PEM file is a shape an operator really mounts, and one the authority accepts, so a
-// reader that answered the file would put the authority's private key in every release, with
-// which a command could sign a certificate for any host that every other airlock command trusts.
 func TestTheReleasesCertificateIsTheAuthoritysOwnAndCarriesNoKey(t *testing.T) {
 	t.Parallel()
 	certFile, keyFile := airlockCAFiles(t)

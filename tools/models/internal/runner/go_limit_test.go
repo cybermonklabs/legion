@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// Three Go tests on a pool of two: the first two, in manifest order, run side by side, though they
-// test one package, and the third follows; a planted fault reruns the first test in its own tree.
-// Each baseline go test takes two minutes against a one-minute ci limit. With --enforce-limit the
-// limit stops both running tests, and the later test and the fault record the limit without
-// starting. Without the flag every Go test runs to its end, the fault is caught, and the summary
-// notes the overrun.
 func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 	for _, enforce := range []bool{true, false} {
 		t.Run(fmt.Sprintf("enforce-limit=%t", enforce), func(t *testing.T) {

@@ -1,14 +1,3 @@
-// Command ghshim is the gh the answer loop's proof names as the daemon's gh (LEGION_GH_PATH): it runs
-// the real gh, sent to the stand-in GitHub's socket (githubtest.World), through gh's own
-// http_unix_socket setting.
-//
-// It reads ghshim.json beside its own executable ({"gh": the real gh, "socket": the World's socket},
-// githubtest.ShimConfig), makes a private copy of the gh configuration directory GH_CONFIG_DIR names,
-// beside itself — config.yml copied with http_unix_socket set to the socket, every other entry
-// (hosts.yml among them) linked — points GH_CONFIG_DIR at the copy, and execs the real gh with its own
-// arguments. gh then sends every request as plain HTTP over that socket, with the real Host header
-// and the token the daemon wrote, and the directory the daemon wrote is left as it wrote it. No
-// product code changes for the stand-in: the daemon runs this program as the gh it was named.
 package main
 
 import (
@@ -83,8 +72,6 @@ func run() error {
 	return syscall.Exec(config.GH, append([]string{config.GH}, os.Args[1:]...), os.Environ())
 }
 
-// withSocket is the text of a config.yml with its top-level http_unix_socket line, where it has one,
-// replaced by one naming socket.
 func withSocket(settings, socket string) string {
 	var kept []string
 	for _, line := range strings.Split(settings, "\n") {

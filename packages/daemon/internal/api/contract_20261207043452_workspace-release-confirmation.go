@@ -62,22 +62,14 @@ func init() {
 			{contract: workspaceReleaseConfirmationContract, issue: withoutPodReleaseRecords, dropped: "the issues' podReleaseRecords"},
 		},
 		answers: []Answer{
-			// The records of the issue's pods that no path could read, after the controller's
-			// confirmation (`api.PodReleaseRecordsView`). The route arrives with the answer, so no
-			// contract below this entry records either.
 			{ID: AnswerPodReleaseRecords, Routes: []string{"POST /legion/v1/issues/pod-release-confirmation"}, Since: workspaceReleaseConfirmationContract},
 		},
 		identityAnswers: []AnswerID{AnswerPodReleaseRecords},
 	})
 }
 
-// AnswerPodReleaseRecords is the answer of the controller's confirmation of an issue pod's release.
 const AnswerPodReleaseRecords AnswerID = "pod-release-records"
 
-// withoutPodReleaseRecords is the issue with no `podReleaseRecords`, the key this entry added to an
-// issue. It is an `omitempty` pointer, set only on an issue that holds a record, so the band reports
-// a move only for an issue that carries it. The issue is a value of its own, so the state the source
-// answered is left as it was.
 func withoutPodReleaseRecords(issue Issue) (Issue, bool) {
 	moved := issue.PodReleaseRecords != nil
 	issue.PodReleaseRecords = nil

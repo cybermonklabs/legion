@@ -1,5 +1,3 @@
-// Package projection: this file holds what an issue's close waits for, as the state shows it
-// (api.Issue.CloseWait), and the sentence `why` reads for an issue in verifying.
 package projection
 
 import (
@@ -13,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// closeWaitView is what issue's close waits for (api.CloseWaitView), read from the stored wait its
-// row holds (record.StoredWait), which close-wait.md renders, so the state and the document name
-// the same items with the same since. An issue in verifying carries every item of it. One in retro
-// or merging, or held from either, carries its reported defects, its nextChanges and its since
-// where set, and only where it holds a defect: nothing else of the close is read before the
-// merge, and what an earlier entry into
-// verifying left in the row is no wait of the change now running. Every other issue, and one with
-// no stored wait, carries none.
 func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 	at := record.StandsAt(issue)
 	verifying := at == phase.Verifying
@@ -95,7 +85,6 @@ func closeWaitProduction(production record.WaitProduction) api.CloseWaitProducti
 		Outcome: string(production.Outcome), NextLookAt: production.NextLookAt, Since: production.Since}
 }
 
-// closeWaitIssues is the issues of a stored wait as the state shows them.
 func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
 	if len(issues) == 0 {
 		return nil
@@ -107,12 +96,6 @@ func closeWaitIssues(issues []record.WaitIssue) []api.CloseWaitIssueView {
 	return views
 }
 
-// closeWaitReason is the sentence `why` reads for an issue in verifying (api.WhyWaiting): the
-// first thing its close waits for, in the order close-wait.md lists the items, or that it waits
-// for the next read of its checks where its stored wait names nothing yet. Each item's clause is
-// built through closeWaitItem, which leaves the clause off when its value is empty, so every
-// sentence reads whole whatever the stored wait holds — a status, a state, a cause or a check
-// list the daemon wrote empty.
 func closeWaitReason(wait *api.CloseWaitView) string {
 	const next = "It waits in verifying for the next read of its checks."
 	switch {
@@ -151,14 +134,8 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 	return next
 }
 
-// closeWaitPrefix leads every sentence closeWaitReason writes for an issue whose close waits on a
-// named item.
 const closeWaitPrefix = "It waits in verifying, and its close waits for "
 
-// closeWaitItem renders the sentence "<closeWaitPrefix><subject>" with its trailing clause,
-// leaving the clause off when value is empty so the sentence reads whole whatever the stored wait
-// holds. connector joins the subject to value (", which is ", ": "), and a trailing period on
-// value is dropped so a cause or a reason that ends in one is not doubled.
 func closeWaitItem(subject, connector, value string) string {
 	if value == "" {
 		return closeWaitPrefix + subject + "."

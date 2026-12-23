@@ -1,10 +1,5 @@
 //go:build twobuild
 
-// The read-only personal token half of the two-build suite: a token this tree mints read-only,
-// kept in agent_read_tokens (migration 20261120023712_agent_read_tokens), presented to the
-// previous build on the database both builds share (twobuild_harness_test.go holds the harness
-// both builds start with).
-
 package main
 
 import (
@@ -18,26 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A read-only personal token writes through neither build. This tree mints one holding read and
-// person, the widest set a read-only token may hold, and the previous build is asked GET
-// /api/v1/whoami, GET /api/v1/issues/{key} and POST /api/v1/issues/{key}/comments with it, on the
-// database both builds share. A build before read-only tokens looks a bearer up in agent_tokens
-// alone, finds no row and answers whoami 401, and then every request must answer 401. A build
-// that knows read-only tokens, which is what dispatch_twobuild_same_test pairs, answers whoami
-// 200 naming read, and then the write must answer 403 READ_ONLY_TOKEN. Neither branch writes a
-// comment, and the row logs which branch it took. This tree's own whoami of the token is the
-// control: it answers 200 naming read, so a 401 is the previous build's answer and not a token
-// nothing knows.
 func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
-	// The migration versions the database both builds share holds, logged before the first
-	// request: once main moves past this tree's base, the previous build can carry a migration
-	// this tree lacks, and a failure of the row is then read first against that, not as a
-	// failure of the branch it took. The harness logs none of its own.
 	var versions []string
 	if err := builds.database.Pool.QueryRow(context.Background(),
 		"select coalesce(array_agg(version::text order by version), '{}') from schema_migrations").Scan(&versions); err != nil {
@@ -57,8 +38,6 @@ func TestAReadOnlyPersonalTokenWritesThroughNeitherBuild(t *testing.T) {
 		t.Fatalf("decode the minted token: %v: %s", err, answer)
 	}
 	bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
-	// whoamiScopes is the one member of a whoami answer the row reads. Each build's answer is
-	// decoded into a value of its own, so one build's scopes never stand in for the other's.
 	type whoamiScopes struct {
 		Scopes []string `json:"scopes"`
 	}

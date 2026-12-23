@@ -22,28 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// c-clients: the Codex plugin's dispatch tool and a session's own dispatch command (this
-// checkout's `bun packages/envoy-client/bin/dispatch.ts`) each send dispatch next-issue and both
-// forms of dispatch delivery-rank to the branch's Dispatch, and each prints the order of
-// Dispatch's answer across projects. The driver (rankClientsDriver) makes the six sends and
-// reports what each printed; this step judges them.
-
-// rankClientsDriver is the driver, from the repository root.
 const rankClientsDriver = "packages/claude-envoy/tests/delivery-rank-clients.ts"
 
-// rankClientForms are the three reads each client sends, in the driver's order: next-issue, the
-// project form of delivery-rank with the keys as new starts, and its keys-only form.
 var rankClientForms = []string{"next-issue", "delivery-rank-project", "delivery-rank-keys"}
 
-// rankClientNames names each client of the driver's report.
 var rankClientNames = map[string]string{
 	"codex": "the Codex plugin's dispatch tool",
 	"cli":   "the session's own dispatch command",
 }
 
-// rankClientSend is one send of the driver's report: Output is the tool's text before its
-// `[exit N]` line for the Codex tool, and the command's standard output for the session's command.
-// Exit is null where the send never ended, as Failure then says.
 type rankClientSend struct {
 	Client  string   `json:"client"`
 	Form    string   `json:"form"`
@@ -59,9 +46,6 @@ type rankClientsReport struct {
 	Sends []rankClientSend `json:"sends"`
 }
 
-// clients is c-clients: three todo issues of A at three places, filed against the board order
-// and each priority against it too, read through both clients and compared with Dispatch's answer
-// across projects, which the shared agent token the clients present reads.
 func (p *deliveryRankProof) clients() {
 	board := p.board()
 	a := board.project("A", 1)
@@ -70,7 +54,6 @@ func (p *deliveryRankProof) clients() {
 	a1 := a.file("A1: P3 at place 10", 3, nil)
 	board.order(a1, a2, a3)
 	a.todo(a1, a2, a3)
-	// The clients send the keys in an order other than Dispatch's, so an echo of them fails.
 	sent := []string{a3.Key, a2.Key, a1.Key}
 	answer, _ := board.across(bearing(board.server.token), sent...)
 	board.ordered(answer, []scratchIssue{a1, a2, a3}, nil)
@@ -104,8 +87,6 @@ func (p *deliveryRankProof) clients() {
 	p.codexToolTest()
 }
 
-// rankClientOrder is the order of keys a send of form printed: next-issue's lines, the one band
-// of the project form's decision, whose new starts Dispatch orders, or the keys-only form's order.
 func rankClientOrder(form, output string) ([]string, error) {
 	switch form {
 	case "next-issue":
@@ -141,7 +122,6 @@ func rankClientExit(exit *int) string {
 	return strconv.Itoa(*exit)
 }
 
-// rankClientPrinted is what a send printed, on one line: compacted where it is JSON.
 func rankClientPrinted(output string) string {
 	var compact bytes.Buffer
 	if json.Compact(&compact, []byte(output)) == nil {
@@ -150,12 +130,8 @@ func rankClientPrinted(output string) string {
 	return strings.Join(strings.Fields(output), " ")
 }
 
-// rankBunCount is one count of a bun test summary line (" 52 pass").
 var rankBunCount = regexp.MustCompile(`(?m)^\s*(\d+) (pass|fail|skip|todo)$`)
 
-// The package's test script runs the whole suite, so this uses its documented one-file command.
-// The explicit timeout and row-deadline preload keep the file's settled waits from using Bun's
-// shorter default deadline.
 func (p *deliveryRankProof) codexToolTest() {
 	p.t.Helper()
 	dir := p.t.TempDir()
@@ -168,17 +144,12 @@ func (p *deliveryRankProof) codexToolTest() {
 	if err != nil {
 		p.t.Fatalf("packages/claude-envoy's tests/codex-dispatch-tool.test.ts runs under bun: %v", err)
 	}
-	// The run ends at testwait's span: bun's --timeout bounds each test, not the run.
 	cmd := exec.CommandContext(testwait.Context(p.t), bun, args...)
-	// The file starts proxy children; one left holding the output pipe would hold CombinedOutput
-	// past the kill.
 	cmd.WaitDelay = time.Second
 	cmd.Dir = filepath.Join(p.root, "packages", "claude-envoy")
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + home,
-		// The test binds its proxy sockets at <its temporary directory>/s/p.sock and /s/f.sock, so
-		// its TMPDIR leaves room for the longest of them under 107 bytes.
 		"TMPDIR=" + testtmp.Dir(p.t, "codex-dispatch-e2e-00000000/s/p.sock"),
 		"XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 		"XDG_STATE_HOME=" + filepath.Join(dir, "state"),

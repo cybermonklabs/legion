@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// roleRun is one run of a roleRecorder's command: what the daemon told it in the LEGION_GITHUB_
-// namespace, the role "unset" where the command's environment held no TokenCommandRole at all.
 type roleRun struct{ owner, readOnly, role string }
 
-// roleRecorder is one App, in one-App mode, configured with a token_command that releases acme's
-// one installation whatever it is asked and records each run (runs).
 type roleRecorder struct {
 	tokens *Manager
 	calls  string
@@ -63,7 +59,6 @@ func (r roleRecorder) runs(t *testing.T) []roleRun {
 	return runs
 }
 
-// ownersRoles is the role each run that named owner acme was told, in the order they ran.
 func ownersRoles(runs []roleRun) []string {
 	var roles []string
 	for _, run := range runs {
@@ -74,15 +69,6 @@ func ownersRoles(runs []roleRun) []string {
 	return roles
 }
 
-// The bundle of each role names that role to the token_command: one walk's memo asks for an
-// implementer's, a merger's, a reviewer's and a tester's bundle on one repository, and the
-// command runs once for each of them, told that role. In token mode the role is part of what a
-// lease is, so the memo shares no bundle between two roles and the Manager no lease, as the
-// implementer and the merger act as one App and the reviewer and the tester as another. A role of
-// Legion's is named by its name whatever an issue's plan says of that name: the plan read here
-// gives every role the type implementation, and no Legion role reads it. The walk still
-// reads each App's installations once, as it did while its roles shared one bundle, and that read
-// names no owner and no role.
 func TestTokenModeNamesTheRole(t *testing.T) {
 	recorder := newRoleRecorder(t)
 	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
@@ -115,10 +101,6 @@ func TestTokenModeNamesTheRole(t *testing.T) {
 	}
 }
 
-// A role an issue's plan defines, by its block or by a repository's role file, is named by its
-// type, as its permission set is: `implementer` for the type implementation and `architect` for
-// each other of Legion's five. Each role is asked of a Manager of its own, since two roles told one
-// name share one lease of their App.
 func TestTokenModeNamesAPlanRoleByItsType(t *testing.T) {
 	types := map[claim.Role]plan.Type{"checker": plan.TypeTesting, "builder": plan.TypeImplementation, "designer": plan.TypeDesign}
 	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
@@ -144,8 +126,6 @@ func TestTokenModeNamesAPlanRoleByItsType(t *testing.T) {
 	}
 }
 
-// A plan role with an empty or unknown type has no permission set to name in token mode.
-// In key mode the role's App alone decides what to mint.
 func TestTokenModeGivesNoTokenToAPlanRoleOfNoKnownType(t *testing.T) {
 	recorder := newRoleRecorder(t)
 	types := map[claim.Role]plan.Type{"untyped": "", "nothing": "none", "auditor": "security"}
@@ -169,10 +149,6 @@ func TestTokenModeGivesNoTokenToAPlanRoleOfNoKnownType(t *testing.T) {
 	}
 }
 
-// The daemon's own calls are no role's, so each names none, set and empty: the boot's read of the
-// App's login (AppLogin), the installation read (InstalledOwners), a read lease (ReadToken) and a
-// write lease the daemon asks for itself (Token, as its handoff and default-branch reads do). A
-// LEGION_GITHUB_ROLE the daemon inherited reaches none of them.
 func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	t.Setenv("LEGION_GITHUB_ROLE", "merger")
 	recorder := newRoleRecorder(t)

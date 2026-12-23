@@ -1,9 +1,5 @@
 package main
 
-// The last-seen time a session that ended reports, once its heartbeats took the unchanged path and
-// so wrote no known-session record: while its entry stands, after the session reaper deleted it,
-// after a clean stop, and across the known-session store's daily touch.
-
 import (
 	"context"
 	"encoding/json"
@@ -24,20 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// knownSweepPeriod is the period of the known-session store's sweep, whose pass touches the records
-// of this machine's sessions that are due (session.KnownSessions, an hourly pass).
 const knownSweepPeriod = time.Hour
 
-// clockedCase is a cause case on one fake clock (clock), by which the session registry stamps and
-// judges every registration, the interest registry and the known-session store stamp each write,
-// and the routes read their moments, while every bound the routes arm stays on a clock nothing
-// moves (holdRouteBounds). The fake starts ten minutes past the machine's clock and only moves on,
-// so no bound armed from its moment is in the past of the clock holding it. The session bucket is
-// made with an age of three days (session.WithSessionTTL) unless the row names another: the copy
-// ends an entry one age past the moment the server stored it, on the server's clock, which the
-// fake runs ahead of by what the row moved it. The known-session store's sweep runs on timers, a
-// fake of its own the row moves (knownPass), and touches the records of this machine's sessions
-// that are not gone, as main's does (knownTouchSessions).
 type clockedCase struct {
 	*causeCase
 	clock    *clocktest.Fake
@@ -71,14 +55,11 @@ func newClockedCase(t *testing.T, url string, sessionOptions ...session.SessionR
 	return clocked
 }
 
-// onClock puts rig's routes on the case's clock: their moments read it, and their bounds hold.
 func (c *clockedCase) onClock(rig *causeRig) {
 	holdRouteBounds(rig.deps)
 	rig.deps.clock = clocktest.WithNow(rig.deps.clock, c.clock.Now)
 }
 
-// cold opens another listener on the case's server and clock, whose session copy has read only
-// what the bucket holds now, and which holds no durable binding.
 func (c *clockedCase) cold(t *testing.T) *causeRig {
 	t.Helper()
 	rig := newCauseRig(t, c.url, false, c.cfg)
@@ -86,8 +67,6 @@ func (c *clockedCase) cold(t *testing.T) *causeRig {
 	return rig
 }
 
-// knownPass runs one pass of the known-session store's sweep, at the next moment its timers armed
-// it for, and returns once the pass has armed the one after it.
 func (c *clockedCase) knownPass(t *testing.T) {
 	t.Helper()
 	c.timers.AwaitArmedAt(t, "the known-session store's next pass", c.nextPass)
@@ -96,9 +75,6 @@ func (c *clockedCase) knownPass(t *testing.T) {
 	c.timers.AwaitArmedAt(t, "the known-session store's pass to finish", c.nextPass)
 }
 
-// reap runs one pass of rig A's session reaper, as main runs it: a gone entry's last heartbeat is
-// written into its known-session record and counted on the reap's own series, and its consumer is
-// deleted. It fails the row unless s's entry is gone after it.
 func (c *clockedCase) reap(t *testing.T, s *causeSession) {
 	t.Helper()
 	delivery := c.a.deps.consumers
@@ -112,9 +88,6 @@ func (c *clockedCase) reap(t *testing.T, s *causeSession) {
 	}
 }
 
-// pathWindow is what a row reads of the registrations it sends from a point on: the moves of
-// envoy_listener_registrations_total by path, and the CONSUMER.INFO of the session's consumer on
-// the wire.
 type pathWindow struct {
 	from            int
 	full, unchanged int64
@@ -126,8 +99,6 @@ func (c *clockedCase) pathWindow(t *testing.T) pathWindow {
 	return pathWindow{from: c.wire.syncRig(t, c.a.sessionConsumerRig), full: full, unchanged: unchanged}
 }
 
-// requireUnchanged fails the row unless the n registrations of s sent since the window opened all
-// took the unchanged path: n on that path, none on the full path, and no CONSUMER.INFO.
 func (w pathWindow) requireUnchanged(t *testing.T, c *clockedCase, s *causeSession, n int, what string) {
 	t.Helper()
 	full, unchanged := c.a.registrations(t)
@@ -139,8 +110,6 @@ func (w pathWindow) requireUnchanged(t *testing.T, c *clockedCase, s *causeSessi
 	}
 }
 
-// heartbeat sends one registration of s on rig A, which must be answered 200, and answers the
-// moment it was sent at.
 func (c *clockedCase) heartbeat(t *testing.T, s *causeSession, what string) time.Time {
 	t.Helper()
 	if recorder := c.a.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body), s.caller); recorder.Code != http.StatusOK {
@@ -149,8 +118,6 @@ func (c *clockedCase) heartbeat(t *testing.T, s *causeSession, what string) time
 	return c.clock.Now()
 }
 
-// heartbeats sends n heartbeats of s, one every step of the case's clock, each of which must take
-// the unchanged path (pathWindow), and answers the moment of the last.
 func (c *clockedCase) heartbeats(t *testing.T, s *causeSession, n int, step time.Duration, what string) time.Time {
 	t.Helper()
 	window := c.pathWindow(t)
@@ -163,8 +130,6 @@ func (c *clockedCase) heartbeats(t *testing.T, s *causeSession, n int, step time
 	return last
 }
 
-// requireLastSeen fails the row unless the send answer's last_seen and that of GET
-// /v1/registry/<id>?include=stopped, each read on rig, name want for s.
 func requireLastSeen(t *testing.T, rig *causeRig, s *causeSession, want time.Time, what string) {
 	t.Helper()
 	sent := sendThroughRoutes(t, rig.mux, s.id, nil)
@@ -178,8 +143,6 @@ func requireLastSeen(t *testing.T, rig *causeRig, s *causeSession, want time.Tim
 	}
 }
 
-// storedKnown is s's known-session record as the bucket holds it, on a connection of the row's
-// own: its revision and its last_seen.
 func storedKnown(t *testing.T, kv natsgo.KeyValue, sessionID string) (uint64, session.KnownSession) {
 	t.Helper()
 	entry, err := kv.Get(sessionID)
@@ -206,27 +169,6 @@ func openKnownBucket(t *testing.T, url string) natsgo.KeyValue {
 	return kv
 }
 
-// TestAReapedSessionReportsItsLastHeartbeat holds the last-seen time a session reports once it
-// ended, on a fake clock shared by the session registry, the interest registry, the known-session
-// store and the routes, for sessions whose heartbeats took the unchanged path and wrote no
-// known-session record.
-//
-// In the first row a session registers in full, sends unchanged heartbeats for 45 fake minutes and
-// stops: while its entry stands, unresponsive and then gone, the send answer's last_seen and that
-// of GET /v1/registry/<id>?include=stopped name its last heartbeat; and once the session reaper has
-// deleted the entry they still name it, read on a listener opened after the reap, whose copy never
-// held the entry, and on the first listener once its memory of the heartbeat
-// (session.LastSeenMemory, or the bucket's age where that is longer) has lapsed, so both answers
-// come from the known-session record. In the second a session stops cleanly at a later moment than
-// its last heartbeat, while the listener still remembers that heartbeat, and both answers name the
-// stop's moment. In the third a session sends unchanged heartbeats for more than a day, so its
-// record is due the sweep's touch, and stops;
-// while it is unresponsive the known-session store's pass touches its record
-// (session.KnownSessions.touch, over knownTouchSessions): the record's revision moves and its
-// last_seen names the last heartbeat; after the gone horizon and the reap both answers name it. In
-// the fourth, at a moment T, a session whose last heartbeat was at T-26h and whose record's
-// last_seen an interest change moved to T-25h is unresponsive under a 48-hour gone horizon and a
-// 72-hour TTL; the pass touches its record, whose revision moves while its last_seen stays T-25h.
 func TestAReapedSessionReportsItsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -260,8 +202,6 @@ func lastSeenRowReaped(t *testing.T) {
 	requireLastSeen(t, c.a, s, last, "while the session is gone and its entry stands")
 	c.reap(t, s)
 	requireLastSeen(t, c.cold(t), s, last, "after the reap, on a listener opened after it")
-	// The copy remembers a departed session's heartbeat session.LastSeenMemory, or one bucket age
-	// where that is longer (session.WithLastSeenRetention).
 	c.clock.Advance(max(session.LastSeenMemory, c.a.harness.sessions.TTL()) + time.Millisecond)
 	if remembered := c.a.harness.sessions.LastSeen(s.id); remembered != 0 {
 		t.Fatalf("the first listener still remembers the heartbeat of %s at %d past its memory of it; the row needs the memory lapsed", s.id, remembered)
@@ -291,8 +231,6 @@ func lastSeenRowTouched(t *testing.T) {
 	known := openKnownBucket(t, c.url)
 	s := newCauseSession(t, "last_seen_touched", "notifications.team.last-seen")
 	c.keep(t, s)
-	// Three heartbeats a session may miss and still read live: each heartbeat is live, so each is
-	// unchanged, and the session's heartbeats span more than a day.
 	step := 3 * contracts.SessionHeartbeat
 	last := c.heartbeats(t, s, int(24*time.Hour/step)+2, step, "more than a day of heartbeats")
 	live, horizon := c.a.harness.sessions.Windows()

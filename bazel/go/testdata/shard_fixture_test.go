@@ -1,4 +1,3 @@
-// Check the real rules_go partition at execution and supply its listing to the Bash harness.
 package shardfixture
 
 import (
@@ -13,6 +12,17 @@ func requireShard(t *testing.T, want string) {
 	}
 	if got := os.Getenv("TEST_SHARD_INDEX"); got != want {
 		t.Fatalf("ran in shard %q, want %q", got, want)
+	}
+	if path := os.Getenv("SHARD_EXECUTED"); path != "" {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := f.WriteString(t.Name() + "\n")
+		closeErr := f.Close()
+		if writeErr != nil || closeErr != nil {
+			t.Fatalf("record shard execution: write: %v; close: %v", writeErr, closeErr)
+		}
 	}
 }
 

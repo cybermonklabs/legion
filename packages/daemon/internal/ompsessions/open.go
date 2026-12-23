@@ -2,26 +2,6 @@ package ompsessions
 
 import "math"
 
-// OpenRead16 opens each read-only transaction on supported servers below PostgreSQL 17.
-// OpenRead17 serves PostgreSQL 17 and later. Each is a complete, plain SQL message a reader
-// can send with psql -c as it stands. inTransaction sends one whole message through BeginQuery,
-// with no intervening client message, so a left idle_in_transaction_session_timeout cannot
-// end the connection between BEGIN and its reset.
-//
-// The 17 forms stop the inherited transaction_timeout as their first SQL statement, before
-// BEGIN, application_name or any other statement executes. The leading SET LOCAL takes no
-// snapshot; BEGIN converts the message's implicit block to an explicit one and sets its
-// isolation and access mode. PostgreSQL starts the inherited timer before parsing the Query,
-// so a stall in that pre-execution interval can still end the connection, under its previous
-// application_name. This is a first-executed-statement guarantee, not a pre-parse guarantee.
-//
-// After BEGIN each message marks application_name, resets exit_on_error and the timeouts,
-// pins search_path, restrict_nonsystem_relation_kind and row_security, resets the remaining
-// SET LOCAL entries of LeftSettings in list order, and runs the set_config reset.
-// That reset also restores transaction_timeout's reset value where the server has it. Each
-// message then creates SAVEPOINT work: an error in the work aborts the subtransaction, keeping
-// the opening's local settings in force until the client rolls back the transaction. A refused
-// opening is handled by closing the connection. The 16 forms omit the leading timer stop.
 const OpenRead16 = `BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
 SET LOCAL application_name = 'legion-session-client';
 SET LOCAL exit_on_error TO DEFAULT;
@@ -109,9 +89,6 @@ SET LOCAL role TO DEFAULT;
 SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ('cloudsql_session_read_only', 'google_db_advisor.ai_rewritten_query_return_count', 'google_db_advisor.debug_option', 'google_db_advisor.enable_ai_perfagent_advice', 'google_db_advisor.enable_ai_tune_sql', 'google_db_advisor.enable_llm_call_in_background_job', 'google_db_advisor.enable_workload_capture', 'google_db_advisor.flash_llm_model_id', 'google_db_advisor.llm_model_id', 'google_db_advisor.max_index_width', 'google_db_advisor.max_num_cached_query_costs', 'google_db_advisor.max_num_indexable_columns', 'google_db_advisor.max_statement_length', 'google_db_advisor.max_storage_size_in_mb', 'google_db_advisor.min_workload_cost_saving_ratio', 'google_db_advisor.recommendation_max_time_in_seconds', 'google_db_advisor.recommend_indexes_on_partitions', 'google_db_advisor.reset_query_rewrite_stats', 'google_db_advisor.test_hook', 'google_db_advisor.top_k_slowest_statements', 'google_db_advisor.without_cost_comparison', 'google_db_advisor.without_rewrite_rules', 'google_job_scheduler.debug_option', 'google_job_scheduler.enable_task_scheduler', 'google_job_scheduler.max_parallel_workers_per_job', 'io_combine_limit', 'transaction_timeout');
 SAVEPOINT work`
 
-// OpenWrite16 opens each read-write transaction on supported servers below PostgreSQL 17.
-// OpenWrite17 serves PostgreSQL 17 and later. They keep their matching read message's order,
-// but BEGIN names READ WRITE and row_security takes the login's or database's default.
 const OpenWrite16 = `BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
 SET LOCAL application_name = 'legion-session-client';
 SET LOCAL exit_on_error TO DEFAULT;
@@ -199,7 +176,6 @@ SET LOCAL role TO DEFAULT;
 SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ('cloudsql_session_read_only', 'google_db_advisor.ai_rewritten_query_return_count', 'google_db_advisor.debug_option', 'google_db_advisor.enable_ai_perfagent_advice', 'google_db_advisor.enable_ai_tune_sql', 'google_db_advisor.enable_llm_call_in_background_job', 'google_db_advisor.enable_workload_capture', 'google_db_advisor.flash_llm_model_id', 'google_db_advisor.llm_model_id', 'google_db_advisor.max_index_width', 'google_db_advisor.max_num_cached_query_costs', 'google_db_advisor.max_num_indexable_columns', 'google_db_advisor.max_statement_length', 'google_db_advisor.max_storage_size_in_mb', 'google_db_advisor.min_workload_cost_saving_ratio', 'google_db_advisor.recommendation_max_time_in_seconds', 'google_db_advisor.recommend_indexes_on_partitions', 'google_db_advisor.reset_query_rewrite_stats', 'google_db_advisor.test_hook', 'google_db_advisor.top_k_slowest_statements', 'google_db_advisor.without_cost_comparison', 'google_db_advisor.without_rewrite_rules', 'google_job_scheduler.debug_option', 'google_job_scheduler.enable_task_scheduler', 'google_job_scheduler.max_parallel_workers_per_job', 'io_combine_limit', 'transaction_timeout');
 SAVEPOINT work`
 
-// OpenRead17 is the complete read-only opening on PostgreSQL 17 and later.
 const OpenRead17 = `SET LOCAL transaction_timeout = 0;
 BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;
 SET LOCAL application_name = 'legion-session-client';
@@ -288,7 +264,6 @@ SET LOCAL role TO DEFAULT;
 SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ('cloudsql_session_read_only', 'google_db_advisor.ai_rewritten_query_return_count', 'google_db_advisor.debug_option', 'google_db_advisor.enable_ai_perfagent_advice', 'google_db_advisor.enable_ai_tune_sql', 'google_db_advisor.enable_llm_call_in_background_job', 'google_db_advisor.enable_workload_capture', 'google_db_advisor.flash_llm_model_id', 'google_db_advisor.llm_model_id', 'google_db_advisor.max_index_width', 'google_db_advisor.max_num_cached_query_costs', 'google_db_advisor.max_num_indexable_columns', 'google_db_advisor.max_statement_length', 'google_db_advisor.max_storage_size_in_mb', 'google_db_advisor.min_workload_cost_saving_ratio', 'google_db_advisor.recommendation_max_time_in_seconds', 'google_db_advisor.recommend_indexes_on_partitions', 'google_db_advisor.reset_query_rewrite_stats', 'google_db_advisor.test_hook', 'google_db_advisor.top_k_slowest_statements', 'google_db_advisor.without_cost_comparison', 'google_db_advisor.without_rewrite_rules', 'google_job_scheduler.debug_option', 'google_job_scheduler.enable_task_scheduler', 'google_job_scheduler.max_parallel_workers_per_job', 'io_combine_limit', 'transaction_timeout');
 SAVEPOINT work`
 
-// OpenWrite17 is the complete read-write opening on PostgreSQL 17 and later.
 const OpenWrite17 = `SET LOCAL transaction_timeout = 0;
 BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
 SET LOCAL application_name = 'legion-session-client';
@@ -377,7 +352,6 @@ SET LOCAL role TO DEFAULT;
 SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ('cloudsql_session_read_only', 'google_db_advisor.ai_rewritten_query_return_count', 'google_db_advisor.debug_option', 'google_db_advisor.enable_ai_perfagent_advice', 'google_db_advisor.enable_ai_tune_sql', 'google_db_advisor.enable_llm_call_in_background_job', 'google_db_advisor.enable_workload_capture', 'google_db_advisor.flash_llm_model_id', 'google_db_advisor.llm_model_id', 'google_db_advisor.max_index_width', 'google_db_advisor.max_num_cached_query_costs', 'google_db_advisor.max_num_indexable_columns', 'google_db_advisor.max_statement_length', 'google_db_advisor.max_storage_size_in_mb', 'google_db_advisor.min_workload_cost_saving_ratio', 'google_db_advisor.recommendation_max_time_in_seconds', 'google_db_advisor.recommend_indexes_on_partitions', 'google_db_advisor.reset_query_rewrite_stats', 'google_db_advisor.test_hook', 'google_db_advisor.top_k_slowest_statements', 'google_db_advisor.without_cost_comparison', 'google_db_advisor.without_rewrite_rules', 'google_job_scheduler.debug_option', 'google_job_scheduler.enable_task_scheduler', 'google_job_scheduler.max_parallel_workers_per_job', 'io_combine_limit', 'transaction_timeout');
 SAVEPOINT work`
 
-// openingVersion caches the capability reported by one physical connection's startup.
 type openingVersion uint8
 
 const (
@@ -386,9 +360,6 @@ const (
 	openingCapable
 )
 
-// parseOpeningVersion reads the entire leading decimal major, accepting the server's vendor and
-// beta/rc/devel suffixes without allocating. It returns unread for a missing leading digit or int
-// overflow, rather than saturating. Older majors retain their own setting refusals.
 func parseOpeningVersion(status string) openingVersion {
 	if len(status) == 0 || status[0] < '0' || status[0] > '9' {
 		return openingUnread

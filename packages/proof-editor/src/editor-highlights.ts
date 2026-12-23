@@ -21,8 +21,6 @@ const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
 const PULSE_CLASS = "dispatch-mark-pulse";
 const PULSE_DURATION_MS = 1200;
 
-/** One target's highlighted ids: the selected ones, and the pulsing ones by the token of the pulse
- *  that started each, so the timer of a pulse a later pulse of the same id replaced ends nothing. */
 interface TargetHighlights {
   active: ReadonlySet<string>;
   pulsed: ReadonlyMap<string, number>;
@@ -167,12 +165,6 @@ function holdsHighlightedTarget(content: Fragment, value: EditorHighlights): boo
   return found;
 }
 
-/** Edits inside one node move decorations, and mapping carries them along. An edit that can change
- *  which nodes carry a highlighted id, or where a highlighted block ends, rebuilds: a mark or
- *  attribute step, inserted content that holds a highlighted target, and, while a block is
- *  highlighted, a replace whose range starts and ends in different nodes. That replace deletes the
- *  boundary between them (a join, or a deletion across a block's end), and mapping drops a node
- *  decoration whose closing token it deleted, though the block and its id remain. */
 function mapsHighlights(transaction: Transaction, value: EditorHighlights): boolean {
   if (!hasHighlights(value)) return true;
   const blockHighlighted =
@@ -186,28 +178,12 @@ function mapsHighlights(transaction: Transaction, value: EditorHighlights): bool
   });
 }
 
-/**
- * The redraw of the decorations this dispatch changes has ProseMirror write the selection it
- * holds over the page's (`selectionToDOM`). A highlight change can arrive after a key moved the
- * caret and before ProseMirror read the move: the pulse's end on its timer, a spec's marks once
- * their reads answer, a margin card's hover, which takes no focus. So this has ProseMirror read
- * the page first (`readThePage`), where `canReadTheCaret` says the page's caret may be read, and
- * the redraw then writes the caret the page already shows.
- */
 function dispatchHighlightChange(view: EditorView, change: HighlightChange): void {
-  // A host writes its highlights from an effect, which can run after the effect that tore this
-  // editor down; the pulse's own timer reads the same flag.
   if (view.isDestroyed) return;
   if (canReadTheCaret(view)) readThePage(view);
   view.dispatch(view.state.tr.setMeta(highlightsKey, change).setMeta("addToHistory", false));
 }
 
-/**
- * Presentation-only highlights owned by ProseMirror: the selected margin item, the brief pulse
- * after focusing one, and the marks a host draws on blocks (`setBlockMarks`). A host that writes
- * classes into mark or block DOM makes ProseMirror read that DOM back as a document edit, so these
- * classes are decorations computed from editor state.
- */
 export const editorHighlightsPlugin = $prose(
   () =>
     new Plugin<EditorHighlights>({

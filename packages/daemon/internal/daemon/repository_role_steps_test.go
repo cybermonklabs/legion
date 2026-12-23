@@ -12,29 +12,11 @@ import (
 )
 
 const (
-	// repoChecker is the role the issues' repository defines with a role file of the type testing,
-	// on planProberModel, with the prompt repoCheckerPrompt; repoUnmodelled is the one of the same
-	// type that names no model.
 	repoChecker       claim.Role = "checker"
 	repoUnmodelled    claim.Role = "linter"
 	repoCheckerPrompt            = "# Checker\n\nRun the issue's acceptance checks against the pull request's head and report pass or fail."
 )
 
-// v-steps, whole, where the roles beside Legion's come from the issues' repository. Its role files
-// define checker (type testing, the model planProberModel, a prompt) and linter (type testing, no
-// model). Issue A gives no plan and walks the five default steps, then its retro and its merger
-// together. Issue B gives `implementer checker`: it launches the implementer, then the checker, and
-// no planner and no tester; the checker's spawn spec names planProberModel and its prompt holds the
-// file's; its task names B, the task's text and ` Step 1 (implementer) reported:`; its pass starts the
-// merge and the retro, which rates the plan; the read of B's steps names step 2 checker, type
-// testing, the model that answered. Issue C gives `implementer reviewer tester`: the reviewer runs
-// before the tester.
-//
-// Controls: (1) a role whose file names no model (linter) has a spawn spec that names none, and its
-// step record names the model its agent answered with; (2) an issue given B's plan whose plan rows
-// are deleted before its gate opens starts a planner, and the walk's assertion fails on it; (3) with
-// checker's file taken out of the repository, register_plan of B's plan on an issue whose plan in
-// force defines no checker is refused naming checker.
 func TestEachIssueWalksItsOwnStepsWithARoleOfItsRepository(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -140,7 +122,6 @@ func TestEachIssueWalksItsOwnStepsWithARoleOfItsRepository(t *testing.T) {
 		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("the walk's assertion on %s, whose plan rows were deleted before its gate opened, says %v; want it to say %q", rowsDeleted, err, want)
 		}
-		// The planner's start is the outbox's, which runs after the move to planning commits.
 		r.awaitLaunch(r.token(claim.RolePlanner))
 	})
 

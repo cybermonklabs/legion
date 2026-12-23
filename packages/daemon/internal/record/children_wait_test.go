@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A parent's wait on its open children round-trips whole: the held start it keeps in
-// awaiting_children (its phase, task, reason, when the wait began and the children that held it),
-// and the mark that outlives the phase, when the last wait began. Leaving the phase takes the held
-// start with it and keeps the outliving mark; a plain issue carries neither.
 func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -50,8 +47,6 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 		}
 	})
 
-	// A parent that returned from the wait keeps the outliving mark and carries no held start: the
-	// return clears the held-start columns, the children among them.
 	returned := waiting
 	returned.Phase = phase.Implementing
 	returned.ChildrenWait = nil
@@ -79,6 +74,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 }
 
 func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
+	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	const parent, child = "LEGION-220", "LEGION-230"
 	const project, repo = "LEGION", "acme/widgets"
@@ -141,15 +137,6 @@ func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
 	})
 }
 
-// SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
-// that holds none is a move into it, so the mark that outlives the phase takes the wait's moment; a
-// wait written where the parent waits already, which adds a child, and a clear leave the mark as it
-// stands, whatever phase the issue stands in: a copy of a waiting parent read for another of its
-// tasks stands where that task stands. The faults it catches are a move that leaves the mark of an
-// earlier wait (its control: the mark written only where none stood before), and a child added or
-// a clear that moves the mark, which would let the workflow core's leftItsPhase take a completion of a phase the wait
-// stopped (its controls: the mark written at every write of a wait, and the mark written wherever
-// the issue stands outside awaiting_children, under which the copy at testing moves it).
 func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	t.Parallel()
 	earlier := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
@@ -162,7 +149,6 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
 		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
 	}
-	// A copy of the waiting parent read for another of its tasks, which stands at testing.
 	issue.Phase = phase.Testing
 
 	kept := wait
@@ -178,10 +164,8 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	}
 }
 
-// A parent in awaiting_children holds none of the cap's slots, reads as not at work, and carries
-// its run. The three reads are what admit's releaseSlots, blockers.waitsOf and the engine's close
-// read of the phase, and the one thing that must be true of each is stated here.
 func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
 	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {

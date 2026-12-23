@@ -17,7 +17,6 @@ const CONFIGURED: ProjectDeliveryResponse = {
   window: { from: "2026-12-15T06:00:00Z", to: "2026-12-22T06:00:00Z" },
   computed_at: "2026-12-22T06:00:00Z",
   telemetry: { state: "configured", note: null },
-  // Served with a day row before the window row: the table puts the window row first.
   lead_times: [
     {
       project: "CORE",
@@ -87,7 +86,6 @@ afterEach(() => {
   restores = [];
 });
 
-/** The tab of project CORE, its delivery read answered by `answer`. */
 function renderTab(answer: () => Promise<ProjectDeliveryResponse>) {
   const getProjectDelivery = spyOn(api, "getProjectDelivery").mockImplementation(answer);
   restores.push(() => getProjectDelivery.mockRestore());
@@ -103,7 +101,6 @@ function renderTab(answer: () => Promise<ProjectDeliveryResponse>) {
   return getProjectDelivery;
 }
 
-/** Each body row of the table named `name`, as the text of its cells. */
 function rowsOf(name: string): (string | null)[][] {
   return within(screen.getByRole("table", { name }))
     .getAllByRole("row")

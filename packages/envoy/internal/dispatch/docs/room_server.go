@@ -31,9 +31,6 @@ func newRoomServer(server *websocket.Server) *roomServer {
 	return &roomServer{Server: server, gates: make(map[string]*closeGate)}
 }
 
-// CloseRoom closes room through ygo's CloseRoom once no repair is committing into it, holding
-// off every repair while it closes, and once no caller is inside it (closeWhenFree). A caller
-// inside its own Apply on room must not call it: it would wait for itself.
 func (r *roomServer) CloseRoom(room string, force bool) error {
 	return r.closeRoom(context.Background(), room, force)
 }

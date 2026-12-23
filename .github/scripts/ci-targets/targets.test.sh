@@ -1689,7 +1689,6 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
-                self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
                                                   if label not in ["//a:external_test", *IMAGE]], entry)
@@ -1903,20 +1902,16 @@ class Legs(unittest.TestCase):
         # dispatch-e2e-prepare.sh reads these facts alone: a target gets a preparation by declaring
         # its tag, whatever its name, a renamed Dispatch target's or a new one's, and in either
         # class, and the same target without the tag gets none.
-        for tag, fact, job, tags in (
-            ("leg-prepare:dispatch-host", "dispatch_host", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:docs-chromium", "docs_chromium", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:dispatch-host", "dispatch_host", "test-browser", ["browser", "e2e-project:renamed"]),
-        ):
-            other = "docs_chromium" if fact == "dispatch_host" else "dispatch_host"
+        tag = "leg-prepare:dispatch-host"
+        for job, tags in (("test-x86_64", ["x86_64"]),
+                          ("test-browser", ["browser", "e2e-project:renamed"])):
             for label in ("//packages/dispatch:e2e_renamed", "//new:screenshots_test"):
                 for tagged in (True, False):
-                    with self.subTest(tag=tag, job=job, label=label, tagged=tagged):
+                    with self.subTest(job=job, label=label, tagged=tagged):
                         graph = Graph(graph={label: {"kind": "sh_test", "tags": tags + ([tag] if tagged else [])}})
                         self.assertEqual(graph.select("full").returncode, 0, graph.stderr)
                         entry = self.leg_of(graph, job, label)
-                        self.assertEqual(entry[fact], tagged)
-                        self.assertFalse(entry[other])
+                        self.assertEqual(entry["dispatch_host"], tagged)
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
 
@@ -2385,14 +2380,13 @@ class LegCounts(unittest.TestCase):
         self.assertEqual(legs["2"]["labels"], [f"//short:{n}_test" for n in range(3)])
 
     def test_a_leg_prepare_tag_outside_x86_64_and_browser_refuses(self):
-        for tag in ("leg-prepare:dispatch-host", "leg-prepare:docs-chromium"):
-            with self.subTest(tag=tag):
-                fixture = dict(GRAPH)
-                fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}
-                graph = Graph(fixture)
-                self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
-                self.assertIn(f"//a:arm_test carries {tag} and runs in the arm64 class, but only a test-x86_64 or "
-                              f"test-browser leg makes a leg-prepare preparation", graph.stderr)
+        tag = "leg-prepare:dispatch-host"
+        fixture = dict(GRAPH)
+        fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
+        self.assertIn(f"//a:arm_test carries {tag} and runs in the arm64 class, but only a test-x86_64 or "
+                      f"test-browser leg makes a leg-prepare preparation", graph.stderr)
         # The controls: the same tag on an x86_64 or a browser test is that leg's preparation.
         for tags, job in ((["x86_64"], "test-x86_64"), (["browser", "e2e-project:p"], "test-browser")):
             fixture = {"//a:prepared_test": {"kind": "sh_test", "tags": tags + ["leg-prepare:dispatch-host"]}}

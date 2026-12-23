@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// childOutlives is how long a child process of a test is to live, as `sleep`'s operand: until the
-// test binary's deadline (t.Deadline) and a minute past it, or for ever when the binary has none
-// (-timeout 0). A child that ended at a fixed 30 s was retired by the helper ("session retired
-// why=process exited") under a test the machine held that long, and the row then failed on what it
-// was not testing (Tester5002, for #5023). No test outlives its binary's deadline, so no held test
-// outlives such a child; and a child whose binary was killed before its cleanup ran (SIGKILL, go
-// test's alarm, a panic on another goroutine) still ends by itself a minute after that deadline.
 func childOutlives(t *testing.T) string {
 	deadline, ok := t.Deadline()
 	if !ok {
@@ -32,8 +25,6 @@ func childOutlives(t *testing.T) string {
 	return strconv.Itoa(int((time.Until(deadline) + time.Minute + time.Second - 1) / time.Second))
 }
 
-// sleeper starts a child process of this test that lives until its cleanup kills it, or by itself
-// until a minute past the test binary's deadline (childOutlives).
 func sleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sleep", childOutlives(t))
@@ -44,11 +35,6 @@ func sleeper(t *testing.T) *exec.Cmd {
 	return cmd
 }
 
-// ompTree starts a session launcher with no session — a process whose kernel comm is `omp`, as a
-// real launcher's is: sh started through a symlink of that name — and n `sleep` children of it,
-// each living as long as sleeper's (childOutlives), and returns the launcher's pid and the
-// children's. It fails, rather than going on, when the launcher's comm does not read `omp`: a test
-// of the launcher check needs a launcher it accepts.
 func ompTree(t *testing.T, n int) (int, []int) {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -87,14 +73,6 @@ func ompTree(t *testing.T, n int) (int, []int) {
 	return cmd.Process.Pid, children
 }
 
-// TestOpenAncestorPinsAStrictAncestorOfThePeer: the helper takes as a session root only a live,
-// strict ancestor of the calling process that this same user owns and that is a session
-// launcher (its comm is `omp`). The peer here is a child of a launcher; a sibling, the peer
-// itself, pid 1 and a pid that is not there are each refused, and so is an ancestor another login
-// owns — a `login` or `sudo` above this one would otherwise be pinnable as a session root by any
-// process under it — and an ancestor that is no launcher: this test process, above the
-// launcher, stands for a tmux server or a login shell, whose whole tree a caller would otherwise
-// make one session, every session started under it later included.
 func TestOpenAncestorPinsAStrictAncestorOfThePeer(t *testing.T) {
 	t.Parallel()
 	omp, children := ompTree(t, 1)
@@ -141,9 +119,6 @@ func TestOpenAncestorPinsAStrictAncestorOfThePeer(t *testing.T) {
 	}
 }
 
-// TestDescendsFromRealProcesses: descendsFrom over /proc says a child descends from its parent and
-// a process from itself, never a parent from its child or pid 1 from anything, and every one of
-// those real walks reaches root or init without an error.
 func TestDescendsFromRealProcesses(t *testing.T) {
 	t.Parallel()
 	child := sleeper(t)

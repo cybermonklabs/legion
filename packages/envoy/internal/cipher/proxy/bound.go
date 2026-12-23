@@ -561,6 +561,19 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if operation == "" {
 			return false
 		}
+		if operation == proxyrules.OperationLegionFullSuiteStatus {
+			if request.ConnectHost != s.gitHubAPIHost || r.Method != http.MethodPost {
+				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "the Legion status operation requires POST to the GitHub API host")
+				return true
+			}
+			body, why := legionFullSuiteStatusBody(r)
+			if why != "" {
+				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+				return true
+			}
+			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			return false
+		}
 		if !graphql.attempted {
 			if body, whole := readBoundedBody(r); whole {
 				graphql = parseGitHubGraphQL(body)

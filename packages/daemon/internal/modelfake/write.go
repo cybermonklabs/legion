@@ -12,23 +12,17 @@ import (
 	"unicode/utf8"
 )
 
-// The Content-Types the gateway answers with (testdata/captured/manifest.tsv).
 const (
 	streamType = "text/event-stream; charset=utf-8"
 	jsonType   = "application/json"
 )
 
-// answers numbers every answer and item any stand-in of the process writes, so no two share an id:
-// a reader of a transcript counts one call for each response id.
 var answers atomic.Uint64
 
 func newID(prefix string) string {
 	return prefix + strconv.FormatUint(answers.Add(1), 10)
 }
 
-// Stream is one streamed answer under way: its opening events are written and flushed, and the
-// turn that ends it is not yet. A caller that holds an answer open between the two, as a provider
-// that has begun and then stalls, writes the halves itself (Open, Finish).
 type Stream struct {
 	w       http.ResponseWriter
 	flusher http.Flusher
@@ -42,18 +36,12 @@ type Stream struct {
 	done    bool
 }
 
-// echo is what a Responses answer echoes of its request: its tools, its tool choice, its
-// instructions, its text format, its output bound, its reasoning effort, whether it asked for a
-// reasoning summary, and whether it is stored.
 type echo struct {
 	tools, toolChoice, instructions, text, maxOutput json.RawMessage
 	effort                                           string
 	summary, store                                   bool
 }
 
-// Open writes the opening of a streamed answer of api, by model, whose input and cache tokens are
-// u's: its headers, then Anthropic's message_start, Responses' response.created and
-// response.in_progress, or nothing on Chat, whose first chunk carries the turn's first delta.
 func Open(w http.ResponseWriter, api API, model string, u Usage) *Stream {
 	return open(w, api, model, u, echo{})
 }
@@ -84,11 +72,8 @@ func open(w http.ResponseWriter, api API, model string, u Usage, e echo) *Stream
 	return s
 }
 
-// ID is the answer's id: Anthropic's message id, Responses' response id, Chat's completion id.
 func (s *Stream) ID() string { return s.id }
 
-// Ping writes, on an Anthropic answer not yet finished, the ping event a provider sends while it
-// holds an answer open, and flushes it. It writes nothing on the other APIs.
 func (s *Stream) Ping() {
 	if s.api != Anthropic || s.done {
 		return
@@ -97,9 +82,6 @@ func (s *Stream) Ping() {
 	s.flush()
 }
 
-// Finish writes the rest of the answer: turn's blocks, items or chunks, and the stop. The turn's
-// output tokens are counted from its content where Usage.Output is zero; its input and cache
-// tokens are those Open was given.
 func (s *Stream) Finish(turn Turn) {
 	if s.done {
 		return
@@ -117,26 +99,20 @@ func (s *Stream) Finish(turn Turn) {
 	s.flush()
 }
 
-// WriteTurn answers one request of api, by model, with turn, streamed, and answers the answer's id.
 func WriteTurn(w http.ResponseWriter, api API, model string, turn Turn) string {
 	s := Open(w, api, model, turn.Usage)
 	s.Finish(turn)
 	return s.id
 }
 
-// WriteAnthropicText answers one Anthropic Messages request, streamed, with one text block, as
-// model.
 func WriteAnthropicText(w http.ResponseWriter, model, text string) {
 	WriteTurn(w, Anthropic, model, Turn{Text: text, Usage: Usage{Input: 1, Output: 1}})
 }
 
-// WriteError answers one request of api with the API's error object of status and message.
 func WriteError(w http.ResponseWriter, api API, status int, message string) {
 	writeJSON(w, status, errorObject(api, status, message))
 }
 
-// writeWhole answers one Anthropic Messages request that asked for no stream with the whole
-// message of turn.
 func writeWhole(w http.ResponseWriter, model string, u Usage, turn Turn) {
 	turn = cut(turn)
 	s := &Stream{api: Anthropic, model: model, usage: u, id: newID("msg_modelfake_")}
@@ -159,8 +135,6 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(body)
 }
 
-// errorObject is the API's error object of status and message: Anthropic's envelope, or OpenAI's
-// on the two OpenAI APIs.
 func errorObject(api API, status int, message string) any {
 	if api == Anthropic {
 		kind := "api_error"
@@ -192,24 +166,17 @@ func errorObject(api API, status int, message string) any {
 	return map[string]any{"error": map[string]any{"message": message, "type": kind, "param": nil, "code": nil}}
 }
 
-// refusedKey is the gateway's answer to a credential it does not take, on every API
-// (testdata/captured/anthropic-error-401.json).
 var refusedKey = map[string]any{"error": map[string]any{
 	"message": "Authentication Error, Validation fails: modelfake takes another key",
 	"type":    "auth_error", "param": "None", "code": "401",
 }}
 
-// forcedChoiceRefusers are the model families the gateway answers a forced tool choice for, an
-// Anthropic tool_choice of "any" or "tool", with a 400: those it refused on 2026-12-18
-// (testdata/captured/README.md, anthropic-tool-use-forced.json).
 var forcedChoiceRefusers = []string{"claude-opus-5-5", "claude-sonnet-5-5"}
 
 func refusesForcedChoice(model string) bool {
 	return slices.ContainsFunc(forcedChoiceRefusers, func(family string) bool { return strings.Contains(model, family) })
 }
 
-// refusedForcedChoice is the gateway's answer to a forced tool choice on model
-// (testdata/captured/anthropic-tool-use-forced.json), with a request id of the stand-in's own.
 func refusedForcedChoice(model string) map[string]any {
 	return map[string]any{"type": "error", "error": map[string]any{
 		"type": "invalid_request_error",
@@ -219,8 +186,6 @@ func refusedForcedChoice(model string) map[string]any {
 	}}
 }
 
-// cut is turn as an output bound leaves it: its last call's input, or its text where it makes no
-// call, cut after CutAt bytes, at the start of a character.
 func cut(turn Turn) Turn {
 	if turn.CutAt <= 0 {
 		return turn
@@ -245,13 +210,10 @@ func cutText(text string, at int) string {
 	return text[:at]
 }
 
-// tokens counts text as the stand-in counts every token: four characters a token, at least one
-// for any text.
 func tokens(text string) int {
 	return (len(text) + 3) / 4
 }
 
-// outputTokens is a turn's output tokens: Usage.Output, else what its content counts.
 func outputTokens(turn Turn) int {
 	if turn.Usage.Output > 0 {
 		return turn.Usage.Output
@@ -275,7 +237,6 @@ func (s *Stream) flush() {
 	}
 }
 
-// event writes one server-sent event: an `event:` line where name is set, and its data.
 func (s *Stream) event(name string, data any) {
 	body, err := json.Marshal(data)
 	if err != nil {
@@ -287,10 +248,6 @@ func (s *Stream) event(name string, data any) {
 	fmt.Fprintf(s.w, "data: %s\n\n", body)
 }
 
-// ---- Anthropic Messages ------------------------------------------------------------------------
-
-// anthropicBlock is one content block of an Anthropic answer: how a stream opens it, the deltas
-// that write it, and the block whole, as an answer that is not streamed holds it.
 type anthropicBlock struct {
 	start  map[string]any
 	deltas []map[string]any
@@ -299,9 +256,6 @@ type anthropicBlock struct {
 
 var direct = map[string]any{"type": "direct"}
 
-// anthropicBlocks are turn's blocks, in the order Anthropic writes them: thinking, the server web
-// search and its result, the text (citing the search's first result where it searched), then
-// each tool call. A turn with none of them is one empty text block.
 func anthropicBlocks(turn Turn) []anthropicBlock {
 	var blocks []anthropicBlock
 	if t := turn.Thinking; t != nil {
@@ -376,7 +330,6 @@ func anthropicBlocks(turn Turn) []anthropicBlock {
 	return blocks
 }
 
-// anthropicStop is turn's stop_reason (Turn.Stop).
 func anthropicStop(turn Turn) any {
 	switch {
 	case turn.Stop != "":
@@ -390,7 +343,6 @@ func anthropicStop(turn Turn) any {
 	}
 }
 
-// anthropicMessage is a message object of content and stop, with no usage yet.
 func (s *Stream) anthropicMessage(content []any, stop any) map[string]any {
 	if content == nil {
 		content = []any{}
@@ -401,17 +353,12 @@ func (s *Stream) anthropicMessage(content []any, stop any) map[string]any {
 	}
 }
 
-// The three forms of an Anthropic usage member: a message_start's, with its cache detail and its
-// service and no output detail; a message_delta's, with the output detail alone; and a whole
-// message's, with both.
 const (
 	usageStart = iota
 	usageDelta
 	usageWhole
 )
 
-// anthropicUsage is the usage member of form, with output tokens and turn's thinking tokens and
-// web searches.
 func (s *Stream) anthropicUsage(turn Turn, output, form int) map[string]any {
 	u := map[string]any{
 		"input_tokens":                s.usage.Input,
@@ -455,19 +402,12 @@ func (s *Stream) finishAnthropic(turn Turn) {
 	s.event("message_stop", map[string]any{"type": "message_stop"})
 }
 
-// ---- OpenAI Responses ----------------------------------------------------------------------------
-
-// responsesEvent writes one Responses event of type typ: its members, its sequence number and the
-// model, which the gateway adds to each.
 func (s *Stream) responsesEvent(typ string, members map[string]any) {
 	members["type"], members["sequence_number"], members["model"] = typ, s.seq, s.model
 	s.seq++
 	s.event("", members)
 }
 
-// response is the response object of a Responses event: its status, its output items and, once
-// it ends, its usage, with the members the gateway's answers carry, those that echo the request
-// among them.
 func (s *Stream) response(status string, output []any, usage map[string]any) map[string]any {
 	if output == nil {
 		output = []any{}
@@ -521,16 +461,11 @@ func orRaw(raw json.RawMessage, otherwise string) json.RawMessage {
 	return json.RawMessage(otherwise)
 }
 
-// responsesItem is one output item: the item as response.output_item.added announces it and as
-// response.output_item.done ends it, and the events between.
 type responsesItem struct {
 	added, done map[string]any
 	between     func(s *Stream, index int)
 }
 
-// responsesItems are turn's output items in order: each reasoning item, followed, where it says
-// so, by the next of the turn's calls as a computer_call or a function_call item; then the calls
-// left, as function_call items; then the text, as a message.
 func responsesItems(turn Turn, incomplete bool) []responsesItem {
 	var items []responsesItem
 	calls := turn.Calls
@@ -566,9 +501,6 @@ func responsesItems(turn Turn, incomplete bool) []responsesItem {
 			done:  map[string]any{"type": "function_call", "id": id, "call_id": c.ID, "name": c.Name, "arguments": c.Input, "status": itemStatus},
 			between: func(s *Stream, index int) {
 				s.responsesEvent("response.function_call_arguments.delta", map[string]any{"item_id": id, "output_index": index, "delta": c.Input, "obfuscation": "modelfake"})
-				// The gateway finalizes a call's arguments also where the output bound cut them:
-				// arguments-done carries the arguments as cut, and the item's status says the call
-				// is incomplete (testdata/captured/responses-cut-function-call.sse).
 				s.responsesEvent("response.function_call_arguments.done", map[string]any{"item_id": id, "output_index": index, "arguments": c.Input})
 			},
 		})
@@ -652,8 +584,6 @@ func (s *Stream) finishResponses(turn Turn) {
 	}
 	switch stop {
 	case "incomplete":
-		// The gateway's incomplete response carries its cost and no completed_at
-		// (testdata/captured/responses-incomplete.sse, responses-cut-function-call.sse).
 		r := s.response("incomplete", output, usage)
 		r["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 		s.responsesEvent("response.incomplete", map[string]any{"response": r})
@@ -667,9 +597,6 @@ func (s *Stream) finishResponses(turn Turn) {
 	fmt.Fprint(s.w, "data: [DONE]\n\n")
 }
 
-// ---- Chat Completions ------------------------------------------------------------------------------
-
-// chunk writes one Chat Completions chunk of delta, finish and usage, with the members of extra.
 func (s *Stream) chunk(delta map[string]any, finish string, usage, extra map[string]any) {
 	choice := map[string]any{"index": 0, "delta": delta}
 	if finish != "" {
@@ -685,9 +612,6 @@ func (s *Stream) chunk(delta map[string]any, finish string, usage, extra map[str
 	s.event("", c)
 }
 
-// vertexMetadata are the members the gateway writes beside a Gemini thought signature: Vertex
-// AI's grounding, URL context, safety and citation metadata, none of them holding anything for a
-// turn that searched nothing.
 var vertexMetadata = map[string]any{
 	"vertex_ai_grounding_metadata": []any{}, "vertex_ai_url_context_metadata": []any{},
 	"vertex_ai_safety_ratings": []any{}, "vertex_ai_safety_results": []any{}, "vertex_ai_citation_metadata": []any{},
@@ -738,8 +662,6 @@ func (s *Stream) finishChat(turn Turn) {
 	fmt.Fprint(s.w, "data: [DONE]\n\n")
 }
 
-// chatUsage is the usage chunk's usage, in the form the gateway gives the model's family: Gemini's
-// counts its text tokens and names cached tokens only where there are some.
 func (s *Stream) chatUsage(turn Turn) map[string]any {
 	out := outputTokens(turn)
 	reasoning := 0

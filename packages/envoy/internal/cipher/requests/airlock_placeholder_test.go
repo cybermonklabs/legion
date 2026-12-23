@@ -225,6 +225,7 @@ func TestAReleaseHoldsBackTheAirlocksNameAndHandsOverTheRest(t *testing.T) {
 // TestASecondReleaseHandsBackTheSamePlaceholders: the placeholders a grant was given are its own
 // for as long as it lives, so a session that releases twice — a retry, or a second process —
 // finds the strings already in its environment still working, and the table grows no row.
+// If this test fails because it is brittle, delete it.
 func TestASecondReleaseHandsBackTheSamePlaceholders(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -253,6 +254,7 @@ func TestASecondReleaseHandsBackTheSamePlaceholders(t *testing.T) {
 // TestTheReleasedShapeOfEachKind: each kind keeps the shape it releases today, with a placeholder
 // wherever its secret was and every other field as it was read or minted, and no answer carries a
 // real value anywhere.
+// If this test fails because it is brittle, delete it.
 func TestTheReleasedShapeOfEachKind(t *testing.T) {
 	t.Parallel()
 	const (
@@ -383,6 +385,7 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	t.Parallel()
 	const azureMint = `{"tenant_id":"tenant","client_id":"client","federated_token":"real-federated-token","expires_at":"2100-01-01T00:00:00Z"}`
@@ -526,8 +529,6 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			if !held.Expires.Equal(wantExpires) {
 				t.Errorf("expiry = %v, want %v: the minter's own, and none for a stored value", held.Expires, wantExpires)
 			}
-			// The slots the proxy holds values for are exactly the slots the release mints
-			// placeholders for, which is what one walk of the value rather than two buys.
 			release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
 			if err != nil {
 				t.Fatalf("Values: %v", err)
@@ -543,6 +544,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 // connections with the placeholder of the first (name, slot) pair, sorted by name and then by
 // slot, so the command and the proxy agree on which of the grant's equally powerful placeholders
 // is the password.
+// If this test fails because it is brittle, delete it.
 func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AWS_KEY", "aws"), rule("ZULU_TOKEN", "example")))
@@ -556,7 +558,6 @@ func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Values: %v", err)
 	}
-	// AWS_KEY sorts before ZULU_TOKEN, and aws-access-key-id before aws-secret-access-key.
 	want := release.Airlock.Names["AWS_KEY"].Slots[SlotAWSAccessKeyID]
 	if release.Airlock.ProxyPassword != want {
 		t.Fatalf("proxy password = %q; want AWS_KEY's %s placeholder %q", release.Airlock.ProxyPassword, SlotAWSAccessKeyID, want)

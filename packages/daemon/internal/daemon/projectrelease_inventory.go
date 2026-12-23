@@ -46,13 +46,6 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 	return pods, others
 }
 
-// classifyReleasePod is how the release takes an issue pod, from its claims: left when a
-// suspension that holds is over one of them, the operator's or the project's controller's
-// (heldBy), with the roles and their holder named; read through its launcher (launcherRead) when
-// no role process of it has said it is ready — none ever started, every claim failed, retired or
-// suspended, or its role is starting again — and read through a role otherwise. A pod where only
-// the reviewer runs takes that class too (releaseReads), since its reviewer runs and can be asked
-// (asks); no shim reads it, so its launcher reads it before its delete (read, stopAndDelete).
 func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
 	if why := heldBy(claims); why != "" {
 		return releaseLeaves, why
@@ -63,13 +56,6 @@ func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
 	return releaseReads, ""
 }
 
-// heldBy says which of claims a suspension that holds is over (Claim.RuleHolds: suspended by an
-// operator or by the project's controller, or such a suspension held for its turn), and whose it
-// is: "an operator suspended its <claims>", "the controller suspended its <claims>", or both, ""
-// when none. A claim whose agent name differs from its role is named "role (agent)"
-// (claim.Token.DisplayName) so two agents of one role are distinct. The controller's holds against
-// every rule as the operator's does (supervise's SuspendSource.Holds), so the release leaves such a
-// pod as it leaves one an operator holds, and holds its claims for an operator (hold).
 func heldBy(claims []supervise.ClaimView) string {
 	var byOperator, byController []string
 	for _, c := range claims {
@@ -91,8 +77,6 @@ func heldBy(claims []supervise.ClaimView) string {
 	return strings.Join(why, ", and ")
 }
 
-// runningClaims is every claim of claims whose role process runs and has said it is ready, the
-// roles a release asks, and reads through all but the reviewer.
 func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
 	var running []supervise.ClaimView
 	for _, c := range claims {
@@ -107,8 +91,6 @@ func inTurn(claims []supervise.ClaimView) bool {
 	return slices.ContainsFunc(claims, func(c supervise.ClaimView) bool { return c.State == supervise.StateWorking })
 }
 
-// viewsByIssue is every claim the daemon supervises on an issue, as its machine last published
-// it, by issue and in token order: the inventory's one reading of every pod's claims.
 func (r *projectReleaser) viewsByIssue() map[string][]supervise.ClaimView {
 	byIssue := map[string][]supervise.ClaimView{}
 	for _, m := range r.machines.supervised() {
@@ -123,10 +105,6 @@ func (r *projectReleaser) viewsByIssue() map[string][]supervise.ClaimView {
 	return byIssue
 }
 
-// issueViews is every claim the daemon supervises on issue, as its machine last published it, in
-// token order, read now. It keeps only issue's claims of the machines' lock-free snapshot, as
-// supervisor.claimInTurn does, since it runs at each pod's re-read and inside the runtime's pod
-// lock (stopAndDelete's authorize).
 func (r *projectReleaser) issueViews(issue string) []supervise.ClaimView {
 	if issue == "" {
 		return nil

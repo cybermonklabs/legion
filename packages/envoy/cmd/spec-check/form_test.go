@@ -145,12 +145,6 @@ func notPrinted(n int, got, want, difference string) string {
 	return fmt.Sprintf("not-printed: line %d is %q, and print writes %q there (%s); spec-check print writes each node in that form", n, got, want, difference)
 }
 
-// The tree checker refuses a file that an editor or a tool changed without a person's intent,
-// since one node has one form, and its line then says what to write: the text that print writes at
-// the line that it names, quoted as strconv.Quote quotes it with its line end, so that an invisible
-// change shows too. Each row edits one file of a printed tree one way: a space at the end of a
-// line, CR LF line ends, a byte order mark, other quotes, another order of keys, a comment, a tab,
-// and a final line with no line break.
 func TestNotPrintedSaysWhatToWrite(t *testing.T) {
 	approved := filepath.Join("..", "..", "internal", "dispatch", "specgraph", "testdata", "compare", "one-of-four", "approved.json")
 	content, err := os.ReadFile(approved)

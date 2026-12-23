@@ -39,5 +39,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
     ],
 )

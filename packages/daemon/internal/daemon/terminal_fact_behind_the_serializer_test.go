@@ -17,25 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A claim's failure that queues on the fact serializer for longer than the boot's budget does not
-// stop the daemon: the fact waits its turn and is applied once the serializer is free, as every
-// fact of the intake does (intake.HandlerLimitFor gives a message at least ten minutes for the
-// same wait). The serializer is a queue behind every fact of the project, so a wait of tens of
-// seconds is load and not a fault, and INFRA-3169 measured `pg_advisory_xact_lock` as the
-// costliest statement of its window. A live terminal fact the daemon gives up on is sent to
-// w.failed, which ends the workflow and with it the daemon: a slow fact would then cost a
-// restart, and a restart is what started INFRA-3169.
-//
-// The test holds the serializer until Postgres shows the terminal fact waiting on it (pg_locks,
-// lockwaittest), then frees it, and reads the context the fact was applied under and its
-// transaction's lock_timeout, statement_timeout and transaction_timeout. A context that cannot be
-// cancelled (no Done channel: no deadline, no timer, no caller that cancels it), in a transaction
-// with none of those timeouts, is one that no wait on the serializer can end, however long the
-// facts queued ahead of it take. The bound a live terminal fact had at 52f51bd6, bootTimeout (the
-// bound the boot's replay gives each fact), is a deadline on that context, and a timer that cancels
-// it after bootTimeout is a Done channel: the test fails on either. It does not read a bound that
-// the barrier's take (treelock.Take) would put on its own lock statement alone, which that
-// function's own code is the place to see.
 func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -62,8 +43,6 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 		defer close(applied)
 		w.terminal(failed, supervise.StateFailed)
 	}()
-	// The test's database is its own (isolatedOutboxPool), so a backend of it waiting on an
-	// advisory lock is the terminal fact queued on the serializer the test holds.
 	testwait.Eventually(t, "the terminal fact to wait on the fact serializer", func() bool {
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
@@ -107,12 +86,6 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow(t *testi
 	}
 }
 
-// deadlineReadingFactHandler is outboxFactHandler that also records, for each fact it applies, how
-// far ahead the deadline of the context it applies the fact under lies, where that context has
-// one; whether that context can be cancelled at all (a Done channel), which a timer can do with no
-// deadline; and each lock_timeout, statement_timeout or transaction_timeout its transaction carries
-// other than 0 (none): Postgres ends the transaction's wait on the serializer past any of them, as
-// a deadline would.
 type deadlineReadingFactHandler struct {
 	outboxFactHandler
 	deadlineMu  sync.Mutex

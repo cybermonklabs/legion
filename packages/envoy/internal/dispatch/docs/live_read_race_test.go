@@ -29,14 +29,6 @@ import (
 
 func rules(count int) string { return strings.Repeat("***\n\n", count) }
 
-// Every read of a resident room runs while the room's websocket peers write it. A walk of the live
-// tree takes no lock (YXmlFragment.Children), so a read that walks it beside a peer's update reads
-// that update halfway - a torn tree, or the process's death on a concurrent map read and write -
-// and under -race it is a data race. Each read below runs over and over while a peer types into
-// the document, until enough of its runs have overlapped one of the peer's updates (overlapping),
-// and must take the document's lock for its read or read a copy taken under it. A walk of the tree
-// meets a lock at each text it reads (YXmlText.ToDelta) and none in a run of rules, so the document
-// holds one long enough that a keystroke lands inside the walk.
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
@@ -161,10 +153,10 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
-			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil {
-				t.Fatalf("sweep the live document: %v", err)
+		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
+			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil || ended.Err() != nil {
+				t.Fatalf("sweep the live document while the peer types: %v (the test's give-up: %v)", err, ended.Err())
 			}
 		}
 	})
@@ -263,15 +255,15 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 
 	t.Run("update observer", func(t *testing.T) {
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		time.Sleep(500 * time.Millisecond)
+		first := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		second := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		testwait.Until(t, "the room to apply 200 clocks of each peer's typing", func() (uint64, bool) {
+			typed := min(peerApplied(service, artifactID, first), peerApplied(service, artifactID, second))
+			return typed, typed >= 200
+		})
 	})
 }
 
-// Cold reads never open a room. Another task can still append while they run, advancing the
-// stored stamp under cached hits and shared folds. The reader service must stay roomless and each
-// read must observe one complete stored state.
 func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

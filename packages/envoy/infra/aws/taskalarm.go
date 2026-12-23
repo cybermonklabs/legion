@@ -7,12 +7,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// runningTaskAlarmMinutes is the no-running-task alarm's window, in one-minute periods, each of
-// which must breach. The window is longer than a measured tailnet deployment gap.
 const runningTaskAlarmMinutes = 3
 
-// noRunningTaskAlarm alarms on a service's AWS/ECS CPUUtilization sample count. FILL converts
-// missing minutes into zeros for the expression; missing expression data also counts as breaching.
 func noRunningTaskAlarm(name string, description pulumi.StringPtrInput, cluster, service pulumi.StringOutput) *cloudwatch.MetricAlarmArgs {
 	return &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(name), AlarmDescription: description,
@@ -30,8 +26,6 @@ func noRunningTaskAlarm(name string, description pulumi.StringPtrInput, cluster,
 	}
 }
 
-// clusterNameOf is the name of the cluster arn names, arn:aws:ecs:<region>:<account>:cluster/<name>,
-// or arn itself when it is a name, which an ECS service also takes.
 func clusterNameOf(arn string) string {
 	if _, name, ok := strings.Cut(arn, ":cluster/"); ok {
 		return name
@@ -39,8 +33,6 @@ func clusterNameOf(arn string) string {
 	return arn
 }
 
-// runningTaskAlarmDescription names what, the service's task, and logGroup, its logs. Dispatch can
-// hold its service back with startService; its alarm is then created when the service starts.
 func runningTaskAlarmDescription(what, logGroup string, canHoldBack bool) string {
 	description := what + " ran no task: FILL treats missing ECS CPU samples as zero. " +
 		"In a sandbox the alarm paged about 6 minutes after the last task stops, sometimes after the task has already resumed; an OK action follows when metrics return. " +

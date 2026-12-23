@@ -1,4 +1,3 @@
-// Package testrollback runs migration ways back through a test's own SQL executor.
 package testrollback
 
 import (
@@ -8,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Run executes the ways back above below and at or below through, newest first.
-// A zero through includes every migration above below. Global blocks run once;
-// a block naming <PROJECT> runs once for each project, with its key substituted.
-// The caller supplies the executor so its connection and transaction handling stay local.
 func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {
 	t.Helper()
 	chain, err := migrations.WaysBackAbove(below)

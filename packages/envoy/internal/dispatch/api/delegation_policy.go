@@ -29,9 +29,6 @@ const (
 	delegationResolve         delegationWrite = "resolve"
 )
 
-// A route file's declaration grants its operation to its successor too. A row grants a computation
-// read to each version that mounts it, unless a route file answers for the row: that file's
-// declaration grants the read then, so both versions of one operation admit alike.
 func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
@@ -170,16 +167,12 @@ func delegationMembers(operation delegationWrite) []string {
 	return nil
 }
 
-// A comment's handler delivers to each session or role its body names outside code
-// (validateCommentMentions). A delegated write sends to no agent, so its body may name none.
 func bodyNamesDeliveredParty(body []text.Located) bool {
 	var parties commentParties
 	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.targets) > 0
 }
 
-// Presence, not the last decoded value, decides whether a request attempts another operation.
-// In particular, a duplicate suggestion followed by null is not silently discarded.
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
 	allowed := delegationMembers(route.Delegation)
 	for name := range members {
@@ -193,8 +186,6 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 	if route.DelegationState == "" {
 		return nil
 	}
-	// A map loses identically spelled duplicate states. Read only this discriminator's
-	// occurrences so an earlier forbidden state cannot disappear before the policy sees it.
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return delegationRefusal("a thread resolution requires the resolved state")
@@ -223,8 +214,6 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 	return nil
 }
 
-// The run-header layer can look up a key without entering keyedWrites, so this gate must
-// precede it too. V2's later body layer reuses this decoded request rather than reading twice.
 func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next http.HandlerFunc) http.HandlerFunc {
 	if route.Delegation == "" {
 		return next

@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// dedupeKeyNamesItsEvent's test in packages/contracts/src/envelope.test.ts reads the same rows: the
-// stream's MsgId and every host's dedupe answer one question, so a key either side misjudges is a
-// repeat one of them drops and the other does not, or a distinct event both lose.
 func TestDedupeKeyNamesTheUpstreamEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readDedupeKeys(t)

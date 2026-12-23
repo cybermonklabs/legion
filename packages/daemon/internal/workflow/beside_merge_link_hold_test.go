@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// On the line of the retro beside the merge, the pass of a task's last step moves its issue into
-// merging (startMove). Where the task's own #42 merged before that pass while the issue links
-// acme/deploy#6990, open, the link holds the close (dispatch://INFRA-5910 D4, setHolds).
-// The pass starts one merger and one retro, leaves the issue in merging, and opens no production
-// check. Its control: the same pass with no link takes the merge, starts no merger and one retro,
-// and stands the issue in verifying.
-//
-// The fault it catches: a move that stands the merge step on every merge GitHub made before
-// merging (record.MergedInMerging), whatever holds the close, under which no merger starts while
-// #6990 is open and the issue waits in merging with no role working its set.
 func TestALinkThatHoldsTheCloseStartsTheMergerWhenTheLastStepPassesAfterTheOwnMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

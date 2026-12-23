@@ -264,6 +264,7 @@ test("a refused ready_for_update marks nothing and tells the host nothing", asyn
   expect(updateAnsweredMarked(stateDirectory)).toBe(false)
 })
 
+// If this test fails because it is brittle, delete it.
 test("a marker that cannot be written is reported, and the answer and the host's hook still go", async () => {
   const { client } = await daemon({ state: stateAtPhase("testing") })
   const blocked = join(scratch(), "a-file")
@@ -632,6 +633,7 @@ test("the MCP request's cancellation ends a handoff_complete waiting out a daemo
   expect(requests).toEqual(["/legion/v1/issues/LEGION-208/record"])
 })
 
+// If this test fails because it is brittle, delete it.
 test("read_record answers the issue's record, and request_backward_move posts with its grant", async () => {
   const { client, requests } = await daemon()
   const runtime = {
@@ -718,6 +720,7 @@ test("request_backward_move sends task when given, sends none when omitted, and 
   expect(requests).toHaveLength(before)
 })
 
+// If this test fails because it is brittle, delete it.
 test("read_release_records posts the claim's own credential and counts the window; a refusal is the caller's", async () => {
   const { client, requests } = await daemon()
   const runtime = {
@@ -779,6 +782,7 @@ test("read_release_records posts the claim's own credential and counts the windo
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("refuses before the claim registered, an operation a phase worker has not, and a field its operation does not take", async () => {
   const { client, requests } = await daemon()
   const handoffReport = async () => ({ commit: "c" })

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// deleteTuples takes out of the log every tuple of one relation out of one node, as a writer
-// that never stated it would have left the log. It is this test's own fixture: no production
-// path deletes a tuple.
 func deleteTuples(t *testing.T, database *store.Store, fromKind, fromID, kind string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -25,8 +22,6 @@ func deleteTuples(t *testing.T, database *store.Store, fromKind, fromID, kind st
 	}
 }
 
-// appendTuple states one more fact through the store's own writer: a retraction where asserted
-// is false, which is how the store ends a relation.
 func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
@@ -44,28 +39,9 @@ func appendTuple(t *testing.T, database *store.Store, tuple graphstore.Tuple) {
 	}
 }
 
-// The census holds each row of the three projected kinds to the tuples that answer it, and not
-// to its node row alone. Once a kind's cutover is complete, graph_edges, refs.Edges and
-// refs.BacklinkCounts answer its links from the tuples, so a tuple that is missing or retracted
-// takes a link out of every read while every node row still stands: a census of the node rows
-// alone reads zero differences over a graph that has lost edges.
-//
-// Each case starts from a store the census agrees with (seedAgreeingStore), breaks one link of
-// one row in the store alone, and requires the census to read exactly that row as a difference
-// of its kind, and nothing anywhere else. The pairs are the ones each row states: a block's
-// in_document to its document, a comment's owned_by and anchored_to to the artifacts its
-// artifact_id and its anchor name and its authored_by to the person graphstore.AuthorOf reads
-// off its author, and a block reference's own link under its kind to its far end. The last two
-// cases are the other direction: a link the store states out of a block that no row of that
-// block names, on a block whose rows name another link, and on a block no block_refs row names
-// at all, which the census reads as a live node no row projects. graph_edges answers that link
-// either way, so a node side that began at the block_refs rows would read zero differences.
 func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 	for _, test := range []struct {
 		name string
-		// kind is the census kind that reads the difference, at the row or node at names; lose
-		// breaks the one link in the store alone. node says the difference is a live node no
-		// row projects rather than a row that disagrees with its node.
 		kind string
 		at   func(seeded agreeingStore) string
 		lose func(t *testing.T, database *store.Store, seeded agreeingStore)
@@ -175,20 +151,6 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 	}
 }
 
-// The two block kinds hold a block to what the block index projects of it and to nothing else
-// (R11 and R12 of the spec). A tuple another writer states out of a document's block -
-// a requirement's constrained_by to a constraint - is no link a block_refs row names, so the
-// block_ref kind reads only the kinds refs.IndexBlocks writes there (refs.BlockRefKindsSQL). And
-// a block of a lens's finding, whose id names its lens, is a block node no document holds, so
-// neither block kind reads it (graphstore.FindingIDSQL).
-//
-// Over a store the census agrees with (seedAgreeingStore), the test states both through the
-// store's writer: a constraint node and a constrained_by to it out of the inner block, which
-// holds a block_refs row already and is made a requirement first, since the store's type rule
-// takes a constrained_by out of a requirement block alone (graphstore's pointerRules), and a lens
-// node with a finding block under it, part_of the lens and authored_by the person who wrote the
-// agreeing store's comment. The census reads zero differences in both directions over every kind,
-// and its block line compares as many present nodes as document_blocks holds rows.
 func TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -212,8 +174,6 @@ func TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject(t *te
 			At: at, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}
 	}
-	// The block's type is no part of what the block census compares (its digest is the row's
-	// document and parent), so the census still agrees after it.
 	if tag, err := database.Pool.Exec(ctx, `update document_blocks set type = 'requirement' where node_id = $1`, seeded.inner); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make the inner block a requirement: %d rows, %v", tag.RowsAffected(), err)
 	}
@@ -251,20 +211,11 @@ func TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject(t *te
 	}
 }
 
-// A row that names a node the store holds gone is reported under a cause of its own. R19 has the
-// census assert separately that no gone node holds a projection row, and report each difference
-// by its cause. The outer block's node is moved to gone through the store's writer while its
-// document_blocks row stays, as a version that dropped the block would leave it had the row
-// outlived it. The census must read that one row under the gone cause and nothing else. A census
-// with no gone clause still reports the row, since its node is no live one, but as a row and a
-// node that disagree, which names the wrong defect.
 func TestTheStoreCensusReportsARowWhoseNodeIsGone(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seeded := seedAgreeingStore(t, database)
 
-	// The node is written again with its state alone moved, so every other column stands as the
-	// seed left it and the writer states the one state tuple the move is.
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, refs.BlockNodeKind, seeded.outer)
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("read the outer block's node: held %t, state %q, %v; want it live", held, node.State, err)

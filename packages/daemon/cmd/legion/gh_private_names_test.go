@@ -179,7 +179,6 @@ func TestLegionGhRequiresPrivateNamesRulesForProtectedWrites(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "rules.toml")
 			if tc.name == "cannot be read" {
-				// A directory fails the byte read even when the test runs as root.
 				if err := os.Mkdir(path, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -499,7 +498,6 @@ func TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList(t *testing.T) {
 	if code != 2 || sent != "" || !strings.Contains(stderr, "cannot read the GraphQL request") || readRecord(t, lookup) != "" {
 		t.Errorf("exit %d, sent %q, stderr %q; want a refusal before lookup or write", code, sent, stderr)
 	}
-	// This caller used fields, so any stdin GraphQL invocation is an internal lookup attempt.
 	assertPrivateNamesStdinCalls(t, lookup, 0)
 }
 
@@ -679,7 +677,6 @@ func TestPrivateNamesRecorderKeepsUnrecognizedStdin(t *testing.T) {
 	}
 }
 
-// privateNamesGh keeps destination lookups separate from the forwarded request.
 func privateNamesGh(t *testing.T, workingDir ...string) func(*testing.T, map[string]string, string, ...string) (int, string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -736,7 +733,6 @@ func privateNamesGraphQLStdin() error {
 	if record == "" {
 		return errors.New("GraphQL stand-in has no recording path")
 	}
-	// The guard captures a lookup's stdout, so write the attempt before reading the request.
 	if err := appendPrivateNamesFixtureRecord(record+".calls", []byte("api graphql --input -\n")); err != nil {
 		return err
 	}
@@ -749,7 +745,6 @@ func privateNamesGraphQLStdin() error {
 		OperationName string
 		Variables     struct{ IDs []string }
 	}
-	// A request that escapes the guard must be observable even if the guard cannot parse it.
 	if json.Unmarshal(payload, &request) != nil || !isPrivateNamesLookup(request.Query, request.OperationName) {
 		_, err := fmt.Fprintf(os.Stdout, "api graphql --input -\n%s", payload)
 		return err
@@ -781,8 +776,6 @@ func assertPrivateNamesStdinCalls(t *testing.T, record string, want int) {
 	}
 }
 
-// isPrivateNamesLookup recognizes only the fixture's named, single query. The generated lookup
-// passes all values as variables, so its document needs no string literals or comments.
 func isPrivateNamesLookup(query, operationName string) bool {
 	const name = "PrivateNamesRepositories"
 	if operationName != "" && operationName != name {

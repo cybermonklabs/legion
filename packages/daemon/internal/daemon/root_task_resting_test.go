@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root architect's start task names the roots that rest on the root's approval apart from the
-// decisions it names (workflow.ArchitectStart.Resting, dispatch://INFRA-3320 R8), so a held task
-// the send narrows of its decisions (the daemon's rootTask) still names those roots, as the record
-// shows them then: a task left naming no decision is sent naming them, beside the approval it kept
-// where it kept one and before the first act where the task is of an entry, and is retired only
-// when no such root is left in the workflow and the task is of no entry either.
 func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testing.T) {
 	t.Parallel()
 	const resting = "LEGION-320"
@@ -29,11 +23,7 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 	approval := record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 4}
 	root := record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A"}
-	// The deployment gates spec, so a person approves the step the approval kept is of: a kept
-	// approval is named only while a person approves its step (record.TakesStep).
 	steps := []record.DesignStep{record.DesignStepSpec}
-	// A held task of an entry is the derivation's, so its rewrite carries the first act again: the
-	// fresh tree's, since nothing of this root's tree has run and it holds no gate row.
 	firstAct := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: root, Gate: record.TreeGate{Steps: steps}})
 	for _, tc := range []struct {
 		name     string
@@ -65,7 +55,6 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 			putOutboxGate(t, pool, records, record.OpenOnBasis(record.DesignGate{Issue: resting, ArtifactID: "artifact-320", LatestVersion: 2},
 				record.GateBasis{Issue: heldTaskRoot, ArtifactID: "artifact-310", Version: 3, Approval: record.EventMark{Seq: 40, At: at},
 					Approver: "user:alice", RegisteredAt: at}))
-			// The task named one decision this delivery no longer holds: something else told it.
 			named, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-310/ask/ask-1", At: at,
 				Issue: heldTaskRoot, Decision: record.DecisionAskAnswered, Actor: "user:alice"}}, KeptApproval: tc.approval})
 			if err != nil {

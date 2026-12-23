@@ -521,6 +521,7 @@ describe("keepNatsCredential with a refused live token", () => {
     jest.useRealTimers();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("two refusals are warned of once, drop the token here and in the token client, and trade another", async () => {
     const broker = stubBroker(600);
     const env = podEnvironment(broker.url);
@@ -627,6 +628,7 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refusal of a lapsed token, of one the connection is moving off, of another kind, or the close at the user's expiry drops nothing", async () => {
     let expiresAt = Date.now() + 600_000;
     let moving = false;
@@ -894,6 +896,7 @@ describe("followNatsCredential within a bound", () => {
     return { outcome: () => outcome };
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a new session's token that never comes fails at the trade's share of the bound", async () => {
     const broker = stubBroker(600);
     let session = "ses_from";
@@ -925,6 +928,7 @@ describe("followNatsCredential within a bound", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a connection that never comes back fails at what is left of the bound", async () => {
     const broker = stubBroker(600);
     let session = "ses_from";

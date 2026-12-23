@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// Only a wake after release includes the recreated-workspace notice; a pause keeps the workspace.
 func TestOnlyAReleaseWakeCarriesTheWorkspaceNotice(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakeDelivery} {

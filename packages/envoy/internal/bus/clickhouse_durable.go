@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the subjects
-// each owner publishes its own facts on, not the copies the listener fans out to recipients
-// (notifications.agent.>, the kept lanes): Dispatch's lane, each Legion daemon's state and worker
-// lanes, GitHub's deliveries, the listener's record of a refused message's end, and each program's
-// GitHub API use (contracts.GithubRateTopicPrefix).
 var clickHouseFilters = []string{
 	DispatchTopicPrefix + ">",
 	NotificationTopicPrefix + "legion.*.state",
@@ -89,13 +84,6 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	return nil
 }
 
-// createClickHouseDurable sends the create of ClickHouse's durable with action create, as
-// topology's apply makes a consumer (internal/topology, makeConsumer): the server makes the
-// durable when the stream has none of its name, answers with it when one of its name holds the
-// same configuration, and refuses with jetstream.ErrConsumerExists, changing nothing, when one
-// holds another. nats.go's AddConsumer decides on its own read and then sends a create with no
-// action, which the server takes as an update of a durable made after that read. The declaration
-// goes over as its JSON, the API's configuration in both packages' types.
 func (c *Client) createClickHouseDurable(ctx context.Context, want nats.ConsumerConfig) error {
 	body, err := json.Marshal(want)
 	if err != nil {
@@ -113,10 +101,6 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 	return err
 }
 
-// clickHouseDurableDifferences names each setting of deployed, ClickHouse's durable as the server
-// reports it, that differs from want: its filters (in any order, whichever field holds them),
-// acknowledgement policy, delivery and replay policies, delivery limit, unacknowledged bound and
-// acknowledgement wait. A pull consumer is one with no deliver subject.
 func clickHouseDurableDifferences(deployed, want nats.ConsumerConfig) []string {
 	var differs []string
 	filters := slices.Clone(deployed.FilterSubjects)

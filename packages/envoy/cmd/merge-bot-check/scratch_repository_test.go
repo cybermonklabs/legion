@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// github-stack writes to the repository it names, so it refuses cybermonklabs/legion, in any letter
-// case, and a --repo left to its default, before it sends any request.
 func TestScratchRepositoryRefusesProductionBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int64
@@ -32,11 +30,6 @@ func TestScratchRepositoryRefusesProductionBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// GitHub answers a renamed repository's old name with the repository it now names, and re-sends a
-// write there, so the run judges the repository by the name and id GitHub answers before any other
-// request, and refuses to follow any write GitHub redirects. GitHub leaves the rules of a ruleset
-// that is not active out of main's, so a disabled or evaluate-only ruleset leaves main without the
-// route's rules, and the run refuses before its first write.
 func TestScratchRepositoryLiveGuardsTheRun(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

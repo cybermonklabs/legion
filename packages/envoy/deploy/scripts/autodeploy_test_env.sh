@@ -1,37 +1,17 @@
 # shellcheck shell=bash disable=SC2034,SC2154
-# Sourced by autodeploy_test.sh, after its fixture. It defines the env groups, the cases of how the
-# deployer reads and writes compose/.env - through Compose alone, refusing by name on its standard
-# output, its static check and behavioural row, the staging writer, a stop during the poll, and
-# Compose 2.12.2 - and, above them, the helpers they share. It runs no case itself:
-# autodeploy_test.sh runs one group per run. Each group is a function, group_ and its name with
-# each - as _, whose body is its cases as they stood at the top level, unindented. It shares
-# autodeploy_test.sh's variables, so shellcheck's unused (SC2034) and unassigned (SC2154) warnings
-# are off here.
 
-# with_line NAME LINE drops the lines of compose/.env that begin NAME= and adds LINE at its end.
 with_line() {
   grep -v "^$1=" "$compose/.env" >"$compose/.env.new"
   printf '%s\n' "$2" >>"$compose/.env.new"
   mv "$compose/.env.new" "$compose/.env"
 }
 identity_refusal='neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE'
-# The database URL fresh_env writes, read back rather than spelled again.
 fresh_env
 database_url=$(sed -n 's/^DATABASE_URL=//p' "$compose/.env")
 [[ -n "$database_url" ]] || fail 'fresh_env wrote no DATABASE_URL'
 
-# env_spelling_rows FIRST LAST runs the loop's cases FIRST to LAST, numbered in the order the cases
-# of both files stand, from the .env with neither identity setting (1) to the failed pull (103):
-# the loop's are 2 to 21, and two groups each run a part of them.
 env_spelling_rows() {
 local first=$1 last=$2 row=1
-# The four settings the deployer checks before its backup are read from Compose's own resolution
-# (`docker compose config`, the real binary on the real compose file). For each, as the setting the
-# check depends on alone (the other identity setting taken out first, `drop`): the spellings Compose
-# resolves empty, `NAME=""` and `NAME="${AUTODEPLOY_TEST_UNSET:-}"`, are refused before anything of
-# the deploy runs, naming the setting; the spellings Compose resolves to the value, `export NAME=v`,
-# `NAME=v # a note` and `NAME=${AUTODEPLOY_TEST_VALUE}` with that variable in the deployer's
-# environment, go on to the backup.
 for setting in \
   "ENVOY_ACCOUNT_GOOGLE_AUDIENCE|envoy-listener|$identity_refusal|-" \
   "ENVOY_ACCOUNT_TOKEN_FILE|/srv/dispatch/token|$identity_refusal|ENVOY_ACCOUNT_GOOGLE_AUDIENCE" \
@@ -73,9 +53,6 @@ done
 ((row == 21)) || fail "env_spelling_rows: the loop's cases are rows 2 to $row, and the env-spellings groups run 2 to 21, so a case would run in no group"
 }
 
-# compose_resolves NAME [VAR=value...] prints NAME as Compose resolves it from the test's
-# compose/.env, by the real binary (`docker compose config --environment`), in the environment the
-# deployer had: the VARs a row exported, and no ENVOY_IMAGE_TAG, which the deployer unsets.
 compose_resolves() {
   local name=$1
   shift
@@ -88,13 +65,10 @@ compose_resolves() {
       awk -v key="$name=" 'index($0, key) == 1 && !found { print substr($0, length(key) + 1); found = 1 }'
   )
 }
-# Read the image a plain Compose command would use after the deployer has exited.
 compose_dispatch_image() {
   "$docker_direct" compose -f "$compose/dispatch.compose.yml" config --format json |
     jq -er '.services.dispatch.image'
 }
-# good_deploy NAME VAR=value... deploys with the login check's callback right, so only a check that
-# dials the wrong port, or a write Compose reads otherwise, can stop it. NAME is the row's.
 good_deploy() {
   local name=$1 tag written schema_read
   shift
@@ -111,7 +85,6 @@ good_deploy() {
   [[ "$tag" == "$default_ref" ]] || fail "$name: Compose resolves ENVOY_IMAGE_TAG to '$tag' after the deploy, not '$default_ref'"
   [[ $(grep -cE '^[[:space:]]*(export[[:space:]]+)?ENVOY_IMAGE_TAG[[:space:]]*=' "$compose/.env") == 1 ]] ||
     fail "$name: more than one line sets ENVOY_IMAGE_TAG after the deploy"
-  # The schema record the deployer wrote is the value Compose reads back.
   written=$(sed -n 's/^ENVOY_IMAGE_SCHEMA=//p' "$compose/.env")
   schema_read=$(compose_resolves ENVOY_IMAGE_SCHEMA "$@")
   [[ "$written" == old-image:* && "$schema_read" == "$written" ]] ||
@@ -119,10 +92,6 @@ good_deploy() {
 }
 
 group_env_spellings_1() {
-# A .env with neither of Dispatch's identity settings is refused before anything of the deploy
-# runs: Dispatch's container refuses to start without one and restart-loops, and so would the
-# rollback's, under the same compose file. No backup is taken, compose is not run, and the previous
-# image still serves.
 fresh_env
 sed -i '/^ENVOY_ACCOUNT_GOOGLE_AUDIENCE=/d' "$compose/.env"
 if output=$(deploy_once); then
@@ -145,10 +114,6 @@ env_spelling_rows 11 21
 }
 
 group_env_reads() {
-# A required variable missing a value (here NATS_URLS, `${NATS_URLS:?...}` in the compose file) is
-# Compose's own refusal: the deployer refuses before its backup with Compose's first line. And a
-# DATABASE_URL Compose quotes back in an error (Compose's message about a value with the password in
-# it) keeps the password out of the log: an unclosed quote in the .env makes Compose name the line.
 fresh_env
 sed -i '/^NATS_URLS=/d' "$compose/.env"
 if output=$(deploy_once); then
@@ -168,11 +133,6 @@ no_secret 'Compose'"'"'s refusal of a DATABASE_URL it cannot read'
 [[ "$output" == *"not deploying new-image"* ]] || fail 'deployer did not refuse a DATABASE_URL Compose cannot read'
 printf 'PASS: %s\n' "a DATABASE_URL that Compose cannot read is refused, with its password in no output and no process's arguments"
 
-# A configuration Compose refuses is logged by no text of Compose's: its output can begin with a
-# warning, and can quote a .env line whole. With a `${...}` warning first and NATS_URLS missing, the
-# refusal names NATS_URLS and holds no warning; an unterminated quote around a password with a space
-# in it, or around the agent token, logs neither value, and names the command that shows Compose's
-# message. The python3 step and Compose's timeout each name their cause.
 fresh_env
 sed -i '/^NATS_URLS=/d' "$compose/.env"
 with_line DISPATCH_PORT "DISPATCH_PORT=\${AUTODEPLOY_TEST_UNSET}"
@@ -209,9 +169,6 @@ fi
   fail 'deployer did not name the config timeout'
 printf 'PASS: %s\n' 'a docker compose config that does not answer within 60 s is refused by name, with the command to run'
 
-# A read of the deployed tag that fails is refused by name, before anything of the deploy runs, and
-# never taken for an env file that names no tag. On `d8760c42c9`, whose read swallowed the failure,
-# the deployer reported "Compose resolves no ENVOY_IMAGE_TAG" instead.
 fresh_env
 if output=$(AUTODEPLOY_TEST_ENV_READ_FAIL=1 deploy_once); then
   fail 'deployer deployed when it could not read the deployed tag'
@@ -222,9 +179,6 @@ if [[ "$output" != *"docker compose config exited 1; its message is not shown"*"
 fi
 printf 'PASS: %s\n' 'a failed read of the deployed tag is refused by name before the backup, and never read as no tag'
 
-# Every line the deployer logs is on its standard output, the line of a reader that runs inside a
-# command substitution included, so a host that keeps the standard output alone keeps why the
-# deployed tag could not be read.
 fresh_env
 output=$(AUTODEPLOY_TEST_ENV_READ_FAIL=1 test_stderr_fd=4 deploy_once 4>"$root/stderr") || true
 if [[ "$output" != *"could not read the deployed ENVOY_IMAGE_TAG; not deploying new-image"* ||
@@ -233,7 +187,6 @@ if [[ "$output" != *"could not read the deployed ENVOY_IMAGE_TAG; not deploying 
 fi
 printf 'PASS: %s\n' 'the failed read of the deployed tag is logged on standard output, not on standard error'
 
-# Without `docker compose`, the deployer refuses by name, before its backup.
 fresh_env
 test_real_docker=/bin/false
 if output=$(deploy_once); then
@@ -246,26 +199,20 @@ if [[ "$output" != *"docker compose cannot run"*"not deploying new-image"* ]] ||
 fi
 printf 'PASS: %s\n' 'a docker compose that cannot run is refused by name before the backup'
 
-# DISPATCH_PORT is read as Compose resolves it for the container: quoted, or from the shell through
-# `${...}`, the health and login checks dial the port Dispatch listens on, and a good deploy lands.
 fresh_env
 with_line DISPATCH_PORT 'DISPATCH_PORT="8766"'
 good_deploy 'DISPATCH_PORT="8766"'
 printf 'PASS: %s\n' 'DISPATCH_PORT="8766" is read as Compose resolves it, and a good deploy lands'
 fresh_env
 with_line DISPATCH_PORT "DISPATCH_PORT=\${PORT_FROM_SHELL}"
-# The row's name is the .env line as written, `${...}` unexpanded.
 # shellcheck disable=SC2016
 good_deploy 'DISPATCH_PORT=${PORT_FROM_SHELL}' PORT_FROM_SHELL=9123 AUTODEPLOY_TEST_PORT=9123
 printf 'PASS: %s\n' "DISPATCH_PORT=\${PORT_FROM_SHELL} is read from the deployer's environment as Compose resolves it, and a good deploy lands"
-# The tag an operator wrote as `export ENVOY_IMAGE_TAG="old-image"` is read as old-image, and the
-# deploy's write leaves Compose reading the pinned reference from one line, not the operator's line.
 fresh_env
 with_line ENVOY_IMAGE_TAG 'export ENVOY_IMAGE_TAG="old-image"'
 good_deploy 'export ENVOY_IMAGE_TAG="old-image"'
 [[ "$output" == *"(deployed old-image)"* ]] || fail 'the deployer did not read export ENVOY_IMAGE_TAG="old-image" as old-image'
 printf 'PASS: %s\n' 'export ENVOY_IMAGE_TAG="old-image" is read as old-image, and the deploy leaves one line with the pinned reference'
-# A DISPATCH_PORT Compose resolves to no port is refused before the backup.
 fresh_env
 with_line DISPATCH_PORT 'DISPATCH_PORT=not-a-port'
 if output=$(deploy_once); then
@@ -291,9 +238,6 @@ good_deploy 'a .env whose every raw value differs from Compose'"'"'s resolution'
   AUTODEPLOY_TEST_ORIGIN=http://browser.test:8766 AUTODEPLOY_TEST_PORT_VALUE=9124 AUTODEPLOY_TEST_PORT=9124
 printf 'PASS: %s\n' "a .env whose every raw value differs from Compose's resolution lands a good deploy, so only Compose's reading is read"
 
-# The env file owns the deployed tag: a deployer started with ENVOY_IMAGE_TAG in its environment
-# deploys once, reads the tag it wrote back, and the next pass deploys nothing, where one that let
-# the inherited value win over the file would deploy the same image again on every pass.
 fresh_env
 good_deploy 'a deployer started with ENVOY_IMAGE_TAG=old-image exported' ENVOY_IMAGE_TAG=old-image
 : >"$log"
@@ -304,8 +248,6 @@ if [[ "$output" == *"main has a newer published image"* || -s "$log" ]] || grep 
 fi
 printf 'PASS: %s\n' 'a deployer started with ENVOY_IMAGE_TAG=old-image exported deploys once, and its next pass deploys nothing'
 
-# The writer stages beside the env file, mode 0600, and gives the replacement its target's mode.
-# A symlink's own mode is normally 777; the target's 0600 is what must reach the replacement.
 fresh_env
 target="$root/.env.target"
 mv "$compose/.env" "$target"
@@ -316,8 +258,6 @@ good_deploy 'a .env symlink whose 0600 target keeps the replacement private'
   fail "the 0600 target of a symlinked .env did not keep its replacement private: .env=$(stat -c %a "$compose/.env"), target=$(stat -c %a "$target")"
 printf 'PASS: %s\n' 'a .env symlink to a file of mode 0600 is replaced by a file of mode 0600, and the target keeps 0600'
 
-# A sweep leaves a stage file a live writer may still append, then deletes the one a SIGKILL left
-# over a minute ago. The old sweep deletes the fresh file, so this row fails there.
 fresh_env
 running="$compose/.env.stage.running"
 printf 'keep\n' >"$running"
@@ -356,12 +296,6 @@ left=$(find "$compose" -maxdepth 1 -name '.env.stage.*' | head -n 1)
 [[ -z "$left" ]] || fail "a deployer stopped by TERM at its rename left its staging file: $left"
 printf 'PASS: %s\n' 'a deployer stopped by TERM at its rename leaves no staging file'
 
-# The deployer sets no INT or TERM trap, so one stopped by TERM while it waits out its poll stops at
-# once, where a TERM trap made bash wait for the running `sleep` to end first. The poll is an hour,
-# so a deployer that waits out its sleep stops after an hour and one that does not stops at once;
-# the row's bound, 120 s of the clock (SECONDS), guards only against never, so the load of the box
-# cannot move a run across it. Every process the row starts is stopped by its own process ID.
-# The deploy before it lands new-image, so the poll's pass finds nothing to deploy and sleeps.
 fresh_env
 output=$(AUTODEPLOY_TEST_REDIRECT=http://browser.test:8766/auth/callback deploy_once) || true
 [[ "$output" == *"deployed new-image ("* ]] ||
@@ -371,15 +305,12 @@ job=$!
 poll_sleep=
 deadline=$((SECONDS + 30))
 while ((SECONDS < deadline)); do
-  # The deployer is the background job itself or its one child, and its poll is its `sleep` child.
   for pid in "$job" $(pgrep -P "$job" || true); do
     poll_sleep=$(pgrep -P "$pid" -x sleep) && break 2
   done
   sleep 0.1
 done
 if [[ -z "$poll_sleep" ]]; then
-  # Stop every descendant, deepest first, before the wrapper: a stalled command substitution can
-  # be deeper than the deployer itself.
   tree=()
   descendants() {
     local pid=$1 child
@@ -394,8 +325,6 @@ if [[ -z "$poll_sleep" ]]; then
   done
   kill "$job" 2>/dev/null || true
   wait "$job" || true
-  # A process sent TERM can still be running for a moment, and it is no child of this shell, so
-  # each one gets 5 s of the clock to be gone or a zombie before it counts as one the give-up left.
   alive=()
   for pid in "${tree[@]}"; do
     gone=$((SECONDS + 5))
@@ -426,9 +355,6 @@ wait "$job" || true
 $stopped || fail "a deployer stopped by TERM while it waited out its hour's poll was still running $((SECONDS - termed)) s later"
 printf 'PASS: %s\n' 'a deployer stopped by TERM while it waits out its poll stops at once'
 
-# With the schema already recorded for the serving tag, the deploy's first write of the env file is
-# its tag's, after the new image serves; BACKUPS on another filesystem than the env file changes
-# nothing for it, and the deploy lands with its tag persisted.
 other_fs=$(mktemp -d /dev/shm/autodeploy-test.XXXXXX) || fail 'UNKNOWN: no /dev/shm to put BACKUPS on another filesystem'
 [[ "$(stat -c %d "$other_fs")" != "$(stat -c %d "$compose")" ]] ||
   fail 'UNKNOWN: /dev/shm is on the compose directory'"'"'s filesystem here, so the case was not judged'

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// postHandoff posts body as the session's handoff for phase of issueKey.
 func postHandoff(t *testing.T, handler http.Handler, issueKey, phase, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/handoffs/"+phase, map[string]any{
@@ -33,14 +32,11 @@ func recordedHandoff(t *testing.T, handler http.Handler, issueKey, phase, body s
 	return decodeBody[model.HandoffSummary](t, response)
 }
 
-// sameHandoff reports whether two reads carry one record's metadata. created_at is compared as an
-// instant, since each read decodes a time zone of its own.
 func sameHandoff(a, b model.HandoffSummary) bool {
 	return a.ID == b.ID && a.IssueKey == b.IssueKey && a.Phase == b.Phase && a.Version == b.Version &&
 		a.Author.SameAs(b.Author) && a.CreatedAt.Equal(b.CreatedAt)
 }
 
-// handoffIDs is each record's id, in the order listed.
 func handoffIDs(handoffs []model.HandoffSummary) []string {
 	ids := make([]string, len(handoffs))
 	for index, handoff := range handoffs {
@@ -49,9 +45,6 @@ func handoffIDs(handoffs []model.HandoffSummary) []string {
 	return ids
 }
 
-// fortyKilobyteHandoff is a handoff body of over 40 KB holding what a jsonb column would not
-// keep as written: indentation, a repeated key, escapes spelled as the writer chose (\u00e9, \/)
-// beside the raw character, and the characters an encoder escapes for HTML.
 func fortyKilobyteHandoff() string {
 	var body strings.Builder
 	body.WriteString("{\n  \"schemaVersion\": 1,\n  \"note\": \"a < b && c > d, \\u00e9 é \\/ \\\"quoted\\\"\",\n  \"proof\": [")
@@ -419,11 +412,6 @@ func TestAHandoffThatWaitsCarriesItsWaitsOnItsEvent(t *testing.T) {
 	}
 }
 
-// spilledHandoff is a handoff body of about 200 KB, well inside the 256 KiB cap, that note names,
-// whose request is about 1.2 MB: a < travels as \u003c, six bytes of a JSON string, which is why
-// the handoff write reads handoffRequestLimit rather than a JSON body's megabyte. A request that
-// size is past what the keyed layer holds in memory (keyedBodyInMemory), so its body spills to a
-// temporary file and is read back for the handler.
 func spilledHandoff(note string) string {
 	return `{"note":"` + note + `","proof":"` + strings.Repeat("<", 200_000) + `"}`
 }
@@ -519,8 +507,6 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Drained handoff write", "spec")
 	target := "/api/v1/issues/" + issue.Key + "/handoffs/implement"
-	// A first handoff write under the key that is still running: a row in flight, inside its
-	// lease, held for the request the repeat inside the limit sends again.
 	repeated := httptest.NewRequest(http.MethodPost, target, endlessBody(handoffRequestLimit-1))
 	repeated.Header.Set("Content-Type", "application/json")
 	repeated.SetPathValue("key", issue.Key)
@@ -634,8 +620,6 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 			t.Errorf("%s: status=%d body=%s, want %d %s saying %q", refused.name, answer.Code, answer.Body.String(), refused.status, refused.code, refused.says)
 		}
 	}
-	// The shared token proves no session: naming the daemon's session in the body, it records that
-	// session unproven, which may not write step_session.
 	shared := rig.serve(brokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/test", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": legionDaemonSessionPrefix + brokerTestProject},
 		"body":  `{"head":"abc"}`, "step_session": "ses-tester",
@@ -676,7 +660,6 @@ func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *test
 		}
 	}
 
-	// An agent writing its own step's handoff names no step_session, and the record holds none.
 	own := write(roleToken, "v1", nil)
 	if own.Code != http.StatusCreated {
 		t.Fatalf("a session's own handoff: status=%d body=%s, want 201", own.Code, own.Body.String())

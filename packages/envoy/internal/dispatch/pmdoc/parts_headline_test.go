@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// split is source with each `.`, `:` or `/` between two letters or digits written as a space, as
-// the page statement writes it (searchSentinelLateralSQL in internal/dispatch/api/search.go). It
-// counts an ASCII letter or digit on each side, where the statement's `[[:alnum:]]` under
-// en_US.utf8 counts a letter of any script: SQL splits `日本語.テキスト` and `é.ü`, and this helper
-// does not. The multibyte row keeps `日本語.テキスト` unsplit, which its answer does not depend on.
 func split(source string) string {
 	out := []byte(source)
 	alnum := func(at int) bool {
@@ -26,19 +21,6 @@ func split(source string) string {
 	return string(out)
 }
 
-// PartsHeadline writes the headline ts_headline cut from the split text as ts_headline would write
-// it for the source: the separators the split put back, each tag of the source as one space, and
-// the sentinels where the headline holds them. A tag in the cut is the case SearchSnippet cannot
-// place otherwise, since it reads no headline that holds a byte of a tag, and the source then
-// reaches the reader as the raw cut, unwidened and able to start inside a link. It answers no
-// headline, so the first one stands, where the texts differ in length, where the cut stands
-// nowhere in the split text's view, where the parser reads different tags in the two texts, and
-// where a sentinel is empty.
-//
-// Negative controls, each seen failing: a version that copies the source's own bytes over the
-// cut's range answers `<b>` in full for the tag rows, which SearchSnippet cannot place; one that
-// reads the split text's tags alone answers the two angled rows with the source's bytes written
-// over by the view's spaces.
 func TestPartsHeadline(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\ue000", "\ue001"
@@ -53,10 +35,6 @@ func TestPartsHeadline(t *testing.T) {
 			want:     "Refit R:DS-wq-queue." + mark("slub") + "-flushwq-fallible.1 now",
 			ok:       true,
 		},
-		// The substitution starts a tag's attributes with the space it writes, so the split holds
-		// a tag where the source holds none. Its view writes one space for bytes the source
-		// writes in full, so no range of the source stands for the cut, and the first headline
-		// must stand.
 		"a split that makes a tag of an angled path": {
 			source:   "Clone <org/repo> and read search.go now",
 			headline: "Clone   and read " + mark("search") + " go now",
@@ -83,8 +61,6 @@ func TestPartsHeadline(t *testing.T) {
 			want:     "Note   and users:" + mark("read") + ".email again",
 			ok:       true,
 		},
-		// The ASCII separators alone are split here; `日本語.テキスト` stands as the source writes it,
-		// where SQL would split it too (the helper's note above).
 		"multibyte text before the name": {
 			source:   "Prüfe café: packages/envoy/search.go für 日本語.テキスト",
 			headline: "Prüfe café: packages envoy " + mark("search") + " go für 日本語.テキスト",
@@ -128,12 +104,6 @@ func TestPartsHeadline(t *testing.T) {
 	})
 }
 
-// A headline PartsHeadline wrote for a source whose cut holds a tag is one SearchSnippet sets back
-// into that source: the snippet holds the marked word and the whole of the link the cut began
-// inside, since the placement widens the cut to the link's own text.
-//
-// Negative control: the version that copied the source's own bytes answers the tag in full,
-// SearchSnippet places it nowhere, and its snippet is the cut alone, starting inside the link.
 func TestPartsHeadlineIsSetBackIntoASourceHoldingATag(t *testing.T) {
 	t.Parallel()
 	const start, stop = "\ue000", "\ue001"
@@ -148,7 +118,6 @@ func TestPartsHeadlineIsSetBackIntoASourceHoldingATag(t *testing.T) {
 	if strings.Contains(placed, "<b>") {
 		t.Errorf("the headline holds the tag in full: %q", placed)
 	}
-	// The snippet keeps the sentinels; api's markSnippet writes them as <mark> afterwards.
 	snippet := SearchSnippet(placed, source, start, stop, DisplayBody).Markdown
 	if !strings.Contains(snippet, start+"search"+stop) {
 		t.Errorf("the snippet marks no search: %q", snippet)

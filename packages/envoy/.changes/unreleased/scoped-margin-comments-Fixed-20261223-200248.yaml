@@ -1,0 +1,5 @@
+kind: Fixed
+body: The issue margin downloads comment threads for the document it displays instead of all comments on the issue.
+time: 2026-12-23T20:02:48Z
+custom:
+  Issue: INFRA-5939

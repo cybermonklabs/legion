@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child of a running tree whose record never left todo, while its phase went on to implementing,
-// is the shape 12 issues of a deployment stood in: the board read todo for hours of work (read
-// 2026-11-07, dispatch://INFRA-714 R2). The repair takes it: the status of the issue's phase is
-// written to Dispatch and the record is put level with it in the same transaction, so the next run
-// finds nothing to repair. The tree's own lifecycle is what says it runs, not the root's slot
-// (dispatch://INFRA-980): a running root can hold no slot, as while it waits on another issue
-// (blockers.waitsOf), so a repair that read the root's slot passed such a child over, which is
-// why the deployment's twelve stood.
 func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -40,7 +32,6 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "the running root", Phase: phase.Accepting,
 		Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true})
 	putOutboxIssue(t, pool, records, stranded)
-	// The fixture seeds no slot for the root, as when it waits on another issue; its child holds one.
 	putStatusRepairSlot(t, pool, records, stranded.Key)
 	openStatusRepairLifecycle(t, pool, records, "LEGION-208")
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -63,10 +54,6 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 		t.Fatalf("the stranded child's record = %+v, want the status of its phase", got)
 	}
 
-	// The board carries the issue's phase now. The record's own DispatchStatus still reads todo
-	// until Dispatch's event of that write arrives, so the next turn queues the row again and the
-	// outbox writes nothing more — the cost TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite
-	// records, which the repair of a stranded child pays once, not a second write over a person.
 	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-2", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the second tick: %v", err)
 	}
@@ -78,8 +65,6 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	}
 }
 
-// openStatusRepairLifecycle opens tree's lifecycle under the workflow's authority without granting
-// it a slot: a running root can hold none, as while it waits on another issue.
 func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.Store, tree string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -97,12 +82,6 @@ func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.St
 	}
 }
 
-// The repair compares the status the record holds for Dispatch against the status of the issue's
-// phase, and the record can be stale: Dispatch already shows the phase's status, and the event
-// that would have told the record so never reached the daemon. The repair queues a row on every
-// turn then, and the outbox writes none of them, because Dispatch already shows what the row would
-// write. That is the cost the design accepts for reading one field of the record rather than the
-// board, and this test is what records it.
 func TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -137,11 +116,6 @@ func TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite(t *testing.T) {
 	}
 }
 
-// A person moved the issue to testing and the daemon never consumed that event, so the record
-// holds the todo it saw before. The repair queues the in_progress of the issue's phase against
-// that todo, and the outbox writes nothing: Dispatch shows neither the row's status nor the status
-// the row was queued against, which is the guard that keeps a stale row off a person's move. The
-// record and the board both stay where they were.
 func TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -174,10 +148,6 @@ func TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw(t *testing.T) 
 	}
 }
 
-// The outbox finishes a status write it did send without touching the status the record holds for
-// Dispatch. That field moves only when Dispatch tells the daemon what it shows — the write's own
-// event, or a boot listing — so the record still reads todo here, and the next repair run queues
-// the write again until that event arrives.
 func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -207,18 +177,12 @@ func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
 	}
 }
 
-// staleStatusIssue is the one issue of these tests, a root of its own tree, standing in at, with
-// the record's own status and the status the record holds for Dispatch.
 func staleStatusIssue(at phase.Phase, status, shown string) record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "the issue whose status write was lost", Phase: at,
 		Generation: 1, Status: status, DispatchStatus: shown, Rank: "U", HandedOver: true, LastDispatchSeq: 1}
 }
 
-// putStatusRepairSlot grants the issue's slot and opens its tree's lifecycle under the workflow's
-// authority, as admission's own promotion does in one transaction. The lifecycle, not the slot
-// row, is what says a tree runs (record.TreeRuns, which the repair reads), so a fixture that
-// granted a slot and nothing else would describe a tree the daemon reads as never opened.
 func putStatusRepairSlot(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {

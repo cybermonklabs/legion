@@ -18,10 +18,6 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-7"}})
 	other := stagingDayRow(t, db, "acme/other", day, []mergebot.Member{{Number: 8, Head: "head-8"}})
-	// One row per unit: a pull request merged by its own call, confirmed after midnight; one found
-	// done; one refused, with its failure posted; a two-layer stack; a success posted after
-	// midnight and not yet confirmed; the drained row; a row written and not yet posted. Rows of
-	// another repository and of the next day stay out.
 	seedExec(t, db, "merge journal", `insert into merge_bot_merges(repo,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_kind,refused_reason,refused_at,failure_posted_at,stack_request,layers) values
 		('acme/widgets',$1,'success_posted','main-5',$3::timestamptz - interval '2 hours',$3::timestamptz - interval '119 minutes',$3::timestamptz - interval '59 minutes','','',null,null,'','[{"number":6,"head":"head-6","commit":"squash-6"}]'),
 		('acme/widgets',$1,'success_posted','squash-6',$3::timestamptz - interval '3 hours',$3::timestamptz - interval '30 minutes',null,'','',null,null,'','[{"number":14,"head":"head-14","commit":""}]'),
@@ -34,7 +30,6 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 		('acme/widgets',$1,'merge','squash-12',$3::timestamptz + interval '5 hours',null,null,'','',null,null,'','[{"number":13,"head":"head-13","commit":""}]'),
 		('acme/other',$2,'success_posted','base',$3::timestamptz,$3::timestamptz,$3::timestamptz,'','',null,null,'','[{"number":8,"head":"head-8","commit":"squash-8"}]'),
 		('acme/widgets',$1,'merge','squash-12',$3::timestamptz + interval '25 hours',null,null,'','',null,null,'','[{"number":10,"head":"head-10","commit":""}]')`, id, other, day.Add(time.Hour))
-	// Each row's id, by its bottom layer's number, or "drained".
 	ids := map[string]int64{}
 	rows, err := db.Pool.Query(t.Context(), `select id,coalesce(layers->0->>'number','drained') from merge_bot_merges where repo='acme/widgets'`)
 	if err != nil {
@@ -55,7 +50,6 @@ func TestMergeBotJournalAnswersOnlyTheRequestedRepositoryAndDay(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("journal = %d %s", response.Code, response.Body.String())
 	}
-	// The answer is compared whole, key by key, because clients read these fields by name.
 	layer := func(number int, commit, landed string) string {
 		return fmt.Sprintf(`{"number":%d,"head":"head-%d","commit":%q,"landed_at":%s}`, number, number, commit, landed)
 	}

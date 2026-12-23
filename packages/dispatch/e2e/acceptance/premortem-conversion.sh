@@ -1,48 +1,4 @@
 #!/usr/bin/env bash
-# Drives the pre-mortem conversion end to end against a running server (check
-# c-premortem-conversion, spec requirement r-premortem-nodes and requirement r-reasoning-tree of
-# cybermonklabs/legion#3142). It seeds an issue to stand for ACME-1098, the capture's issue, with
-# a verification document of two checks and a markdown document holding
-# the markdown of the capture e2e/fixtures/acme-1098-premortem.json, and writes its own map file,
-# which names one check of that issue for risk 8 and no check for any other risk, risk 3 among them.
-# It runs `envoy-dispatch premortem-convert --dry-run` on that document with DATABASE_URL=$STORE_DSN
-# as a prefix of that one command, reads what it would write and the issue's documents and lenses
-# unchanged; then runs the command for real and reads, through GET /api/v1/lenses and
-# GET /api/v1/references, one lens under the issue with the verdict and both closing sections and its
-# has_kind tuple to dispatch://lens_kind/pre-mortem, eleven risks flat under it, each compared with
-# the fixture's section, each at its own dispatch://risk/<uuid> and at no
-# dispatch://<KEY>/premortem#risk-<n>, risk 8 prevented by the check the map names and risk 3 by
-# nothing. It seeds a second issue with the same document and calls
-# POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert three times: with one entry more,
-# for risk 11, which is refused naming that entry and writes nothing; with dry_run, which answers
-# what it would write and writes nothing; and for real, whose lens and risks it compares by content
-# with the command's. Between the first call and the second, a map that names for risk 5 the check
-# of an issue of another project, which the run creates, is refused naming the risk and the check:
-# by the command, which exits 1 naming them, and by the route, 400 INVALID_POINTER,
-# each with a dry run and without; after each, psql on STORE_DSN counts no node or tuple of that
-# conversion more than before it, the issue's lenses and document list are unchanged, and the
-# document's address still answers the document. Through psql on STORE_DSN it reads one moved_to
-# tuple from each document's address to its own lens. Last it reads each document absent from its
-# issue's document list and its old address answering a redirect to its lens, and walks down from
-# that lens to a risk. It greps no document: each read is a route's JSON or a row.
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key), STORE_DSN (the server's own database,
-# which the command writes and psql reads; never DATABASE_URL, which a local Dispatch reads too) and
-# optionally DISPATCH_E2E_SERVER_BIN (the envoy-dispatch binary to run premortem-convert with,
-# default $TMPDIR/bin/envoy-dispatch, this head's build). Every route write is the agent bearer's,
-# acting for a session of this run's own; the command writes as the server's own credential. It
-# closes the issues it wrote when the run ends, also when a check fails. The other project it
-# creates takes PROJECT's default assignee as its own, and stays on the server, since no route
-# removes a project. Each unmet input is exit 2.
-#
-# The first line is `PASS: premortem-conversion.sh the catalogue holds its ten kinds`, read before
-# any lens is written. Each passing check prints `PASS: <section> <what>`; the first failing one
-# prints `FAIL: <section> <what>: <observed>` and the script exits 1. The last line is
-# `PASS: premortem-conversion.sh complete`.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq variables, not shell ones
 set -euo pipefail
@@ -88,8 +44,6 @@ readonly fixture
 stamp="$(date +%s)-$$"
 readonly stamp
 readonly session="premortem-conversion-$stamp"
-# The ten kinds the catalogue's migration seeds, those of the lens research the catalogue is seeded
-# from (a record outside this repository).
 readonly seeded_kinds='["best-practice","boring-solution","botec","conway","first-principles","inversion","pre-mortem","reversibility","second-order","trade-off"]'
 readonly lens_kind=dispatch://lens_kind/pre-mortem
 
@@ -112,8 +66,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# send METHOD PATH [JSON]: sends METHOD PATH with the bearer in $work/auth; the answer's body goes
-# to $work/body and its HTTP status to $status.
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
@@ -121,24 +73,18 @@ send() {
     "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 
-# actor: the session every route write of this run acts for.
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 
-# references SECTION WHAT DIRECTION ADDRESS [KIND]: GET /api/v1/references with DIRECTION (from or
-# to) at ADDRESS, kept to the edge kind KIND where it is given.
 references() {
   send GET "/api/v1/references?$3=$(q "$4")${5:+&kind=$5}"
   want_status 200 "$1" "$2"
 }
 
-# lenses_on SECTION WHAT ADDRESS: GET /api/v1/lenses?on=ADDRESS.
 lenses_on() {
   send GET "/api/v1/lenses?on=$(q "$3")"
   want_status 200 "$1" "$2"
 }
 
-# documents SECTION KEY FILE: the issue KEY's document list (GET /api/v1/issues/{key}/artifacts),
-# each document by its address, name and kind with the numbers of its versions, sorted, in FILE.
 documents() {
   send GET "/api/v1/issues/$2/artifacts"
   want_status 200 "$1" "read the document list of $2"
@@ -146,16 +92,12 @@ documents() {
     fail "$1" "read the document list of $2" "unreadable: $(body)"
 }
 
-# snapshot SECTION KEY NAME: keeps the issue KEY's document list and its lenses as NAME, the record
-# a call that writes nothing is held to (unchanged).
 snapshot() {
   documents "$1" "$2" "$work/$3-documents.json"
   lenses_on "$1" "read the lenses on $2" "dispatch://$2"
   jq -cS '.' "$work/body" >"$work/$3-lenses.json"
 }
 
-# unchanged SECTION WHAT KEY NAME: the issue KEY's lenses and its document list read as the
-# snapshot NAME holds them.
 unchanged() {
   lenses_on "$1" "read the lenses on $3" "dispatch://$3"
   jq -cS '.' "$work/body" >"$work/lenses-now.json"
@@ -169,16 +111,12 @@ unchanged() {
   pass "$1" "$2: the document list of $3 is unchanged: $(jq -c '[.[].ref_key]' "$work/documents-now.json")"
 }
 
-# upload SECTION WHAT KEY NAME FILE: writes FILE as the next version of the issue KEY's document
-# NAME, its answer in $work/body.
 upload() {
   send POST "/api/v1/issues/$3/artifacts" "$(jq -cn --arg n "$4" --rawfile c "$5" --argjson a "$(actor)" \
     '{name: $n, content: $c, actor: $a}')"
   want_status 201 "$1" "$2"
 }
 
-# create_issue SECTION WHAT TITLE SPEC-FILE: creates an issue in $project, sets $key to it and adds
-# it to the issues closed at exit.
 create_issue() {
   send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg t "$3" --rawfile s "$4" --argjson a "$(actor)" \
     '{project: $p, title: $t, spec: $s, force: true, actor: $a}')"
@@ -187,16 +125,11 @@ create_issue() {
   keys+=("$key")
 }
 
-# run_convert ARGS…: runs `envoy-dispatch premortem-convert ARGS` with DATABASE_URL=$STORE_DSN as a
-# prefix of that one command, what it prints in $work/command.out and its errors in
-# $work/command.err, and sets code to its exit status.
 run_convert() {
   code=0
   DATABASE_URL="$database_url" "$server_bin" premortem-convert "$@" >"$work/command.out" 2>"$work/command.err" || code=$?
 }
 
-# premortem_convert SECTION WHAT ARGS…: runs the command (run_convert); it exits 0 and prints its
-# report, which goes to $work/body.
 premortem_convert() {
   local section="$1" what="$2" code
   shift 2
@@ -209,12 +142,8 @@ premortem_convert() {
   pass "$section" "$what"
 }
 
-# heading_of NUMBER: the heading the capture records for risk NUMBER.
 heading_of() { jq -r --argjson n "$1" '.[] | select(.number == $n) | .heading' "$work/expected-risks.json"; }
 
-# map_file JSON FILE: writes the map JSON holds, a list of {risk, checks, reason}, as the map file
-# FILE the command reads: a line for each entry, its risk, its checks or none and its reason
-# separated by tabs, under a comment line and a blank line, which the command skips.
 map_file() {
   {
     printf '# risk\tchecks\treason\n\n'
@@ -222,10 +151,6 @@ map_file() {
   } >"$2"
 }
 
-# What the store holds of a conversion of the document :'ref_key' of the issue :'key', each count
-# over every row, retracted ones too: the lenses under the issue, the risks under them, the tuples
-# out of either, the prevented_by tuples at the block :'check', the tuples out of the document's
-# address, and the lens and risk nodes that hang under nothing at all.
 readonly conversion_census="with lenses as (
     select distinct from_id as id from graph_tuples
     where kind = 'part_of' and from_kind = 'lens' and to_kind = 'issue' and to_id = :'key'),
@@ -243,8 +168,6 @@ readonly conversion_census="with lenses as (
     'lenses_and_risks_under_nothing', (select count(*) from graph_nodes n where n.kind in ('lens', 'risk')
       and not exists (select 1 from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id and t.kind = 'part_of')))"
 
-# refused_convert SECTION WHAT ARGS…: runs the command (run_convert) on the map file
-# $work/far-map.tsv; it exits 1, naming the risk, risk 5, and the check of another project.
 refused_convert() {
   local section="$1" what="$2" code
   shift 2
@@ -256,10 +179,6 @@ refused_convert() {
   pass "$section" "$what: $(<"$work/command.err")"
 }
 
-# untouched SECTION WHAT: after WHAT, the store holds no node or tuple of a conversion of the
-# second issue's document more than census_before, its count before the first refused call; the
-# issue's lenses and document list read as the snapshot key2 holds them; and the document's
-# address still answers the document, not a redirect.
 untouched() {
   with_vars "$1" "count what the store holds of a conversion of $document2 after $2" "$conversion_census" \
     "key=$key2" "ref_key=$ref_key2" "check=$far_node"
@@ -272,15 +191,6 @@ untouched() {
     "$(jq -cn --arg d "$document2" '{kind: "artifact", ref: $d}')" '.node | {kind, ref}'
 }
 
-# The verdict of a lens a conversion writes, held to the capture word for word: the capture's
-# verdict, then each closing section under its own heading, as the document itself writes the two
-# at its end - "## <heading>", a blank line, the section, and a blank line before the next - which
-# setup reads equal to the document's own text from the first of those headings to its end.
-# Nothing is normalised, because nothing stands between the two: the store keeps the verdict as one
-# string attribute of the lens node, which the lens read answers as stored (api/lens_read.go reads
-# attributes->>'verdict'), and the report carries the string the conversion wrote. `.` is the
-# verdict; $e[0] is $work/expected-verdict.json, whose `whole` is the text it must be. A verdict
-# that differs is shown from its first different character, beside the capture's text from there.
 readonly verdict_filter='. as $v | $e[0].whole as $w
   | if $v == $w then "word for word"
     elif ($v | type) != "string" then {verdict: $v}
@@ -291,11 +201,6 @@ readonly verdict_filter='. as $v | $e[0].whole as $w
     end'
 readonly verdict_carried='"word for word"'
 
-# would_write SECTION KEY DOCUMENT: the report in $work/body is a dry run's of the document
-# DOCUMENT of the issue KEY: the lens it would write, of kind pre-mortem under the issue, with the
-# verdict and both closing sections and no address; the eleven risks, each with its section's
-# heading, early warning and prevention and no address; and the one prevented_by tuple of the map,
-# from risk 8 to the check.
 would_write() {
   expect "$1" "the dry run reports the document $3, read and not moved, and a lens of kind pre-mortem under $2 at no address" \
     "$(jq -cnS --arg d "$3" --arg on "dispatch://$2" \
@@ -311,7 +216,6 @@ would_write() {
   expect "$1" "it names no address for a risk it would write" '[]' '[.risks[] | select(.address != null) | .number]'
 }
 
-# --- the catalogue ------------------------------------------------------------------------------
 
 send GET /api/v1/schema/blocks
 want_status 200 "$driver" "read the catalogue"
@@ -321,12 +225,7 @@ held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$wa
   fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
 pass "$driver" "the catalogue holds its ten kinds"
 
-# --- setup: the capture, the issue standing for ACME-1098, its documents and the map -------------
 
-# What the capture records of each risk's section and of the document's closing sections, read out
-# of its markdown: a section runs from its heading to the next heading of its level or above, and an
-# early warning or a prevention is the list item that opens with its label in bold, with the lines
-# that continue it.
 jq -j '.document.markdown' "$fixture" >"$work/premortem.md"
 readonly document_name="graph-premortem.md"
 [[ "$(jq -r '.document.name' "$fixture")" == "$document_name" ]] ||
@@ -343,9 +242,6 @@ jq -cS '
   [.risks[] | {number: .index, heading: .title,
     early_warning: (.markdown | item("Early warning:")), prevention: (.markdown | item("Prevention:"))}] | sort_by(.number)' \
   "$fixture" >"$work/expected-risks.json" || fail setup "read each risk's section out of the capture" "jq refused $fixture"
-# The verdict a conversion writes on its lens (verdict_filter): the capture's verdict, then each
-# closing section under its own heading. Beside it, what setup holds it to: the document's own
-# Verdict section, and the document's own text from the first closing heading to its end.
 jq -cS '
   def section(heading): split("\n") as $l
     | ([range(0; $l | length) | select($l[.] | heading)] | first) as $at
@@ -416,9 +312,6 @@ jq -e --rawfile md "$work/premortem.md" '.markdown == $md' "$work/body" >/dev/nu
   fail setup "$document1 holds the capture's markdown, character for character" "it holds $(jq -c '.markdown | .[0:200]' "$work/body")…"
 pass setup "wrote $document1, which holds the capture's markdown character for character"
 
-# The map, one entry for each risk: risk 8 to the one check, and every other risk, risk 3 among
-# them, to none. The file lists them from risk 10 down, since a map is read in any order, under a
-# comment line and a blank line, which the command skips; the route's body lists the same entries.
 jq -cn --arg c "$check" '[range(10; -1; -1) as $n
   | {risk: $n, checks: (if $n == 8 then [$c] else [] end),
      reason: (if $n == 8 then "c-visibility-kinds fails a node kind that answers through no visibility predicate."
@@ -427,7 +320,6 @@ jq -cn --arg c "$check" '[range(10; -1; -1) as $n
 map_file "$work/map.json" "$work/map.tsv"
 pass setup "wrote the map file: risk 8 to $check, risk 3 and every other risk to none"
 
-# --- C1: the command's dry run ------------------------------------------------------------------
 
 snapshot C1 "$key1" key1
 premortem_convert C1 "envoy-dispatch premortem-convert --issue $key1 --artifact $slug1 --prevented-by <map> --dry-run exits 0" \
@@ -436,7 +328,6 @@ cp "$work/body" "$work/command-dry-run.json"
 would_write C1 "$key1" "$document1"
 unchanged C1 "after the dry run" "$key1" key1
 
-# --- C2: the command's conversion: one lens and eleven risks flat under it ----------------------
 
 premortem_convert C2 "envoy-dispatch premortem-convert --issue $key1 --artifact $slug1 --prevented-by <map> exits 0" \
   --issue "$key1" --artifact "$slug1" --prevented-by "$work/map.tsv"
@@ -488,7 +379,6 @@ for number in $(jq -r '.[].number' "$work/expected-risks.json"); do
     '{parent: .node.parent.ref, part_of: [.edges[] | select(.kind == "part_of") | .node.ref]}'
 done
 
-# --- C3: the risks' addresses, risk 8's check and risk 3's nothing -------------------------------
 
 cp "$work/lens1.json" "$work/body"
 expect C3 "each risk is at an address of its own, dispatch://risk/<uuid>" true \
@@ -517,7 +407,6 @@ expect C3 "$check exists: a live block of $verification" \
   "$(jq -cnS --arg d "$verification" '{document: $d, kind: "block", state: "live"}')" '.node | {document, kind, state}'
 expect C3 "the backlinks of $check hold risk 8 through its prevented_by tuple" "[[\"prevented_by\",\"$risk8\"]]" \
   '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
-# The absence beside its control: the same read of risk 8 found its tuple.
 references C3 "read the prevented_by tuples of risk 3, $risk3" from "$risk3" prevented_by
 expect C3 "risk 3 reads as prevented by nothing" '[]' '[.edges[] | .node.ref]'
 cp "$work/lens1.json" "$work/body"
@@ -527,7 +416,6 @@ expect C3 "the lens read answers risk 8 prevented by $check and every other risk
 expect C3 "the lens read answers risk 3 prevented by nothing" '[[]]' --arg r "$risk3" \
   '[.risks[] | select(.address == $r) | .prevented_by]'
 
-# --- R1: the route refuses an entry for a risk the document does not hold -----------------------
 
 cat >"$work/spec2.md" <<'SPEC'
 The second issue of this run, whose pre-mortem the route converts.
@@ -554,7 +442,6 @@ expect R1 "the refusal is ARTIFACT_INPUT" '"ARTIFACT_INPUT"' '.code'
 expect R1 "the refusal names the entry, the twelfth, and its risk, 11" true \
   '.error | test("\\b12\\b") and test("\\b11\\b")'
 
-# --- F: a map naming a check of another project, refused by the command and by the route -------
 
 send GET "/api/v1/issues/$key2"
 want_status 200 F "read $key2"
@@ -575,7 +462,6 @@ readonly far_line
 [[ "$far_line" =~ ^[0-9]+$ ]] || fail F "write the map file naming $far_check for risk 5" "it holds: $(<"$work/far-map.tsv")"
 pass F "wrote the map file naming, on its line $far_line, the check $far_check of $other_project for risk 5"
 
-# The census beside its control: it counts the conversion the command wrote on the first issue.
 with_vars F "count what the store holds of the conversion of $document1" "$conversion_census" \
   "key=$key1" "ref_key=$ref_key1" "check=$far_node"
 jq -e '.lenses == 1 and .risks == 11 and .tuples_out_of_them > 0 and .tuples_out_of_the_document > 0' \
@@ -610,7 +496,6 @@ for dry_run in true false; do
     '{code, names_risk_5: (.error | test("\\brisk 5\\b")), names_the_check: (.error | contains($c))}'
 done
 
-# --- R2: the route's dry run --------------------------------------------------------------------
 
 send POST "$route" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" '{prevented_by: $m[0], dry_run: true, actor: $a}')"
 cp "$work/body" "$work/route-dry-run.json"
@@ -630,7 +515,6 @@ references R2 "read $document2, its old address" to "$document2"
 expect R2 "$document2 still answers the document after the dry run" \
   "$(jq -cn --arg d "$document2" '{kind: "artifact", ref: $d}')" '.node | {kind, ref}'
 
-# --- R3: the route's conversion, compared with the command's by content -------------------------
 
 send POST "$route" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" '{prevented_by: $m[0], actor: $a}')"
 want_status 200 R3 "the call with the eleven entries and no dry_run converts $document2"
@@ -641,8 +525,6 @@ expect R3 "the route reports the lens $lens2 it wrote under $key2, and the docum
   "$(jq -cnS --arg d "$document2" --arg l "$lens2" --arg on "dispatch://$key2" \
     '{already_converted: false, document: $d, dry_run: false, kind: "pre-mortem", moved_to: $l, on: $on}')" \
   '{dry_run, already_converted, document: .document.address, moved_to: .document.moved_to, kind: .lens.kind, on: .lens.on}'
-# By content alone: the command writes as the server and the route as its caller, so the
-# addresses, made_by, the author and the time differ.
 readonly report_content='{lens: {kind: .lens.kind, verdict: .lens.verdict},
   risks: [.risks[] | {number, heading, early_warning, prevention, prevented_by, reason}]}'
 expect R3 "the route reports the lens and the eleven risks the command reported, each compared by content" \
@@ -663,7 +545,6 @@ expect R3 "the route's nodes are new: $lens2 is not $lens1, and no risk of eithe
   --slurpfile one "$work/lens1.json" \
   '.address != $one[0].address and ([.risks[].address] - [$one[0].risks[].address] | length) == 11'
 
-# --- M: the moved_to tuples, read through psql on STORE_DSN -------------------------------------
 
 for converted in 1 2; do
   case "$converted" in
@@ -679,7 +560,6 @@ for converted in 1 2; do
   pass M "one moved_to tuple runs from $document's address to its own lens $lens"
 done
 
-# --- D: each document retired, its old address a redirect to its lens ---------------------------
 
 for converted in 1 2; do
   case "$converted" in
@@ -688,14 +568,9 @@ for converted in 1 2; do
   esac
   documents D "$key" "$work/documents-retired.json"
   cp "$work/documents-retired.json" "$work/body"
-  # The absence beside its control: the same list holds the issue's spec.
   expect D "the document list of $key holds its spec, and not $document, which is retired" \
     "$(jq -cn --arg k "$key" '{retired: [], spec: ["\($k)/spec"]}')" --arg k "$key" --arg r "$ref_key" \
     '{spec: [.[] | select(.ref_key == "\($k)/spec") | .ref_key], retired: [.[] | select(.ref_key == $r) | .ref_key]}'
-  # The redirect is the shape a moved block's old address answers (cybermonklabs/legion#4173's
-  # movedBlockNode): the node the move reaches, named by its own address, as `.node`. A retired
-  # document's address with no move answers its issue instead (refs' loadArtifactNodes), so the
-  # lens here is the conversion's moved_to and nothing else.
   references D "read $document, its old address" to "$document"
   expect D "$document answers a redirect to the lens $lens, not the issue a retired document's address answers" \
     "$(jq -cn --arg l "$lens" '{kind: "lens", ref: $l}')" '.node | {kind, ref}'

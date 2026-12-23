@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// testLeaseCallers numbers test reservations because the lease pool refuses a name used twice.
 var testLeaseCallers atomic.Uint64
 
-// Leases reserves one connection of pool's lease pool and returns the tracked pool for a
-// duty.Exclusive pass. Only the server checks its total reservations against the pool's size.
 func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	t.Helper()
 	callers, name := leaseCaller(t, pool)
@@ -25,7 +22,6 @@ func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	return leases
 }
 
-// RawLeases reserves one connection and returns the underlying pool for hold or intake SQL.
 func RawLeases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
 	t.Helper()
 	callers, name := leaseCaller(t, pool)

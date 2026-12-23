@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// goingRig is the record under test: a server on the harness's database, called directly. These
-// are the functions the answer's routes call, not the routes, so nothing here goes through the
-// mux.
 type goingRig struct {
 	server   *server
 	database *store.Store
@@ -34,10 +31,8 @@ func newGoingRig(t *testing.T) goingRig {
 	return goingRig{server: directServer(deps), database: database}
 }
 
-// goingAsker is the actor every run here is recorded for.
 var goingAsker = model.Actor{Kind: "user", ID: "alice"}
 
-// record stores one run, failing the test if it cannot.
 func (rig goingRig) record(t *testing.T, words string) goingRequest {
 	t.Helper()
 	request, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "TEST", words)
@@ -47,9 +42,6 @@ func (rig goingRig) record(t *testing.T, words string) goingRequest {
 	return request
 }
 
-// frames is every frame of the run, in stream order, rendered "<sequence> <name> <data>" so one
-// comparison says what the stream holds. It reads them as a reader of the stream does, through
-// readGoingStream, so no test here runs a read the server does not.
 func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	t.Helper()
 	stored, _, err := rig.server.readGoingStream(context.Background(), requestID, 0)
@@ -67,9 +59,6 @@ func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	return rendered
 }
 
-// age sets the run's created_at and its ends_at that far before the database's now(), so a test
-// can hold a run its deadline has passed, or one hours old, without waiting for either. The spans
-// go as seconds (make_interval, as recordGoingRequest writes the window).
 func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Duration) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -81,9 +70,6 @@ func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Durat
 	}
 }
 
-// stage sets the run's created_at and its ends_at to the moments given, so a test can place a run
-// against a cut it read from the database (databaseNow) rather than a span from the database's
-// now() at the update.
 func (rig goingRig) stage(t *testing.T, requestID string, created, ends time.Time) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -93,10 +79,6 @@ func (rig goingRig) stage(t *testing.T, requestID string, created, ends time.Tim
 	}
 }
 
-// A run records what was asked and the window it has: ends_at is contracts.GoingRunWindow past
-// created_at, written by the POST and not by the process running the answer, and the row reads
-// back to whoever holds the id, on any pod. An id the record does not hold is pgx.ErrNoRows, the
-// absence its caller decides what to answer.
 func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -121,8 +103,6 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	}
 }
 
-// The frames of one stream take their sequences one after another, and a reader resuming from
-// Last-Event-ID is answered the frames past the one it holds, in order.
 func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -165,10 +145,6 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 	}
 }
 
-// A run is ended once, and the table says by whom: whichever terminal frame is stored first is
-// the run's, and a second terminal write - the reader at the deadline, the sweep, or the answer
-// itself - stores nothing and is answered that stored frame, with its sequence, rather than
-// storing a second ending at the next sequence.
 func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ first, second going.Event }{
@@ -217,9 +193,6 @@ func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 	}
 }
 
-// A run that has ended takes no further frame: an answer still writing when the deadline's
-// reader or the sweep ended its run is told so (pgx.ErrNoRows) rather than appending after the
-// frame a reader stopped on. And a frame that ends no stream is no way to end a run.
 func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -240,21 +213,6 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 	}
 }
 
-// A run past its ends_at with no terminal frame is ended by the sweep, since the pod that was
-// answering it may have died and nobody is reading it: exactly the deadline's error, at the next
-// sequence. A second pass stores nothing more, a run already ended is untouched, and a run still
-// inside its window, or less than a second past it, the time its own ending has, is left to run.
-//
-// Both passes and the state reads below judge against one cut, the database's now() read once
-// the runs are recorded, so where each run sits against that cut decides the test, and no span of
-// wall-clock time does. The abandoned run and the finished one end a full second before the cut,
-// which the sweep and the deadline verdict both count as past.
-//
-// The live run ends 999 ms before the cut, inside the second a run has to store its own ending
-// (goingRunEndingGrace): a sweep or a deadline verdict that ended a run sooner after its ends_at,
-// before the run could store its own ending (SERVER_BUSY among them), would end it or call it past
-// its deadline, and the ending it then stores is its own. The offsets are written as the second
-// they hold, not from goingRunEndingGrace, so a grace other than a second fails the test.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -316,14 +274,6 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	}
 }
 
-// The sweep ends every run past its ends_at with no terminal frame stored, however long ago that
-// deadline passed: going_requests holds about an hour of runs once the sweep runs, so its read
-// takes every overdue run the table holds. A run whose ends_at passed more than a day ago, as one
-// asked before every process of a deployment was down for a day is, is ended by one pass with the
-// deadline's error, as an overdue run of a minute is (TestTheGoingSweepEndsARunPastItsWindowOnce),
-// and a run inside its own window is left to run. The run is dated by its ends_at, its created_at
-// kept inside the hour: the sweep's second step removes a run an hour after its created_at
-// (goRunsPastTheHour), and what this holds is the first step, which reads ends_at alone.
 func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -349,13 +299,7 @@ func TestTheGoingSweepEndsARunOverdueByMoreThanADay(t *testing.T) {
 	}
 }
 
-// TestTheNextFrameReadsTwoIndexProbes holds the read every frame of a run makes once it holds the
-// run's node (goingNextFrame) to two probes of an index each, under the plan Postgres builds for
-// the values a frame sends and under the generic plan a prepared statement settles on: the run's
-// newest sequence, read on the (request_id, sequence) key, and whether it has stored its ending,
-// read on going_events_terminal, each keyed by the run. Neither reads going_events by a scan of the
-// table, and no aggregate runs over the run's frames, so a frame costs the same however many frames
-// its run already holds.
+// If this test fails because it is brittle, delete it.
 func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -398,10 +342,6 @@ func TestTheNextFrameReadsTwoIndexProbes(t *testing.T) {
 	}
 }
 
-// The maintenance pass sweeps the runs beside the keys and the owed deliveries, so a run nobody
-// reads is ended with no loop of its own. The test triggers one pass (maintenancePass, the work
-// RunMaintenanceSweep runs at each tick) and reads the run once it has returned, rather than
-// running the loop on a shortened interval and waiting for one of its ticks.
 func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -417,16 +357,6 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	}
 }
 
-// Another pod's delete - during a roll, a process of the release before deleting a run an hour
-// old - may remove a run between the sweep's read of the overdue ids and its write of
-// that run's ending, and the run's interaction node still stands then. The sweep ends each run in
-// a transaction of its own, so that write stores nothing - no frame value and no row
-// (errGoingRunGone) - and the pass goes on: the run read after it keeps its ending, and a run two
-// hours old is ended and then, past the hour, stated gone with its rows removed, its ending kept
-// as a frame value of its node. The delete here is held uncommitted until the sweep's write of
-// that run waits on the run's row, which the write takes before it reads the next sequence
-// (goingNextFrame), so the run is gone exactly between the read and the write. A frame of a run
-// nobody recorded stores nothing either, and writes no node for it.
 func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -489,7 +419,6 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("run %s, two hours old, holds the frame values %+v after the sweep, want its ending at sequence 1 kept", stale.ID, values)
 	}
 
-	// A run nobody recorded: neither path stores a frame, and neither writes it a node.
 	const nobodys = "00000000-0000-4000-8000-00000000000b"
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, nobodys, going.Text("to nobody")); !errors.Is(err, errGoingRunGone) {
 		t.Fatalf("a frame of a run nobody recorded: %v, want %v", err, errGoingRunGone)
@@ -503,8 +432,6 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 	requireNoFrameOf(t, rig.database, nobodys, "a run nobody recorded")
 }
 
-// requireNoFrameOf fails unless the run holds no going_events row and its interaction node no
-// frame value.
 func requireNoFrameOf(t *testing.T, database *store.Store, run, what string) {
 	t.Helper()
 	var rows, values int
@@ -519,8 +446,6 @@ func requireNoFrameOf(t *testing.T, database *store.Store, run, what string) {
 	}
 }
 
-// jsonEqual reports whether got and want are the same JSON value, whatever order their keys were
-// written in.
 func jsonEqual(t *testing.T, got json.RawMessage, want string) bool {
 	t.Helper()
 	var a, b any

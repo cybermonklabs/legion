@@ -19,7 +19,6 @@ interface StatusMark {
 const RING = <circle cx="8" cy="8" r="6.25" />;
 const DASHED_RING = <circle cx="8" cy="8" r="6.25" strokeDasharray="2.45 1.83" />;
 
-// The issue rings advance by one quarter at each stage, then use a check on a filled disc.
 const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>> = {
   issue: {
     triage: {
@@ -298,7 +297,6 @@ export interface StatusProps {
   readonly className?: string;
 }
 
-/** The status is a named 16 px mark, with no visible word beside it. */
 export function Status({ value, className }: StatusProps) {
   const states = MARKS[value.domain];
   const mark = Object.hasOwn(states, value.state) ? states[value.state] : undefined;

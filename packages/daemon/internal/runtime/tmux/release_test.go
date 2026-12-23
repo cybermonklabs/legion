@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// Release takes the claim once. A claim paired with another claim's locator is refused before tmux
-// is asked anything: releasing one claim never stops a pane recorded for another.
 func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	t.Parallel()
 	tmuxPath := requireTmux(t)

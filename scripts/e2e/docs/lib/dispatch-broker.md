@@ -19,5 +19,5 @@ When it is sourced it records the caller's own `AGENT_SECRETS_URL`, `AGENT_SECRE
 A command the daemon runs that calls the real broker runs it first ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh)'s `github_apps_client_preamble`).
 
 The daemon's `legion.yaml` sets `dispatch_token_broker: true`.
-Under tmux it keeps `dispatch_token_file`, which is then the panes' bearer alone.
+Under tmux it keeps `dispatch_token_file`, which is then the bearer of each Claude Code pane; each Oh My Pi pane trades a session of its own.
 [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) sources it.

@@ -1,4 +1,3 @@
-// Package projectowners holds the boot to "every project has an owner" (EnsureProjectOwners).
 package projectowners
 
 import (
@@ -11,27 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OwnerGiver gives project key to owner in tx, when the project still has no owner under its owner
-// lock, and records the grant as an operator's grant is recorded: access.GiveOwnerless, which
-// cmd/dispatch hands in (giveOwnerlessProject) with the actor and event broker the grant names.
 type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 
-// EnsureProjectOwners holds the boot to "every project has an owner" (R1). The migration that added
-// projects.owner (20261116015736_project_access) gave each project its default assignee as owner
-// where a `people` row holds that address, and an insert that names no owner takes its default
-// assignee as it is inserted (projects_owner_from_default), whoever that names. So a project with no
-// owner is one whose default named nobody who had signed in when that migration ran.
-//
-// fallback is DISPATCH_PROJECT_OWNER_FALLBACK. Where it names a full member's `people` row, give
-// gives every project with no owner to that person, each in a transaction of its own; where it is
-// empty, or names nobody who signed in, or names a restricted member, nothing is written, because
-// the fallback names a full member. Then it answers an error naming every project still without an
-// owner, by its key, with both repairs, and the boot refuses to serve. The error names no person's
-// email, neither a default assignee's nor the fallback's, because the boot writes it to its log.
-//
-// An insert stores an owner whatever it names, and no write clears one (projects_owner_kept), so a
-// project can only leave the set the read answers, never join it; give reads it again under the
-// project's lock.
 func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string, give OwnerGiver) error {
 	if fallback != "" {
 		var full bool

@@ -4,7 +4,6 @@ load("@rules_go//go:def.bzl", "GoArchive")
 
 _ENVOY = "packages/envoy/"
 
-
 def _cipher_reference_impl(ctx):
     sources = depset(ctx.files.srcs + [
         source
@@ -22,8 +21,6 @@ def _cipher_reference_impl(ctx):
         outputs = [out],
         tools = [ctx.attr._refgen[DefaultInfo].files_to_run],
         arguments = [ctx.executable._refgen.path, out.path, manifest.path],
-        # Refgen discovers files by walking directories. Give it only declared sources even
-        # when Bazel executes the action without a sandbox.
         command = """set -eu
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT

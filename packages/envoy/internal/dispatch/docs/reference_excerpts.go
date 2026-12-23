@@ -24,25 +24,6 @@ import (
 
 const deferBlockIndexBlocks = 2000
 
-// IndexDocumentReferences indexes version's markdown, which the calling transaction has just
-// stored as the document's version (indexDocument): its references, each mention's excerpt and
-// its blocks, all from the rendering of the tree that transaction wrote: an upload's replacement,
-// or a seeded spec. A seed renders its tree once. An upload that changes the document renders it
-// twice - ReplaceText's render of the replacement, which is the version's markdown, and
-// applyLive's render of the fork, which the ledger records - so the excerpts and blocks are cut
-// from applyLive's render only when the two agree. A document of more blocks than a write indexes
-// in its own request leaves them to the block-index reconciliation (deferBlockIndexBlocks). It
-// refuses a context that was not joined.
-//
-// The version's time, which dates its new references and blocks, is the transaction's now()
-// (Ledger.Now): every writer of a version in a joined transaction dates it so, by the column's
-// default or explicitly (NextVersion), and its row may not be written yet - its insert can be
-// queued for the write phase like the index's own writes.
-//
-// Its second result is what the block index states in the node and tuple store, the removals a
-// person's own write of this transaction made of answered asks' blocks of the document among it
-// (removalsOf), which the caller appends under the event it goes on to queue for this version,
-// right after that event (graphstore.QueueCaused), in this same write phase.
 func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -59,15 +40,10 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
-		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
-		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
-	}
-	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
+	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
 }
 
-func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -77,7 +53,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
-		typedSources(ctx, tx, artifactID, rendered.tree, nil))
+		typedSources(ctx, tx, artifactID, rendered.tree, settled))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -98,7 +74,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, decisions.Stated(), err
 }
 
-func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -109,6 +85,11 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		}
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
+	}
+	if deferBlocks && len(rendered.offsets) > s.blockIndexBound {
+		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
+			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
 	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
 }
@@ -464,10 +445,6 @@ func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask
 	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
 }
 
-// ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an
-// excerpt announces itself on at commit (refs_excerpts_owed_notify, migration 0153), and every
-// document owed its excerpts whole that holds a mention (refs.OweExcerpts): the channel whose
-// pglisten.Hub wake the server passes to RunReferenceExcerptReconciliation.
 const ExcerptsOwedChannel = "dispatch_excerpts_owed"
 
 const (
@@ -483,39 +460,8 @@ type excerptSchedule struct {
 
 var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBase: time.Minute}
 
-// ReferenceExcerptLease names the lease one reconciliation pass runs under. The excerpts it
-// stores are the same whichever process cuts them, and a mention is owed one until some process
-// does, so two processes reading the same batch of documents and writing the same rows is work
-// done twice for one result - and, because each pass claims nothing, the same documents twice. It
-// is exported for the two-build test of cmd/dispatch, which takes this lease itself to hold the
-// reconciliation's passes while it compares the two builds' answers.
 const ReferenceExcerptLease = "reference-excerpts"
 
-// RunReferenceExcerptReconciliation stores the excerpts each document owes
-// (refs.DriftedExcerptsAt), including documents owed whole (refs.OweExcerpts).
-// It is a woken loop (duty.RunWoken) under ReferenceExcerptLease.
-// ExcerptsOwedChannel is notified by the refs trigger and by each whole-document owe.
-// Each pass takes up to referenceExcerptBatch documents. A full batch that makes progress
-// runs again after referenceExcerptSchedule.minGap; otherwise refs.NextExcerptRetry
-// supplies the next due time. A nil wake leaves startup and due times alone.
-//
-// A document the pass cannot read or record is deferred in reference_excerpt_backoff (migration
-// 0152). The backoff starts at referenceExcerptSchedule.retryBase and doubles up to
-// referenceExcerptRetryCeiling before jitter (refs.DeferExcerptsAt). A successful record clears
-// it; a newer version starts with a first attempt. Not-yet-due rows stay out of batches so
-// they do not cause continual fast passes or hide later documents. ErrDocNewerContent (the API's
-// DOC_NEWER_CONTENT) is deferred the same way, leaving the excerpts owed for a build that can
-// read the document.
-// A cut from text other than the version the pass listed is deferred too, its mentions and
-// freshness left as they were, so a later pass reads it again with no new wake. One keyed read
-// under the document owner's lock compares the cut with that version's stored text
-// (readVersionText). Only a document that was unreadable, or has no stored state, stands for
-// that stored text with no blocks, which holds no excerpt: its mentions are stored with none,
-// and the keyed read only confirms that the version holds document text. Every other read is a
-// cut, an empty one included (textWithBlocksAndState).
-// Each process also marks stale excerpts once, retrying a failed marking
-// (refs.MarkStaleExcerpts). Builds since migration 0092 record excerpts in each version write.
-// Until stored, an owed excerpt is served as the document's name.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }
@@ -598,8 +544,6 @@ func (s *Service) excerptMoment() *time.Time {
 	return store.MomentOn(s.excerptClock)
 }
 
-// ReconcileReferenceExcerpts runs one batch of the reconciliation at the server's pace
-// (reconcileReferenceExcerpts).
 func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
 	return s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
 }

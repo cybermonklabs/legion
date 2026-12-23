@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// An issue title is at most contracts.IssueTitleMax UTF-16 units, the dashboard's maxLength, on
-// creation and on a retitle alike, counted after the trim both routes apply. A longer one is
-// refused by name before anything is written, so a creation over the cap creates nothing, and a
-// retitle over it leaves the title it had.
 func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -48,8 +44,6 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 		return len(decodeBody[[]issue](t, response))
 	}
 
-	// 1,000 two-byte characters, padded with spaces the trim removes: at the limit in UTF-16
-	// units, twice it in bytes.
 	atLimit := strings.Repeat("é", contracts.IssueTitleMax)
 	created := create("  " + atLimit + "  ")
 	if created.Title != atLimit {

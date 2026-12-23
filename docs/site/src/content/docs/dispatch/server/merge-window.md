@@ -109,6 +109,8 @@ An exhausted allowance opens again one hour after its last admitted request.
 A partially read list stays unread and starts over when it can be read again.
 The allowance does not apply to normal file reads for new heads or retargets.
 Dispatch records a list only if GitHub still reports the expected head and base branch name after listing.
+For lists below GitHub's 3,000-entry cap, as for lists at the cap, Dispatch checks that the number of distinct file names matches GitHub's changed-file count.
+A mismatch fails the read and leaves the list to be read again, except when the list reaches the cap and GitHub reports more than 3,000 files.
 A pass forgets the files and failed file reads of a pull request that is no longer open.
 Each page of the list is read within 16 MiB, the bound of the other large GitHub listings.
 A page of 100 files past that bound is read again from the first page as pages of 10.
@@ -460,11 +462,34 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
+The window replays each assignment of the unread facts relevant to a verdict through the same rules as a fully read snapshot.
+A fact is relevant if it can affect the subject's run, a possible conflicting holder, or a candidate that can contend for the same scarce queue places.
+A rank on a head that cannot enter the queue and cannot affect a hold does not count.
+One assignment supplies one value to each distinct fact.
+The window keeps a pass or wait only if all assignments agree.
+If they disagree, it reports Not judged on the facts that change the outcome.
+The window tries at most four relevant unread facts and sixteen assignments for a subject.
+If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
+A request still needs its own rank and approval facts to post a new successful check, with or without a queue cap; replay can still show what those unread facts mean for other requests.
+A hypothetical pass does not add a request to the merge bot's admission list when the published verdict is Not judged and no admission was already recorded.
+A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
+A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
+A layer that a read fact keeps from being ready is no such layer: a required check that has not passed at its head, a request for changes that stands, too few approvals, a set of code owners that no approval meets, an approval check that has not passed at its head, or no approval at all; and so is a draft whose state was read, while a draft flag beside a state not read counts for nothing here, since a read of the state that fails leaves the flag of the last one.
+Under strict head checks, a pull request with no successful required check is still ready if it is queued.
+If its queue place is unread, the window tries queued and not queued rather than changing the result of the check.
+A queue place read at a different head does not establish a place for the current head.
+A change on a read non-default trunk does not hold by rank; if it conflicts and holds by an unread queue place, the window still reports that place as unread.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
+In a replay, a lender's readiness and rank come from the same assignment as the verdict of its own head.
+An unread rank is tried at distinct positions relative to the other relevant ranks, including ties.
+Ranks that cannot change the verdict do not create new replay positions.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
+Under a queue cap, the window considers it as a possible contender if its existing base branches form a run to the default branch.
+It tries no stack, relevant stacks on the default branch, and distinct new stack identities.
+The stack only enters or lends rank in readings that establish it.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
 
@@ -474,8 +499,12 @@ Some places are taken first, since the cap cannot hold their checks: a pull requ
 Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
 A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free, a wait for the cap or a wait for a layer below it, never held or not judged), and the queue record and GitHub's facts are read.
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
+A head kept as published reserves places for its other members that the window frees, before the cap ranks other requests.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
-With a place for each other pull request, each is freed and no rank is compared.
+When a head might pass in a replay, its uncharged members can take places.
+The recorded queue still counts a member only once.
+The replay applies the ordinary cap order, including stack prerequisites and the places taken before ranked candidates.
+It also considers unread readiness times at positions where the order of equal-rank candidates can change.
 With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
 At equal rank, the earlier recorded readiness time goes first.
 In review mode this is when the required reviews stood, and in check mode it is when the trusted approval check completed.
@@ -488,7 +517,7 @@ A head the window judges for several pull requests takes a place for each, since
 A layer of a stack enters the queue only after every layer below it, and GitHub queues a layer with the layers below it, so under a cap a layer is freed only where each layer below it in its landing run is queued or freed in the same pass: a lower layer takes its place before any layer above it, and a stack whose bottom is not ready while its top is takes places only after every ready pull request.
 Where a lower layer is neither queued nor freed, the layer above waits for that layer, not for the cap, since GitHub's merge queue takes a stack bottom layer first: its title names that layer (`Waiting for #<lower>, a layer below it, to enter first`), and its line and its admission (`waits for #<lower>, a layer below it, to enter first`) name it too and nothing of the cap.
 Where the lower layer cannot be freed at all, one with no approval for instance, the layer above holds no place and stops no one.
-While places are short, a pull request whose effective rank holds a rank not read is Not judged, naming it, and takes no place.
+While places are short, a pull request whose effective rank holds a rank not read is Not judged and takes no place in the actual allocation, but it can still take a place in a possible allocation.
 The recorded queue is not read (`the merge queue of <repo>`) where no read of it is recorded, where its read is older than the repository's last complete read (a replica of an older release completes reads that record no queue), where it is older than 15 minutes, where a pull request read as queued is missing from it (a replica of an older release refreshes the queue alone without recording it), or where its order and GitHub's positions disagree, as a read torn across pages would leave them: with a cap, every pull request the cap would judge is then Not judged.
 A pull request already in the queue keeps its success.
 Every verdict is `completed`:
@@ -546,7 +575,8 @@ The sum of the queue's length and these three place counts is more than the cap,
 The count waiting above includes each pull request that waits for the cap before it.
 It also includes each layer that waits for layers below it that each wait for the cap or are so counted.
 That layer takes a place right after them.
-A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
+A layer that waits for a lower layer that cannot enter the queue does not add to the count.
+A lower head that is Not judged can enter only in a possible allocation, not in the published wait counts.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
 For `merge-window`, a head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.
@@ -561,9 +591,17 @@ A wait's summary can change with the queue's length, places taken first, places 
 The window patches that summary while the head's conclusion and title stay the same.
 A change of the pull requests at a head can change both its places needed and its title.
 A new title with the same conclusion is patched too, on a confirmed run, as above.
-Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below, then every repository's patches, every patch but those of a wait's numbers first, failures first (a hold, a wait for a layer below it, and a queue stay's patch whatever the title of the run it keeps, all on the whole of each limit), then the patches of a wait's numbers, the head whose run was posted longest ago first across the repositories.
-A patch of a wait's numbers reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 240, half of each limit below, so new runs always keep at least half of each limit and post first in a pass; a patch the half refuses waits, as any refused post does, until an attempt frees.
-While the half and the limits allow, waiting heads' numbers refresh stalest first across the repositories, at no more than 240 patches an hour; when new runs alone fill a limit, as when every head is posted again after a deploy, the numbers wait and the titles stay right.
+Within a pass, the window posts every repository's new runs before any patch: each installation's new runs as soon as its repositories are judged, in the one order below.
+It then posts every repository's patches: first those on the whole of each limit (a queue stay's patch, whatever the title of the run it keeps, and a merge group's patch); then the other patches, on the half, the run posted longest ago first across the repositories.
+Each limit below has two shares:
+
+- The half: a patch that keeps its run's conclusion and changes only its title or summary, outside a live merge group, and not a queue stay's, reserves an attempt only while the installation's attempts of the last minute are fewer than 30 and of the last hour fewer than 240, half of each limit, however long it has waited.
+
+- The whole: new runs, conclusion changes, queue stays' patches and merge groups' writes use the whole of each limit, so the other half is theirs alone.
+
+A patch the half refuses waits, as any refused post does, until an attempt frees; a repository's posting ends at that refusal, after every write of its pass on the whole of each limit.
+Under a backlog where new runs hold the half, a title or summary can stay stale until the installation's attempts of the hour fall under 240; then the stalest runs are patched first.
+
 A temporary patch failure retains the run; the window forgets it when GitHub says it is gone, or when a 403 `Invalid app_id` is followed by a read that proves another App owns it.
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered or once a read finds the run of a create whose answer was lost or came back to a pass that had lost its lease (below); a row of a head the window no longer judges goes after seven days.
 GitHub's check-run API takes no idempotency key, so each create sends `external_id` `<head>:<attempt>`, where `<attempt>` is the id of the attempt's row in `merge_window_post_attempts`.
@@ -602,15 +640,17 @@ A repository the pass does not plan holds back nothing of the others.
 
 Patches post after all new runs and use `Evaluator.patch`'s separate order, without merge-group or queue-position priority:
 
-1. Patches other than a wait's numbers go first.
+1. Patches on the whole of each limit go first: a queue stay's and a merge group's.
 
-2. Within each class, failures go first.
+2. Then the patches on the half, the run posted longest ago first (its recorded posting time, which every replica reads from the database).
 
-3. Patches of a wait's numbers use the oldest recorded posting time first.
+3. Among the patches on the whole of each limit, which posting time does not order, and among patches on the half posted at the same time, those other than a wait's numbers go first.
 
-4. Ties use configured repository order.
+4. Within each class, failures go first.
 
-5. Remaining ties use the head.
+5. Ties use configured repository order.
+
+6. Remaining ties use the head.
 
 Deferred writes wait until both limits allow them.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the budget stays exhausted.
@@ -635,7 +675,7 @@ The `plan` is `planned_create`, `planned_patch`, `keep` (no write planned for a 
 `kept` marks the queue cap's decision to keep the published run as it is; groups carry `queue_position`, 0 where none is recorded.
 A planned create or patch is not a confirmed write: `dispatch: merge window: posted the check run`, with `check_run_id`, records a successful GitHub answer after the publication journal accepts it.
 Each line of one post carries its `head`, `create`, `conclusion`, `title` and `group`, and a group's `queue_position`.
-A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt.
+A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt, and `minute_attempts` and `hour_attempts`, the installation's attempts of the last minute and of the last hour that the reservation read found.
 Each pass of the evaluator logs one line for each repository it judges (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the installation lookups, the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
 It also carries the queue's length (`queue_entries`), its effective cap (`queue_cap`, 0 when no cap is configured or the recorded base-branch required checks omit the exact name `merge-window`), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
@@ -671,10 +711,10 @@ The run has the check's own name, so the caller gives each named check a name di
 If an existing current-App run has a changed conclusion or is unconfirmed, the publisher completes that run in place with the intended conclusion and output.
 If only the title or summary of a confirmed run changes, it patches the output.
 If the conclusion and output of a confirmed run are unchanged, it makes no GitHub write and records only a changed decision revision, after checking that a success is still current.
-Conclusion updates, output patches, and new runs on active merge groups can use the full shared limit.
-A new run outside an active merge group, including a run replacing another App's, can use only half of each limit.
-New merge-group runs go first, then updates and output patches, then other new runs.
-Within each group of new runs, successes go first, while among updates and output patches, failures go first.
+Conclusion updates, and new runs and output patches on active merge groups, can use the full shared limit.
+An output patch outside an active merge group, and a new run outside one, including a run replacing another App's, can use only half of each limit, however long they wait.
+New merge-group runs go first, then updates and a merge group's output patches, then the other output patches, the run posted longest ago first, then the other new runs, so a refused half-limit write never stops a write the full limit allows.
+Within each group of new runs, successes go first, while among updates and among output patches, failures go first.
 
 The publisher uses the window's recovery rules above for lost creates and their `external_id`, lost-lease receipts, runs GitHub says are gone or owned by another App, send deadlines, settling attempts, and read backoff, with its own attempt table.
 A head that leaves the batch keeps its unresolved attempts and any hold.

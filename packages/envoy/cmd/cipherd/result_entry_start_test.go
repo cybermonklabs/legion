@@ -1,8 +1,3 @@
-// result_entry_start_test.go drives the REAL compiled broker's start check of the results profile
-// DISPATCH_RESULTS_TOKEN (config.ResultsEntryRules, beside config.ProxyMintedRules, the check of
-// every dpop block) on a broker with no result entries of its own: such a broker still serves
-// every result grant of the database it shares, so it is held to the same profile as one with
-// result entries. The helpers are result_write_test.go's and main_test.go's.
 package main
 
 import (
@@ -19,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
-// otherResultsHost is a host the misconfigured profiles below bind beside, or in place of,
-// resultsBoundHost: a name under the same parent, which a CI step could own.
 const otherResultsHost = "evil.ci-results.test"
 
-// withoutSettings is env with every entry of the named settings taken out.
 func withoutSettings(env []string, names ...string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
@@ -34,26 +26,12 @@ func withoutSettings(env []string, names ...string) []string {
 	return out
 }
 
-// resultsProfilesBinding is resultsProfiles with DISPATCH_RESULTS_TOKEN's proxy block binding hosts
-// (a JSON list's inside) and the extra profiles after it.
 func resultsProfilesBinding(hosts string, extra ...string) string {
 	profiles := append([]string{`{"name": "DISPATCH_RESULTS_TOKEN", "proxy": {"hosts": [` + hosts + `], "headers": ["Authorization"],
 	"allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}], "kind": "dpop"}}`}, extra...)
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `]}`
 }
 
-// TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost: broker B, on the
-// database of broker A, which has a result entry and has granted run 7 a placeholder, starts with
-// no result entry of its own. With a profile DISPATCH_RESULTS_TOKEN whose proxy block binds
-// *.ci-results.test, or resultsBoundHost and evil.ci-results.test, or resultsBoundHost with no
-// private destination or with a destination of evil.ci-results.test alone, or with a second
-// profile of kind dpop beside it whose host evil.ci-results.test no destination names, B refuses
-// to start, naming BROKER_PROFILES_FILE and the profile at fault, and not
-// BROKER_EXCHANGE_RESULT_WORKFLOWS or the removed BROKER_AIRLOCK_RULES_FILE, and the stand-in of
-// evil.ci-results.test, which B could resolve and dial, receives nothing. Control: B with A's own
-// profile, whose proxy block binds resultsBoundHost, and the destination of that host starts,
-// takes A's run placeholder (a grant serves only on a broker of its own results entry), and its
-// write reaches the stand-in of Dispatch, stored.
 // If this test fails because it is brittle, delete it.
 func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(t *testing.T) {
 	t.Parallel()
@@ -121,10 +99,6 @@ func TestABrokerWithNoResultEntriesHoldsTheResultsEntryToTheDestinationsOneHost(
 	}
 }
 
-// refusedWithin runs the broker binary as runRefusedBroker does and answers its output, failing t
-// unless it exits non-zero within a minute without logging "broker listening": a broker that
-// takes the settings runs on, and is ended at the minute and reported, rather than holding the
-// test until its own timeout.
 func refusedWithin(t *testing.T, binary string, env []string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

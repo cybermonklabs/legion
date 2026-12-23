@@ -5,7 +5,6 @@ import (
 	"fmt"
 )
 
-// RetryAddressInUse's start must stop the processes of a failed attempt before it returns.
 func RetryAddressInUse(start func() error) error {
 	var failures []error
 	for attempt := 1; attempt <= 3; attempt++ {

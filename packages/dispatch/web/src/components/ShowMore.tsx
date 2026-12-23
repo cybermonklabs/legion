@@ -3,9 +3,6 @@ import type { ReactNode } from "react";
 import { borderDefault, linkHoverText, linkText } from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 
-/** The button at the foot of an offset-paged list: it reads the next page and says so while that
- *  read is in flight. A list with no next page renders none, so a caller hands it the infinite
- *  query's own two flags and its fetcher and writes no condition of its own. */
 export function ShowMore({
   fetching,
   hasMore,

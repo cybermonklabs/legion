@@ -177,6 +177,7 @@ func verifyThreadWalk(t *testing.T, h http.Handler, target, route, filter string
 	checkThreadPage(t, route, pageJSON(t, h, target, filter+"&limit=1"), []expectedThread{moved}, 44)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThreadPagesWalkEveryThreadOnceNewestActivityFirst(t *testing.T) {
 	t.Parallel()
 	h, db := newTestHandlerWithStore(t)
@@ -436,10 +437,6 @@ func declinePageAsk(t *testing.T, h http.Handler, id string) {
 	}
 }
 
-// setAskActivity moves the time of the ask's current answer or resolution, as column names, to
-// at. The page reads the answer off the ask's node (R3), so the move is written as the decisions
-// step's catch-up states a write (settleAskAsTheCatchUp): the ask's whole answer state as its row
-// holds it, with that one time moved, on its node and its row both.
 func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Time) {
 	t.Helper()
 	var state string
@@ -489,7 +486,6 @@ func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {
 	setAskActivity(t, db, want[0].id, "answer", firstAnswer)
 	want[0].at = firstAnswer.Format(walkTimeLayout)
 	declinePageAsk(t, h, want[1].id)
-	// PostgreSQL rounds this timestamp if the cast sees its seventh digit.
 	declineAt := fixtureTime(54).Add(900 * time.Nanosecond)
 	setAskActivity(t, db, want[1].id, "resolution", declineAt)
 	want[1].at = fixtureTime(54).Format(walkTimeLayout)

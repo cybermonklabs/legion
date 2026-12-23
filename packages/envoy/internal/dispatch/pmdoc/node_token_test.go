@@ -49,10 +49,6 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 	}
 }
 
-// A token is the hash of TokenJSON, which callers hold across requests and server releases as an
-// edit's precondition, so the encoding written as it goes is byte for byte what encoding/json makes
-// of the representation built whole: a node of type, attrs, content, text and marks, its marks in
-// the order of their encodings.
 func TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation(t *testing.T) {
 	t.Parallel()
 	parsed, err := Parse("---\ntitle: <T&C>\n---\n\n# Heading \"quoted\" & <b>\n\n" +
@@ -99,8 +95,6 @@ type tokenRepresentationNode struct {
 	Marks   []tokenMark                `json:"marks,omitempty"`
 }
 
-// tokenRepresentation is the representation TokenJSON encodes, built whole.
-// Non-finite numbers become null after canonicalization, so their keys stay present.
 func tokenRepresentation(n *Node) *tokenRepresentationNode {
 	out := &tokenRepresentationNode{Type: n.Type, Attrs: jsonSafeAttrs(tokenAttrs(n.Type, n.Attrs)), Text: n.Text}
 	for _, mark := range n.Marks {

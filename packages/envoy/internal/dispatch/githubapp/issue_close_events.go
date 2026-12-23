@@ -10,7 +10,6 @@ import (
 	"github.com/google/go-github/v93/github"
 )
 
-// IssueEvent is the part of a GitHub issue event that identifies its action, actor and time.
 type IssueEvent struct {
 	Event string `json:"event"`
 	Actor struct {
@@ -22,10 +21,6 @@ type IssueEvent struct {
 
 const issueCloseEventPageLimit = 10
 
-// NewestIssueCloseEventSince returns the newest close event at or after since that match accepts.
-// The caller supplies an ordinary installation read token. The first request finds the last page;
-// the search then walks backwards until it finds a match, reaches an older event or runs out of
-// pages. It refuses if it would read more than ten pages in total.
 func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, repo string, number int, since time.Time, match func(IssueEvent) bool) (IssueEvent, bool, error) {
 	if c == nil {
 		return IssueEvent{}, false, ErrNoAppKey
@@ -42,7 +37,6 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 		}
 		return body, response, err
 	}, func(body []byte) (bool, error) {
-		// JSON leaves absent fields alone when it reuses elements in a slice.
 		clear(page)
 		if err := json.Unmarshal(body, &page); err != nil {
 			return false, fmt.Errorf("decode issue events: %w", ShownErr(err))

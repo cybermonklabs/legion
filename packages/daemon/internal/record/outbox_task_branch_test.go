@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A task_branch row names the generation and the task whose branch it makes on GitHub, runs on the
-// lifecycle lane beside the issue's own branch row, and reads back as it was queued, with the
-// commit each need's branch stood at once its first run kept it. A row that names no task makes no
-// branch, and a kept head that is no branch's full commit id merges nothing a retry can trust, so
-// each is refused where it is queued.
 func TestATaskBranchRowNamesItsTask(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
 	must(t, err)
@@ -49,15 +45,8 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	}
 }
 
-// A start of an issue's role waits for no task_branch row of its issue: a task's branch serves the
-// steps of that task alone, so a branch GitHub keeps refusing holds no start of the issue, as the
-// issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as
-// it holds each lifecycle row of the issue behind the one that runs; once the row waits on its
-// backoff, the start is due. A start of another issue waits for nothing of this one.
-//
-// The control: the start of a role of an issue waits for each older task_branch row of its issue,
-// as it waits for the issue's own branch row, where the start stays behind the row on its backoff.
 func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

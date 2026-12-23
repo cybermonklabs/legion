@@ -47,7 +47,7 @@ func (m *Machine) scopeForDecision(ctx context.Context, recordID string) string 
 // and answers it as a decision names it.
 func (m *Machine) signInToThePage(ctx context.Context, login string) (store.BrowserSessionRef, error) {
 	secret := make([]byte, 32)
-	_, _ = rand.Read(secret) // crypto/rand.Read never fails.
+	_, _ = rand.Read(secret)
 	session := store.BrowserSessionRef{Hash: sha256.Sum256(secret), Login: login}
 	return session, m.Store.CreateBrowserSession(ctx, store.BrowserSignIn{
 		Hash: session.Hash, Login: login, Account: pageAccount(login), Expires: time.Now().Add(time.Hour),
@@ -73,8 +73,6 @@ func pageAccount(login string) store.IssuerSubject {
 // Run it with -run '^$' -bench PageDecisionsUnderThePersonLock -benchtime 20x. For the same
 // figures without the lock, take LockPerson out of store.HoldBrowserSessionTx and run it again.
 func BenchmarkPageDecisionsUnderThePersonLock(b *testing.B) {
-	// The grant log's line for every request and decision would split the benchmark's result
-	// lines; warnings and errors still reach stderr.
 	logtest.SetDefault(b, slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	const decisions = 16
 	for _, persons := range []int{1, decisions} {

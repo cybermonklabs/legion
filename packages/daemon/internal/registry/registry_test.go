@@ -31,8 +31,6 @@ func entry(team string, pid int) Entry {
 	}
 }
 
-// mustClaim records an entry the way `legion start` does, and fails the test if the team is held:
-// a fixture that could not be written is not a premise a test may carry on from.
 func mustClaim(t *testing.T, path string, e Entry) {
 	t.Helper()
 	held, ok, err := Claim(path, e)
@@ -44,7 +42,6 @@ func mustClaim(t *testing.T, path string, e Entry) {
 	}
 }
 
-// The registry is legions.json under the state home's legion directory.
 func TestPathIsTheRegistryFileUnderTheStateHome(t *testing.T) {
 	env := func(key string) string {
 		if key == "XDG_STATE_HOME" {
@@ -57,7 +54,6 @@ func TestPathIsTheRegistryFileUnderTheStateHome(t *testing.T) {
 	}
 }
 
-// XDG_STATE_HOME counts only when it is absolute.
 func TestPathFallsBackToTheHomeStateDirectoryWhenTheStateHomeIsNotAbsolute(t *testing.T) {
 	for _, stateHome := range []string{"", "relative/state"} {
 		env := func(string) string { return stateHome }
@@ -154,9 +150,6 @@ func TestRemoveIfOfATeamThatIsNotThereLeavesTheRegistryAlone(t *testing.T) {
 	}
 }
 
-// The entry is a claim on the team, and the claim belongs to the process the entry names: a
-// daemon that failed to start must not release the claim of the one that is serving. This is the
-// hole that orphaned a running daemon from stop, status and legions.
 func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
@@ -173,8 +166,6 @@ func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 	}
 }
 
-// A half-written registry is a registry a `legion legions` reads as truth, so the file is
-// replaced by rename and the temporary never left behind.
 func TestClaimLeavesNoTemporaryFileBehind(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
@@ -189,10 +180,6 @@ func TestClaimLeavesNoTemporaryFileBehind(t *testing.T) {
 	}
 }
 
-// A state directory is one legion's: its worker stream socket, its panes' secret files, and its
-// private tmux home all live there, so a second team started on it would take over the first's
-// socket and prune its secrets. The refusal names both teams and the directory, which is what the
-// operator has to change.
 func TestClaimRefusesALiveLegionOfAnotherTeamOnTheSameStateDirectory(t *testing.T) {
 	path := registryFile(t)
 	widgets := entry("WIDGETS", startProbe(t, filepath.Join(t.TempDir(), "legion")))
@@ -215,7 +202,6 @@ func TestClaimRefusesALiveLegionOfAnotherTeamOnTheSameStateDirectory(t *testing.
 	}
 }
 
-// Only a live legion holds its state directory: a crashed one's entry is no claim on it.
 func TestClaimTakesAStateDirectoryWhoseOtherTeamIsDead(t *testing.T) {
 	path := registryFile(t)
 	dead := entry("WIDGETS", 4321)
@@ -227,8 +213,6 @@ func TestClaimTakesAStateDirectoryWhoseOtherTeamIsDead(t *testing.T) {
 	mustClaim(t, path, legion)
 }
 
-// The file is this daemon's own record: another shape is a bug to read out loud, not a file to
-// silently reset.
 func TestReadRefusesAFileOfAnotherShape(t *testing.T) {
 	path := registryFile(t)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -276,16 +260,12 @@ func TestAliveIsFalseForAReapedPid(t *testing.T) {
 }
 
 func TestAliveIsTrueForARunningLegion(t *testing.T) {
-	// A process named legion, which is what the registry's pids point at: the binary the proof
-	// script builds to `$work/legion` and the one `legion restart` re-execs.
 	pid := startProbe(t, filepath.Join(t.TempDir(), "legion"))
 	if !Alive(pid) {
 		t.Fatalf("pid %d is reported dead while the legion runs", pid)
 	}
 }
 
-// Linux hands a pid out again, so a stale entry must not make an unrelated process look like a
-// legion — `legion stop` and `legion restart` signal that pid.
 func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "other-probe"))
 	if Alive(pid) {
@@ -293,10 +273,6 @@ func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 	}
 }
 
-// The guard is the process's own name, not its arguments: this checkout lives at
-// /home/ubuntu/src/legion, so `go build`, an editor and a jj invocation all carry "legion" in
-// their command line, and a recycled pid belonging to one of them would take the SIGTERM
-// `legion stop` sends.
 func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "src", "legion", "other-probe"))
 	if Alive(pid) {
@@ -304,17 +280,6 @@ func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
 	}
 }
 
-// startProbe runs a long-lived process at exactly the path given — a copy of `sleep`, because
-// what Alive reads is argv[0], and a `#!/bin/sh` script's argv[0] is the shell, not the script.
-// It returns the pid once the probe's own command line shows: argv[0] is path. A command line
-// that is merely not empty is not that fact. os/exec starts the child with CLONE_VFORK|CLONE_VM,
-// so until its exec replaces the child's memory, /proc/<pid>/cmdline reads this test binary's
-// command line; and Start returns once the child's close-on-exec status pipe closes. Since Linux
-// commit e780259b54e6 ("exec: do_close_on_exec() before taking exec_update_lock"; in 6.12.113
-// and Ubuntu's 7.0.0-1020 too) the kernel closes that pipe before exec_mmap switches the memory,
-// so a reading right after Start can be the parent's. A probe returned then is no legion yet:
-// Alive reads it as dead until the exec ends, so a second contender can take the team over it,
-// the likeliest cause of the two winners of round 0 the contention row saw in CI on such a kernel.
 func startProbe(t *testing.T, path string) int {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")
@@ -349,10 +314,6 @@ func startProbe(t *testing.T, path string) int {
 	return probe.Process.Pid
 }
 
-// The claim is one critical section or it is nothing. Two starts released together both read an
-// empty registry, both write, and the loser's release then deletes the winner's entry — the
-// serving daemon left with no record, invisible to stop, status and legions. Contenders are real
-// processes named `legion`, because Alive is what decides who holds a team and it reads argv[0].
 func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 	const contenders = 8
 	const rounds = 25

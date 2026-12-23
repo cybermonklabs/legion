@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A transaction's version snapshot reuses the rendering of the transaction's own edit. That is
-// sound because nothing moves the fork it was taken from but the transaction's own operations: a
-// browser update the room gains after the write read the document is not in the transaction's
-// version, which is the write's own state (captureWrite), and the settlement that follows the
-// write's publish versions it.
 func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -156,9 +151,6 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 
 const anchorRefreshPasses = 2
 
-// One edit refreshes each anchor once. Both the edit's own mutation and its version snapshot
-// refresh anchors from the same tree; refreshing twice is a whole extra pass over every open
-// anchor, under the issue row, for no change.
 func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID, counter := countedService(t)
@@ -204,8 +196,6 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	}
 }
 
-// An edit that moves an anchored quote refreshes that anchor exactly once, whichever pass does
-// it: the row carries the new quote and the change is announced one time.
 func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _ := countedService(t)
@@ -258,8 +248,6 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	}
 }
 
-// A version written without a live write of its own - a named version, and settlement - is the
-// only refresh its anchors get, so that pass must still run.
 func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	t.Parallel()
 	service, artifactID, counter := countedService(t)
@@ -314,9 +302,6 @@ func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// A formatting change carries no new text, but it does change the canonical markdown a version
-// records. Made in the room after the write read the document, it is not in the transaction's
-// version, which is the write's own state, and the settlement that follows versions it.
 func TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

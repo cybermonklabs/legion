@@ -1,17 +1,3 @@
-// delimiter-corpus.ts - a corpus of delimiter-run shapes for the pmdoc differential (differential.sh),
-// the committed evidence for dispatch://INFRA-534.
-//
-//   bun delimiter-corpus.ts <out.jsonl> [count]
-// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
-//
-// Writes count (default 20000) distinct one-block documents as {"id", "md"} lines, each a run of
-// one to eight pieces - letters, a space, `.`, `<`, tilde runs, escaped tildes, a lone backslash,
-// `*`, `**`, `_`, link and image brackets, `&#126;`, a code span, a www URL holding a tilde and a
-// footnote reference - placed in a paragraph (bare or between words), a table cell, a heading, a
-// link label, an image label, a full reference link with its definition, bold, a quote, a list
-// item, or a paragraph followed by the footnote's definition. Pieces are picked with the high
-// bits of a linear congruential generator, since its low bits cycle with period 16. The same
-// arguments write the same file.
 import { writeFileSync } from "node:fs";
 import { parseScriptArgs } from "./args.ts";
 

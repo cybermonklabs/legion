@@ -15,7 +15,6 @@ export function usePopupLayer(container?: PortalContainer | null) {
 }
 
 export function stopPopupKey(event: KeyboardEvent) {
-  // Keep typeahead and native text entry intact, but do not run a document shortcut as well.
   if (!event.altKey && !event.ctrlKey && !event.metaKey && /^.$/su.test(event.key)) {
     event.stopPropagation();
   }
@@ -38,7 +37,6 @@ export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus)
     const target = restoreFocusTo?.();
     if (target === false) return false;
     if (target?.isConnected && !target.closest("[hidden]")) return target;
-    // A write may remove the trigger. For ordinary dismissal Base UI knows whether focus moved.
     const next = successor.current;
     if (!invoker.current?.isConnected && next?.isConnected && !next.closest("[hidden]"))
       return next;
@@ -47,6 +45,5 @@ export function usePopupFinalFocus(open: boolean, restoreFocusTo?: RestoreFocus)
 }
 
 export function isInputMethodKey(event: globalThis.KeyboardEvent) {
-  // WebKit can deliver the Escape that ends IME composition with isComposing already false.
   return event.isComposing || event.keyCode === 229;
 }

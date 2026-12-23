@@ -8,10 +8,6 @@ import (
 	"testing"
 )
 
-// The count the cache keeps is the bytes the list actually holds, and it never passes the limit,
-// however many values of however many sizes are handed to it. The sizes below are the dashboard
-// assets' (routes/assets_test.go): a whole 8 MiB object, a byte, and several that fit a 64 MiB
-// cache unevenly, so eviction runs with the list in every shape.
 func TestTheCacheCountsWhatItHoldsAndNeverPassesItsLimit(t *testing.T) {
 	const limit int64 = 64 << 20
 	cache := New[string, []byte](limit)
@@ -31,7 +27,6 @@ func TestTheCacheCountsWhatItHoldsAndNeverPassesItsLimit(t *testing.T) {
 	}
 }
 
-// The value evicted is the one used least recently, and a read counts as a use.
 func TestTheCacheEvictsTheValueUsedLeastRecently(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("first", make([]byte, 32))
@@ -54,7 +49,6 @@ func TestTheCacheEvictsTheValueUsedLeastRecently(t *testing.T) {
 	}
 }
 
-// A value larger than the whole cache is never kept, and nothing already held is dropped for it.
 func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("kept", make([]byte, 32))
@@ -67,7 +61,6 @@ func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 	}
 }
 
-// A key already held is marked used again rather than counted twice.
 func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("same", make([]byte, 32))
@@ -80,11 +73,6 @@ func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
 	}
 }
 
-// An entry is charged the size its caller gives it rather than the length of its value, and what
-// it is charged is what the cache counts, what it evicts by and what it gives back. This is the
-// cache a list answer of three bytes kept under a key of a megabyte goes in (api/list_answers.go):
-// counted by its value alone, a flood of them would fill the process's memory under a cache that
-// believed it held nothing.
 func TestTheCacheChargesAnEntryTheSizeItIsGiven(t *testing.T) {
 	const limit int64 = 64 << 10
 	const charged = limit / 8
@@ -115,8 +103,6 @@ func TestTheCacheChargesAnEntryTheSizeItIsGiven(t *testing.T) {
 	}
 }
 
-// An entry charged more than the whole cache is never kept, however short its value, and nothing
-// already held is dropped for it.
 func TestTheCacheKeepsNoEntryChargedMoreThanItself(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.Put("kept", make([]byte, 32))
@@ -129,8 +115,6 @@ func TestTheCacheKeepsNoEntryChargedMoreThanItself(t *testing.T) {
 	}
 }
 
-// A charge under the value's own bytes is read as those bytes: the limit bounds the values the
-// cache holds whatever a caller counts.
 func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	cache := New[string, []byte](64)
 	cache.PutSize("understated", make([]byte, 32), 1)
@@ -139,15 +123,6 @@ func TestTheCacheChargesAtLeastTheValuesOwnBytes(t *testing.T) {
 	}
 }
 
-// An entry costs the heap no more after the cache has turned over for long than when the cache
-// was first full. A Go map keeps the slot of a deleted key as a tombstone and splits its tables
-// rather than reuse every one, so a map that is never made afresh (renewItems) grows under a
-// cache that evicts for long to several times the slots its keys fill, and a fixed charge for the
-// entry itself (pmdoc's displayCacheEntryBytes) stops covering it. The keys are SHA-256 sums, as
-// the display trees' are, and every value is one shared byte, so the heap the cache holds is its
-// entries, their list elements and its map. On go1.27.3 linux/amd64 each entry held 241-249 bytes
-// when the cache was first full; after 40 turnovers it held 250-251 bytes, and 373 bytes when the
-// map was never made afresh.
 func TestAnEntryCostsNoMoreHeapAfterTheCacheTurnsOverForLong(t *testing.T) {
 	type key struct {
 		sum  [sha256.Size]byte
@@ -179,7 +154,6 @@ func TestAnEntryCostsNoMoreHeapAfterTheCacheTurnsOverForLong(t *testing.T) {
 		put(number)
 	}
 	turned := live() - before
-	// The cache is held past the reading, so the collection that reads it cannot free it.
 	runtime.KeepAlive(cache)
 	t.Logf("%d entries hold %.1f bytes each when the cache is first full and %.1f after it has turned over 40 times",
 		entries, float64(full)/entries, float64(turned)/entries)

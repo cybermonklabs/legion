@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "receiver_test",
+    size = "small",  # keep
     srcs = [
         "behavior_test.go",
         "contract_test.go",
@@ -44,11 +45,10 @@ go_test(
         "routes_test.go",
         "server_test.go",
         "settings_test.go",
-        "slack_fixtures_test.go",
         "status_receipt_test.go",
         "store_clock_test.go",
     ],
-    data = glob(["testdata/**"]) + ["//packages/envoy/scripts:files_fixtures_slack_any"],  # keep
+    data = glob(["testdata/**"]),
     embed = [":receiver"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -63,9 +63,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/verify",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",

@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A backward move whose post Dispatch would refuse is refused by its route before any fact, as an
-// architect's close is (closeRoot): refused at the post, the reason would reach no issue and the
-// worker would never learn why. The bound is the post's, the move's sentence under the outbox's
-// marker, so a reason of as many blocks as Dispatch takes on its own is refused for the block the
-// marker adds; an ask block is refused however short the reason is, under a code of its own. Each
-// refusal applies no fact, so nothing moves, counts or queues.
 func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 	t.Parallel()
 	const decision = ":::ask{urgency=\"med\"}\nWhich table should the plan name?\n\n- users: the old one\n- accounts: the new one\n:::"
@@ -50,9 +44,6 @@ func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 	}
 }
 
-// The reason Dispatch takes on its own may still make a post it refuses, since the move's sentence
-// and the outbox's marker come with it, so the check reads the post and not the reason; a reason
-// one block shorter is taken.
 func TestABackwardReasonIsMeasuredAsItsPost(t *testing.T) {
 	t.Parallel()
 	reason := strings.TrimSuffix(strings.Repeat("y\n\n", dispatchbody.ItemBlocks), "\n\n")

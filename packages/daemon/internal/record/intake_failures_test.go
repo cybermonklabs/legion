@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// failureOf is the intake_failures row id as the table holds it, read whole, and false when the
-// table holds none.
 func failureOf(t *testing.T, st *store.Store, id int64) (IntakeFailure, bool) {
 	t.Helper()
 	var failure IntakeFailure
@@ -32,7 +30,6 @@ func failureOf(t *testing.T, st *store.Store, id int64) (IntakeFailure, bool) {
 	return failure, found
 }
 
-// holds fails the test unless the table holds want, field for field, at want.ID.
 func holds(t *testing.T, st *store.Store, statement string, want IntakeFailure) {
 	t.Helper()
 	got, found := failureOf(t, st, want.ID)
@@ -44,9 +41,6 @@ func holds(t *testing.T, st *store.Store, statement string, want IntakeFailure) 
 	}
 }
 
-// wholeMessage is a failing message whose subject, payload and header value each hold a NUL and a
-// byte that is no UTF-8, which the record keeps byte for byte: the columns are bytea, so neither
-// the store's text rule nor any encoding touches them.
 func wholeMessage(project string, seq uint64) IntakeMessage {
 	message := failingMessage(project, seq)
 	message.Subject += "\x00\xff"
@@ -55,16 +49,11 @@ func wholeMessage(project string, seq uint64) IntakeMessage {
 	return message
 }
 
-// asAnswered is failure as every statement but the replay's claim answers it: without its header
-// block and payload, which those statements do not read back (intakeGiveUpColumns).
 func asAnswered(failure IntakeFailure) IntakeFailure {
 	failure.Headers, failure.Payload = nil, nil
 	return failure
 }
 
-// noteFailureAt records, in a transaction of its own, that delivery delivered of message failed at
-// now (NoteFailure), and answers the row as the table holds it after, read whole. It fails the
-// test unless NoteFailure answered that row without the message's bytes.
 func noteFailureAt(t *testing.T, st *store.Store, message IntakeMessage, delivered int, lastError string, now time.Time) IntakeFailure {
 	t.Helper()
 	var answered IntakeFailure
@@ -80,22 +69,18 @@ func noteFailureAt(t *testing.T, st *store.Store, message IntakeMessage, deliver
 	return whole
 }
 
-// Every statement of intake_failures.go keeps its row as its rule says, read back whole from the
-// table: what it writes, what it keeps, and the row it leaves alone. One row per statement, each
-// on a database of its own.
 func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	later := at.Add(5 * time.Minute)
 	const failure = "apply the fact: the database refused the write"
 
-	// opened is message's open failure as NoteFailure writes it at delivery delivered, read whole.
 	opened := func(t *testing.T, st *store.Store, message IntakeMessage, delivered int, now time.Time) IntakeFailure {
 		t.Helper()
 		return noteFailureAt(t, st, message, delivered, failure, now)
 	}
-	// givenUp is message failed at at and given up at the bound at at, read whole.
 	givenUp := func(t *testing.T, st *store.Store, message IntakeMessage) IntakeFailure {
 		t.Helper()
 		return giveUpAt(t, st, message, at)
@@ -232,7 +217,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 				t.Fatalf("RecordUndecodable answered %#v, want %#v", got, want)
 			}
 			holds(t, st, "RecordUndecodable", want)
-			// The message comes back when its termination was lost: no second record, no change.
 			inTx(t, st, func(tx pgx.Tx) {
 				if _, ok, err := records.RecordUndecodable(ctx, tx, message, 2, decode, later); err != nil || ok {
 					t.Fatalf("RecordUndecodable of a message it recorded = %t, %v; want nothing recorded again", ok, err)
@@ -415,12 +399,8 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A replay's claim holds its record against a second replay and a discard for as long as the
-// caller's bound says a replay can run (the intake passes its HandlerLimit): a second claim of the
-// id and a discard of the id are refused as being replayed, and a bulk discard passes over it. A
-// claim older than the bound is stale, so its record is claimed again, and so is a record whose
-// replay failed, since the failure gives the claim back.
 func TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -462,12 +442,8 @@ func TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound(t *testing.T) {
 	}
 }
 
-// A record is an open failure until it is given up, then an open give-up until a replay or a
-// discard closes it. A discard closes an open give-up and keeps why, who and when; a discarded
-// record can be claimed by its id and replayed, and the replay's close keeps the discard; a
-// record a replay closed, or one discarded, is refused by its id with how and when it closed; an
-// open failure is no give-up and is not found; and a discard with no reason is refused.
 func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -535,10 +511,8 @@ func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.
 	})
 }
 
-// The bulk form takes a consumer's open give-ups at or below a stream sequence, in stream order
-// whatever order their ids are in, at most the caller's batch, and says how many it left: neither
-// an open failure, nor another consumer's record, nor one above the sequence is taken.
 func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -571,11 +545,8 @@ func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *te
 	}
 }
 
-// A record carries its project, and no statement of one project reads or writes another's, so
-// the daemons of two projects sharing one database never touch each other's records: another
-// project's id is not found, its failures are not listed, cleared, swept or given up, and its
-// give-ups are not counted in the state.
 func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -622,9 +593,8 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 	holds(t, st, "LEGION's statements", open)
 }
 
-// A selector names one record id, or a consumer and a stream sequence of at least 1, and never
-// both or neither: a selector that does is refused before any statement runs.
 func TestIntakeFailuresSelectorNamesExactlyOneForm(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		selector IntakeSelector
 		valid    bool
@@ -644,10 +614,8 @@ func TestIntakeFailuresSelectorNamesExactlyOneForm(t *testing.T) {
 	}
 }
 
-// The header block is the NATS/1.0 form: the version line, each key in sorted order with each of
-// its values in order, then the blank line, each key and value written as its raw bytes, so a
-// value that is no UTF-8 is kept as it came. A message with no header has no block.
 func TestIntakeFailuresKeepTheHeaderBlockInTheNATSForm(t *testing.T) {
+	t.Parallel()
 	got := IntakeHeaders(map[string][]string{"Nats-Msg-Id": {"dispatch-\x00\xff"}, "B": {"2", "1"}, "A": {"x"}})
 	want := "NATS/1.0\r\nA: x\r\nB: 2\r\nB: 1\r\nNats-Msg-Id: dispatch-\x00\xff\r\n\r\n"
 	if string(got) != want {

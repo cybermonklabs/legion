@@ -4,8 +4,6 @@ import { Kbd } from "./Kbd";
 import { usePopupLayer } from "./layers";
 import { useTooltipsOn } from "./TooltipsOff";
 
-/** The trigger's props Tooltip reads: its own description, and its own name, which an
- *  `IconButton` gives as `label`. */
 type Trigger = ReactElement<{
   "aria-describedby"?: string | undefined;
   "aria-label"?: string | undefined;
@@ -15,16 +13,10 @@ type Trigger = ReactElement<{
 
 export interface TooltipProps {
   readonly label: string;
-  /** The key that does what the trigger does, drawn beside the label. */
   readonly shortcut?: string;
-  /** One control that takes the focus, such as a `Button` or an `IconButton`. */
   readonly children: Trigger;
 }
 
-/** Opens on a fine pointer's hover and on keyboard focus. The open popup is a `tooltip`, and the
- *  trigger's description names it. Inside `TooltipsOff` only the trigger is drawn, and a trigger
- *  with no name of its own (`aria-label`, `aria-labelledby` or an `IconButton`'s `label`) takes
- *  the label as its name. */
 export function Tooltip({ label, shortcut, children }: TooltipProps) {
   const on = useTooltipsOn();
   const popupId = useId();

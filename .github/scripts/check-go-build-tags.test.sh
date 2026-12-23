@@ -112,13 +112,21 @@ check "reads neither" "$(contains "$out" '(0 tagged of 1 Go files)')"
 
 echo "case: a tag left undeclared on purpose, in its own place only"
 root=$(fixture on-purpose)
-go_file "$root" packages/envoy/internal/bus/capture_test.go '//go:build capture'
+go_file "$root" tools/moves/gosplit/ignored.go '//go:build ignore'
 run_check "$root"
 check "exits 0 in its place" "$(is "$status" 0)"
-go_file "$root" packages/a/capture_test.go '//go:build capture'
+go_file "$root" packages/a/ignored.go '//go:build ignore'
 run_check "$root"
 check "exits 1 elsewhere" "$(is "$status" 1)"
-check "names the file elsewhere" "$(contains "$out" '^::error file=packages/a/capture_test.go::')"
+check "names the file elsewhere" "$(contains "$out" '^::error file=packages/a/ignored.go::')"
+
+echo "case: the retired capture tag is no longer excused for bus files"
+root=$(fixture retired-capture)
+go_file "$root" packages/envoy/internal/bus/capture_test.go '//go:build capture'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the file and retired tag" \
+  "$(contains "$out" '^::error file=packages/envoy/internal/bus/capture_test.go::.*needs capture set')"
 
 echo "case: no Go file to read"
 root=$(fixture empty)

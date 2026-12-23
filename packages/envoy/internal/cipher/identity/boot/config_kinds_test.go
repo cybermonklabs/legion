@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// TestConfigKindsAreRegistered: the kind config.ParseAccount gives an account of each form is the
-// kind of the provider that verifies such an account's token, and that provider is one this build
-// registers, so an API caller or a NATS service config.Load reads is never one no verifier claims.
-// An account of no provider's form is refused naming every form this build reads, so an operator
-// sees what the build takes rather than a kind name.
 func TestConfigKindsAreRegistered(t *testing.T) {
 	for _, c := range []struct {
 		account string
@@ -51,10 +46,6 @@ func TestConfigKindsAreRegistered(t *testing.T) {
 	}
 }
 
-// TestConfigLoadRefusesAnAccountOfAnOmittedKind is the other half of the omission acceptance,
-// through the path an operator meets: with Google's registration left out of this build,
-// config.Load refuses a BROKER_API_ACCOUNTS entry naming a Google account, and names the setting
-// and the entry. The registry is restored by the seam's own cleanup.
 func TestConfigLoadRefusesAnAccountOfAnOmittedKind(t *testing.T) {
 	const account = "google:example-fleet@example-project.iam.gserviceaccount.com"
 	entry := "listener=" + account

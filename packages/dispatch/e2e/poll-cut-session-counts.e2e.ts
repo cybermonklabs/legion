@@ -10,15 +10,11 @@ import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// The findings on the Inbox read are soft, so a failing run still reads every count this row
-// states.
-
 const HOST = "counts-box";
 const asker = { pane: 0, session_id: "019a1c81-6d4b-7e8a-bf39-4a1b5c8d9e81", title: "Asker" };
 const waiter = { pane: 1, session_id: "019a1c82-7e5c-7f9b-8a4a-5b2c6d9e0f82", title: "Waiter" };
 const idler = { pane: 2, session_id: "019a1c83-8f6d-7a0c-9b5b-6c3d7e0f1a83", title: "Idler" };
 
-// Date sessions when seeding: a module-level heartbeat would age across rows in the same worker.
 async function seedSessionCounts() {
   const lastSeen = Date.now() - 30_000;
   await setLiveSessions(
@@ -58,7 +54,6 @@ function paneState(page: Page, sessionId: string) {
 }
 
 // SLOW(>=2s): three sessions' asks seeded, the Agents page loaded twice and searched, the machine
-// page loaded, and an ask written and its event awaited.
 test("the Agents page and a machine page draw each session's counts and issue keys from the per-session read, not the Inbox, and a count rises on an ask's event", async ({
   browser,
 }) => {
@@ -69,7 +64,6 @@ test("the Agents page and a machine page draw each session's counts and issue ke
     const frames = watchFrameTexts(page);
     const reads = await recordWireReads(page);
 
-    // Read present pills before absent ones: both come from the same answer.
     await openAgents(page);
     await expect(pill(page, asker.session_id, "Needs you"), "step 2: the Asker's").toHaveText(
       "Needs you 1"
@@ -117,7 +111,6 @@ test("the Agents page and a machine page draw each session's counts and issue ke
       )
       .toBe("none");
 
-    // Count reads do not poll, so only the event can move the number.
     await openAgents(page);
     await expect(pill(page, asker.session_id, "Needs you")).toHaveText("Needs you 1");
     await page.evaluate(() => Reflect.set(window, "__pollCutSessionCountsLoad", true));

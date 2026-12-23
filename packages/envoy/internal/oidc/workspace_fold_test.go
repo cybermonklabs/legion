@@ -2,11 +2,6 @@ package oidc
 
 import "testing"
 
-// A login is the email with its ASCII letters lowered and nothing else folded. Unicode lowers
-// U+212A KELVIN SIGN to k, so a Unicode fold would sign the owner of "\u212aate@example.com" in
-// as kate@example.com, a person that address does not name. Every address Google issues signs in
-// as before: an ASCII one in any case, and one holding the accented letter a Workspace username
-// may hold, which Google writes in lower case.
 func TestWorkspaceLoginLowersASCIILettersAlone(t *testing.T) {
 	for _, tc := range []struct{ name, email, want string }{
 		{"an ASCII mixed-case address signs in as before", "Kate@Example.com", "kate@example.com"},

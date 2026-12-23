@@ -128,10 +128,6 @@ func TestReviewObservedReopenWinsAgainstClosedCompaction(t *testing.T) {
 	}
 }
 
-// TestReviewDeleteRetainsANewerGenerationOnJetStreamAndInMemory holds KV.Delete, the stream purge
-// that retires a merged record, and the in-memory bucket the other tests use to one rule: a delete
-// removes the generations through its revision, keeps a newer one, and is no error on a key that
-// holds none.
 func TestReviewDeleteRetainsANewerGenerationOnJetStreamAndInMemory(t *testing.T) {
 	_, url := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))

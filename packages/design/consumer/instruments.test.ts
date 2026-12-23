@@ -1,18 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   appendFileSync,
-  copyFileSync,
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { build } from "vite";
+import { dirname, join } from "node:path";
 
 import {
   type BuiltColorValues,
@@ -28,81 +24,29 @@ import {
   readBuiltStyles,
   sourceTokenNames,
 } from "../checks";
+import {
+  BUILDS,
+  CHANGED_PROBE_FONT,
+  type ConsumerCopy,
+  copyConsumerTo,
+  PROBE_FONT,
+} from "../scripts/instrument-builds";
 
-const PACKAGE = join(import.meta.dir, "..");
-const RUNTIME_FILES = ["consumer.css", "index.html", "main.tsx", "pages"];
-const PROBE_FONT = [
-  "STARTFONT 2.1",
-  "FONT -misc-Probe-medium-r-normal--8-80-75-75-c-80-iso10646-1",
-  "SIZE 8 75 75",
-  "FONTBOUNDINGBOX 8 8 0 0",
-  "STARTPROPERTIES 2",
-  "FONT_ASCENT 8",
-  "FONT_DESCENT 0",
-  "ENDPROPERTIES",
-  "CHARS 1",
-  "STARTCHAR A",
-  "ENCODING 65",
-  "SWIDTH 1000 0",
-  "DWIDTH 8 0",
-  "BBX 8 8 0 0",
-  "BITMAP",
-  "18",
-  "24",
-  "42",
-  "42",
-  "7E",
-  "42",
-  "42",
-  "00",
-  "ENDCHAR",
-  "ENDFONT",
-  "",
-].join("\n");
-
-interface ConsumerCopy {
-  readonly root: string;
-  readonly theme: string;
-  readonly out: string;
-}
+const MISSING_BUILD =
+  " Build the consumer's instrument builds first: `bun scripts/instrument-builds.ts dist` in packages/design.";
+const cleanDist = join(BUILDS, "clean");
 
 let scratch: string;
 let cleanCss: string;
-let cleanFont: string;
-let cleanDist: string;
 
 function copyConsumer(name: string): ConsumerCopy {
-  const pkg = join(scratch, name);
-  const root = join(pkg, "consumer");
-  mkdirSync(root, { recursive: true });
-  copyFileSync(join(PACKAGE, "package.json"), join(pkg, "package.json"));
-  cpSync(join(PACKAGE, "src"), join(pkg, "src"), { recursive: true });
-  symlinkSync(join(PACKAGE, "node_modules"), join(pkg, "node_modules"), "dir");
-  for (const file of RUNTIME_FILES) {
-    cpSync(join(import.meta.dir, file), join(root, file), { recursive: true });
-  }
-  return { root, theme: join(pkg, "src/theme.css"), out: join(pkg, "dist") };
+  return copyConsumerTo(join(scratch, name));
 }
 
-async function buildConsumer({ root, out }: ConsumerCopy): Promise<string> {
-  await build({
-    configFile: join(import.meta.dir, "vite.config.ts"),
-    root,
-    build: { outDir: out },
-    logLevel: "silent",
-  });
-  return readBuiltStyles(out).css;
-}
-
-beforeAll(async () => {
+beforeAll(() => {
   scratch = mkdtempSync(join(tmpdir(), "design-instruments-"));
-  const consumer = copyConsumer("clean");
-  mkdirSync(join(consumer.root, "public"));
-  writeFileSync(join(consumer.root, "public/probe.bdf"), PROBE_FONT);
-  cleanCss = await buildConsumer(consumer);
-  cleanFont = join(consumer.out, "probe.bdf");
-  cleanDist = consumer.out;
-}, 60_000);
+  cleanCss = readBuiltStyles(cleanDist, MISSING_BUILD).css;
+});
 
 afterAll(() => {
   if (scratch !== undefined) rmSync(scratch, { force: true, recursive: true });
@@ -146,7 +90,12 @@ test("built-style checking: refuses a source class without a rule and a missing 
   expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
   writeFileSync(sourcePath, source);
 
-  cpSync(cleanDist, consumer.out, { recursive: true });
+  // Written anew rather than copied: under Bazel the clean build is an action's output, whose
+  // files are read-only, and a copy would keep that mode.
+  for (const file of ["index.html", ...readBuiltStyles(cleanDist).hrefs]) {
+    mkdirSync(dirname(join(consumer.out, file)), { recursive: true });
+    writeFileSync(join(consumer.out, file), readFileSync(join(cleanDist, file)));
+  }
   const declaration = /--color-bg:\s*var\(--color-slate-50\)\s*;/;
   const linked = readBuiltStyles(consumer.out)
     .hrefs.map((href) => join(consumer.out, href))
@@ -176,7 +125,7 @@ function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string)
   throw new Error(`${scheme}: cyclic built token ${name}`);
 }
 
-test("token propagation: a rebuilt light text role loses contrast while the dark pair still passes", async () => {
+test("token propagation: a rebuilt light text role loses contrast while the dark pair still passes", () => {
   const clean = builtColorValues(cleanCss);
   const pairRatio = (tokens: BuiltColorValues, scheme: "light" | "dark") =>
     contrastRatioSrgb(
@@ -187,19 +136,11 @@ test("token propagation: a rebuilt light text role loses contrast while the dark
   expect(pairRatio(clean, "light")).toBeGreaterThanOrEqual(4.5);
   expect(pairRatio(clean, "dark")).toBeGreaterThanOrEqual(4.5);
 
-  const consumer = copyConsumer("contrast");
-  const theme = readFileSync(consumer.theme, "utf8");
-  const changed = theme.replace(
-    "--color-text: var(--color-slate-900);",
-    "--color-text: var(--color-slate-50);"
-  );
-  expect(changed).not.toBe(theme);
-  writeFileSync(consumer.theme, changed);
-  const rebuilt = builtColorValues(await buildConsumer(consumer));
+  const rebuilt = builtColorValues(readBuiltStyles(join(BUILDS, "contrast"), MISSING_BUILD).css);
   expect(rebuilt.light.get("--color-text")).toBe("var(--color-slate-50)");
   expect(pairRatio(rebuilt, "light")).toBe(1);
   expect(pairRatio(rebuilt, "dark")).toBe(pairRatio(clean, "dark"));
-}, 60_000);
+});
 
 test("duplicate control: names a second definition in a consumer source file", () => {
   const { root } = copyConsumer("duplicate-control");
@@ -222,17 +163,12 @@ test("duplicate control: names a second definition in a consumer source file", (
   expect(duplicateControlFiles(control, sources())).toEqual(["consumer/pages/redefined.tsx"]);
 });
 
-test("font: the same consumer build ships different bytes after the font changes", async () => {
-  const consumer = copyConsumer("font");
+test("font: the same consumer build ships different bytes after the font changes", () => {
   const pinned = "3c4568e3482d5f2a40866b139a76be135c726c2d5e9c815f45279c0d95f0bc22";
-  expect(fontSha256(cleanFont)).toBe(pinned);
+  expect(fontSha256(join(cleanDist, "probe.bdf"))).toBe(pinned);
 
-  mkdirSync(join(consumer.root, "public"));
-  const changed = PROBE_FONT.replace("\n7E\n", "\n66\n");
-  expect(changed).not.toBe(PROBE_FONT);
-  writeFileSync(join(consumer.root, "public/probe.bdf"), changed);
-  await buildConsumer(consumer);
-  const builtFont = join(consumer.out, "probe.bdf");
-  expect(readFileSync(builtFont, "utf8")).toBe(changed);
+  expect(CHANGED_PROBE_FONT).not.toBe(PROBE_FONT);
+  const builtFont = join(BUILDS, "font/probe.bdf");
+  expect(readFileSync(builtFont, "utf8")).toBe(CHANGED_PROBE_FONT);
   expect(fontSha256(builtFont)).not.toBe(pinned);
-}, 60_000);
+});

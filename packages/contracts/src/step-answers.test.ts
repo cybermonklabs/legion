@@ -33,15 +33,11 @@ test("setModelText names the set model of the five records, and null where a rec
   expect(fiveRecords.map((record) => setModelText(record))).toEqual([null, null, "A", "A", "A"]);
 });
 
-// A Dispatch older than the set model and the answers sends neither key. Such a record does not
-// know its counts, which is not a step with no call.
 test("a record with no answers key reads unknown, and one with no set_model key names none", () => {
   expect(answeredText({ ended_at: ENDED })).toBe("unknown");
   expect(setModelText({ ended_at: ENDED })).toBeNull();
 });
 
-// The daemon writes the answers most calls first; the text keeps the record's order whatever it
-// is, and rounds each share alone, so three equal shares read 33% each.
 test("answeredText keeps the record's order and rounds each share to a whole percent", () => {
   const ended = (answers: StepRecordModels["answers"]) =>
     answeredText({ ended_at: ENDED, answers });
@@ -64,7 +60,6 @@ test("answeredText keeps the record's order and rounds each share to a whole per
   );
 });
 
-// Only the end writes the answers, so a run that has not ended reads as running whatever it holds.
 test("a run that has not ended reads running, whatever answers it holds", () => {
   expect(
     answeredText({ ended_at: null, set_model: "A", answers: [{ model: "A", calls: 1 }] })

@@ -29,11 +29,11 @@ type Browser struct {
 // BrowserService returns the images and the settings of the service "dispatch-browser", the
 // bytes a browser shard's targets run that no target declares: the contracts the job builds, the
 // generated API types and OpenAPI document, the leg's tools, the container and its PostgreSQL
-// server. The web app, the stacks' Go programs and the historical web app are no part of it:
-// Bazel builds them (//packages/dispatch:web_dist, //packages/envoy:dispatch_e2e_binaries,
-// //packages/dispatch:legacy_web_dist) and the targets declare them. The images and settings it
-// returns are Services' extraImages and extraSettings, so they enter LEGION_SERVICE_IMAGES and
-// LEGION_SERVICE_SETTINGS. A missing or empty input is an error.
+// server. The web app and the stacks' Go programs are no part of it: Bazel builds them
+// (//packages/dispatch:web_dist, //packages/envoy:dispatch_e2e_binaries) and the targets declare
+// them, and the historical web app is the checked-in packages/dispatch/legacy-web-dist.tgz. The
+// images and settings it returns are Services' extraImages and extraSettings, so they enter
+// LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS. A missing or empty input is an error.
 func BrowserService(b Browser) (images, settings map[string]any, err error) {
 	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }

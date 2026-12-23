@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// slowReadKV is a bucket each read of which answers after delay on clock, the clock the role
-// lane's read bounds run on: a bus that is slow, not silent. A read waits until the test moves
-// clock delay past the moment the read began, or until ctx, the test's, ends.
 type slowReadKV struct {
 	natsgo.KeyValue
 	ctx   context.Context
@@ -28,21 +25,6 @@ func (kv slowReadKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// The role lane bounds its claim read and its holder's session read each on its own
-// (roleLaneClaims, roleHolderSessions.Holder), not the two under one bound: a claim read that
-// answers late inside its bound leaves the session read the whole of its own. Under one shared
-// bound the session read had only what the claim read left of it, failed, and the lane reported
-// delivery_failed with the message neither forwarded nor kept. Here the claim read answers after
-// three quarters of roleHolderReadTimeout and the session read, which goes to the bucket because
-// the session cache does not hold the holder, after half of it: each inside its own bound, the
-// two together past one. The message must reach the holder, with no delivery exception and
-// nothing kept.
-//
-// Both bounds and both slow buckets run on the lane's clock (cfg.clock), a fake the test moves:
-// it moves the fake to each bucket's answer only once that bucket and the bound of its read are
-// both armed, so each read is seen to reach its slow bucket under a bound armed when the read
-// began. A session read under one bound with the claim read would find that bound armed at the
-// claim read's start, which the move to the session bucket's answer passes, and would fail.
 func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *testing.T) {
 	t.Parallel()
 	const (
@@ -53,9 +35,6 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 	start := time.Now()
 	clk := clocktest.New(start)
 	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
-	// The cache stops following the bucket before the holder registers, so the resolution finds
-	// no live record of the holder in it and reads the session bucket. The heartbeat is stamped
-	// from the session registry's own held clock, so the holder is live however long the row takes.
 	harness.sessions.StopWatch()
 	storeSessionHeartbeat(t, harness.client, holder, held.Now())
 	if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
@@ -90,7 +69,6 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 		coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: data})
 	}()
 
-	// The claim read: its slow bucket answers three quarters of the way to the read's own bound.
 	claimAnswers := start.Add(claimDelay)
 	armed := clk.AwaitArmedAt(t, "the claim read's slow bucket, answering three quarters of the way to the read's bound", claimAnswers)
 	if bound := start.Add(roleHolderReadTimeout); !slices.Contains(armed, bound) {
@@ -98,8 +76,6 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 	}
 	clk.Advance(claimDelay)
 
-	// The session read begins as the claim read answers, and its slow bucket answers half way to
-	// a bound of its own: past the bound the claim read began under.
 	sessionAnswers := claimAnswers.Add(sessionDelay)
 	armed = clk.AwaitArmedAt(t, "the holder's session read's slow bucket, answering half way to the read's bound", sessionAnswers)
 	if bound := claimAnswers.Add(roleHolderReadTimeout); !slices.Contains(armed, bound) {
@@ -119,8 +95,6 @@ func TestTheRoleLaneBoundsItsClaimReadAndItsHoldersSessionReadEachOnItsOwn(t *te
 		t.Fatalf("the role message reached no holder: a claim read that answered after %s left the session read less than its own %s bound:\n%s",
 			claimDelay, roleHolderReadTimeout, harness.logs.String())
 	}
-	// The delivery has returned and its forward has been reported, so every exception it publishes
-	// has been published.
 	noException(t, probe)
 	assertNothingKept(t, harness.client, role)
 }

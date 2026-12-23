@@ -153,7 +153,6 @@ func TestBlockerMergePublishedMergeStepStartsDependentLive(t *testing.T) {
 	r.tick(t)
 	r.wantHeld(t, dependent, blocker)
 
-	// The boot sweep discovers the queued row without a wake from the live writer.
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
 
@@ -314,8 +313,6 @@ func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blo
 	r.openDesign(t, dependent)
 	reopened := r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
 	r.awaitMirrored(t, blocker, reopened)
-	// The mirror can commit before its owed pass.
-	// Starting another root proves admission has judged the reopen without a controller tick.
 	witness := r.dependent(t, "admission after reopen", nil)
 	r.wantStarted(t, witness)
 	r.wantSlot(t, dependent)
@@ -448,8 +445,6 @@ type blockerCutoverLive struct {
 
 const (
 	blockerCutoverWait = time.Minute
-	// blockerCutoverRead bounds one state read, so a wait that runs out reports what it waited
-	// for rather than the read its deadline cut short.
 	blockerCutoverRead = 10 * time.Second
 )
 
@@ -564,7 +559,6 @@ func (r *blockerCutoverLive) blocker(t *testing.T, kind string, number int) stri
 
 func (r *blockerCutoverLive) dependent(t *testing.T, kind string, blockers []string) string {
 	t.Helper()
-	// Case titles share words across issues, which Dispatch's duplicate check refuses without force.
 	title := kind + " dependent"
 	dependent := createDispatchIssue(t, r.base, title, map[string]any{
 		"project": r.cfg.Project, "title": title, "labels": []string{"legion"}, "blocked_by": blockers, "force": true,
@@ -606,7 +600,6 @@ func (r *blockerCutoverLive) openDesign(t *testing.T, key string) {
 	if status != http.StatusOK {
 		t.Fatalf("register %s's design gate: %d %s", key, status, body)
 	}
-	// Even without an approval requirement, the root keeps its design slot until registration.
 	r.awaitState(t, key+"'s design gate open", func(state api.State) bool {
 		gate := state.Issues[key].DesignGate
 		return gate != nil && gate.ApprovedVersion != nil
@@ -796,7 +789,6 @@ func (r *blockerCutoverLive) wantBlockerOpen(t *testing.T, blocker string) {
 
 func (r *blockerCutoverLive) tick(t *testing.T) {
 	t.Helper()
-	// Merge windows compare GitHub's times with real Dispatch writes, including the link's creation.
 	r.clock.advanceTo(r.dispatchTime(t))
 	at := r.clock.Now()
 	ctx := cutoverContext(t)

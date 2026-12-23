@@ -34,10 +34,6 @@ func started(t *testing.T) (*kmssigntest.Server, *rsa.PrivateKey) {
 	return server, key
 }
 
-// TestASignatureIsTheKeyVersionsSignatureOfTheDigest: the signature Cloud KMS answers is the
-// RSASSA-PKCS1-v1_5 SHA-256 signature of the digest sent, with the key of the version the Signer is
-// bound to, and that version is the one asked for. Named revert: send the digest in another field
-// than sha256, or another version's name, and the fake answers no signature that verifies.
 func TestASignatureIsTheKeyVersionsSignatureOfTheDigest(t *testing.T) {
 	t.Parallel()
 	server, key := started(t)
@@ -54,11 +50,6 @@ func TestASignatureIsTheKeyVersionsSignatureOfTheDigest(t *testing.T) {
 	}
 }
 
-// TestAnAnswerTheIntegrityChecksRefuseIsNoSignature: an answer that does not say Cloud KMS verified
-// the digest's checksum, one naming another key version than the bound one, and one whose
-// signature does not match its checksum are each refused with ErrSign naming the key version; the
-// answer with none of those faults is the control, and signs. Named revert: drop any one of the
-// three checks, and its row answers a signature.
 func TestAnAnswerTheIntegrityChecksRefuseIsNoSignature(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -89,13 +80,6 @@ func TestAnAnswerTheIntegrityChecksRefuseIsNoSignature(t *testing.T) {
 	}
 }
 
-// TestARefusedOrLateSignatureNamesCloudKMSAndItsCode: Cloud KMS refusing the call, failing it,
-// naming a version it does not hold, answering Unavailable until the Client's timeout (the client
-// retries that code), or not answering within the timeout gives no signature and an error wrapping
-// ErrSign that names the version and the call's gRPC code; a late call ends at the timeout rather
-// than at the caller's own deadline. Only the two rows that end at the timeout have a short one:
-// the timeout counts the making of the Cloud KMS client too, which a loaded machine can stretch.
-// Named revert: drop the timeout, and the hanging row runs until the test's deadline.
 func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 	t.Parallel()
 	const short = 200 * time.Millisecond
@@ -135,11 +119,6 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 	}
 }
 
-// TestASignatureWaitingForItsClientEndsAtItsTimeout: the timeout bounds the whole signature,
-// making the Cloud KMS client included: two signatures that wait on a make that does not end each
-// fail within the timeout, naming Cloud KMS and the deadline, instead of waiting on the make or on
-// each other. Named revert: start the timeout after the client is made, or make it under a lock its
-// waiters cannot leave, and the signatures wait until the test's deadline.
 func TestASignatureWaitingForItsClientEndsAtItsTimeout(t *testing.T) {
 	t.Parallel()
 	client := &kmssign.Client{Timeout: 200 * time.Millisecond}
@@ -165,10 +144,6 @@ func TestASignatureWaitingForItsClientEndsAtItsTimeout(t *testing.T) {
 	}
 }
 
-// TestCloseClosesTheClientAndOneAMakeFinishesAfterIt: Close closes the Cloud KMS client a signature
-// made, and a client whose make was still in flight when Close ran is closed when that make ends,
-// and kept by nobody; a signature after Close fails as ErrSign. Named revert: keep a client made
-// after Close, and its close count stays 0.
 func TestCloseClosesTheClientAndOneAMakeFinishesAfterIt(t *testing.T) {
 	t.Parallel()
 	digest := sha256.Sum256([]byte("header.claims"))
@@ -202,13 +177,6 @@ func TestCloseClosesTheClientAndOneAMakeFinishesAfterIt(t *testing.T) {
 	}
 }
 
-// vectorPublicKey and vectorPublicKeyPlusSlash are public keys whose fingerprints, by the command
-// GitHub documents for an App's keys (`openssl rsa -in KEY -pubout -outform DER | openssl sha256
-// -binary | openssl base64`,
-// https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps#verifying-private-keys),
-// are their fingerprint constants less the SHA256: prefix, which GitHub's key list shows before
-// them. The second's holds a + and a /, the two characters standard base64 has and URL-safe base64
-// writes otherwise.
 const (
 	vectorPublicKey = `-----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAruJL4KiShI1DwW2TRoNM
@@ -235,10 +203,6 @@ DU2zPC8byUXJEBg2YeFwbmMVflVHWaK00Rh6Bxi81+/x7A8OAX0wkP3YEqDMLTW4
 	vectorFingerprintPlusSlash = "SHA256:BkfolSAfSrEukpO+0n8EKPmu652JJuJUs2/tG2DSogw="
 )
 
-// TestTheFingerprintIsTheOneGitHubShowsForTheKey: the fingerprint of a key version's public key is
-// the one GitHub shows for the App key of that public key, so the two lists can be matched as
-// text. Named revert: hash the PKCS #1 encoding, or the PEM's text, drop the SHA256: prefix, or
-// write URL-safe base64, and a fingerprint differs from GitHub's.
 func TestTheFingerprintIsTheOneGitHubShowsForTheKey(t *testing.T) {
 	t.Parallel()
 	for pemText, want := range map[string]string{vectorPublicKey: vectorFingerprint, vectorPublicKeyPlusSlash: vectorFingerprintPlusSlash} {
@@ -254,11 +218,6 @@ func TestTheFingerprintIsTheOneGitHubShowsForTheKey(t *testing.T) {
 	}
 }
 
-// TestAPublicKeyTheChecksRefuseIsNoFingerprint: a public key Cloud KMS refuses, one it answers for
-// another key version, one whose PEM does not match its CRC32C, and one that is no PEM public key
-// give no fingerprint and an error wrapping ErrPublicKey that names the key version and, for a
-// refused call, its gRPC code. Named revert: drop the version or the checksum check, and its row
-// gives a fingerprint.
 func TestAPublicKeyTheChecksRefuseIsNoFingerprint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

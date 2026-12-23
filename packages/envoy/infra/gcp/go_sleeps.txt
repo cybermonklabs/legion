@@ -1,0 +1,4 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+clusteredhub_live_test.go 1 pending
+clusteredhub_ping_live_test.go 2 pending
+clusteredhub_routecheck_fixture_live_test.go 2 pending

@@ -23,7 +23,8 @@ import (
 // The launcher's metadata exchange: a token request whose exchange goes to a security token service
 // that takes the connection and never answers TLS is answered as any failed exchange is, 500 `token
 // exchange failed`, with the failure's one line naming net/http's TLS handshake timeout, after
-// http.DefaultTransport's 10 s; and the exchange's record (newMetadataServer) writes one line
+// the transport's handshake timeout (http.DefaultTransport's 10 s in a pod, shortened here); and
+// the exchange's record (newMetadataServer) writes one line
 // naming legion, the host and port alone and the handshake timeout as its event, with neither the
 // pod's token the exchange sent nor its path. The record's curl starts through the start the
 // launcher hands the endpoint, once.
@@ -51,8 +52,9 @@ func TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Cleanup(cancel)
 	server := newMetadataServer(ctx, MetadataConfig{
 		WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider, tokenFile: tokenFile,
-		tokenURL:    "https://" + host + "/v1/token",
-		tlsTimeouts: tlstimeout.Recorder{Stderr: &stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: curl},
+		tokenURL:            "https://" + host + "/v1/token",
+		tlsHandshakeTimeout: 100 * time.Millisecond,
+		tlsTimeouts:         tlstimeout.Recorder{Stderr: &stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: curl},
 	}, start, func(format string, args ...any) { _, _ = fmt.Fprintf(logged, format+"\n", args...) })
 	endpoint := httptest.NewServer(server)
 	t.Cleanup(endpoint.Close)

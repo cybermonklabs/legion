@@ -11,40 +11,6 @@ import { onScreen, openPreset } from "./issue-page-i";
 import { settledScrollTop } from "./mermaid-helpers";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
-/**
- * How the Spec view's rows read the new issue page's Spec view and its Contents slot
- * (`e2e/issue-page-j.e2e.ts`): the readers that `e2e/issue-page.ts` (the page's root and its
- * frame), `e2e/issue-page-g.ts` (one node's row, and the tree as rows) and `e2e/issue-page-i.ts`
- * (the outline) do not hold, and the seeds of the view's own.
- *
- * What the Spec view and the Contents slot draw, beyond what those files name:
- *
- * - **The issue's three sentences** `[data-testid="issue-three-things"]`, each an `li` whose
- *   label is `[data-page-chrome]` and whose sentence is `[data-author-text]`: in the Contents
- *   slot (the Contents pane and the Outline sheet), and as the Spec view's first group.
- * - **The two rows under them**, one `button[data-brief-row="plan" | "verification"]` each, named
- *   by its label alone, with what it counts in `[data-brief-counts]`: the Plan control's count and
- *   noun, or the number of checks and its noun `[data-brief-total]` and, for each state that
- *   holds one, `[data-brief-state="<state>"]` with its shape, count and word.
- * - **The Contents list**, one `[data-contents-entry="<node id>"]` per entry, its line
- *   `[data-contents-line]`, and above it the toggle named `CONTROL_LABELS.focus_branch`.
- * - **The Spec view** `[data-spec-body]`: its legend `[data-spec-legend]` of four
- *   `[data-spec-legend-mark]`, its column heads `[data-spec-head]`, its tree `[data-spec-tree]`,
- *   one `[data-spec-group]` per parent and one `[data-spec-run]` per run of statements, its
- *   decision cells `[data-spec-cell]` (`data-said`, `data-spec-statements`), its statements
- *   `[data-spec-statement]` (`data-spec-mark`), each with the count of the checks that serve it,
- *   the link `[data-spec-checks]`, where a check serves it, and under each statement the line
- *   `[data-spec-because]` naming its decision: the question it answers `[data-spec-question]`,
- *   as the cell draws it too, the quote's link `[data-spec-because-link]`, and
- *   `[data-spec-changed-since]` where the statement changed after its tie.
- */
-
-// ---------------------------------------------------------------------------------------------
-// The seed.
-// ---------------------------------------------------------------------------------------------
-
-/** One issue of `seedChildWithSpec`: its key, its spec's slug, and the block ids of the
- *  statements its spec holds, in document order. */
 export interface IssueWithSpec {
   readonly key: string;
   readonly requirements: readonly string[];
@@ -56,28 +22,15 @@ export interface ChildWithSpecSeed {
   readonly parent: IssueWithSpec;
 }
 
-/** A statement of a seeded spec: one `requirement` block. */
 export function statementBlock(id: string, words: string): string {
   return `:::requirement{#${id}}\n${words}\n:::`;
 }
 
-/** The slug of the spec `createIssue` made for an issue, by its artifact's id. */
 async function specSlugOf(artifactId: string): Promise<string> {
   if (artifactId === "") throw new Error("the seeded issue holds no spec");
   return (await getArtifact(artifactId)).slug;
 }
 
-/**
- * A parent and its child, each with a spec of its own, in the project the issue-layout seeds
- * make: the parent's summary and its two statements, then the child's summary and its two
- * statements, each in words of its own. The child's Spec view draws its own two statements and
- * none of its parent's (R6; `useIssueTree.ts` reads the issue's own coverage).
- * `e2e/issue-layout-seed.ts`'s seeds give a parent no spec, so none of them can show that. An
- * issue created under an ancestor whose spec holds a statement may hold none of its own
- * (`REQUIREMENT_BELONGS_TO_ANCESTOR`), so the child is created while its parent's spec holds its
- * summary alone, and the parent's two statements are written after the summary once the child
- * stands.
- */
 export async function seedChildWithSpec(): Promise<ChildWithSpecSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const parentRequirements = ["r-parent-1", "r-parent-2"] as const;
@@ -125,23 +78,11 @@ export async function seedChildWithSpec(): Promise<ChildWithSpecSeed> {
   };
 }
 
-/** The issue of `seedTallSpec`: its key, its spec's artifact id and slug, the block ids of the
- *  statements its spec holds, in document order, and the id of its one comment. */
 export interface TallSpecSeed extends IssueWithSpec {
   readonly commentId: string;
   readonly specArtifactId: string;
 }
 
-/**
- * One issue whose spec holds sixty statements (`specDocument`), so that the Spec view's
- * statements alone stand well past one screen at 1440 by 900, and one comment on the issue
- * itself, which answers no other and is anchored to nothing, in the project the issue-layout
- * seeds make. Each statement's words are a sentence or two (`requirementText`), on a row at least
- * 30 px tall: one line of words, 24 px, with 3 px above and below it (`SpecFilterBody.tsx`'s
- * `Statement`). So sixty rows stand at least 1,800 px tall, twice the screen's height, below the
- * view's legend and column heads. A row that lands on a row of the view below the first screen
- * reads it: the file's other seeds draw too few statements to put a row below the screen.
- */
 export async function seedTallSpec(): Promise<TallSpecSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const count = 60;
@@ -163,10 +104,6 @@ export async function seedTallSpec(): Promise<TallSpecSeed> {
   };
 }
 
-/**
- * `seedTallSpec`'s issue with one block more in its spec, after its third statement: the
- * statement `block` writes once the issue stands, one `statementBlock`. A seed for `phase`.
- */
 export function seedStatement(
   block: (seeded: TallSpecSeed) => string
 ): () => Promise<TallSpecSeed> {
@@ -179,23 +116,14 @@ export function seedStatement(
   };
 }
 
-// ---------------------------------------------------------------------------------------------
-// The readers.
-// ---------------------------------------------------------------------------------------------
-
-/** The issue's three sentences under "In short", wherever they are drawn. */
 export function threeThings(page: Page): Locator {
   return page.getByTestId("issue-three-things");
 }
 
-/** One of the two rows under the sentences in `scope`: the button that turns the Plan filter on
- *  or the one that turns the Verification filter on. */
 export function briefRow(scope: Locator | Page, filter: "plan" | "verification"): Locator {
   return scope.locator(`[data-brief-row="${filter}"]`);
 }
 
-/** What the second row draws under its label: the number of checks with its noun, then each
- *  state that holds a check, in the order they are drawn. */
 export interface ChecksDrawn {
   readonly states: readonly {
     readonly count: string;
@@ -206,7 +134,6 @@ export interface ChecksDrawn {
   readonly total: string;
 }
 
-/** The checks `row`, the second row under the sentences, counts. */
 export function checksDrawn(row: Locator): Promise<ChecksDrawn> {
   return row.evaluate((element) => ({
     states: [...element.querySelectorAll("[data-brief-state]")].map((part) => ({
@@ -219,27 +146,18 @@ export function checksDrawn(row: Locator): Promise<ChecksDrawn> {
   }));
 }
 
-/** The author named inside `scope`, where the page names one. */
 export function rowAuthor(scope: Locator): Locator {
   return scope.locator("[data-node-author]");
 }
 
-/** The rows of the Contents list, wherever it is drawn: the pane, or the Outline sheet. */
 export function drawnContentsEntries(scope: Locator): Locator {
   return scope.locator("[data-contents-entry]");
 }
 
-/** The Focus branch toggle above the Contents list in `scope`. */
 export function focusBranchControl(scope: Locator): Locator {
   return scope.getByRole("button", { exact: true, name: CONTROL_LABELS.focus_branch });
 }
 
-/**
- * What is wrong with the line a Contents entry draws of `text`, read from the browser's own
- * layout in the face the page draws in now: the line must fit the box the entry leaves it, and
- * must hold the next word of `text` too wherever that word and the ellipsis fit there (R1's
- * first-line rule, cut at a word to the entry's width). Empty where the line is the right one.
- */
 export function contentsLineFaults(entry: Locator, text: string): Promise<string[]> {
   return entry.evaluate((element, text) => {
     const line = element.querySelector<HTMLElement>("[data-contents-line]");
@@ -259,7 +177,6 @@ export function contentsLineFaults(entry: Locator, text: string): Promise<string
     }
     const next = text.slice(words.length).trim().split(" ")[0] ?? "";
     if (next === "") return faults;
-    // The line with its next word, laid out beside it in the same face and size.
     const probe = line.cloneNode(false) as HTMLElement;
     probe.textContent = `${words} ${next}…`;
     probe.style.cssText =
@@ -276,15 +193,12 @@ export function contentsLineFaults(entry: Locator, text: string): Promise<string
   }, text);
 }
 
-/** One Decided by cell of the Spec view: whose words it draws, the statements its bracket
- *  spans, and its drawn text. */
 export interface DecidedByCell {
   readonly ids: readonly string[];
   readonly said: string | null;
   readonly text: string;
 }
 
-/** Each Decided by cell of the Spec view, in the order they are drawn. */
 export function decidedByCells(page: Page): Promise<DecidedByCell[]> {
   return page.evaluate(() =>
     [...document.querySelectorAll("[data-spec-cell]")].map((cell) => ({
@@ -295,8 +209,6 @@ export function decidedByCells(page: Page): Promise<DecidedByCell[]> {
   );
 }
 
-/** The one line under each statement of the Spec view that names the decision that shaped it,
- *  by statement id; `""` for a statement that draws none. */
 export function becauseLines(page: Page): Promise<Record<string, string>> {
   return page.evaluate(() =>
     Object.fromEntries(
@@ -308,7 +220,6 @@ export function becauseLines(page: Page): Promise<Record<string, string>> {
   );
 }
 
-/** Where a box of the page is, in the viewport's pixels. */
 export interface SpecBox {
   readonly bottom: number;
   readonly left: number;
@@ -317,14 +228,11 @@ export interface SpecBox {
   readonly width: number;
 }
 
-/** One run of the Spec view, `[data-spec-run]`: the box of its decision cell and of its first
- *  statement, each null where the run draws none. */
 export interface SpecRun {
   readonly cell: SpecBox | null;
   readonly first: SpecBox | null;
 }
 
-/** Each run of the Spec view, in the order they are drawn. */
 export function specRuns(page: Page): Promise<SpecRun[]> {
   return page.locator("[data-issue-page] [data-spec-run]").evaluateAll((runs) =>
     runs.map((run) => {
@@ -341,9 +249,6 @@ export function specRuns(page: Page): Promise<SpecRun[]> {
   );
 }
 
-/** The text of each `[data-page-chrome]` element inside `scope`, which is the page's own words,
- *  with what a nested `[data-author-text]` holds left out: a person's or an agent's words inside
- *  the page's own, such as the count in "more · 180 words", are theirs (R7). */
 export function ownWords(scope: Locator): Promise<string[]> {
   return scope.locator("[data-page-chrome]").evaluateAll((elements) =>
     elements.map((element) => {
@@ -354,12 +259,6 @@ export function ownWords(scope: Locator): Promise<string[]> {
   );
 }
 
-/** Fails unless `target`, the element an address landed on, comes to stand on screen as
- *  `onScreen` reads it: clear of what stays at the top of the screen and above the box that stays
- *  at its foot. Each try that finds it off screen reads where it stands: its top and bottom, the
- *  viewport's height, how tall the page is and how far it is scrolled. A failure names `what`
- *  landed there and those figures as the last try read them, which together say where an element
- *  that left the screen went. */
 export async function expectOnScreen(target: Locator, what: string): Promise<void> {
   await expect
     .poll(
@@ -383,12 +282,6 @@ export async function expectOnScreen(target: Locator, what: string): Promise<voi
     .toBe("on screen");
 }
 
-// ---------------------------------------------------------------------------------------------
-// Moves.
-// ---------------------------------------------------------------------------------------------
-
-/** Opens the Spec view of `seeded` at 1440 by 900 and waits until its first load has settled;
- *  the row of its statement `blockId`, whether the view draws it or not. */
 export async function openSpecStatement(
   page: Page,
   seeded: IssueWithSpec,
@@ -403,8 +296,6 @@ export async function openSpecStatement(
   );
 }
 
-/** A turn of the wheel by `deltaY` px with the mouse at the screen's middle, which returns once
- *  the page has moved and stopped moving. */
 async function turnWheel(page: Page, deltaY: number): Promise<void> {
   const wheelAt = await settledScrollTop(page);
   await page.mouse.move(DESKTOP.width / 2, DESKTOP.height / 2);
@@ -414,12 +305,6 @@ async function turnWheel(page: Page, deltaY: number): Promise<void> {
     .not.toBe(wheelAt);
 }
 
-/**
- * A turn of the wheel, the reader's own act, by `statement`'s top and 200 px more, which stands
- * that top 200 px above the screen; its failure calls `statement` the long statement, which is
- * the one a row seeds for this. Returns the bottom of the Spec view's column heads, read before
- * the wheel, and the statement's box, read once the page has stopped moving.
- */
 export async function wheelPastTop(
   page: Page,
   statement: Locator

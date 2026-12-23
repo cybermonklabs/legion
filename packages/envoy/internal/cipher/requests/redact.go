@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/requests/redact.go
-// What a release records of the command a session says it starts (Values, ReleaseCall): the
-// first record.MaxCommandArguments arguments, each cut to record.MaxCommandArgumentBytes bytes
-// and then with every secret this file can name in it replaced by redactedArgument. It names two
-// kinds of secret. The first is the values this release handed out (handedOut): each value
-// whole, each string of a stored JSON value, each token of a minted document and each airlock
-// placeholder. The second is a credential of a well-known shape (credentialTokens and
-// pemPrivateKey), whatever its source, which covers a token an earlier release minted. A secret
-// of neither kind is logged as the session typed it; ReleasedMessage says so to its reader.
 package requests
 
 import (
@@ -42,12 +33,12 @@ type credentialToken struct {
 
 // credentialTokens are the token shapes the common secret scanners name.
 var credentialTokens = []credentialToken{
-	{`gh[pousr]_`, `[A-Za-z0-9]`, 36},   // GitHub personal, OAuth, user-to-server, installation and refresh tokens
-	{`github_pat_`, `[A-Za-z0-9_]`, 22}, // GitHub fine-grained personal tokens
-	{`(?:AKIA|ASIA)`, `[A-Z0-9]`, 16},   // AWS access key ids, long-term and temporary
-	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},    // Google OAuth access tokens
-	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},    // Slack d cookies, whose base64 body a -b d=… argument often carries URL-encoded
-	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},    // Slack tokens, every xox prefix: xoxa, xoxb, xoxc, xoxd, xoxe, xoxp, xoxr, xoxs
+	{`gh[pousr]_`, `[A-Za-z0-9]`, 36},
+	{`github_pat_`, `[A-Za-z0-9_]`, 22},
+	{`(?:AKIA|ASIA)`, `[A-Z0-9]`, 16},
+	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},
+	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},
+	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},
 }
 
 // pemPrivateKey matches a PEM private key block to its END line or, where a cut ended the

@@ -1,11 +1,3 @@
-// Command merge-window serves Dispatch's conflict worker: the merge window's conflict and
-// forward-merge questions, answered from bare, blobless clones by the method of CI's former
-// priority check (packages/envoy/README.md, "Merge window conflict worker").
-//
-//	MERGE_WINDOW_LISTEN    the address it serves on (:8780)
-//	MERGE_WINDOW_GIT_DIR   where it keeps its clones (/var/lib/merge-window)
-//	MERGE_WINDOW_ORIGIN    the server it fetches from (https://github.com)
-//	MERGE_WINDOW_PARALLEL  how many comparisons run at once (GOMAXPROCS: the container's CPU limit)
 package main
 
 import (

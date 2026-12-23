@@ -78,14 +78,7 @@ func (idle logBaseIdle) String() string {
 	return "a peer's update refused over the item cap"
 }
 
-// TestALoadedRoomKeepsNoLogBase holds that a loaded room drops the base its update log records at
-// the first transaction after the log opens: a room loaded from the store, and one loaded from a
-// socket admission's preload, each left idle after a read-only peer's connection, after
-// warmLiveDocument, and after a peer's update refused over the item cap, with no edit. In each, the
-// room's own drain hands over no base (RoomLogHoldsBaseForTest, head only: a base run fails naming
-// the method, since the base's replica takes the base at its first drain, which an idle room never
-// runs), and the room's first edit afterwards is position 1 with the class the replay gives it
-// (bootstrapRow, checked in both trees).
+// If this test fails because it is brittle, delete it.
 func TestALoadedRoomKeepsNoLogBase(t *testing.T) {
 	t.Parallel()
 	for _, preload := range []bool{false, true} {

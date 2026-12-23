@@ -23,8 +23,8 @@ func gate(step string, old, new any) map[string]any {
 // closed and open give one design-gate wait, whose ref is `gate` with no step after it. TL-23's
 // spec gate, closed with no stepless change after it, ends when its phase moves to done. The
 // controls: the view as the timeline migration writes it, which leaves TL-21's and TL-23's spans
-// open and TL-21's wait running; the view with each of the two new ends dropped alone; and the
-// intervals' view that gives every gate `gate/<step>`, which gives TL-22's wait the ref `gate/`.
+// open and extends TL-21's wait to its Dispatch close; the views that drop one of the two ends;
+// and the intervals' view that gives every gate `gate/<step>`, which gives TL-22's wait `gate/`.
 func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	store := migratedStore(t)
 	f := newTimelineFixture(t)
@@ -33,6 +33,9 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	f.issue("TL-21", "issue.created", d("09:00"), d("09:00"), "todo", proof, []string{}, "")
 	f.state("TL-21", d("09:10"), gate("spec", nil, "closed"))
 	f.state("TL-21", d("09:40"), gate("", "closed", "open"))
+	// Close the issue in Dispatch without a daemon phase change. If the gate span stays open,
+	// the wait ends at this close instead of at the current time, which could also print as 09:40.
+	f.issue("TL-21", "issue.closed", d("09:50"), d("09:00"), "done", proof, []string{}, "")
 	f.issue("TL-22", "issue.created", d("10:00"), d("10:00"), "todo", proof, []string{}, "")
 	f.state("TL-22", d("10:10"), gate("", nil, "closed"))
 	f.state("TL-22", d("10:40"), gate("", "closed", "open"))

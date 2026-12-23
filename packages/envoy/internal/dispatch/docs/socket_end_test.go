@@ -28,10 +28,7 @@ type opaqueContext struct{ context.Context }
 
 func (opaqueContext) Value(any) any { return nil }
 
-// An end finishes only the payload of a frame whose header was already admitted, then permits
-// a close. A header still split at the end and any later continuation are undecided frames and
-// are dropped whole. Every write is acknowledged in full. Own-context revocation and cancellation
-// through an opaque request context obey the same rule; without an end every byte goes through.
+// If this test fails because it is brittle, delete it.
 func TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose(t *testing.T) {
 	t.Parallel()
 	first, err := os.ReadFile("testdata/socket-end-gorilla-first.bin")
@@ -184,10 +181,6 @@ func endedSocket(t *testing.T, before, after [][]byte, ends bool) *awarenessLimi
 	return newAwarenessLimitConn(&scriptedSocket{frames: source}, limitRoom, nil, nil, newSocketEnd(own, context.Background()))
 }
 
-// A whole message first read after the end is refused without hiding the page's close reply.
-// The rows include each filter mode that has not passed a first frame to gorilla. Once a
-// non-final frame has passed through, a new data frame instead ends gorilla's read with a
-// protocol error. Valid complete messages still reach the reader unchanged with no end.
 func TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	edit := documentMessage(limitRoom, 0, []byte("EDIT-AFTER-END"))
@@ -270,11 +263,6 @@ func gorillaMessages(t *testing.T, stream []byte) (messages [][]byte, closeRead 
 	}
 }
 
-// A message whose first frame was read before the end but whose final byte is requested after
-// it never completes. The filter also withholds the close reply that follows that abandoned
-// message. Rows hold open one byte, the decoder's document header, or the whole 164-byte fixture
-// followed by an empty final frame, and cover passed-through text and collected awareness too.
-// With no end each valid complete message and its close frame remain readable.
 func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 	t.Parallel()
 	edit := documentMessage(limitRoom, 0, []byte(strings.Repeat("EDIT-TYPED-AFTER-THE-END ", 5)+"!"))

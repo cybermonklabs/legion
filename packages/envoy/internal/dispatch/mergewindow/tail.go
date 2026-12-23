@@ -2,35 +2,19 @@ package mergewindow
 
 import "fmt"
 
-// QueuePlace is a queue entry with its place in the queue, 1 at the front.
 type QueuePlace struct {
 	Place int
 	QueueEntry
 }
 
-// TailPlan is TailRemovals' answer: the entries to take out of the queue, tail first, the order
-// to dequeue them in, and the entries whose merge group GitHub is building, front first; or, in
-// Refused, why it lists nothing.
 type TailPlan struct {
 	Refused  string
 	Remove   []QueuePlace
 	Building []QueuePlace
 }
 
-// QueuedState is the state of a merge queue entry waiting for a merge group.
 const QueuedState = "QUEUED"
 
-// TailRemovals plans the one removal of a queue's tail that comes when a cap first applies to
-// a repository. The plan treats every state but QUEUED as built: AWAITING_CHECKS, MERGEABLE,
-// LOCKED, UNMERGEABLE (conservatively) and a state GitHub names that the window does not know.
-// It lists entries behind the hindmost entry treated as built, tail first, each with its place,
-// and entries treated as built, front first. It lists none at or ahead of an entry treated as
-// built, and every entry where none is. Removed entries wait outside the queue by rank, as the
-// cap judges every pull request. It lists nothing for a repository with no cap,
-// nothing while the snapshot's GitHub facts or its queue are not read, nothing while an entry's
-// state is not recorded, and nothing where an entry's place in the recorded order is not the
-// position GitHub gave it, as a read torn across pages would leave it, and says why. It reads only
-// s, and removes nothing: a role dequeues the entries it lists.
 func TailRemovals(s Snapshot) TailPlan {
 	disorder := queueDisorder(s.Queue)
 	switch {
@@ -60,16 +44,10 @@ func TailRemovals(s Snapshot) TailPlan {
 	return plan
 }
 
-// queueDisorder is QueueDisorder of the recorded order of queue. The evaluator then holds the
-// queue as not read (BuildSnapshot), and the tail removal lists nothing.
 func queueDisorder(queue []QueueEntry) string {
 	return QueueDisorder(queue, func(entry QueueEntry) int { return entry.Position })
 }
 
-// QueueDisorder says where an order of a queue's entries and the positions GitHub gave them
-// (position) disagree, as a read torn across pages while the queue moved would leave them, or ""
-// where they agree: the entry at place k, 1 at the front, is at position k. The merge bot holds a
-// queue read to the same rule (mergebot.QueueOrder).
 func QueueDisorder[E any](queue []E, position func(E) int) string {
 	for k, entry := range queue {
 		if at := position(entry); at != k+1 {

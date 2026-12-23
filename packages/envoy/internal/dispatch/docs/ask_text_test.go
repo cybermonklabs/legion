@@ -89,6 +89,7 @@ func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) str
 // before reads (KeptText) takes off only the answer's words and selection, keeps the state, the
 // answerer and the time as the live document holds them, and answers the same token, blocks that
 // index its own markdown, and the same asks.
+// If this test fails because it is brittle, delete it.
 func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServes(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -160,6 +161,7 @@ func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServe
 // (ErrDocumentUnloadable), and answers the version's stored text read back instead of the error
 // (storedAskedText). The batch reads on past it to the second document, a cold read, rather than
 // ending its texts there with no error, which would leave a list a text short of its rows.
+// If this test fails because it is brittle, delete it.
 func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

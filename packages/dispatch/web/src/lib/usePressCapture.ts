@@ -5,7 +5,6 @@ import { rumTracking } from "./rum";
 
 const SUBMIT_BUTTON = "button[data-timing-submit]";
 
-/** Take the native event only if its form or marked button acts in the same task. */
 export function usePressCapture(enabled = true) {
   const press = useRef<Event | undefined>(undefined);
   const remember = (event: Event) => {
@@ -20,7 +19,6 @@ export function usePressCapture(enabled = true) {
       if (event.defaultPrevented || !(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLButtonElement>(SUBMIT_BUTTON);
       if (button?.form !== event.currentTarget) return;
-      // Enter can produce a click on the submit button. Keep the initiating key's timestamp.
       if (event.detail === 0 && (event.shiftKey || press.current?.type === "keydown")) return;
       remember(event.nativeEvent);
     },

@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// PatchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
 func PatchPaths(path string) (map[string]bool, error) {
 	data, err := ReadSource(path)
 	if err != nil {
@@ -43,10 +42,6 @@ func PatchPaths(path string) (map[string]bool, error) {
 	return paths, nil
 }
 
-// AbsoluteLinkRefusal says why a fault must not patch one of the paths it
-// names, or "" when it may patch each of them. A fault may retarget only a
-// relative link: a scratch tree copies no absolute link, and the preimage of
-// such a patch is a path of the machine that wrote it.
 func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 	for _, name := range slices.Sorted(maps.Keys(paths)) {
 		path := filepath.Clean(name)
@@ -64,8 +59,6 @@ func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 	return ""
 }
 
-// ReadPath is one source path a model's manifest entry makes the command read,
-// with the role validationPaths gives it: why the command reads the path.
 type ReadPath struct {
 	Path string `json:"path"`
 	Role string `json:"role"`
@@ -228,16 +221,11 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 	return paths, nil
 }
 
-// ModelInputs is one model's share of ValidationInputs: the model's id and the
-// source paths its manifest entry makes the command read, each with its role.
 type ModelInputs struct {
 	Model string
 	Paths []ReadPath
 }
 
-// ValidationInputsByModel lists, for each model in the manifest's order, the
-// source paths a nested command needs to load the complete manifest. A model
-// always reads its directory, so no Paths is empty.
 func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, error) {
 	m, err := read(root)
 	if err != nil {
@@ -264,8 +252,6 @@ func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, e
 	return byModel, nil
 }
 
-// ValidationInputs lists the source paths a nested command needs to load the
-// complete manifest before it applies model selection.
 func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 	byModel, err := ValidationInputsByModel(ctx, root)
 	if err != nil {

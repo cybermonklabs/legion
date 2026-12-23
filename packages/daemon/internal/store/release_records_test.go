@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// holdRows is every hold of the pod, oldest first, with whether its streak is still running.
 func holdRows(t *testing.T, st *Store, issue string) []struct {
 	PodHold
 	Ended bool
@@ -46,10 +45,6 @@ func holdRows(t *testing.T, st *Store, issue string) []struct {
 	return out
 }
 
-// unfinishedResumes is the stranded read a test makes, in a transaction of its own:
-// UnfinishedPodResumesTx is the only form of it, because every caller of those rows in the
-// daemon already holds a transaction of this pool (release_records.go). The error comes back
-// rather than failing here, so each caller keeps saying what it expected of the rows.
 func unfinishedResumes(ctx context.Context, st *Store, project string, before time.Time) ([]PodResume, error) {
 	var out []PodResume
 	err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -60,11 +55,6 @@ func unfinishedResumes(ctx context.Context, st *Store, project string, before ti
 	return out, err
 }
 
-// A hold row is a streak and not a tally of a pod's whole life: every pass of the same reason
-// counts into the running streak, and the streak ends when the pod is released, when the rule
-// reads another reason for the pod, or when a pass reads no reason worth a row. A pod held for
-// the same reason after any of those opens a streak of its own, with its own first pass, so a
-// window's rows are the holds of that window.
 func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -85,8 +75,6 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 		t.Fatalf("after two passes of one reason the holds are %+v, want one running streak of two passes", rows)
 	}
 
-	// Monday's streak ends when the pod is released; Friday's hold for the same reason is its
-	// own streak, with its own first pass and its own count.
 	if _, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
 		Roles: []string{"implementer"}, At: at.Add(2 * time.Minute)}); err != nil {
 		t.Fatalf("record the release: %v", err)
@@ -103,15 +91,12 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 		t.Fatalf("the second streak is %+v, want a running streak of one pass from %s", rows[1], at.Add(3*time.Minute))
 	}
 
-	// A pass that reads another reason ends the running streak and opens that reason's own.
 	hold("unreported", 4)
 	rows = holdRows(t, st, rootIssue)
 	if len(rows) != 3 || !rows[1].Ended || rows[2].Reason != "unreported" || rows[2].Ended {
 		t.Fatalf("after a pass under another reason the holds are %+v, want the image streak ended and an unreported one running", rows)
 	}
 
-	// A pass that holds the pod for nothing worth a row ends what is running, so the next hold
-	// of that reason is a streak of its own rather than a continuation days later.
 	if err := st.EndPodHoldStreaks(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("end the streaks: %v", err)
 	}
@@ -120,7 +105,6 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 	if len(rows) != 4 || !rows[2].Ended || rows[3].Passes != 1 || !rows[3].FirstAt.Equal(at.Add(5*time.Minute)) {
 		t.Fatalf("after a pass that held nothing the holds are %+v, want a fourth streak of one pass", rows)
 	}
-	// Every streak is still readable in a window that covers it, which is what R8 reads.
 	records, err := st.PodReleaseRecords(ctx, "legion", at.Add(-time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -130,11 +114,6 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 	}
 }
 
-// R6: the stranded report reads the wakes of a pod's newest release alone. A wake of an older
-// release that never reached a first turn is a pod the daemon has released again since, not one
-// a wake never brought back, and reading it would list that role as stranded the moment its next
-// release was recorded. The stuck pass, which warns about a wake once whatever came after it,
-// keeps reading every unfinished wake.
 func TestTheStrandedReadSeesOnlyTheWakesOfTheNewestRelease(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -162,8 +141,6 @@ func TestTheStrandedReadSeesOnlyTheWakesOfTheNewestRelease(t *testing.T) {
 		t.Fatalf("unfinished wakes of the only release = %+v, %v; want the one wake", unfinished, err)
 	}
 
-	// The pod was released again: the wake of the release before it is over, whatever became of
-	// it, and only the new release's wakes measure anything.
 	second, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
 		Roles: []string{"implementer"}, At: at.Add(30 * time.Minute)})
 	if err != nil {
@@ -184,13 +161,6 @@ func TestTheStrandedReadSeesOnlyTheWakesOfTheNewestRelease(t *testing.T) {
 	}
 }
 
-// A teardown that gives up on its release's record settles the wakes taken under the mark in its
-// place (SettleUnrecordedRelease, R3's bound of dispatch://INFRA-3589), writes no release and
-// clears the mark, in one transaction. In the first row no record names the mark: the wake taken
-// under it pairs with no release, keeps the newest release it saw, and is dated to the give-up; a
-// wake of a role the release never recorded is left as it was; and the mark is gone. The second
-// row is the control of the first: a record already names the mark, so the settle answers that,
-// writes nothing and leaves the mark, and the wake stays pointed at that record.
 func TestAnUnrecordedReleaseSettlesTheWakeUnderItsMarkUnlessARecordNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -244,8 +214,6 @@ func TestAnUnrecordedReleaseSettlesTheWakeUnderItsMarkUnlessARecordNamesIt(t *te
 			if err != nil || recorded != tc.recorded {
 				t.Fatalf("the settle answered recorded %t, %v; want %t", recorded, err, tc.recorded)
 			}
-			// The settle writes no release: the earlier one stands, and the record where one names
-			// the mark.
 			wantReleases := 1
 			if tc.recorded {
 				wantReleases = 2
@@ -255,8 +223,6 @@ func TestAnUnrecordedReleaseSettlesTheWakeUnderItsMarkUnlessARecordNamesIt(t *te
 				releases != wantReleases {
 				t.Fatalf("releases recorded = %d (%v), want %d", releases, err, wantReleases)
 			}
-			// The settle clears the mark where no record names it. Where one does, the mark stands,
-			// and the teardown that runs again reads that record.
 			wantMarks := 0
 			if tc.recorded {
 				wantMarks = 1
@@ -295,20 +261,6 @@ func TestAnUnrecordedReleaseSettlesTheWakeUnderItsMarkUnlessARecordNamesIt(t *te
 	}
 }
 
-// R3 of dispatch://INFRA-3589. A project's pause stops the implementer after the release's
-// workspace check, and the release's stop then suspends it as `released` and records it on the
-// mark. Every record of the release fails, and the teardown gives up on it
-// (SettleUnrecordedRelease), which writes no pod release. That release took the pod all
-// the same, so the moment it gave up ends what the pause's stop says of the role, as a recorded
-// release's time does: before the settle the stop is the pause's, for a wake's words and the pause
-// that holds it (StoppingPauseTx) and for the held role message's debt (StoppedByAPause), and after
-// it neither read answers a pause. The settle records the give-up of its mark once, at its moment,
-// and the newest release a wake pairs with is still the one before it (LatestPodRelease). The
-// control is a later stop: the role comes back, and a second pause stops it after the give-up, so
-// both reads answer the second pause.
-//
-// The negative control is the settle without its record of the give-up (recordReleaseGiveUp):
-// both reads still answer the first pause after the settle.
 func TestAReleaseThatGaveUpOnItsRecordEndsThePausesStopBeforeIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -338,8 +290,6 @@ func TestAReleaseThatGaveUpOnItsRecordEndsThePausesStopBeforeIt(t *testing.T) {
 			t.Fatalf("record pause %d's stop of the implementer: %v", pause, err)
 		}
 	}
-	// reads are what the two reads of a pause's stop answer for the implementer, and the newest
-	// release a wake of it pairs with.
 	reads := func() (stopping, owed, latest int64) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) error {

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// blockingGH is a gh tool each call of which runs until its context ends, as a gh call does that
-// the daemon withdraws; started is closed as the first call starts, which call then holds.
 type blockingGH struct {
 	once    sync.Once
 	started chan struct{}
@@ -39,9 +37,6 @@ func (g *blockingGH) Run(ctx context.Context, call GHCall) ghtool.Result {
 	return ghtool.Result{Output: "gh was ended", Ran: true, Exit: -1}
 }
 
-// recordOf is the daemon's record of call, a gh call the engine handed the gh tool in an answer to
-// question, as the tool records it before it runs it (ghtool's StartAnswerToolCall): its seq and
-// its arguments as the tool runs them, with no result.
 func recordOf(t *testing.T, question string, call GHCall) store.AnswerToolCall {
 	t.Helper()
 	var args []string
@@ -51,15 +46,6 @@ func recordOf(t *testing.T, question string, call GHCall) store.AnswerToolCall {
 	return store.AnswerToolCall{Question: question, Seq: call.Seq, Tool: store.ToolGH, Args: args}
 }
 
-// TestAnswerEndedAtOnce ends an answer whose model call the stand-in holds: by End, which the daemon
-// calls before it starts the session's agent; by Close, as the daemon stops; and by ending the
-// context the daemon gave Answer. Each answer returns with the ended fault, naming how it was
-// ended, and nothing to post; its model call is given up and its process has ended, End and Close
-// returning only once it has. It ends at once: by Oh My Pi's answer to the engine's abort, and not
-// by the engine closing the process once its abort has gone unanswered for abortWait, which the
-// engine's warning names (abortUnanswered). The test reads which of the two ended the answer, not
-// a clock, so a loaded host that is slow to end the process does not fail it, and an abort whose
-// answer the engine does not take does. After Close the engine starts no answer.
 func TestAnswerEndedAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -77,6 +63,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 		{name: "context", detail: "context canceled", end: func(_ *rig, cancel context.CancelFunc) { cancel() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
 			held := make(chan struct{})
 			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
@@ -128,11 +115,6 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 	}
 }
 
-// abortUnanswered reads an answer's log, its JSON lines (Request.Log): whether it holds the
-// engine's warning that its abort of a running Oh My Pi got no answer (none within abortWait, or
-// the abort could not be written), after which the engine closed the process whatever Oh My Pi did
-// (run.stop), and that warning's error. A log without the answer's own line (`answers: answered`)
-// cannot show how the answer ended, so it fails the test.
 func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
 	t.Helper()
 	answered, why, unanswered := false, "", false
@@ -157,12 +139,8 @@ func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
 	return why, unanswered
 }
 
-// TestAnswerAgainReturnsTheReplyTheSessionHolds answers a question, then answers it again as the
-// daemon does a question whose reply it never posted (Request.Again): the first answer's process
-// left the reply it took in the session, pending and withdrawn. The engine reads the session,
-// returns that reply, the first of the turn's two, and the stand-in gets no model call: the session
-// holds the question's prompt once.
 func TestAnswerAgainReturnsTheReplyTheSessionHolds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply, secondReply)})
 	if reply := r.answer(r.request()); reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
@@ -191,16 +169,8 @@ func TestAnswerAgainReturnsTheReplyTheSessionHolds(t *testing.T) {
 	}
 }
 
-// TestAnswerAgainFinishesTheInterruptedTurn has an answer's stand-in ask for a gh call, which runs
-// until the daemon ends the answer (End), so the session holds the question and a turn whose gh
-// call Oh My Pi withdrew, with no result of the call's own. The question is then answered again
-// (Request.Again) with the daemon's record of that call, made from the call the engine handed the
-// gh tool: the engine's prompt carries the question's mark, asks the model to finish that turn and
-// not to answer the message from the start again, holds no second copy of the question, and gives
-// the call once, with its record's arguments as the tool ran them and the call's recorded result,
-// or, where the daemon recorded none, says its outcome is unknown. A gh call the run makes then is
-// numbered after the earlier one.
 func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
+	t.Parallel()
 	recorded := "Merged pull request acme/widgets#7 (the daemon's record)."
 	ran := 0
 	for _, tc := range []struct {
@@ -213,6 +183,7 @@ func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
 		{name: "no recorded result", want: "its outcome is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
 			gh := newBlockingGH()
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, ghView)})
@@ -264,18 +235,8 @@ func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
 	}
 }
 
-// TestAnswerAgainListsEveryRecordOfTheQuestion answers a question whose first run made a gh read
-// that finished, so the session holds the call and its result, and whose next model call the
-// daemon then ended (End). The question is answered again with four records of the earlier runs,
-// given out of order: that read, which ran; a gh comment that ran and that the session never shows,
-// its body ending with the footer the gh tool appends; a gh merge recorded with no result, the
-// daemon stopped while it ran; and a web search that ran. The continuation prompt lists every one
-// of them, in seq order, each with its tool, its arguments as the tool ran them and what Legion
-// recorded of it: the read, whose result the session already holds, is listed too, the comment is
-// given as ran with its output, the merge as of unknown outcome, and the search as ran. The list
-// says it is every gh, dispatch and web_search call Legion recorded for the message, and that
-// such a call made while answering it, after its prompt, that the list does not hold did not run.
 func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	held := make(chan struct{})
 	r.stand.then(
@@ -346,13 +307,7 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 	}
 }
 
-// TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord reads the sentence that opens the list of an
-// earlier run's records (recordedCallsIntro), in the prompt of a run that finishes a turn and in
-// that of a run whose session does not show the question: it names the three tools that record
-// each call, gh, dispatch and web_search, says that such a call made while answering this message,
-// after its prompt, that the list does not hold did not run, and speaks neither of the reply tool,
-// which records nothing, nor of what the agent did before the question. A question with no record
-// of an earlier run gets no list and no such sentence.
+// If this test fails because it is brittle, delete it.
 func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
 	for _, want := range []string{"every gh, dispatch and web_search call", "A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run"} {
 		if !strings.Contains(recordedCallsIntro, want) {
@@ -386,8 +341,6 @@ func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
 	}
 }
 
-// promptIn is the text of the last user message an Anthropic Messages request carries that holds
-// mark: the latest prompt of the question mark names.
 func promptIn(t *testing.T, body []byte, mark string) string {
 	t.Helper()
 	var request struct {
@@ -409,15 +362,12 @@ func promptIn(t *testing.T, body []byte, mark string) string {
 	return ""
 }
 
-// message is a session message of role with content (JSON).
 func message(role, content string) omprpc.Message {
 	return omprpc.Message{Role: role, Content: json.RawMessage(content)}
 }
 
-// textOf is a message content of one text block.
 func textOf(text string) string { return `[{"type":"text","text":` + quote(text) + `}]` }
 
-// callsOf is an assistant message content of tool calls, each id, name and arguments (JSON).
 func callsOf(calls ...[3]string) string {
 	var blocks []string
 	for _, call := range calls {
@@ -426,11 +376,6 @@ func callsOf(calls ...[3]string) string {
 	return "[" + strings.Join(blocks, ",") + "]"
 }
 
-// TestEarlierReaderReadsTheQuestionsPartOfTheSession reads sessions holding the question's prompt:
-// the question's part opens at its prompt, stays open across a user message that is no question's
-// prompt, such as Oh My Pi's own reminder to go on, and a later run's prompt of the same question,
-// and ends at another question's prompt. A reply in form within the part is the one the read
-// takes; one after the part has ended, or before the question's prompt, is none of its.
 func TestEarlierReaderReadsTheQuestionsPartOfTheSession(t *testing.T) {
 	req := Request{Question: Question{ID: "q-1"}, Again: true}
 	read := func(session ...omprpc.Message) earlier {
@@ -460,10 +405,6 @@ func TestEarlierReaderReadsTheQuestionsPartOfTheSession(t *testing.T) {
 	}
 }
 
-// TestEarlierReaderTakesTheQuestionsFirstReplyInForm reads a session whose question's part holds a
-// reply out of form, then two in form: the first in form is the reply, and an older question's
-// reply before the question's prompt is none of its; a session that never holds the question's
-// prompt holds no reply of it.
 func TestEarlierReaderTakesTheQuestionsFirstReplyInForm(t *testing.T) {
 	req := Request{Question: Question{ID: "q-1"}, Again: true}
 	read := func(session ...omprpc.Message) earlier {
@@ -494,13 +435,6 @@ func TestEarlierReaderTakesTheQuestionsFirstReplyInForm(t *testing.T) {
 	}
 }
 
-// TestContinuationTextGivesEachRecordAsItEnded reads the prompt a run that finishes a turn sends:
-// the question's mark first, and every record of the earlier runs with what the daemon recorded,
-// in seq order whatever order they come in: a call that ran, one that failed with its exit, one
-// its tool refused before it ran, one recorded with no result, and two the daemon stopped during,
-// recorded with no exit and what is known of them: a dispatch call of unknown outcome, and a gh
-// comment GitHub shows posted. Each of the two the daemon stopped during may have run, and only the
-// refused call is said not to have run, beside the list's own sentence on calls it does not hold.
 func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
 	ok, failed, refused := "open", "not found", store.RefusedPrefix+"the gh tool runs no auth"
 	unknown := dispatchtool.UnknownOutcome
@@ -537,11 +471,6 @@ func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
 	}
 }
 
-// TestARecordedResultCannotCloseItsFence gives a call whose recorded result holds a closing tag of
-// the fence's family, as a pull request body gh printed can, in each form a reader of markup takes
-// as closing: the plain and a numbered tag in another case, a space or a line break before the
-// bracket, a space after the slash, and an attribute. The result is fenced by the first tag of the
-// family that no closing tag in it names, so the one closing tag of that fence ends it.
 func TestARecordedResultCannotCloseItsFence(t *testing.T) {
 	zero := 0
 	for _, tc := range []struct {
@@ -563,10 +492,6 @@ func TestARecordedResultCannotCloseItsFence(t *testing.T) {
 	}
 }
 
-// TestARecordedOutputIsCutToItsFirst4000Characters gives a call whose recorded output is longer
-// than recordedOutputChars, in characters of more than one byte: the prompt holds its first 4,000
-// characters, fenced, then a note that Legion cut it, how long it was, and that a read can be made
-// again to see the rest. An output of exactly 4,000 characters is given whole, with no note.
 func TestARecordedOutputIsCutToItsFirst4000Characters(t *testing.T) {
 	zero := 0
 	long := strings.Repeat("é", 4000) + strings.Repeat("ü", 500)
@@ -583,13 +508,8 @@ func TestARecordedOutputIsCutToItsFirst4000Characters(t *testing.T) {
 	}
 }
 
-// TestAnswerAgainGivesTheRecordedCallsWhereTheSessionLacksThePrompt answers again a question whose
-// prompt the agent's session does not show, as a compaction or a run ended before its session held
-// the prompt can leave it, while the daemon recorded two gh writes the earlier run made: a comment,
-// whose body ends with the footer the gh tool appended, and a merge. The prompt asks the question
-// and gives each call with its record's arguments as the tool ran them and what Legion recorded of
-// it, so the model replies with no call: no write is made again unseen.
 func TestAnswerAgainGivesTheRecordedCallsWhereTheSessionLacksThePrompt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	commented, merged := "https://github.com/acme/widgets/pull/7#issuecomment-5", "Merged pull request acme/widgets#7."
 	footer := `<!-- legion: {"session":"01a2","phase":"implement","answer":"q-1.1"} -->`
@@ -625,13 +545,8 @@ func TestAnswerAgainGivesTheRecordedCallsWhereTheSessionLacksThePrompt(t *testin
 	}
 }
 
-// TestAnswerAgainReadsASessionWithAMessagePastTheLineBound answers again a question on a session
-// one message of which, the agent's own reply, is longer than Oh My Pi's 1 MiB line bound: a page
-// of the restart read holds that message whatever its size, so Oh My Pi writes the page in parts,
-// under the protocol 2 the engine negotiates, and the client puts it back together. The answer
-// reads the session and replies, where under protocol 1 Oh My Pi would answer that page with an
-// error in its place, and every question to the session would end omp_failed.
 func TestAnswerAgainReadsASessionWithAMessagePastTheLineBound(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withAgentNote(strings.Repeat("Noted: the code word is plum. ", 50_000)))
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	again := r.request()
@@ -641,8 +556,6 @@ func TestAnswerAgainReadsASessionWithAMessagePastTheLineBound(t *testing.T) {
 	}
 }
 
-// TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain refuses a request that carries an
-// earlier run's tool calls and is not answered again: no run is made of it.
 func TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain(t *testing.T) {
 	e, _ := commandEngine(t, unrunCredential)
 	_, err := e.Answer(context.Background(), Request{

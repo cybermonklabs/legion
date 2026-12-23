@@ -16,14 +16,10 @@ import {
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { KeepNewIssuePage } from "./new-page-parameter";
 
-/** The address of the issue's activity, the target of the one link the probe draws. */
 const ACTIVITY = "/issues/CORE-1/activity";
 
-/** The `navigate` of the tree the row drew, for a move the page makes itself, and the navigator
- *  the rule hands on, for a push no `navigate` has resolved. */
 const held: { navigate?: NavigateFunction; navigator?: Navigator } = {};
 
-/** The address the router is at, and one link to the issue's activity, both under the rule. */
 function Probe(): ReactNode {
   const { hash, pathname, search } = useLocation();
   held.navigate = useNavigate();
@@ -36,8 +32,6 @@ function Probe(): ReactNode {
   );
 }
 
-/** Draws the probe under the rule, with `words` beside it, in a router whose entries are
- *  `before` and then `path`, at `path`. */
 function drawAt(path: string, words?: ReactNode, before: readonly string[] = []): RenderResult {
   return render(
     <MemoryRouter initialEntries={[...before, path]}>
@@ -53,12 +47,10 @@ function address(): string | null {
   return screen.getByRole("status", { name: "Address" }).textContent;
 }
 
-/** The `href` the link to the activity carries, which a copy and a new tab take. */
 function activityHref(): string | null {
   return screen.getByRole("link", { name: "Activity" }).getAttribute("href");
 }
 
-/** A move the page makes to `to`, as a view's control or a key makes it. */
 function move(to: string, options?: NavigateOptions): void {
   const navigate = held.navigate;
   if (navigate === undefined) throw new Error("the probe was not drawn");
@@ -127,7 +119,6 @@ test("a target that names issue_page itself is left as it names it", () => {
   }
 });
 
-/** Addresses of the issue the parameter does not open the new page at. */
 const UNOPENED = [
   "/issues/CORE-1",
   "/issues/CORE-1?issue_page=old",
@@ -162,11 +153,6 @@ test("the href of a link drawn at the address carries the parameter, and followi
   }
 });
 
-// A link to the address the reader is at replaces that entry, as it does with no parameter: the
-// router compares the link's target, which lacks the parameter, with the address, which carries
-// it, and pushes, and the parameter added made that push an entry the same as the one the press
-// was made on, so Back stayed where the reader was. The rule is the router's own for a link, which
-// counts an empty `#` as nothing: `navigate` drops one from its target, the navigator does not.
 test("a link to the address the reader is at adds no history entry, nor does a push there whose target ends in an empty #, where a link to another of the issue's addresses adds one", async () => {
   const user = userEvent.setup();
   const view = drawAt("/issues/CORE-1?issue_page=new");
@@ -202,17 +188,8 @@ test("a link to the address the reader is at adds no history entry, nor does a p
   }
 });
 
-/** The address the cases below open the new page at. */
 const OPENED = "/issues/CORE-1?issue_page=new";
 
-/**
- * Dispatches a click of `init` (a plain one by default) on `target`, and answers whether it was
- * left to the browser: whether no handler, the rule's among them, prevented it. A listener added
- * after the rule's then prevents it, since the unit suite's document loads no page. The click's
- * path is the one it was dispatched along, as a browser fixes it: happy-dom reads the path again
- * from the target's ancestors at each `composedPath()`, and a target a handler took out of the
- * document would have none.
- */
 function pressOn(target: Element, init: MouseEventInit = {}): boolean {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...init });
   const read = event.composedPath.bind(event);
@@ -237,15 +214,10 @@ function pressOn(target: Element, init: MouseEventInit = {}): boolean {
   return left;
 }
 
-/** `pressOn` the link named `name`. */
 function press(name: string, init: MouseEventInit = {}): boolean {
   return pressOn(screen.getByRole("link", { name }), init);
 }
 
-// A rendered body's link is a plain `<a href>` the router never drew: its `href` lacks the
-// parameter, and the browser would load the issue's address without it, where a reader whose
-// setting is off gets today's page. A plain click on one to another of the issue's addresses is
-// followed in place with the parameter added, and Back finds the address the click was made at.
 test("a plain click on a rendered link to another of the issue's addresses is followed in place with the parameter, and Back finds the address it was made at", () => {
   const view = drawAt(OPENED, <a href={ACTIVITY}>Words</a>);
   try {
@@ -282,9 +254,6 @@ test("a plain click on a rendered link to a thread keeps its parameters and hash
   }
 });
 
-/** The clicks on a rendered link the rule leaves to the browser at `OPENED`: each by what it is,
- *  with the link's target (the activity's by default), its own attributes and the click's keys
- *  and button. */
 const LEFT_TO_THE_BROWSER: readonly {
   readonly click?: MouseEventInit;
   readonly href?: string;
@@ -320,34 +289,6 @@ for (const { click, href = ACTIVITY, link, what } of LEFT_TO_THE_BROWSER) {
   });
 }
 
-// A link inside an SVG is no HTML link: the rule leaves it to the browser, whatever it points to.
-// This case cannot fail on the rule's `HTMLAnchorElement` guard: happy-dom draws an SVG `<a>` as a
-// plain `SVGElement` with no `href` property, so with the guard taken out the rule reads no address
-// from this link, which names the kept issue, and still leaves the click alone. The typecheck holds
-// the guard: without it the link read from the press's path is an `EventTarget`, which has no
-// `href`.
-test("a plain click on a link inside an SVG is left to the browser, and the router stays where it is", () => {
-  const view = drawAt(
-    OPENED,
-    <svg>
-      <title>Picture</title>
-      <a href={ACTIVITY}>
-        <text>Words</text>
-      </a>
-    </svg>
-  );
-  try {
-    const link = view.container.querySelector("svg a[href]");
-    if (link === null) throw new Error("the case drew no link inside the SVG");
-    expect(pressOn(link), "a click on a link inside an SVG was followed in place").toBe(true);
-    expect(address()).toBe(OPENED);
-  } finally {
-    view.unmount();
-  }
-});
-
-// A link in an editable text is the editor's: a plain click puts the caret in it, which the
-// document editor does on purpose, and the page must not move there.
 test("a link inside an editable text is left to the editor, and the router stays where it is", () => {
   const view = drawAt(
     OPENED,
@@ -366,9 +307,6 @@ test("a link inside an editable text is left to the editor, and the router stays
   }
 });
 
-/** Draws `children` in a box that takes the pressed element out of its parent as a click goes
- *  down through it, in the capture phase, as Details at phone width closes when a link in it is
- *  pressed, and its words leave the link before the document hears the press. */
 function Detaching({ children }: { children: ReactNode }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -383,9 +321,6 @@ function Detaching({ children }: { children: ReactNode }): ReactNode {
   return <div ref={box}>{children}</div>;
 }
 
-// The press's target stands in no link once a handler took it out of its link, and a browser left
-// it the click, which loaded the issue's address without the parameter: the rule reads the link
-// from the press's own path.
 test("a plain click on a link's inner element that a handler detaches before the document hears the press is still followed in place", () => {
   const view = drawAt(
     OPENED,
@@ -435,9 +370,6 @@ test("a plain click on a link's inner element that a handler detaches, in a link
   }
 });
 
-// The row editor draws a block's header and footer inside the editable text as parts that are
-// not editable (`contenteditable="false"`), and a reply's body is drawn there: the editor takes no
-// click on a link in such a part, so the rule follows it as it follows any rendered link.
 test("a plain click on a link in a part of an editable text drawn as not editable is followed in place", () => {
   const view = drawAt(
     OPENED,
@@ -503,8 +435,6 @@ test("a link inside an editable text that stands in a part drawn as not editable
   }
 });
 
-/** A rendered link whose own handler takes a plain click, as a row's words take theirs: it moves
- *  to the issue's collaborators itself, wherever its `href` points. */
 function TakenLink(): ReactNode {
   const navigate = useNavigate();
   return (
@@ -520,8 +450,6 @@ function TakenLink(): ReactNode {
   );
 }
 
-// A click a handler of the page took is prevented before it reaches the document, and the rule
-// leaves it to that handler: the router moves once, where the handler moved it.
 test("a click a link's own handler already took moves the router once, where that handler moved it", () => {
   const view = drawAt(OPENED, <TakenLink />);
   try {
@@ -536,11 +464,6 @@ test("a click a link's own handler already took moves the router once, where tha
   }
 });
 
-/**
- * The loads the window was asked for while `run` ran: each address given to `assign`, and
- * `"reload"` for a `reload`. Both are stood in for, since a real one would load a page into the
- * unit suite's document.
- */
 function loadsDuring(run: () => void): string[] {
   const loads: string[] = [];
   const assign = spyOn(window.location, "assign").mockImplementation((url) => {
@@ -558,8 +481,6 @@ function loadsDuring(run: () => void): string[] {
   return loads;
 }
 
-/** `press` the link named `name`, and answer whether the click was left to the browser and the
- *  addresses the window was asked to load as it went. */
 function pressLoading(name: string): { readonly left: boolean; readonly loads: string[] } {
   let left = true;
   const loads = loadsDuring(() => {
@@ -568,8 +489,6 @@ function pressLoading(name: string): { readonly left: boolean; readonly loads: s
   return { left, loads };
 }
 
-/** The boxes a rendered link may stand in that are a modal dialog the page draws over itself:
- *  each by what marks it. */
 const MODAL_DIALOGS: readonly {
   readonly box: { readonly "aria-modal"?: "true"; readonly role?: "dialog" };
   readonly what: string;
@@ -579,9 +498,6 @@ const MODAL_DIALOGS: readonly {
   { box: { "aria-modal": "true" }, what: "a box marked modal alone" },
 ];
 
-// The page behind a modal dialog would move in place while the dialog, its scroll lock and its
-// keys stayed over it, and the press would look like it did nothing: the rule loads the kept
-// address instead, so the dialog goes with the document.
 for (const { box, what } of MODAL_DIALOGS) {
   test(`a plain click on a rendered link inside ${what} loads the issue's address with the parameter, and the router stays where it is`, () => {
     const view = drawAt(
@@ -601,8 +517,6 @@ for (const { box, what } of MODAL_DIALOGS) {
   });
 }
 
-/** Details' own sheet as it is drawn at phone width while it is open: a modal dialog that closes
- *  as a link in it is pressed (`Margin.tsx`). */
 function DetailsSheet({ children }: { children: ReactNode }): ReactNode {
   return (
     <aside aria-modal="true" role="dialog" {...{ [DETAILS_ATTRIBUTE]: "" }}>
@@ -647,9 +561,6 @@ test("a plain click on a rendered link in a modal dialog inside Details' own she
   }
 });
 
-// A move that changes only the hash is no load of a document: the window would only scroll, the
-// router would move behind the dialog, and the dialog would stay. The rule loads the document
-// again.
 test("a plain click inside a modal dialog on a link that differs from the window's address only by its hash loads the document again", () => {
   window.history.replaceState(null, "", OPENED);
   const view = drawAt(

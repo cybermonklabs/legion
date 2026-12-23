@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Architects, implementers, testers, reviewers, and people with the Legion plugin can load the `sdd` skill and run its worker brief script from the same package.
+time: 2026-12-23T09:23:55Z
+custom:
+    Issue: INFRA-9577

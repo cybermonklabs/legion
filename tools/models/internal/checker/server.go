@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// Server is a checker process that serves other checkers until it is stopped, as an Apalache
-// server serves `quint compile`. It runs in a process group of its own, like a captured checker,
-// and no context ends it: Stop does.
 type Server struct {
 	pid    int
 	cmd    *exec.Cmd
@@ -21,8 +18,6 @@ type Server struct {
 	err    error
 }
 
-// Start starts command and returns once the process exists. Its standard output and error go to
-// one file, whose last line Tail reads. The command's Timeout is not used.
 func Start(command Command) (*Server, error) {
 	path := command.Args[0]
 	if !strings.ContainsRune(path, filepath.Separator) {
@@ -59,10 +54,8 @@ func Start(command Command) (*Server, error) {
 
 func (s *Server) Pid() int { return s.pid }
 
-// Done is closed once the process has exited.
 func (s *Server) Done() <-chan struct{} { return s.done }
 
-// Exited reports whether the process has exited.
 func (s *Server) Exited() bool {
 	select {
 	case <-s.done:
@@ -72,8 +65,6 @@ func (s *Server) Exited() bool {
 	}
 }
 
-// Exit says how the process ended, such as "exit status 1" or "signal: killed", once Done is
-// closed.
 func (s *Server) Exit() string {
 	var exit *exec.ExitError
 	if s.err == nil || errors.As(s.err, &exit) {
@@ -82,7 +73,6 @@ func (s *Server) Exit() string {
 	return s.err.Error()
 }
 
-// Tail returns the last line the process wrote, or "no output".
 func (s *Server) Tail() string {
 	text, err := readOutput(s.output)
 	if err != nil {
@@ -97,9 +87,6 @@ func (s *Server) Tail() string {
 	return "no output"
 }
 
-// Stop kills the process group, waits for the process, and returns the process's CPU time, with
-// that of each child it waited for; nil where the wait failed, which leaves no process state, and
-// Exit then gives the wait's error. On a process that has exited it only reads that time.
 func (s *Server) Stop() *time.Duration {
 	select {
 	case <-s.done:

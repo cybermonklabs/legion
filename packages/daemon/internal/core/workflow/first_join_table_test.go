@@ -5,18 +5,6 @@ import (
 	"testing"
 )
 
-// A request for changes at an attester's first join (LEGION 2026-12-19 11:30:16Z). x implements
-// nothing and waits for its first join, with no run of its reviewer yet, when a maintainer requests changes
-// on its pull request at a's head: a goes back to its implementation and x's attestation wait replaces its
-// join wait, with no joined head (the engine's rejectedAttestation and returnAttested, written here as the
-// record they leave). Once a passes again, no report of x's own can ever make its work stand, since its
-// reviewer's start was the one held behind the join, so the settle joins x again. Without the
-// rejoin, x would keep waiting for its attestation.
-//
-// firstJoinSentBack is that state with a in aState and x's joined head joined: a implements and passed at
-// a1; x needs a, reviews (attesting) then accepts, and waits for its attestation at its review, join
-// attempt 1; x's reviewer's row holds the maintainer's request for changes at a1 and no completion; x's
-// fail evidence of a is at entry 0.
 func firstJoinSentBack(aState TaskState, joined string) State {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
 	review := LineStep{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true, Type: TypeReview}
@@ -39,7 +27,6 @@ func firstJoinSentBack(aState TaskState, joined string) State {
 	}
 }
 
-// joinsOf is each join effects asks for task.
 func joinsOf(effects []Effect, task string) []Join {
 	var joins []Join
 	for _, e := range effects {
@@ -50,15 +37,6 @@ func joinsOf(effects []Effect, task string) []Join {
 	return joins
 }
 
-// TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin: the settle joins x again once a passed again, at
-// its reviewer and the next attempt, with a pass counted, and the maintainer's request for changes from
-// before the join no longer on x's reviewer's row, so it cannot reject the report of the new join. The join
-// is carried: x's step never started, so the start its first join kept on its row stands for the new join.
-// The controls are the rule's bounds: with a joined head x waited after a join of its own; with a run of x
-// at its review its step ran, so this is no first join; and with a back at its implementation x's join is
-// not ready. In each the settle leaves x waiting for its attestation. While another task verifies, nothing
-// re-attests (#11141): the settle holds x for that verifying and asks no join, and once that task is done
-// the next settle joins x again, carried, naming no From or Reason.
 func TestTheSettleJoinsAgainAnAttesterSentBackAtItsFirstJoin(t *testing.T) {
 	t.Parallel()
 	t.Run("x is joined again once a passes again", func(t *testing.T) {

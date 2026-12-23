@@ -15,11 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Session routes are keyed by session ID, but a harness can keep session state on shared disk, so
-// several live processes can hold the same session at once: the process explicitly driving it,
-// plus any process that merely has it loaded. Every such process heartbeats a claim, and the
-// route follows whichever claim was written last.
-
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutWritesTheLatestClaimThrough(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -47,9 +43,6 @@ func TestSessionRegistry_PutWritesTheLatestClaimThrough(t *testing.T) {
 	}
 }
 
-// stampSeam is a session bucket handle (WithSessionBucketWrap) that runs a case's hooks around
-// the next write through it, a put, create or update through the legacy handle or its jetstream
-// twin: before just before that write is sent, and after once a write has landed. Each runs once.
 type stampSeam struct {
 	natsgo.KeyValue
 
@@ -64,7 +57,6 @@ func (s *stampSeam) wrap(kv bus.KeyValue) bus.KeyValue {
 	return bus.NewKeyValue(s, watchHandleFor(s, kv.WatchHandle()), kv.Streams())
 }
 
-// arm sets the hooks for the next write and answers how many writes the seam has seen.
 func (s *stampSeam) arm(before, after func()) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -117,8 +109,6 @@ func (s *stampSeam) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &stampSeamJS{KeyValue: inner, s: s}
 }
 
-// stampSeamJS is stampSeam's jetstream twin: its writes run the same hooks and count with the
-// wrapper's.
 type stampSeamJS struct {
 	jetstream.KeyValue
 	s *stampSeam
@@ -136,15 +126,6 @@ func (j *stampSeamJS) Update(ctx context.Context, key string, value []byte, revi
 	return j.s.write(func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, revision) })
 }
 
-// A registration's write answers the registration time it stamped (PutWithin), and so does a role
-// claim's refresh (PutClearingGap): the time the record its write left carries, which a role
-// lookup judges the session by. cmd/listener stamps the renewal and the claim that follow in the
-// same request with it. The registry's clock stands still but where a case moves it: a second
-// after each write lands, so an answer read off the clock after the write differs from the stored
-// time, and, where the first write is made to lose to a record stored just before it is sent, a
-// second before the second pass, so the first pass's time differs from the stored time too.
-// PutClearingGap's answer when every write loses is held by
-// TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange.
 func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -162,8 +143,6 @@ func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 	later := func() { now.Advance(time.Second) }
-	// raced stores a record the server writes at sessionID's key, through a stream of its own and
-	// so past the seam, and moves the clock a second.
 	raced := func(sessionID string) func() {
 		return func() {
 			testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, forgedSessionBody(t, sessionID))

@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// mentionFrame is what a comment mention's send carries for its listener (relay_comment_intent.go,
-// commentRelay.prepare): the comment's comment.created event, by the owner and project
-// that event names, and the attempt it is.
 type mentionFrame struct {
 	Event struct {
 		IssueKey   *string `json:"issue_key"`
@@ -71,7 +68,6 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	}))
 	defer listener.Close()
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	// OWN is the mentioned session's own project, OTHER a project its token does not list.
 	createTestProject(t, handler, "OWN", "OTHER")
 	strand := func(t *testing.T, what, statement, commentID string) {
 		t.Helper()
@@ -104,8 +100,6 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			comment := decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, path, body, "alice", key))
 			settledCommentDeliveries(t, database, comment.ID)
 
-			// The create's process died after its send: the attempt and its intent are pending
-			// again, and the relay sends the attempt once more under its own key.
 			strand(t, "leave attempt 1 pending after its send", `
 				update comment_deliveries set state = 'pending', envelope_id = null, claimed_at = now() - interval '2 minutes'
 				where comment_id = $1 and attempt = 1
@@ -123,8 +117,6 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			}
 			settledCommentDeliveries(t, database, comment.ID)
 
-			// An older build's retry died before its send: it left an attempt with no intent and a
-			// claim long lapsed, which the relay's adoption takes and sends (outbox.adoptAttempt).
 			strand(t, "leave attempt 3 owed", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
 				values ($1, 'session:s1', 3, 'steer', 'pending', now() - interval '2 minutes', now() - interval '2 minutes')

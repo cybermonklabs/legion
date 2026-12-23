@@ -9,16 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// endedContext is a context that has already ended, as the shutdown's is when its HTTP window was
-// spent before a later step's wait begins.
 func endedContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return ctx
 }
 
-// A shutdown wait whose context has ended answers from the work's own state: a done channel
-// already closed reads closed every time, where a select on the two took either half the time.
 func TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo(t *testing.T) {
 	t.Parallel()
 	closed := make(chan struct{})
@@ -57,8 +53,6 @@ func TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo(t *test
 		t.Fatal("a goroutine that returned read as still running")
 	}
 
-	// A Done with nothing counted panics, as sync.WaitGroup's does, rather than read work that
-	// is still running as finished.
 	func() {
 		defer func() {
 			if recover() == nil {
@@ -69,9 +63,6 @@ func TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo(t *test
 	}()
 }
 
-// A shutdown whose HTTP window was spent says nothing of consumer deletes when none ran: before,
-// the wait read the ended context before the goroutine waiting on the deletes had closed its
-// channel, and said a delete was still running in nearly every such shutdown.
 func TestTheConsumerDeleteWaitSaysNothingWhenNoDeleteRan(t *testing.T) {
 	t.Parallel()
 	for attempt := range 200 {

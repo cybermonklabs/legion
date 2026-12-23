@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takeOverLossRig is the delivery intake of a row of
-// TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds, on a client that
-// connects through a hold (testnats.ReplyHold), so the row can lose the reply of one of the
-// take-over's reads with its connection, and the lines its intake writes.
 type takeOverLossRig struct {
 	hold *testnats.ReplyHold
 	conn *natsgo.Conn
@@ -48,11 +44,6 @@ func newTakeOverLossRig(t *testing.T) *takeOverLossRig {
 	return &takeOverLossRig{hold: hold, conn: client.Connection(), d: d, logs: logs}
 }
 
-// lose holds the replies to the requests whose subject starts with prefix, runs step, waits until
-// the hold has withheld its reply, cuts the connection, and waits for step to return, which it must
-// while the hold still refuses every reconnect: a step that waited for the reconnect never returns,
-// and the row gives up. It then restores the hold and waits for the client to reconnect, for the
-// attempt after it.
 func (r *takeOverLossRig) lose(t *testing.T, prefix string, step func()) {
 	t.Helper()
 	held := r.hold.Hold(prefix)
@@ -79,8 +70,6 @@ func (r *takeOverLossRig) lose(t *testing.T, prefix string, step func()) {
 	})
 }
 
-// loggedError is the error of the first line the intake wrote with msg, and false when it wrote
-// none.
 func (r *takeOverLossRig) loggedError(msg string) (string, bool) {
 	for _, record := range r.logs() {
 		if record["msg"] == msg {
@@ -90,8 +79,6 @@ func (r *takeOverLossRig) loggedError(msg string) (string, bool) {
 	return "", false
 }
 
-// bound requires the intake to deliver from its durable: the attempt after the lost read took it
-// over.
 func (r *takeOverLossRig) bound(t *testing.T) {
 	t.Helper()
 	if r.d.subject == "" {
@@ -99,14 +86,6 @@ func (r *takeOverLossRig) bound(t *testing.T) {
 	}
 }
 
-// A take-over's read whose reply the drop of its connection lost ends the attempt it is part of
-// while the connection is still down, holding nothing and binding nothing, and the next attempt,
-// once the connection is back, takes the durable over: the attempt's read of the durable
-// (heldDurable.lookupDurable) goes on to the take-over, whose own read is refused while the
-// connection is down and ends it; the take-over's read of the durable (heldDurable.takeOver) and of
-// the stream's ends (heldDurable.readStreamEnds) end it at ERROR, naming the loss. Each row's hold
-// withholds one reply, then cuts the connection and refuses every reconnect until the attempt has
-// returned, so an attempt that waited for the reconnect never returns and the row gives up.
 func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(t *testing.T) {
 	t.Parallel()
 	durableRead := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.DispatchDeliveryDurable
@@ -159,12 +138,6 @@ func TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds(
 	}
 }
 
-// A take-over that keeps the durable (keepDurable) whose update (bus.Client.UpdateExistingConsumer)
-// the drop of its connection lost waits for that connection, holding nothing, and sends the same
-// update again the moment it is back (retryHeld), so the durable delivers on the kept subject. The
-// hold withholds the update's answer, then cuts the connection and lets it back once nats.go reads
-// it down. A try lost with its connection runs no retry hook (tuning.retrying); an update whose wait
-// the loss did not end waits out its call's bound and backs off, which runs it, and the row fails.
 func TestAKeptDurablesUpdateLostWithItsConnectionIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	r := newTakeOverLossRig(t)

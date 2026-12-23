@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The daemon's feeder of a worker's events logs a decision's error at the level the machine's own
-// goroutines log it at (decisionFailed, supervise.DecisionErrorLevel): a decision that failed on
-// the project release's hold of every start alone (errProjectReleased, a routine wait) writes its
-// line at Debug, so a release that holds a claim for its whole bound writes no Error line for it,
-// while the same wait joined to a fault, and every other error, is still written at Error. A stop
-// of the daemon is no fault, and is written at Info. The negative control is decisionFailed
-// logging at Error whatever the error is: the first case then finds an Error line.
 func TestADecisionThatFailedOnTheReleasesWaitAloneIsLoggedBelowError(t *testing.T) {
 	t.Parallel()
 	const token = claim.Token("legion-legion-legion-209-implementer")

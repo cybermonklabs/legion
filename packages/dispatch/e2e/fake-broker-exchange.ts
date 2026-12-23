@@ -1,80 +1,32 @@
-/** The secrets broker's pod-session routes and a pod's token exchange, as e2e/fake-broker.ts serves
- *  them for a Legion daemon whose runtime.kubernetes.agent_secrets names an exchange_audience, and
- *  for the roles of its pods (scripts/e2e/lib/kind-broker.sh starts the fake so in a kind cluster):
- *
- *  - `POST /v1/oauth/exchange/pod-sessions`: the daemon's registration of one pod for one session
- *    name, under the daemon's own ServiceAccount token as the bearer
- *    (packages/envoy/internal/cipher/api/handlers_pod_sessions.go, registerPodSession);
- *  - `POST /v1/oauth/exchange/pod-sessions/release`: the daemon's release of the names it
- *    registered (releasePodSessions there);
- *  - `POST /v1/oauth/token` with a Kubernetes ServiceAccount token as the subject: a pod's RFC 8693
- *    trade, admitted only under a live registration of that pod and session bound to the key the
- *    trade's DPoP proof carries, or under the one session the account's entry fixes
- *    (packages/envoy/internal/cipher/oauth/exchange.go, registeredPodSession).
- *
- *  The fake keeps the real broker's order of refusals, codes and the words a client reads
- *  (`pod_session_not_registered:` opening the one invalid_grant a later trade cures), and it mints
- *  the token shapes e2e/fake-broker-token.ts mints. It verifies no signature, as the rest of the
- *  fake verifies no caller: it reads each token's claims (sub, aud, exp and the kubernetes.io pod
- *  uid) as the real broker reads them once a token verifies, so a token a cluster issued and one a
- *  test wrote are read alike.
- *
- *  It is configured by variables named after the real broker's, read at start:
- *  FAKE_BROKER_EXCHANGE_AUDIENCE (BROKER_EXCHANGE_K8S_AUDIENCE, the audience of the token a pod
- *  trades), FAKE_BROKER_POD_AUDIENCE (BROKER_K8S_OIDC_AUDIENCE, the audience of the registrar's own
- *  token and of the pod token a registration carries), FAKE_BROKER_POD_REGISTRARS
- *  (BROKER_POD_REGISTRARS: `registrar=account` pairs, space-separated) and
- *  FAKE_BROKER_EXCHANGE_ACCOUNTS (BROKER_EXCHANGE_ACCOUNTS: `account=PROJECT=person[=session]`
- *  entries, space-separated; an entry naming a session fixes it, one naming none trades only under
- *  a registration). With FAKE_BROKER_EXCHANGE_AUDIENCE unset the fake serves no pod and the routes
- *  answer 404, as a broker with no pod provider does. */
-
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 
-/** The subject token type of a Kubernetes ServiceAccount token (oauthwire's
- *  SubjectTokenTypeKubernetes), which a pod's broker client sends. */
 export const subjectTokenTypeKubernetes =
   "urn:envoy:params:oauth:token-type:kubernetes-service-account";
 
-/** What opens the error_description of the exchange's invalid_grant for a pod whose session no
- *  registration names yet (oauthwire's PodSessionNotRegistered): both clients trade again on it. */
 export const podSessionNotRegistered = "pod_session_not_registered";
 
-/** The client every token issued for acting as a session is issued to (oauthwire's
- *  ExchangeClientID). */
 export const exchangeClientID = "dispatch-token-exchange";
 
-/** What starts the session a Legion daemon writes its project's issues under (oauthwire's
- *  LegionDaemonSessionPrefix), and the scope the broker grants that session's token alone
- *  (ScopeLegionStatus). */
 export const legionDaemonSessionPrefix = "legion-daemon:";
 export const daemonTokenScope = "legion-status";
 
-/** How long a registration is honoured after its last write (oauthstore.PodSessionRetention). */
 const podSessionRetentionMs = 24 * 60 * 60 * 1000;
 
-/** The most entries one release names (the broker's maxReleasedSessions). */
 const maxReleasedSessions = 4096;
 
-/** An RFC 7638 SHA-256 thumbprint as a registrar sends it (the broker's thumbprintShape). */
 const thumbprintShape = /^[A-Za-z0-9_-]{43}$/;
 
-/** The library's own description of every invalid_grant, which the broker's hints follow. */
 const invalidGrantDescription =
   "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.";
 
-/** How long a minted token lives, as the daemon's trade answers it. */
 const tokenSeconds = 3600;
 
-/** One entry of FAKE_BROKER_EXCHANGE_ACCOUNTS: the project and person a token of the account's
- *  pods names, and the session the entry fixes, if it fixes one. */
 export interface ExchangeAccount {
   readonly project: string;
   readonly person: string;
   readonly session?: string;
 }
 
-/** The fake's pod exchange as its variables configure it. */
 export interface ExchangeConfig {
   readonly exchangeAudience: string;
   readonly podAudience: string;
@@ -82,9 +34,6 @@ export interface ExchangeConfig {
   readonly accounts: ReadonlyMap<string, ExchangeAccount>;
 }
 
-/** The pod exchange env configures, undefined when FAKE_BROKER_EXCHANGE_AUDIENCE is unset. A
- *  malformed variable throws, naming it, so the fake does not start on a configuration the real
- *  broker would refuse. */
 export function readExchangeConfig(
   env: Record<string, string | undefined>
 ): ExchangeConfig | undefined {
@@ -138,7 +87,6 @@ export function readExchangeConfig(
   return { exchangeAudience, podAudience, registrars, accounts };
 }
 
-/** One registration as the broker's oauth_pod_sessions row holds it. */
 interface PodSessionRow {
   readonly podUID: string;
   readonly session: string;
@@ -149,7 +97,6 @@ interface PodSessionRow {
   released: boolean;
 }
 
-/** The registrations the fake holds and the registrar each session name is bound to for good. */
 export interface ExchangeState {
   readonly rows: Map<string, PodSessionRow>;
   readonly holders: Map<string, string>;
@@ -163,9 +110,6 @@ function rowKey(podUID: string, session: string): string {
   return `${podUID}\u0000${session}`;
 }
 
-/** What the fake reads of a ServiceAccount token: its subject (the account), its audiences, its
- *  expiry, its issue and expiry times in seconds where it names them, and the uid of the pod it is
- *  bound to, "" when it is bound to none. */
 export interface AccountClaims {
   readonly subject: string;
   readonly audiences: readonly string[];
@@ -175,7 +119,6 @@ export interface AccountClaims {
   readonly expiresAt?: number;
 }
 
-/** The claims of a JWT, or undefined for a token that is no JWT naming a subject. */
 export function accountClaims(token: string): AccountClaims | undefined {
   const parts = token.split(".");
   if (parts.length !== 3 || parts[1] === undefined || parts[1] === "") return undefined;
@@ -215,7 +158,6 @@ export function brokerError(status: number, code: string, error: string): Respon
   return Response.json({ code, error }, { status });
 }
 
-/** An OAuth refusal of the token endpoint, as the broker writes one. */
 function oauthError(error: string, description: string): Response {
   return Response.json({ error, error_description: description }, { status: 400 });
 }
@@ -224,8 +166,6 @@ function invalidGrant(hint: string): Response {
   return oauthError("invalid_grant", `${invalidGrantDescription} ${hint}`);
 }
 
-/** Whether a name is one a request could name back (exchange.ValidSession): 1 to 200 bytes, with
- *  no white space and no unprintable character. */
 function validSession(session: string): boolean {
   return (
     session !== "" &&
@@ -234,9 +174,6 @@ function validSession(session: string): boolean {
   );
 }
 
-/** The registrar a pod-session route's bearer names, or the refusal of it (serviceCaller): the
- *  daemon's own ServiceAccount token, for the broker's own audience, living at most an hour (and
- *  the proof skew, 60 s) from its issue. */
 function registrarOf(config: ExchangeConfig, request: Request): AccountClaims | Response {
   const header = request.headers.get("Authorization") ?? "";
   const claims = header.startsWith("Bearer ") ? accountClaims(header.slice(7)) : undefined;
@@ -260,8 +197,6 @@ function registrarOf(config: ExchangeConfig, request: Request): AccountClaims | 
   return claims;
 }
 
-/** A JSON body holding no member but those named, or undefined: the broker's readJSON refuses an
- *  unknown field and a body that is no object. */
 export async function strictBody(
   request: Request,
   members: readonly string[]
@@ -278,14 +213,6 @@ export async function strictBody(
     : undefined;
 }
 
-/** `POST /v1/oauth/exchange/pod-sessions` (registerPodSession), refusing in the broker's order:
- *  the bearer; the body; the pod token; the registrar list (403 POD_REGISTRAR_NOT_LISTED); the
- *  caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint (400 THUMBPRINT_INVALID); the
- *  generation (400 GENERATION_INVALID); the policy (400 POD_NOT_BOUND, 403
- *  POD_ACCOUNT_NOT_LISTED, 409 SESSION_FIXED, 400 SESSION_INVALID); and the name's binding (409
- *  SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). A write applies when it is the first of its pod and
- *  name, or its generation is at least the live row's; a write naming no key keeps the live row's.
- *  The answer is the registration as it stands after the write. */
 export async function registerPodSession(
   config: ExchangeConfig,
   exchange: ExchangeState,
@@ -311,7 +238,7 @@ export async function registerPodSession(
   const thumbprint = (body.thumbprint as string | undefined) ?? "";
   const generation = (body.generation as number | undefined) ?? 0;
   const pod = accountClaims(body.pod_token);
-  if (pod !== undefined && pod.audiences.includes(config.podAudience) && pod.expired) {
+  if (pod?.audiences.includes(config.podAudience) && pod.expired) {
     return brokerError(401, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired");
   }
   if (pod === undefined || !pod.audiences.includes(config.podAudience)) {
@@ -420,11 +347,6 @@ export async function registerPodSession(
   });
 }
 
-/** `POST /v1/oauth/exchange/pod-sessions/release` (releasePodSessions): exactly
- *  `{"sessions": [...]}`, each entry a string (400 INVALID_REQUEST otherwise, a null entry naming
- *  its index), 1 to 4096 of them (400 SESSIONS_INVALID). Every live registration of each named
- *  session that the caller wrote is released, and the answer counts the distinct names asked and
- *  the caller's live registrations of them that stand released after the call. */
 export async function releasePodSessions(
   config: ExchangeConfig,
   exchange: ExchangeState,
@@ -444,7 +366,7 @@ export async function releasePodSessions(
     );
   }
   const sent: unknown[] = Array.isArray(body.sessions) ? body.sessions : [];
-  const nulled = sent.findIndex((entry) => entry === null);
+  const nulled = sent.indexOf(null);
   if (nulled >= 0) {
     return brokerError(
       400,
@@ -477,19 +399,6 @@ export async function releasePodSessions(
   return Response.json({ sessions: names.size, released });
 }
 
-/** A pod's trade at `POST /v1/oauth/token`, or undefined for a trade that is no pod's: one whose
- *  subject is no Kubernetes ServiceAccount token, or any trade where no exchange is configured,
- *  which the caller answers as it always has. key is the public key of the trade's DPoP proof,
- *  which the caller has already required.
- *
- *  The subject token must carry the exchange audience and name an account the exchange lists, and
- *  a pod. An entry that fixes a session trades under that session alone. Any other trades under a
- *  name only while a live registration of the pod and the name stands that its registrar has not
- *  released, bound to no key or to the proof's: no registration is the invalid_grant whose
- *  description opens `pod_session_not_registered:`, which a later trade cures; a released one, or
- *  one bound to another key, is a final invalid_grant; and a name another entry fixes belongs to
- *  that entry's account. The token names the entry's project and person, and holds legion-status
- *  only for the session legion-daemon:<PROJECT> an entry fixes. */
 export async function podTrade(
   config: ExchangeConfig | undefined,
   exchange: ExchangeState,

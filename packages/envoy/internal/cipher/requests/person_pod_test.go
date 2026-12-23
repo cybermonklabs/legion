@@ -1,7 +1,3 @@
-// person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
-// (Machine.Persons, the enroll service's PodOperators). Such a pod asks for secrets as that person asks from the person's dev
-// box. It acts for that person only while the setting still maps its account to that person.
-// The grant log keeps that recorded person; the grant list uses who the session acts for now.
 package requests
 
 import (
@@ -120,6 +116,7 @@ func listsGrant(t *testing.T, m *Machine, person, grantID string) bool {
 // agent-tier secret is granted with no approval. The person's human-tier secret waits for the
 // person. Another person's agent-tier secret waits for its owner. A shared agent-tier secret is
 // granted. A service's secret is denied. The request.created audit row names the person.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -162,6 +159,7 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 // TestPersonPodIsOnTheListThatNamesItsPerson: a secret whose requesters tag names the person is
 // granted to the person's mapped pod. Another person's mapped pod and a Legion worker pod are
 // not on the list, so each is denied requester-not-listed.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

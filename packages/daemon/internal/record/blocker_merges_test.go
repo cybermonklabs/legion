@@ -151,7 +151,6 @@ func TestForeignBlockerGenerationClearPreservesEarlierMergeWindow(t *testing.T) 
 		t.Error("a link before the historical merge must see its window before the clear")
 	}
 
-	// Without a reopen, only the observation clear can rule out the same merge at the boundary.
 	merge.Reopened = nil
 	if !merge.MergedAt(cleared.Add(-time.Nanosecond)) {
 		t.Error("the merge must still count immediately before the clear")
@@ -284,6 +283,7 @@ func TestBlockerMergeWindowChangesWhenABranchPullCloses(t *testing.T) {
 }
 
 func TestBlockerMergeStoreFencesReadsAndAcceptances(t *testing.T) {
+	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	const project, dependent, blocker = "LEGION", "LEGION-21", "LEGION-22"
 	at := time.Unix(500, 0).UTC()

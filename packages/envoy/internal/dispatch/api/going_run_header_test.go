@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requestForRun is dispatchRequest with the run named in contracts.GoingRunHeader, as a write
-// made for that run sends it (GoingCaller.Do). A nil body sends none, as dispatchRequest sends
-// none for a DELETE or a follow.
 func requestForRun(t *testing.T, handler http.Handler, method, target string, body any, login, run string) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
@@ -42,8 +39,6 @@ func requestForRun(t *testing.T, handler http.Handler, method, target string, bo
 	return response
 }
 
-// runWindowAhead moves the run's window an hour ahead in the test's own database, so its
-// window never decides whether a write made for it is accepted.
 func runWindowAhead(t *testing.T, database *store.Store, run string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -52,7 +47,6 @@ func runWindowAhead(t *testing.T, database *store.Store, run string) {
 	}
 }
 
-// changedByRunCount is how many changed_by_run tuples out of the node point at the run.
 func changedByRunCount(t *testing.T, database *store.Store, kind, id, run string) int {
 	t.Helper()
 	var count int
@@ -65,7 +59,6 @@ func changedByRunCount(t *testing.T, database *store.Store, kind, id, run string
 	return count
 }
 
-// tuplesIntoRun is how many tuples of any node point at the run's interaction.
 func tuplesIntoRun(t *testing.T, database *store.Store, run string) int {
 	t.Helper()
 	var count int
@@ -77,10 +70,6 @@ func tuplesIntoRun(t *testing.T, database *store.Store, run string) int {
 	return count
 }
 
-// runReads is what one person reads of the issue and of the first person's person node, kept to
-// compare before and after the run: the references of the issue in each direction, as
-// edgeEnds names them, the backlink count the issue read carries, and the backlink count of the
-// person node. bodies is every answer body read, for the words of the run to be looked for in.
 type runReads struct {
 	to, from    []string
 	issueCount  int
@@ -88,25 +77,6 @@ type runReads struct {
 	bodies      []string
 }
 
-// TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas is c-interaction-page
-// (spec requirement r-interaction). Two people read the issue's references both
-// ways, its backlink count and the backlink count of alice's person node. Alice's run is recorded
-// with two frames; under the run's header and with her credential a comment is written on the
-// issue, the issue's labels are changed through its PATCH, an open ask of the issue is answered,
-// a second is followed, and the words of a third and of a second comment are edited; and the run
-// is ended. Alice then reads, of the comment, of the issue, of each of the three asks and of the
-// second comment, one changed_by_run to the interaction of her run, which answers its kind, her
-// words cut at the 240 runes an edge's excerpt keeps and its own address. At that address, read
-// both ways, the interaction answers her words whole as its text, its one authored_by to her
-// person node and its frames in sequence, the two it appended and then the terminal one. At the
-// far end of that authored_by, read into her person node (the read behind ?to=), the run answers
-// her words cut at 240 runes and no frame. The issue's count moves alike for both, since each
-// tuple points away from the node the run changed, her person node's count is one more for her,
-// its authored_by, and bob reads nothing of the run anywhere. Last, under the same run, she
-// removes an untouched document an earlier run of hers made, which holds that earlier run's
-// changed_by_run, and a document is made again under its title with no run header, which takes
-// the removed document's node: neither document's references hold a changed_by_run, to either
-// run.
 func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -115,8 +85,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	issue := createTestIssue(t, handler, "RUN", "The issue a run writes on")
 	issueRef := "dispatch://" + issue
 	const alice, bob = "alice", "bob"
-	// Longer than an edge's excerpt keeps, and with a rune of three bytes in its head, so the cut
-	// and the whole are told apart rune for rune.
 	const words = "Which plan holds the rollback step of the cutover — the step that moves every reader of the" +
 		" store back to the tables it read before, in the order the deploy section gives, with the census" +
 		" run after each move and the backfill run once the roll is done, so that nobody reads a node the" +
@@ -160,10 +128,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Logf("%s reads the issue's backlink count %d and alice's person node's %d", login, kept.issueCount, kept.personCount)
 		return kept
 	}
-	// What the run changes besides, each written for no run, so each changed_by_run it then holds
-	// is the run's change of it: three open asks a session opened on the issue and a second
-	// comment of alice's. All of it is written before the first read, so what each person's
-	// counts move by is what the run did.
 	answered := createIssueAsk(t, handler, issue, "Does the rollback step stay in the plan?")
 	followed := createIssueAsk(t, handler, issue, "Does the census run after each move?")
 	reworded := createIssueAsk(t, handler, issue, "Does the backfill run once the roll is done?")
@@ -193,7 +157,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("write the comment under the run's header: status=%d body=%s", written.Code, written.Body.String())
 	}
 	comment := decodeBody[writtenRecord](t, written).ID
-	// The issue's own field write, under the same run: its labels.
 	labels := []string{"run-changed"}
 	patched := requestForRun(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"labels": labels}, alice, run.ID)
 	t.Logf("alice's PATCH of the issue's labels under the run: status=%d body=%s", patched.Code, patched.Body.String())
@@ -203,8 +166,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	if got := decodeBody[model.Issue](t, patched).Labels; !slices.Equal(got, labels) {
 		t.Fatalf("the PATCH under the run left the issue's labels %v, want %v", got, labels)
 	}
-	// Under the same run she answers the first ask, puts a session on the second's followers,
-	// and edits the words of the third and of her second comment.
 	for _, write := range []struct {
 		what, method, target string
 		body                 any
@@ -231,8 +192,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	frames = append(frames, terminal)
 	commentRef := "dispatch://" + issue + "/comment/" + comment
 	interactionRef := "dispatch://interaction/" + run.ID
-	// Each node the run changed: the comment it wrote, the issue whose labels it changed, the ask
-	// it answered, the ask it followed, the ask and the comment whose words it edited.
 	changedNodes := []struct{ what, kind, id, ref string }{
 		{"comment", graphstore.KindComment, comment, commentRef},
 		{"issue", graphstore.KindIssue, issue, issueRef},
@@ -242,10 +201,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		{"edited comment", graphstore.KindComment, second, issueRef + "/comment/" + second},
 	}
 
-	// Each node the run changed is read both ways by both people. Alice reads its one
-	// changed_by_run out of it to her run's interaction, with the head of her words as the
-	// excerpt, and nothing of the run into it; bob reads no changed_by_run and no interaction
-	// either way.
 	after := map[string]runReads{}
 	for _, login := range []string{alice, bob} {
 		after[login] = read(login)
@@ -289,7 +244,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// Each node the run changed holds one changed_by_run tuple, to the interaction of the run.
 	for _, changed := range changedNodes {
 		held, err := graphstore.CurrentOut(ctx, database.Pool, changed.kind, changed.id, []string{graphstore.TupleChangedByRun})
 		if err != nil {
@@ -301,9 +255,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// Alice reads the interaction at its own address, both ways: her words whole as its text, and,
-	// out of it, its one authored_by, to her person node, and its frames, the two it appended and
-	// then the terminal one, in sequence.
 	for _, direction := range []string{"to", "from"} {
 		interaction := referencesAt(t, handler, direction, interactionRef, alice)
 		t.Logf("alice's ?%s=%s: status=%d body=%s", direction, interactionRef, interaction.Code, interaction.Body.String())
@@ -344,10 +295,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// At the far end of an edge a run carries the head of its words and no frame: alice's ?to= of
-	// her own person node - the read behind GET /api/v1/references?to=, which a person node, with no
-	// dispatch:// address of its own, is read by here - answers the run at the far end of its
-	// authored_by with its excerpt, and none of its frames, which the run's own address alone answers.
 	into, err := refs.Edges(ctx, database.Pool, model.Actor{Kind: "user", ID: alice},
 		refs.Query{Direction: "in", Kind: graphstore.KindPerson, ID: alice})
 	if err != nil {
@@ -368,8 +315,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 			len(byAuthor[0].Node.Frames), byAuthor[0].Node.Frames)
 	}
 
-	// Each tuple points away from the node the run changed, so the issue's count moves alike for
-	// both; alice's person node's is one more for her, the run's authored_by, and unmoved for bob.
 	moved := func(login string) int { return after[login].issueCount - before[login].issueCount }
 	if moved(alice) != moved(bob) {
 		t.Errorf("the issue's backlink count moved by %d for alice and by %d for bob, want the same", moved(alice), moved(bob))
@@ -393,14 +338,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		}
 	}
 
-	// She then removes, under the same run, an untouched document an earlier run of hers made:
-	// that run, recorded after every read above, makes a document on the issue under its own
-	// header, whose node then holds that run's changed_by_run. The removal is a write made for
-	// her run, which the run's window, moved an hour ahead, still admits after its terminal frame
 	// (withinGoingRun reads now() < ends_at, whatever frames the run holds). A document made again
-	// under the same title with no run header takes the removed one's node, and neither
-	// document's references hold a changed_by_run, to either run: the removal retracted the
-	// earlier run's and appended none of its own, and the remake holds none.
 	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
@@ -442,11 +380,6 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	}
 }
 
-// A write that names a run it may not write for is refused before it runs, as the stream refuses
-// a run nobody holds, and stores nothing: another person's run, a run past its window, a run the
-// record does not hold and a header that names no uuid each answer 404 GOING_REQUEST_NOT_FOUND,
-// the issue holds no comment more, and no tuple points at the run. The refusal claims no
-// Idempotency-Key: the same request under the same key, without the header, then writes.
 func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -522,13 +455,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 }
 
 // A request whose run withinGoingRun refused reaches the key layer only to be answered from its
-// key (answerRefusedRun), and that layer never runs its handler for it, whatever the key holds by
 // the time the layer reads it: withinGoingRun's look at the key and the layer's are two
-// statements, and the key can stop answering between them. A key that holds nothing - its first
-// request released it after a 5xx - is answered the run's refusal and claims no key; a first
-// request still running is 409 KEY_IN_FLIGHT; one whose lease lapsed with nothing committed is
-// answered the run's refusal and is not taken over; and one that answered is replayed, with the
-// run header part of what the repeat is judged by. The rig is the key layer alone, with the
 // refusal put on each refused request's context as withinGoingRun puts it there.
 func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	t.Parallel()
@@ -605,16 +532,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	}
 }
 
-// A run named in the header in another of the spellings uuid.Parse admits - RFC 4122's URN form,
-// the braced form, upper case - is the run its canonical id names, and a write made for it is
 // admitted exactly as one naming that id is. withinGoingRun sends the parsed uuid's own spelling
-// on, to the lookup and to the context, and never the header's: sent as written, the URN form
-// reaches readLiveGoingRun's $1::uuid, which Postgres refuses ("invalid input syntax for type
-// uuid", SQLSTATE 22P02), and the write answers 500 where the canonical id answers 201; and a
-// spelling put on the context would be the far end of every changed_by_run the write appends,
-// which names no interaction node. Each comment written for the run, under each spelling, answers
-// 201 and holds the one changed_by_run its write appended, to the run's canonical id, and no
-// tuple points at the spelling as the header wrote it.
 func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -655,8 +573,6 @@ func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *test
 	}
 }
 
-// A version written for a run names as changed by it each block whose words it changed and each
-// block it dropped, and not a block it left as it was.
 func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})

@@ -12,6 +12,8 @@ paths:
   - packages/envoy/internal/dispatch/mergebot
   - packages/envoy/internal/dispatch/prclose
   - packages/envoy/mergegroupcancel
+  - packages/envoy/internal/dispatch/api/apicode/delivery_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/delivery_conditions.go
   - packages/envoy/internal/contracts/github_authority_event.go
   - packages/envoy/internal/contracts/github_authority_event_test.go
   - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go

@@ -8,46 +8,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// outboxKindsRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const outboxKindsRelease = "the release that keeps the outbox's kinds in a table"
 
-// outboxKindKey is the foreign key from outbox.kind to outbox_kinds that 20261203030347 adds in
-// place of outbox_kind_check.
 const outboxKindKey = "outbox_kind_fkey"
 
-// outboxConstraintCount counts the constraints of the outbox named $1, as text.
 const outboxConstraintCount = `select count(*)::text from pg_constraint where conrelid = 'outbox'::regclass and conname = $1`
 
-// refusedForItsKind says whether err is the outbox's refusal of a row whose kind outbox_kinds does
-// not hold: the foreign key's, SQLSTATE 23503 (outboxKindKey). A database migrated through
-// migrations.OutboxKinds and below 20261207062440_drop_outbox_kinds refuses such a row so, where one
-// below migrations.OutboxKinds refused it by the check (23514 on outbox_kind_check).
 func refusedForItsKind(err error) bool {
 	return refusedBy(err, "23503", outboxKindKey)
 }
 
-// withoutTheKindCheck is shape without its line of outbox_kind_check, whose list the way back
-// writes from the table's rows, in the order of their names, so it differs from the list it
-// replaced in its order and in each kind a later migration inserted; the test reads the check's
-// kinds itself (admittedOutboxKinds).
 func withoutTheKindCheck(shape []string) []string {
 	return slices.DeleteFunc(slices.Clone(shape), func(line string) bool {
 		return strings.HasPrefix(line, "constraint ") && strings.Contains(line, ".outbox_kind_check ")
 	})
 }
 
-// 20261203030347 puts the outbox's kinds in the table outbox_kinds and holds outbox.kind to it by a
-// foreign key, in place of the check outbox_kind_check. The database is one the release before
-// wrote, migrated through every version below this one, with a pending row of each kind its check
-// admits, each read off the check (admittedOutboxKinds) and each on an issue of its own with a
-// payload, an attempt count, a due time and an error of its own. Migrated through this one, it
-// keeps every row whole, the table holds exactly the kinds the check named, forty-one, the check is
-// gone, and the foreign key refuses a row of a kind the table does not hold (23503).
-//
-// The negative controls are the migration with a kind cut from its rows, which fails the upgrade
-// on the pending row of that kind, and the migration without the foreign key, where the row of no
-// kind is taken.
 func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -77,21 +53,6 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	}
 }
 
-// The way back of 20261203030347, the last paragraph of its header (migrations.WayBack), writes
-// outbox_kind_check again from the rows of outbox_kinds, so the check admits exactly the kinds the
-// table holds, one a later migration inserted among them, and it drops the foreign key, the table
-// and the version row. The test records the schema of every stamp below migrations.OutboxKinds
-// (schemaShape), then applies this migration. Its table then takes a kind as a later migration
-// would insert it, and the outbox holds a pending row of that kind and one of issue_branch: the
-// restored check validates and keeps both. After the way back the schema matches that lower-stamp
-// fixture except for the check's list, which names the table's kinds in name order, including the
-// later kind. Both retain the lower-stamped claim backstop and idle decline migrations; this is
-// not the guide's full release rollback. The roll forward applies this migration again and
-// records its version. No step applies a migration above this version.
-//
-// The negative controls are a way back that writes the task copies' list in place of the table's
-// rows, which the pending row of the later kind fails, one that keeps the table, and one that keeps
-// the version row, which the roll forward would not apply again.
 func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAgain(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -143,9 +104,6 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 
-	// The roll forward inserts this file's forty-one kinds alone, so a pending row of the
-	// synthetic later kind would fail it. Delete that row before reapplying this migration;
-	// this simulates that part of a later migration's way back without running another block.
 	execAll(t, store, `delete from outbox where kind = '`+later+`'`)
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := timesRecorded(t, store, migrations.OutboxKinds); got != 1 {

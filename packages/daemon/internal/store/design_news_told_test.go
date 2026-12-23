@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// toldRig is a store holding one tree, its root and a child the root's reviewer works, the told
-// rows of both, and the reviewer's claim, whose deliveries carry news of the approved design.
 type toldRig struct {
 	*keptRig
 	reviewer supervise.Claim
@@ -48,7 +46,6 @@ func newToldRig(t *testing.T) *toldRig {
 	return r
 }
 
-// tell writes issue's audience row as holding versions, owing the opening or not.
 func (r *toldRig) tell(issue string, audience record.DesignAudience, versions map[record.DesignStep]int, openingOwed bool) {
 	r.t.Helper()
 	encoded, err := json.Marshal(versions)
@@ -60,9 +57,6 @@ func (r *toldRig) tell(issue string, audience record.DesignAudience, versions ma
 		issue, string(audience), encoded, openingOwed, r.at)
 }
 
-// told reads issue's audience row as every reader reads it (the SQL function design_news_told_in,
-// record.Postgres.TreeTold): the version of each step it holds with every standing credit counted
-// in, whether it owes the opening, and when a write of its versions last touched it.
 func (r *toldRig) told(issue string, audience record.DesignAudience) (map[record.DesignStep]int, bool, time.Time) {
 	r.t.Helper()
 	var encoded []byte
@@ -82,7 +76,6 @@ func (r *toldRig) told(issue string, audience record.DesignAudience) (map[record
 	return versions, owed, at.UTC()
 }
 
-// wantTold fails the test unless issue's audience row holds versions and owes the opening as owed.
 func (r *toldRig) wantTold(why string, issue string, audience record.DesignAudience, versions map[record.DesignStep]int, owed bool) {
 	r.t.Helper()
 	got, gotOwed, _ := r.told(issue, audience)
@@ -91,13 +84,6 @@ func (r *toldRig) wantTold(why string, issue string, audience record.DesignAudie
 	}
 }
 
-// newsTask is the reviewer's task carrying news: version 5 of the spec to the child's holder, which
-// took version 3, version 2 of the Verification document to the root's architect, whose row knows
-// no version of it and whose review history could not say which (record.DeliveryHistoryUnread),
-// and the opening to the child's holder, under the opening number the child's row holds as tell
-// writes it (0). Each is rendered in the run the rig records its issues in, generation 1 of the
-// issue and of its tree's root (keptRig.issue). Its prompt was acknowledged carrying exactly that
-// news, so the delivery holds it as the copy its confirmation credits (supervise.Delivery.Carried).
 func (r *toldRig) newsTask(id string) supervise.Delivery {
 	r.t.Helper()
 	news, err := json.Marshal(record.DeliveryNews{Task: "Review the change.", Items: []record.DeliveryNewsItem{
@@ -115,22 +101,12 @@ func (r *toldRig) newsTask(id string) supervise.Delivery {
 		Generation: 1, QueuedAt: r.at, News: news, Carried: news}
 }
 
-// seedTold is what the two audiences took before the news: the child's holder spec version 3,
-// owing the opening, and the root's architect spec version 5 and no version of the Verification
-// document.
 func (r *toldRig) seedTold() {
 	r.t.Helper()
 	r.tell(toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 	r.tell(toldRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }
 
-// A turn that starts carrying news is what makes its audience have taken it, so the write that
-// records the delivery's confirmation is the write that makes its credit: each item's told version
-// and each opening it carried read as taken, in that write's own transaction, so a confirmation
-// rolled back credits nothing, and one that commits cannot have left the told rows behind. Writing
-// the task before then — the queue, and every write while it waits — credits nothing. The delivery
-// is read back carrying the news it was written with. The write that records that the turn ran
-// makes the credit final, and folds it into the told rows at the confirmation's moment.
 func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -195,8 +171,6 @@ func TestAConfirmationRaisesWhatItsNewsToldInItsOwnTransaction(t *testing.T) {
 	}
 }
 
-// A raise never lowers: a confirmation whose item tells a version below the one the row holds —
-// a later delivery's confirmation raised it first — leaves the row where it stands.
 func TestAConfirmationNeverLowersAToldVersion(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -211,11 +185,6 @@ func TestAConfirmationNeverLowersAToldVersion(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 6}, false)
 }
 
-// A confirmation the machine takes back — a prompt refused busy after a turn of the agent's own
-// confirmed it, a late refusal, a turn its process died in — writes the delivery back unconfirmed,
-// and the agent never read it, so its credit goes: each item's step reads as the version the row
-// held before, unknown where the row knew none, and the opening owed again. The resend's own
-// confirmation credits it then.
 func TestATakenBackConfirmationPutsBackWhatItRaised(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -239,8 +208,6 @@ func TestATakenBackConfirmationPutsBackWhatItRaised(t *testing.T) {
 	r.wantTold("after the confirmation was taken back", toldRoot, record.AudienceArchitect,
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 
-	// The task written again unconfirmed, as every write while it waits is, puts nothing back a
-	// second time: the row it replaces holds no confirmation.
 	r.tell(toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, retaken); err != nil {
 		t.Fatalf("write the task again: %v", err)
@@ -249,10 +216,6 @@ func TestATakenBackConfirmationPutsBackWhatItRaised(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }
 
-// What a taken-back confirmation ends is only its own credit: a step that rose past the item's
-// version since — a raise or another credit folded in — keeps what it holds, since the session
-// holding the issue took that version from somebody else. Only a fold or the gate settles the
-// row's owed opening, so the raise leaves it owed, and the take-back reads it owed again.
 func TestATakenBackConfirmationKeepsAVersionRaisedPastWhatItTold(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -274,14 +237,6 @@ func TestATakenBackConfirmationKeepsAVersionRaisedPastWhatItTold(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 6}, true)
 }
 
-// A take-back writes no told row, so a write of the same row by another transaction — here the
-// fill of the Verification document's version, as the reconcile writes one
-// (record.Postgres.FillTold) — neither holds it up nor is lost to it. The fold of a final credit
-// does write the row, and computes it from the row it locks, never from a read before that lock
-// (design_news_folded): the fill that commits while the fold waits for the row's lock is kept, and
-// the fold still takes the spec from the version the row held to the version the credit told. The
-// fold is started while the other transaction holds the row, and that transaction commits only
-// once Postgres shows the fold waiting on it, so the two always meet in this order.
 func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -311,7 +266,6 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 		t.Fatalf("fill the child's holder row: %v", err)
 	}
 
-	// The take-back and the second confirmation land while the fill still holds the row.
 	if err := r.store.PutDelivery(r.ctx, r.reviewer.Token, task); err != nil {
 		t.Fatalf("take the confirmation back while the fill holds the row: %v", err)
 	}
@@ -346,9 +300,6 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
 }
 
-// A delivery retired without a confirmation — its phase moved on, it was replaced, or it was left
-// with nothing to say — was never read, so it raises nothing and clears no opening: the news stays
-// owed, and the next start or the reconcile tells it.
 func TestARetirementRaisesNothing(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -364,10 +315,6 @@ func TestARetirementRaisesNothing(t *testing.T) {
 	r.wantTold("after the retirement", toldRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }
 
-// A confirmed delivery is written again whenever the machine owed a write and makes it at its next
-// decision. That write carries the same credit, so it credits nothing a second time and clears
-// nothing: an opening the gate owes the holder again since the first write (a close and a reopening
-// settle it, design_news_opening_settled) stays owed.
 func TestASecondConfirmedWriteRaisesNothingAgain(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -389,12 +336,6 @@ func TestASecondConfirmedWriteRaisesNothingAgain(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
 }
 
-// The confirmation raises the copy of the news the prompt its turn answers carried
-// (supervise.Delivery.Carried), never the news the delivery holds now: a send since that prompt —
-// a restart's, or a resend Oh My Pi answered busy — rendered the news again and took the opening
-// on, and the turn that starts is the earlier prompt's, which said nothing of it. So the item the
-// prompt carried rises, and the opening stays owed. A delivery whose copy is empty — no prompt of
-// it was ever acknowledged — raises nothing at all.
 func TestAConfirmationRaisesWhatItsPromptCarriedAndNotWhatTheTaskSaysNow(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -436,12 +377,6 @@ func TestAConfirmationRaisesWhatItsPromptCarriedAndNotWhatTheTaskSaysNow(t *test
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 }
 
-// An opening is named by the number its told row held when it became owed (opening_seq), and a
-// prompt carries that number (record.DeliveryOpening.Seq). The gate closes and opens again before
-// the turn of a prompt that carried the opening: the close and the reopening each move the number,
-// so the confirmation of that prompt clears nothing of the new opening, which stays owed, and the
-// take-back of that confirmation owes nothing the reopening has not owed already. A prompt that
-// carried the opening under the row's own number clears it, and its take-back owes it again.
 func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -450,8 +385,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, task); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
-	// The gate closes and opens again while the reviewer is still owed news: the close settles the
-	// row's opening, and the reopening owes it a new one.
 	r.exec(`select design_news_opening_settled($1, 'holder', '', false)`, toldChild)
 	r.exec(`select design_news_opening_settled($1, 'holder', '', true)`, toldChild)
 	confirmed := task
@@ -462,7 +395,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	r.wantTold("after the confirmation of a prompt that carried the earlier opening", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, true)
 
-	// The take-back of that confirmation owes nothing more than the reopening does.
 	r.exec(`select design_news_opening_settled($1, 'holder', '', false)`, toldChild)
 	retaken := task
 	retaken.ID = "outbox:7-1"
@@ -472,8 +404,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 	r.wantTold("after the take-back of a confirmation of an earlier opening", toldChild, record.AudienceHolder,
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, false)
 
-	// A prompt carrying the row's own opening number clears that opening, and its take-back owes
-	// it again.
 	var seq int
 	if err := r.store.Pool().QueryRow(r.ctx, `select opening_seq from design_news_told where issue = $1 and audience = 'holder'`,
 		toldChild).Scan(&seq); err != nil {
@@ -507,12 +437,6 @@ func TestAConfirmationClearsOnlyTheOpeningItsPromptCarried(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
 }
 
-// A confirmed delivery retired while its credit is not final — a newer task took its place while
-// its turn ran, or its turn ended with no result the daemon was waiting on — ends that credit with
-// its row, in the retirement's own transaction: the result of that turn, a provider error among
-// them, now answers a task the claim no longer holds. A confirmed delivery whose turn's result said
-// the turn ran (supervise.Delivery.Ran) folded its credit into the told rows when that was written,
-// and its retirement takes nothing back.
 func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -547,9 +471,6 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }
 
-// agentRecord is the holder record of agent on the rig's child as every reader reads it (the SQL
-// function design_news_told_in), with the credits that stand counted in, and as its row holds it,
-// with only what was folded: the version of the spec each says the agent took.
 func (r *toldRig) agentRecord(agent claim.Agent) (read, stored int) {
 	r.t.Helper()
 	if err := r.store.Pool().QueryRow(r.ctx, `select coalesce((told.versions ->> 'spec')::int, -1),
@@ -562,12 +483,6 @@ func (r *toldRig) agentRecord(agent claim.Agent) (read, stored int) {
 	return read, stored
 }
 
-// Each agent owns its own record. Agents p and q hold steps of the rig's child, each with a record
-// at version 3 of the spec. A task on p's claim tells p version 5 and a task on q's claim tells q
-// version 4, each item naming its own agent (record.DeliveryNewsItem.Agent). Each confirmation's
-// standing credit raises its own agent's record, a take-back of q's puts q's record back and leaves
-// p's, and each turn's result folds its credit into its own agent's row. The fold grouped by issue
-// and audience lands both credits on one row and raises neither agent's own.
 func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -628,17 +543,6 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 	want("after both turns' results", "q", 4, 4)
 }
 
-// The mark of a record's opening (record.DesignTold.OpeningMark), as every reader reads the record
-// (record.TreeNewsFacts, through the SQL function design_news_told_in), orders the last write of
-// its opening among every such write. A record an entry writes from the gate holds 0. Each
-// settlement of the opening, owed or not, marks the record above the mark before, and so does a
-// close; a raise and a fill leave the mark as it stands. A fresh agent's record holds the mark of
-// the record it starts from. A standing credit that clears the opening it carried marks the record
-// at the mark its delivery drew when its news was first written, not at its confirmation: a prompt
-// for the reviewer first written before the tester's record is settled owed, and confirmed after,
-// leaves the member owed, as the one row of the release before would, and one first written after
-// that settlement leaves it owing nothing. A take-back gives the record its own mark back, and the
-// credit made final keeps the mark it had.
 func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -671,9 +575,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 		t.Fatalf("the told rows of %s hold no record of %s: %+v", toldChild, agent, told)
 		return record.DesignTold{}
 	}
-	// The child stands at admitted and runs no step, so it is weighed on its records folded into one,
-	// under a gate open at the spec every record took: owed the opening, it is named admitted, and
-	// owed nothing, taken.
 	untold := func() record.UntoldReason {
 		t.Helper()
 		return record.OwedNews(facts()).Untold[toldChild]
@@ -740,8 +641,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			got.OpeningOwed, got.OpeningMark, last)
 	}
 
-	// The reviewer's prompt is first written, then the tester's record is settled owed, then the
-	// reviewer's turn confirms the prompt.
 	before := task("outbox:9", "Review the change.")
 	deliver("write the task before the tester's settlement", before)
 	settle(tester, true)
@@ -787,7 +686,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	}
 
 	write("close the gate", func(ctx context.Context, tx pgx.Tx) error { return records.CloseOpenings(ctx, tx, toldRoot) })
-	// returning is the reviewer's record after the close, the one its return below keeps.
 	var returning record.DesignTold
 	for _, agent := range []claim.Agent{reviewer, tester} {
 		got := read(agent)
@@ -800,9 +698,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 		}
 	}
 
-	// The tester's later settlement owes the opening, while the returning reviewer keeps the
-	// earlier close. A baseline that marks the reviewer's return as a new opening write would
-	// hide the tester's settlement when a member with no running step folds its records.
 	settle(tester, true)
 	later := read(tester)
 	if !later.OpeningOwed || later.OpeningMark <= returning.OpeningMark {
@@ -854,17 +749,6 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 	}
 }
 
-// A delivery's mark that its turn ran (supervise.Delivery.Ran, the carried_ran column) is written at
-// every clean result of a task, news of the approved design or none, so a confirmed delivery that
-// holds no copy (supervise.Delivery.Carried empty) holds it too: a task that carried no news, and
-// one whose news no acknowledged prompt carried. The mark round-trips through the result's own
-// write of it (MarkDeliveryRan), both writes of a delivery, alone and with its claim, and both
-// reads of a claim, the read after a refused claim write (ReadClaim) and a daemon start's
-// (Claims). It changes no design-news credit: no told row (design_news_told) and no standing
-// credit (design_news_standing), here the reviewer's confirmed news task's, differs from before
-// the delivery's confirmation, after the confirmation, each write of the mark and the retirement
-// of the delivery, since a standing credit needs a copy and a write of the mark folds only a copy
-// (settleDesignNews).
 func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -883,7 +767,6 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	if err := r.store.PutClaim(r.ctx, implementer); err != nil {
 		t.Fatalf("put the implementer's claim: %v", err)
 	}
-	// credits is every told row as the table holds it and every standing credit, each as one text.
 	credits := func() (told, standing string) {
 		t.Helper()
 		if err := r.store.Pool().QueryRow(r.ctx, `select
@@ -905,8 +788,6 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 				after, told, standing, toldBefore, standingBefore)
 		}
 	}
-	// wantReadBack is the implementer's pending delivery as both reads of the claim read it: d's,
-	// confirmed when d is, marked as its turn ran, and holding no copy.
 	wantReadBack := func(after string, d supervise.Delivery) {
 		t.Helper()
 		read, found, err := r.store.ReadClaim(r.ctx, token)
@@ -973,12 +854,6 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
 }
 
-// The result's own write of the mark (MarkDeliveryRan) makes a confirmed delivery's credit final,
-// as a write of the whole delivery holding Ran does: it sets the mark, keeps the row otherwise as
-// it was, its copy with it, and folds that copy into the told rows at the confirmation's moment, so
-// no credit stands on the row any more and the retirement after it takes nothing back. Made a
-// second time, as Machine.write makes a write the claim-write bound cut short again, it changes
-// nothing more.
 func TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -1037,12 +912,6 @@ func TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal(t *testing.T) {
 		map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
 }
 
-// The mark is fenced on the delivery's id, as the retirement is (fencedRefusal). A row that holds
-// no delivery — the store retired it before the result came — answers supervise.ErrNoSuchDelivery
-// and still holds none: the task is never written back. A row that holds another delivery — a
-// write of another delivery committed after its answer was lost — answers supervise.ErrOtherDelivery,
-// naming both ids, which is not ErrNoSuchDelivery, and is left as it was: the other delivery
-// unmarked and its credit standing, so its retirement gives that credit back.
 func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)

@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// ProvisionStream stands in for the provisioning step in a Go test. It calls the same
-// testnatsstream.Provision that natsd uses, fails the test on a refusal and returns the deployed
-// configuration. It leaves no client connected to repair a change the test makes later.
-// The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream.
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
 	config, err := testnatsstream.Provision(urls, s)
@@ -24,9 +20,6 @@ func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) nat
 	return config
 }
 
-// SetStreamSubjects replaces the notification stream's subjects and returns the previous
-// configuration so the test can restore it. The fixture puts the subject change outside
-// Dispatch's trees, so a test can change the bus without making Dispatch a stream writer.
 func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []string) natsgo.StreamConfig {
 	t.Helper()
 	return changeStream(t, js, "subjects", func(config *natsgo.StreamConfig) {
@@ -34,9 +27,6 @@ func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []stri
 	})
 }
 
-// SetStreamDuplicateWindow plants a duplicate-window drift an owner would repair and returns
-// the previous configuration. A test can plant the drift through the fixture and prove the
-// Dispatch process leaves it alone.
 func SetStreamDuplicateWindow(t testing.TB, js natsgo.JetStreamContext, window time.Duration) natsgo.StreamConfig {
 	t.Helper()
 	return changeStream(t, js, "duplicate window", func(config *natsgo.StreamConfig) {
@@ -57,15 +47,11 @@ func changeStream(t testing.TB, js natsgo.JetStreamContext, what string, change 
 	return before
 }
 
-// RemoveStream deletes the notification stream to simulate a loss after a test's provisioning
-// step. The test can then observe what Dispatch reports without having Dispatch touch the stream.
 func RemoveStream(t testing.TB, js natsgo.JetStreamContext) {
 	t.Helper()
 	RemoveStreamNamed(t, js, bus.Stream)
 }
 
-// RemoveStreamNamed deletes a test stream by name, so the fixture can also remove a stand-in
-// stream the test created under a name other than bus.Stream.
 func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
 	t.Helper()
 	if err := js.DeleteStream(name); err != nil {
@@ -73,10 +59,6 @@ func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
 	}
 }
 
-// OpenTestBucket opens a bucket with the given configuration, creating it if needed, a bucket a
-// listener copies too, since it marks client's connection as a fixture's (Fixture).
-// Tests that need a bucket for setup can create it here rather than write its backing stream
-// from either of Dispatch's trees.
 func OpenTestBucket(t testing.TB, client *bus.Client, config natsgo.KeyValueConfig) bus.KeyValue {
 	t.Helper()
 	bucket, err := bus.EnsureKeyValue(testnats.Context(t), Fixture(client.Connection()), client.JS(), &config)
@@ -86,8 +68,6 @@ func OpenTestBucket(t testing.TB, client *bus.Client, config natsgo.KeyValueConf
 	return bucket
 }
 
-// RemoveBucket deletes the bucket and its backing stream from outside Dispatch's trees.
-// A test uses it to make the bucket unavailable to the process under test.
 func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
 	t.Helper()
 	if err := js.DeleteKeyValue(name); err != nil {
@@ -95,10 +75,6 @@ func RemoveBucket(t testing.TB, js natsgo.JetStreamContext, name string) {
 	}
 }
 
-// TakeSubjectsInto creates a stream of another name that will store messages on subjects.
-// The test must first remove those subjects from any stream that captures them. This stands in
-// for an operator moving subjects, so a test can check that Dispatch does not settle a send on
-// an acknowledgement from the other stream.
 func TakeSubjectsInto(t testing.TB, conn *natsgo.Conn, name string, subjects []string) {
 	t.Helper()
 	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{Name: name, Subjects: subjects})

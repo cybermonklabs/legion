@@ -9,40 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// RenderStamp is the half of a version row's render stamp its writer holds in Go: the document
-// token of the tree the version's markdown was rendered from, which a read answers beside that
-// markdown, and the renderer version of the build that rendered it (pmdoc.RendererVersion), which
-// a later build compares with its own before it serves the markdown. The other half - the head
-// the tree stood at and the transaction that wrote the update row standing there - is read in the
-// insert itself (RenderStampHead, RenderStampValues), so it is the head that insert's own appends
-// left.
-//
-// Both are nil together: for a write holding no tree of the markdown it stores - an upload whose
-// replacement changed nothing writes no tree - and for a tree holding a value no token encodes.
-// The row then carries no token and no renderer version, and every read of it renders the
-// document, as a read of a version written before the stamp existed does.
 type RenderStamp struct {
 	Token    *string
 	Renderer *int
 }
 
-// RenderStampHead is the `with` clause a version write opens its insert with: the head of the
-// room $1 names, read once as every reader of the document reads it (headVersion), for the two
-// values RenderStampValues takes from it.
 const RenderStampHead = `with head as (select ` + headVersion + ` as version)`
 
-// RenderStampColumns are the four columns of a version row's render stamp, in the order a write
-// supplies their values: the two RenderStampValues answers, then the token and the renderer
-// version of the write's RenderStamp.
 const RenderStampColumns = `head_version, doc_update_row, document_token, renderer_version`
 
-// RenderStampValues are the first two values of RenderStampColumns, read from the head
-// RenderStampHead names and the room $1 names: the head itself, and the transaction that wrote
-// the doc_updates row standing at it, Postgres's xmin, which is the writing transaction's own for
-// a row it appended in this transaction and null where no row stands there. Both read head as a
-// subquery, so a statement selecting them is free of it in its own `from` - a version write
-// aggregating over artifact_versions has no group the head belongs to - and the two reads
-// evaluate it once, since Postgres materialises a `with` query two references read.
 const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
@@ -61,13 +36,6 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 	return RenderStamp{Token: &token, Renderer: &renderer}
 }
 
-// RenderStampOf is the render stamp of a version row storing markdown, for a version a caller
-// queues itself rather than through writeVersionTx (QueueVersion, which stamps its row with it):
-// a document's text written whole (WriteDocumentText, which an upload and CreateDocument call)
-// and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
-// artifactID left, and only where that tree is what markdown was rendered from, as
-// IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
-// Any other markdown takes the empty stamp.
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	rendered := l.writtenRendering(artifactID)
 	if rendered.tree == nil || rendered.markdown != markdown {

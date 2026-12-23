@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// accountTokens is the broker's account token as Notify reads it: each read answers the next of
-// tokens, as a projected token the kubelet rotated does, or err.
 type accountTokens struct {
 	tokens []string
 	err    error
@@ -32,11 +30,8 @@ func (a *accountTokens) Read() (string, error) {
 	return token, nil
 }
 
-// staticAccount is an account whose token never changes.
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
-// capturingHandler records every slog record it is asked to handle, so a test can assert that
-// Notify logged a warning without caring about the exact message text.
 type capturingHandler struct {
 	records *[]slog.Record
 }
@@ -52,8 +47,6 @@ func (h capturingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 
-// Notify presents the broker's own account token, read afresh for each notice, as its bearer:
-// the listener admits the account it names, so the broker shares no bearer with anyone.
 func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
 	var gotBody listenerwire.SendRequest
@@ -133,8 +126,6 @@ func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
 	}
 }
 
-// A BROKER_ENVOY_URL with a made-up user name and password that cannot be reached logs the failure
-// by its class, holding no part of either: Go's *url.Error quotes the URL with the user name.
 func TestNotifyLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	var records []slog.Record
 	logtest.SetDefault(t, capturingHandler{records: &records})
@@ -156,8 +147,6 @@ func TestNotifyLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	}
 }
 
-// An account token the broker cannot read sends nothing, since a call with no bearer would only
-// be refused, and logs why without a token.
 func TestNotifySendsNothingWithoutTheAccountToken(t *testing.T) {
 	sent := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

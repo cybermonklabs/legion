@@ -11,10 +11,9 @@ bun_script_test(
         "//packages/test-fixtures/sleep-rule:list.ts",
         "//packages/test-fixtures/sleep-rule:listed.ts",
     ],
+    tools = ["node"],
 )
 
-# The sources a package that imports @legion/test-fixtures reads: its modules, its manifest, whose
-# exports map names them, and its tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -35,5 +34,4 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

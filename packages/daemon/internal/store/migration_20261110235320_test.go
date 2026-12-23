@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// 20261110235320's partial index holds one design-gates publish row per issue
-// (record.DesignGatesPublish, which writes the documents an issue's design-gate steps record onto
-// its Dispatch row), which is what lets the enqueue replace the pending row's payload rather than
-// queue beside it (record.Postgres.EnqueueDesignGates). It holds this kind's rows alone, so another
-// issue's publish and another kind's second row of the same issue are both untouched by it.
 func TestTheOutboxHoldsOneDesignGatesPublishOfAnIssueWith20261110235320(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -4,16 +4,6 @@ import type { Comment } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 
-/**
- * The fields the server writes on every comment that a fixture has no value of its own for: the
- * empty mention and delivery arrays it serializes on each one, the two marks a comment carries
- * once its author corrected it (`deleted_at`, `deleted_by`), and the three a comment carries
- * only when it is something more than a comment on an issue - the comment a reply answers
- * (`answers`), the block of it (`reply_block`), and the project document a comment of a document
- * with no issue belongs to (`artifact_id`, which the comment's own anchor does not fill).
- *
- * Spread it over a fixture, not under it, when the fixture sets one of them itself.
- */
 export function commentDeliveryFields(): Pick<
   Comment,
   | "answers"
@@ -35,13 +25,6 @@ export function commentDeliveryFields(): Pick<
   };
 }
 
-/**
- * `comments` as one page of the paged comments route answers them, every thread on it (`before`
- * null, nothing remaining): each comment that answers no comment and no ask, with every comment
- * whose chain of `reply_to` leads to it, oldest first, the newest activity - its newest
- * `created_at` - first, as the route orders them. A comment on an ask is in no thread: the
- * route leaves it to the asks read.
- */
 export function commentThreadPage(comments: readonly Comment[]): CommentThreadPage {
   const byId = new Map(comments.map((row) => [row.id, row]));
   const threads = new Map<string, { comment: Comment; replies: Comment[] }>();

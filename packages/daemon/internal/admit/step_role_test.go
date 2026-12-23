@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -17,12 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checker is a role the issue's plan defines: no phase of Legion's is its, so a step of it runs as
-// the phase step, and the plan rows name it as the role of the issue's running step
-// (record.Issue.Running).
 const checker claim.Role = "checker"
 
-// A custom step needs plan rows before the phase seed can place its task and open its run.
 func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -73,9 +70,7 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 	return issue
 }
 
-// A role's configured type must not hide its step from promotion, silence repair or entry repair.
-// Stored claims that work no open step regain their sessions without receiving another step's work.
-func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
+func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("a promotion starts the checker", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
@@ -136,7 +131,6 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 					}
 				}
 				member := promoteMemberOfTasks(t, pool, c.at, hold, put, roles...)
-				// effects omits task-less phase starts, which this case must count too.
 				startsByRole := make(map[claim.Role][]record.SuperviseRequest, len(roles))
 				for _, start := range memberStartRequests(t, pool, member) {
 					startsByRole[start.Role] = append(startsByRole[start.Role], start)
@@ -223,18 +217,6 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	})
 }
 
-// The stalled-tree notice gives the turn to the role of each running step of a member, of every
-// task of it and not only of the task at the phase it stands in, each role once, in task id order:
-// LEGION-733, in implementing with task a at the implementer's step 1 and task b at the checker's
-// step 2, names the implementer and then the checker. The role of the step a stop ended comes after
-// them: LEGION-734, held from implementing for its stopped task b while task a is held at the
-// tester's step 2, names the tester and then the implementer, the role of b's step. A member with
-// no running step names the role of the step a stop ended, or no role, as before: LEGION-735, held
-// from testing for its stopped task, names the tester, and LEGION-736, at admitted, names none.
-//
-// The fault it catches is a notice that reads the roles at the phase a member stands in alone (its
-// control: stalledTreeReason reading member.RolesAt(record.StandsAt(member))), under which
-// LEGION-733 names the implementer alone, and so does LEGION-734.
 func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
 	t.Parallel()
 	ofTasks := func(issue record.Issue, rows ...pods.RunningRow) record.Issue {
@@ -263,4 +245,29 @@ func TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep(t *testing.T) {
 			t.Errorf("the stalled-tree notice is\n%s\nwant it to hold %q", reason, want)
 		}
 	}
+}
+
+func memberStartRequests(t *testing.T, pool *pgxpool.Pool, member string) []record.SuperviseRequest {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'`, member)
+	if err != nil {
+		t.Fatalf("read the outbox of %s: %v", member, err)
+	}
+	defer rows.Close()
+	var starts []record.SuperviseRequest
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan an outbox row of %s: %v", member, err)
+		}
+		var req record.SuperviseRequest
+		if err := json.Unmarshal(payload, &req); err != nil || req.Op != "start" {
+			continue
+		}
+		starts = append(starts, req)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the outbox of %s: %v", member, err)
+	}
+	return starts
 }

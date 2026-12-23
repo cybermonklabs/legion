@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The next change follows the same merge its branch starts from. At equal merged_at, the
-// leave takes the last event, but the clear prefers the own pull request (D6). The change must
-// still recognize that retained merge when its events arrive again, rather than treating it as
-// a new pull request of the change and waiting for work that already merged.
 func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -36,8 +32,6 @@ func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.
 		t.Fatalf("premise: the clear kept %+v, want the own merge, which breaks the equal-time tie", retained.Merge)
 	}
 
-	// As in TestANextChangeFollowsTheMergeByRepositoryAndNumber, events for the retained
-	// merge can return after the clear. They are not a new pull request of the change.
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitRootNumber, Branch: "legion/" + waitRoot, Base: "main", HeadSHA: headOne})
 	rig.mergeRoot()
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", retained.Merge.SHA)))

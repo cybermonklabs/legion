@@ -1,8 +1,3 @@
-/**
- * The contract of Envoy's native delivery, imported as `@legion/contracts/envoy-native`. The
- * barrel does not re-export it, so a bundle that does not speak native delivery, such as
- * Dispatch's web app, does not carry its codecs.
- */
 export * from "./envoy-native-catchup";
 export * from "./envoy-native-context";
 export * from "./envoy-native-context-records";

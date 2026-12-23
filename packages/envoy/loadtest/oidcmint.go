@@ -34,10 +34,6 @@ type oidcMintSubjects []oidcMintSubject
 
 func (s *oidcMintSubjects) String() string { return "" }
 
-// Set parses <subject>=<file>. A subject holds no "=", so the file is everything after the first
-// one. The subject is a service account's, system:serviceaccount:<namespace>:<name>, the only shape
-// the listener's ENVOY_OIDC_ACCOUNTS and ENVOY_DISPATCH_PRINCIPAL admit; a subject or a file given
-// twice is refused, since the second token would replace the first.
 func (s *oidcMintSubjects) Set(value string) error {
 	subject, file, found := strings.Cut(value, "=")
 	if !found || file == "" {

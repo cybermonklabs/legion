@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt: each of the broker's readers of Dispatch
-// presents a token from a file of its own setting, so a token file a reader cannot read is that
-// reader's ErrBrokerRefused carrying that reader's setting and file, and Dispatch is asked nothing.
-// The control: a reader of a readable token file asks Dispatch once, presenting the token.
 func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	const token = "broker-account-token"

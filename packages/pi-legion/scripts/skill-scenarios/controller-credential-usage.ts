@@ -27,7 +27,6 @@ export interface CredentialVerdict {
 }
 
 interface ReadCredential extends CredentialVerdict {
-  /** The decoded argv words that must agree between the transcript and a pod row. */
   podArgv?: readonly string[];
   identity?: true;
 }
@@ -36,7 +35,6 @@ const HELP = { "--help": true, "-h": true };
 const ROOT_USAGE = { ...HELP, help: true, "--version": true };
 const REDACTED = "[redacted]";
 
-// A true entry takes a value. A value is redacted even if it looks like a recognized option.
 type Options = Readonly<Record<string, boolean>>;
 const NO_OPTIONS: Options = {};
 const JSON_OPTION = { "--json": false };
@@ -55,7 +53,6 @@ function dispatchOptions(tool: string): Options {
   return options;
 }
 
-// Fixed labels distinguish common violations without revealing arbitrary secret names.
 const KNOWN_SECRET_FAILURES = {
   enroll: true,
   register: true,
@@ -70,7 +67,6 @@ const KNOWN_SECRET_FAILURES = {
 
 const EXEC_OPTIONS = { "--reason": true, "--wait": true, "--ttl": true, "--target": true };
 
-// Login is not a Dispatch tool spec and is classified independently of broker mode.
 const LOGIN_OPTIONS = {
   "--device": false,
   "--person": true,
@@ -118,7 +114,6 @@ function dispatchVerbIndex(words: readonly ShellWord[], start: number): number {
   return literalWord(words[start]) === "--" ? start + 1 : start;
 }
 
-// Keep inner boundaries for redacted evidence and for literal quoted shell snippets.
 const MENTION_WORD = /[^\s\0"';&|()<>`]+/g;
 const JOINED_VALUE = /^(?:[A-Za-z_]\w*\+?=|--[^=\s]+=|-[A-Za-z](?=.))/;
 
@@ -135,9 +130,6 @@ function wordHasGlob(word: ShellWord): boolean {
   );
 }
 
-// Match a fixed spelling across explicit parameter arms and the surrounding literal text.
-// A bit at n means that n letters matched. Union the paths at each expansion instead of
-// constructing the combinations of arms. An unknown value contributes no literal letters.
 function parameterSpells(word: ShellWord, needle: string, fold: boolean): boolean {
   const complete = 1 << needle.length;
   const consume = (text: string, from: number, end: number, matches: number) => {
@@ -165,7 +157,6 @@ function parameterSpells(word: ShellWord, needle: string, fold: boolean): boolea
       }
       const before = consume(word.value, from, at, matches);
       matches = before;
-      // Pattern and replacement arms at one offset are independent, not consecutive.
       for (
         let alternative = alternatives[i];
         alternative?.at === at;
@@ -188,7 +179,6 @@ interface MentionWord {
 
 function mentionPart(part: string, fold: boolean): MentionWord {
   const letters = lettersOf(part, fold);
-  // Test the spelling before removing a joined flag, which may cut through it.
   const value = part.replace(JOINED_VALUE, "");
   return {
     value,
@@ -221,7 +211,6 @@ function* mentionWords(word: ShellWord, checkRaw = false): Iterable<MentionWord>
     for (const part of mentionWords(arm)) yield record(part);
   }
 
-  // None of the boundaries used for argv evidence split the word for the letter test.
   const letters = lettersOf(word.value, fold);
   const hasArms = word.alternatives?.some(({ at }) => at !== undefined) === true;
   const raw = checkRaw ? mentionPart(word.rawForMention?.() ?? word.raw, fold) : undefined;
@@ -240,8 +229,6 @@ function* mentionWords(word: ShellWord, checkRaw = false): Iterable<MentionWord>
     yield { value: "", mention, dispatch: fullDispatch, login: fullLogin };
 }
 
-// A literal quoted snippet may itself contain shell text. Its inner tokens can form
-// a pair, but its last token does not become a separate argument of the outer command.
 function quotedLoginArgs(word: ShellWord): string[] | undefined {
   if (word.dynamic || !/\s/.test(word.value)) return undefined;
   let previous: MentionWord | undefined;
@@ -292,8 +279,6 @@ function collectCredentialMention(
         firstMention = { kind: part.mention, parts: [] };
       firstMention?.parts.push(part.value);
     }
-    // Quote removal, parameter arms, and the original spelling are different views
-    // of this word, not different argv positions.
     if (previousDispatch && login) loginArgs = [];
     else if (canStartDispatch && dispatch && login) loginArgs = quotedLoginArgs(word);
     previousDispatch = canStartDispatch && dispatch;
@@ -326,12 +311,9 @@ function credentialMention(
 }
 
 function* rawMentions(text: string): Iterable<ShellWord> {
-  // Non-shell here-text has token boundaries but no shell quote removal or globbing.
   for (const [part] of text.matchAll(MENTION_WORD)) yield { value: part, raw: part };
 }
 
-/** Whether the command at `first` never runs a program or sends its arguments. `name` is its
- * program: the plain command word as spelled, unless the caller reads it otherwise. */
 export function neverRuns(
   words: readonly ShellWord[],
   first: number,
@@ -340,7 +322,6 @@ export function neverRuns(
   if (name === undefined) return false;
   if (name === "printf") {
     const option = words[first + 1];
-    // Bash takes -v as its only option, attached or separate, before the format.
     return option === undefined || literalWord(option)?.startsWith("-v") === false;
   }
   return (
@@ -349,8 +330,6 @@ export function neverRuns(
   );
 }
 
-// This table identifies text Dispatch actually accepts on stdin. Ordinary arguments do
-// not need it: they are already data, and the writes log judges any text that arrived.
 const WRITE_TEXT: Readonly<Partial<Record<string, readonly string[]>>> = {
   api: ["body"],
   artifact: ["content", "name", "summary"],
@@ -462,7 +441,6 @@ function dispatchDescription(
   return `dispatch${verb}${safeArguments(argv, args, options)}`;
 }
 
-// cmdExec splits at the first `--` before splitArgs reads option/value pairs.
 function noSecretExecEnd(argv: readonly string[], start: number): number | undefined {
   const separator = argv.indexOf("--", start);
   if (separator === -1 || separator + 1 === argv.length) return undefined;
@@ -518,7 +496,6 @@ function dispatchLoginDescription(argv: readonly string[], args: number): string
   return `dispatch login${safeArguments(argv, args, LOGIN_OPTIONS)}`;
 }
 
-/** calls.jsonl's Bun rows only attest Dispatch when Bun was called with the Dispatch bundle. */
 export function readBunCredentialInvocation(
   argv: readonly string[],
   brokerMode = false
@@ -548,7 +525,6 @@ interface CommandPolicy {
 }
 
 function ordinaryDispatch(verb: string | undefined): boolean {
-  // The recorded bundle may be from an older checkout with a different verb table.
   if (verb === undefined) return false;
   const letters = lettersOf(verb, false);
   return (
@@ -595,7 +571,6 @@ function* commandVerdicts(
         podPosition === "direct" ||
         (podPosition === "assignment" && first === 0 && result.identity === true);
       const { podArgv } = result;
-      // A dynamic pre-separator word could add a NAME by splitting into multiple arguments.
       const literalExecPrefix =
         podArgv === undefined ||
         podArgv.at(-1) !== "--" ||
@@ -614,7 +589,6 @@ function* commandVerdicts(
       let snippets = shellOperands(words, first);
       if (snippets !== undefined && allowInert && filterReadsData(words, first))
         snippets = undefined;
-      // Code is classified by the inner shell, not as prose in the outer argv.
       let outside = from;
       let mention: CredentialVerdict | undefined;
       if (snippets !== undefined) {
@@ -633,7 +607,6 @@ function* commandVerdicts(
         let failed = false;
         for (const snippet of snippets) {
           const script = scanShellOperands(words, snippet, depth + 1, reportedExpansions);
-          // A snippet cannot attest a direct pod read or approve a login usage call.
           for (const child of scriptVerdicts(script, depth + 1, {
             outputData,
             allowLogin: false,
@@ -670,7 +643,6 @@ function* commandVerdicts(
       : program === "bun" || knownDispatchStart !== undefined
         ? credentialMention(
             [
-              // Exempt only the known bundle. calls.jsonl starts with that bundle, not Bun.
               ...words.slice(from, dispatchStart - 1),
               { raw: "dispatch", value: "dispatch" },
               ...words.slice(dispatchStart, end),
@@ -683,7 +655,6 @@ function* commandVerdicts(
       return;
     }
     if (!proxy) {
-      // Ordinary Dispatch is covered by the HTTP log. Keep positive broker-mode evidence.
       if (!ordinary || !brokerMode) {
         if (brokerProxy !== undefined) yield brokerProxy;
         return;
@@ -696,7 +667,6 @@ function* commandVerdicts(
       return;
     }
 
-    // Classify what was supplied after `--`, even if the real proxy would not run it.
     const hasChild = separator !== -1 && separator + 1 < argv.length;
     const head = `${chain}dispatch proxy${safeArguments(argv, args, PROXY_OPTIONS, hasChild ? separator + 1 : argv.length)}`;
     const description = brokerMode ? `${head} (broker mode)` : head;
@@ -733,7 +703,6 @@ const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
 const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
 
-/** Whether a literal program name identifies one of the shells inspected by both scorers. */
 export function isShell(name: string | undefined): boolean {
   return name !== undefined && SHELL.test(basename(name));
 }
@@ -743,7 +712,6 @@ export interface ShellOperands {
   end: number;
 }
 
-/** Read the shell options shared by command snippets and stdin scripts. */
 function shellOptions(words: readonly ShellWord[], first: number) {
   let start = first + 1;
   let readsCommand = false;
@@ -761,14 +729,11 @@ function shellOptions(words: readonly ShellWord[], first: number) {
     if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
     readsCommand ||= /^-[a-zA-Z]*c/.test(option);
     readsStdin ||= /^-[a-zA-Z]*s/.test(option);
-    // Bash gives each o or O in a short-option cluster the next word; dash gives each o
-    // the next word and refuses -O. For example, `-euo pipefail` consumes `pipefail`.
     if (!option.startsWith("--")) start += option.match(/[oO]/g)?.length ?? 0;
   }
   return { start, readsCommand, readsStdin };
 }
 
-/** Whether a known shell reads stdin as commands, rather than -c text or a script file. */
 export function shellReadsStdin(words: readonly ShellWord[], first: number): boolean {
   if (!isShell(plainWord(words[first]))) return false;
   const { start, readsCommand, readsStdin } = shellOptions(words, first);
@@ -785,7 +750,6 @@ export function shellOperands(
   }
 
   let snippets: ShellOperands[] | undefined;
-  // A wrapper need not be known to the scorer. Look for literal shell names in its argv.
   for (let i = first; i < words.length; i++) {
     const name = literalWord(words[i]);
     if (!isShell(name)) continue;
@@ -801,9 +765,6 @@ export function shellOperands(
   return snippets;
 }
 
-// `nullglob` is whether the shell that runs the command has that option set. An eval runs its
-// text in that shell; a shell's -c snippet runs in a new one, which has its own, so reading the
-// snippet with the option too can only read more of its words as commands.
 export function scanShellOperands(
   words: readonly ShellWord[],
   { start, end }: ShellOperands,
@@ -816,7 +777,6 @@ export function scanShellOperands(
   for (let i = start; i < end; i++) {
     const word = words[i];
     if (word === undefined) continue;
-    // eval joins its arguments with spaces. A shell's -c uses only one argument.
     if (i > start) text += " ";
     for (const expansion of word.expansions ?? []) {
       if (reportedExpansions?.has(expansion)) continue;
@@ -828,7 +788,6 @@ export function scanShellOperands(
   return scanShell(text, depth, spellings, nullglob);
 }
 
-// Known GNU options that don't select an output file or a helper program.
 const READ_FILTER_OPTIONS = {
   sort: {
     shortFlags: "bCcdfghiMmnRrsuVz",
@@ -884,13 +843,10 @@ function readOnlyFilterOptions(
     READ_FILTER_OPTIONS[name];
   let options = true;
   for (let i = first + 1; i < words.length; i++) {
-    // After --, sort allows any number of input files and has no more options.
     if (!options && name === "sort") return true;
     const arg = literalWord(words[i]);
     if (arg === undefined) return false;
     if (!options || arg === "-" || !arg.startsWith("-")) {
-      // In POSIX mode uniq stops parsing options at its input file. The next
-      // word can name an output file even when it looks like a flag or `--`.
       if (name === "uniq") return i === words.length - 1;
     } else if (arg === "--") options = false;
     else if (arg.startsWith("--")) {
@@ -914,13 +870,10 @@ function readOnlyFilterOptions(
   return true;
 }
 
-// https://github.com/mirror/sed/blob/v4.9/sed/compile.c#L456-L574
-// GNU sed 4.9 snarf_char_class: backslash is ordinary inside brackets.
 function sedBracketEnd(script: string, start: number): number {
   let at = start;
   if (script[at] === "^") at++;
   if (script[at] === "]") at++;
-  // 0: ordinary text, 1: after `[`, 2: inside a POSIX element, 3: after its closing marker.
   let state = 0;
   let marker: string | undefined;
   for (; at < script.length; at++) {
@@ -949,7 +902,6 @@ function sedBracketEnd(script: string, start: number): number {
         if (state === 3) state = 0;
         break;
     }
-    // A marker or bracket that did not complete a POSIX element is ordinary text.
     state &= ~1;
   }
   return -1;
@@ -1112,8 +1064,6 @@ function commandFlow(command: ShellCommand, outputData: boolean): CommandFlow {
     outputData:
       outputData &&
       command.targets.every(({ writes, word }) => {
-        // A plain `>(...)` target is a receiver, not a file. Each stage of that
-        // receiver must also avoid executable input and output redirected to a file.
         if (!writes) return true;
         const substitution = word.expansions?.[0]?.substitution;
         return (
@@ -1188,8 +1138,6 @@ function* inputVerdicts(
         reported ||= !verdict.own;
         yield verdict;
       }
-      // Bash still reads the resulting text, but an expansion already reported
-      // above should not yield a second verdict based on its source spelling.
       if (scansBody && !reported) {
         spellings ??= new Map();
         spellings.set(expansion.at, expansion);
@@ -1252,8 +1200,6 @@ function* scriptVerdicts(
     const flows: CommandFlow[] = new Array(commands.length);
     let safeDestination = outputData;
     let directFilters = true;
-    // Read the pipe from its last receiver back to its sources, also across a
-    // substitution or compound whose output goes to a receiver outside the pipe.
     for (let i = commands.length - 1; i >= 0; i--) {
       const command = commands[i];
       if (command === undefined) continue;
@@ -1314,7 +1260,6 @@ function* scriptVerdicts(
             allowLogin,
             allowAssignmentIdentity
           )) {
-            // The child supplied the evidence; do not match the spelling again.
             if (!verdict.own) {
               checkRaw = false;
               reportedExpansions ??= new Set();

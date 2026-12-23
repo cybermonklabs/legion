@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "dispatchtool_test",
+    size = "small",
     srcs = ["dispatchtool_test.go"],
     data = [
         "//packages/contracts:src/dispatch-tools-constants.ts",  # keep

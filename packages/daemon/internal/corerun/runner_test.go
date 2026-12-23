@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// An event applied a second time under its key changes nothing and is answered the first apply's
-// time and effects, even from a runner started after the first apply and at a later time. An event
-// the core leaves unspent is applied again.
 func TestADuplicateEventAppliesOnce(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -43,8 +40,6 @@ func TestADuplicateEventAppliesOnce(t *testing.T) {
 	}
 }
 
-// The runner keeps one core_subjects row under its core's name for each subject its core applied an
-// event to, and leaves the row of another core under the same subject as it stood.
 func TestTheRunnerKeepsOneSubjectRowForEachSubjectOfItsCore(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -68,9 +63,6 @@ func TestTheRunnerKeepsOneSubjectRowForEachSubjectOfItsCore(t *testing.T) {
 	}
 }
 
-// A write that fails after the step rolls back the whole apply: the core's state, the carried
-// effect's queue row, the kept effects, the subject's time and minted id, and the key. The same
-// event applied again without the fault applies as if the first never ran, minting the same ids.
 func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -101,11 +93,6 @@ func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 	}
 }
 
-// An apply under a judge (Runner.ApplyJudged) that keeps none of what its step emitted answers those
-// effects as judged and leaves nothing: no state, no queue row, no kept effect, no subject row and
-// no spent key, so the same event applied with no judge applies as if the judged apply never ran,
-// minting the same ids. An apply under a judge that keeps its step's effects applies as one with
-// no judge.
 func TestAJudgeThatKeepsNothingLeavesNothing(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -147,9 +134,6 @@ func TestAJudgeThatKeepsNothingLeavesNothing(t *testing.T) {
 	}
 }
 
-// The ids a step mints are kept across a restart: a runner started after the first apply loads the
-// last id minted, so the next effect takes the id after it, and a kept effect is read back with the
-// id it was stored under.
 func TestEffectIDsSurviveAReload(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -168,8 +152,6 @@ func TestEffectIDsSurviveAReload(t *testing.T) {
 	}
 }
 
-// An effect's result comes back as an event naming the id the effect was stored under, read from
-// the queue the effect was carried into; applying it ends the kept effect.
 func TestAnEffectsResultEventNamesItsID(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -190,9 +172,6 @@ func TestAnEffectsResultEventNamesItsID(t *testing.T) {
 	}
 }
 
-// An effect that settles a kept effect ends it in the same apply, as an event naming it would, and
-// leaves every other kept effect kept; a carried effect's queue row is written at the apply's
-// runner time.
 func TestAnEffectThatSettlesAKeptEffectEndsIt(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)

@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  A failed workspace command includes the stale-lock advice when jj reports the lock path in double quotes.
+custom:
+    Issue: pr12580

@@ -5,10 +5,6 @@ import "net/http"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/merge-window/decisions", Auth: authAny, Versions: onlyV2,
-		// The merge window's journal of one repository's pull requests: its Dispatch rows carry
-		// the events of the issues those pull requests link (a rank, a link, a result, a design
-		// gate), of any project, and no statement holds them to the caller yet, so the gate admits
-		// every full member and refuses a restricted member.
 		Sight:    sightUntilPrivate,
 		Resource: "decisions", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge window's decision journal for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +

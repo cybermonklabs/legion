@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// HeadingDecision is a section of an issue's decisions document, read on its heading block for
-// a Keep. Text is the section's markdown, from its heading
-// to its last block. TextSHA256 is the sum of that text (decisionread.TextSum): the sum the
-// release before's Decisions read served, and the sum the conversion compares a Keep with
-// (issueRestore.sectionKeeps). ChangedVersion is the greatest version the block index recorded
-// for one of the section's blocks, as that read gave it. DecisionHeading alone answers it.
-//
 // kept for one release: heading-keep
 type HeadingDecision struct {
 	Text           string
@@ -23,13 +16,6 @@ type HeadingDecision struct {
 	ChangedVersion int
 }
 
-// DecisionHeading reads the section that the heading block blockID opens in document artifactID,
-// through q, and reports whether there is one. The document must be a decisions document
-// (decisions_documents()) and must not have a retirement row, even if the step owes it again.
-// The section is cut by the decisions step's section reader (decisionSectionsOf).
-// Other documents, a block that opens no section, and a section under `## Replaced` return
-// found false.
-//
 // kept for one release: heading-keep
 func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error) {
 	var standing bool

@@ -23,22 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain makes this test process the subreaper of what its tests start (becomeSubreaper), so a
-// process the wrapper leaves behind stays one of the test's descendants, which are all that
-// requireTheTestsAlone reads, and each test that starts a process reaps the orphans it is handed
-// (reapOrphans).
 func TestMain(m *testing.M) {
 	becomeSubreaper()
 	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
 }
 
-// The wrapper's real-process tests: the wrapper this directory builds, run as the held-port image
-// runs it, against the socket server the live tests use (heldport.HoldPort) and the real
-// envoy-listener of this branch.
-
-// The wrapper takes the socket the test holds and becomes the listener, which serves on it: the
-// listener runs in the wrapper's process, and of the socket it holds only its own close-on-exec
-// copy, so nothing it starts inherits the port.
 func TestTheListenerServesTheHeldSocketInTheWrappersProcess(t *testing.T) {
 	skipOffLinux(t)
 	reapOrphans(t)
@@ -124,11 +113,6 @@ func buildListener(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "..", "cmd", "listener")})
 }
 
-// startWrapper runs the wrapper as the held-port image runs it on the container's PORT, executing
-// target, with the package's shared NATS: the listener the wrapper executes serves before it
-// connects, and once it has connected it stays up, so /healthz answers for as long as the row
-// reads it. A NATS that never answers ends the listener's start 60 s after its listening line
-// ("connect to NATS and reconcile the ENVOY_NOTIFICATIONS stream: ... i/o timeout").
 func startWrapper(t *testing.T, wrapper string, port int, target string) *cmdtest.Process {
 	t.Helper()
 	cmd := exec.Command(wrapper)
@@ -153,9 +137,6 @@ func listeningAddr(t *testing.T, process *cmdtest.Process) string {
 	return match[1]
 }
 
-// requireAnswers waits for /healthz on port to answer at all, and fails the test when the process
-// exits first or it never does. Each request carries testwait.Context: a shorter client timeout
-// would discard a slow answer while the row's shared wait is still live.
 func requireAnswers(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -179,8 +160,6 @@ func requireAnswers(t *testing.T, process *cmdtest.Process, port int) {
 	})
 }
 
-// requireFailedNaming waits for the wrapper to exit, and fails the test unless it exited 1 naming
-// socket.
 func requireFailedNaming(t *testing.T, process *cmdtest.Process, socket string) {
 	t.Helper()
 	testwait.Receive(t, "the wrapper to exit", process.Exited)
@@ -193,10 +172,6 @@ func requireFailedNaming(t *testing.T, process *cmdtest.Process, socket string) 
 	}
 }
 
-// requireTheTestsAlone fails the test when a descendant holds the socket that held listens on
-// (holdersOf), then closes the test's copy and requires the socket gone from the TCP tables: no
-// process kept it. It reads the socket by its inode, not a bind of its address, which any other
-// process on the machine may take once the socket is closed.
 func requireTheTestsAlone(t *testing.T, held net.Listener) {
 	t.Helper()
 	addr := held.Addr().String()
@@ -216,9 +191,6 @@ func requireTheTestsAlone(t *testing.T, held net.Listener) {
 	}
 }
 
-// holdersOf attributes descriptor leaks to this test's descendants, including
-// orphans adopted by TestMain. An unrelated process may retain an O_PATH descriptor
-// naming the inode after the TCP socket has gone; that is not a leak by this test.
 func holdersOf(t *testing.T, inode uint64) map[int][]int {
 	t.Helper()
 	descendants, err := descendantsOf(os.Getpid())
@@ -238,9 +210,6 @@ func holdersOf(t *testing.T, inode uint64) map[int][]int {
 	return holders
 }
 
-// A process that holds the socket after the process it was started from has exited is still found:
-// it was handed to this test, the subreaper, and not to the machine's init, so walking the test's
-// descendants alone reaches what the wrapper could leave behind.
 func TestAnOrphanThatHoldsTheSocketIsAHolder(t *testing.T) {
 	skipOffLinux(t)
 	reapOrphans(t)
@@ -251,9 +220,6 @@ func TestAnOrphanThatHoldsTheSocketIsAHolder(t *testing.T) {
 		t.Fatalf("copy the held socket: %v", err)
 	}
 	pidFile := filepath.Join(t.TempDir(), "orphan")
-	// The shell starts a sleep holding the socket on descriptor 3, records its pid and exits, so
-	// the sleep's parent is gone before the walk. reapOrphans kills and reaps the sleep when the
-	// test ends.
 	cmd := exec.Command("sh", "-c", `sleep 300 & echo $! >"$1"`, "orphan", pidFile)
 	cmd.ExtraFiles = []*os.File{file}
 	err = cmd.Run()
@@ -274,15 +240,12 @@ func TestAnOrphanThatHoldsTheSocketIsAHolder(t *testing.T) {
 	}
 }
 
-// listeningInode returns the inode of the one socket listening on 127.0.0.1:port.
 func listeningInode(t *testing.T, port int) uint64 {
 	t.Helper()
 	rows, err := sockettest.TCPRows()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The local address as the host's byte order prints it (127.0.0.1 is 0100007F on the
-	// little-endian machines the tests run on) and the port, in hexadecimal; state 0A is LISTEN.
 	local := fmt.Sprintf("0100007F:%04X", port)
 	var inodes []uint64
 	for _, row := range rows {
@@ -296,8 +259,6 @@ func listeningInode(t *testing.T, port int) uint64 {
 	return inodes[0]
 }
 
-// closeOnExec reports whether descriptor fd of process pid is close-on-exec, from the octal flags
-// line of /proc/<pid>/fdinfo/<fd>.
 func closeOnExec(t *testing.T, pid, fd int) bool {
 	t.Helper()
 	info, err := os.ReadFile(fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd))

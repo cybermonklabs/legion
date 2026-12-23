@@ -27,25 +27,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// idPattern is an answer id: 16 random bytes in hex.
 var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// rig is one recorded handler: the logger its lines go to and the registry it counts on.
 type rig struct {
 	log      *logtest.Recorder
 	registry *metrics.Registry
 	handler  http.Handler
 }
 
-// newRig records next as cmd/cipherd does: behind the recorder, which a handler wraps that hands it
-// the request with a context of its own, as withRequestDeadline does.
 func newRig(t *testing.T, next http.Handler) *rig {
 	t.Helper()
 	return newRigOf(t, next, answer.Middleware)
 }
 
-// newRigOn is newRig with the recorder reading each arrival on clk (answer.MiddlewareOn, nil for
-// clock.Real()).
 func newRigOn(t *testing.T, clk clock.Clock, next http.Handler) *rig {
 	t.Helper()
 	return newRigOf(t, next, func(next http.Handler, answers *metrics.Counter) http.Handler {
@@ -53,8 +47,6 @@ func newRigOn(t *testing.T, clk clock.Clock, next http.Handler) *rig {
 	})
 }
 
-// newRigOf is newRig behind the recorder middleware builds: answer.Middleware or
-// answer.EdgeMiddleware.
 func newRigOf(t *testing.T, next http.Handler, middleware func(http.Handler, *metrics.Counter) http.Handler) *rig {
 	t.Helper()
 	r := &rig{log: &logtest.Recorder{}, registry: metrics.New()}
@@ -68,14 +60,12 @@ func newRigOf(t *testing.T, next http.Handler, middleware func(http.Handler, *me
 	return r
 }
 
-// serve answers req and returns the answer as a client reads it.
 func (r *rig) serve(req *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r.handler.ServeHTTP(w, req)
 	return w
 }
 
-// lines are the refusal lines written so far, each attribute by its key.
 func (r *rig) lines(t *testing.T) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -93,7 +83,6 @@ func (r *rig) lines(t *testing.T) []map[string]any {
 	return lines
 }
 
-// count is the sample of broker_answers_total naming labels, 0 when the scrape holds none.
 func (r *rig) count(t *testing.T, labels string) string {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -106,15 +95,12 @@ func (r *rig) count(t *testing.T, labels string) string {
 	return "0"
 }
 
-// writeJSON answers status with the body text, as the broker's JSON writers do.
 func writeJSON(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body+"\n")
 }
 
-// An answer that is no refusal carries its own id in its header, its body as the handler wrote
-// it, and is counted served under HTTP_<status>; it writes no line.
 // If this test fails because it is brittle, delete it.
 func TestEveryAnswerCarriesAnIDOfItsOwn(t *testing.T) {
 	r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -160,7 +146,6 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 		body     string
 		noted    string
 		wantCode string
-		// wantBody is the body the client reads, with ID standing for the answer id.
 		wantBody string
 	}{
 		{"the broker's error object", http.StatusForbidden, "application/json", `{"code":"NOT_YOURS","error":"` + message + `"}`, "", "NOT_YOURS",
@@ -233,7 +218,6 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 	}
 }
 
-// mustJSON is value as JSON text.
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	text, err := json.Marshal(value)
@@ -243,11 +227,6 @@ func mustJSON(t *testing.T, value any) string {
 	return string(text)
 }
 
-// A refusal whose writer noted a hint names it on its line as hint, cut to its first 256 bytes as
-// every text field is, and the caller reads the body its writer wrote: the hint is the line's
-// alone. A refusal with no hint noted names none (TestARefusalWritesOneLineNamingItsCode).
-//
-// The named revert: leave the noted hint out of the line finish writes, and this fails.
 // If this test fails because it is brittle, delete it.
 func TestARefusalsLineNamesTheHintItsWriterNoted(t *testing.T) {
 	long := strings.Repeat("abcdefghij", 100)
@@ -280,8 +259,6 @@ func TestARefusalsLineNamesTheHintItsWriterNoted(t *testing.T) {
 	}
 }
 
-// A 429, the OAuth device grant's slow_down and authorization_pending, a 500 and a 503 each write
-// no line and are counted under their own outcome; each still carries its id.
 // If this test fails because it is brittle, delete it.
 func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 	for _, row := range []struct {
@@ -312,11 +289,6 @@ func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 	}
 }
 
-// An answer the handler noted as carried (NoteCarried) is an upstream's own, whatever its status: a
-// 404 or a 403 of GitHub's goes on with its body byte for byte, no answer_id added and its length
-// kept, writes no refusal line and is counted served under HTTP_<status>, as the airlock counts a
-// service's answer (CountCarried). Named revert: drop the carried checks of WriteHeader and finish,
-// and the 404 is held, gains answer_id and writes a refusal line.
 func TestACarriedAnswerGoesOnAsItCameAndRefusesNothing(t *testing.T) {
 	const body = `{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}`
 	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusOK} {
@@ -345,9 +317,6 @@ func TestACarriedAnswerGoesOnAsItCameAndRefusesNothing(t *testing.T) {
 	}
 }
 
-// A code a writer noted for the refusal it was about to write names no other answer: a writer
-// that notes one and then answers 500 instead, as the approval page does when its template
-// fails, is counted failed under HTTP_500, and writes no line.
 func TestACodeNotedForARefusalNamesNoOtherAnswer(t *testing.T) {
 	r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		answer.FromWriter(w).NoteCode("RECORD_ID_INPUT")
@@ -367,9 +336,6 @@ func TestACodeNotedForARefusalNamesNoOtherAnswer(t *testing.T) {
 	}
 }
 
-// An answer whose caller had gone (NoteCallerEnded) is counted cancelled, under the code its
-// status gives, and writes no line: a 503 is not counted failed, nor a refusal refused, since
-// nobody reads the answer.
 func TestAnAnswerWhoseCallerEndedIsCountedCancelled(t *testing.T) {
 	for _, row := range []struct {
 		name, body, code, otherwise string
@@ -399,8 +365,6 @@ func TestAnAnswerWhoseCallerEndedIsCountedCancelled(t *testing.T) {
 	}
 }
 
-// Arrived is when Middleware first saw the request, on the clock it was given, before the handler
-// ran, and, on a request no Recorder records, the present of the clock it is asked on.
 func TestArrivedIsWhenTheRequestReachedTheRecorder(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	reached := fake.Now()
@@ -420,10 +384,6 @@ func TestArrivedIsWhenTheRequestReachedTheRecorder(t *testing.T) {
 	}
 }
 
-// The line names the pattern of the route the mux matched, read from the request the recorder
-// hands the mux, though a handler outside the recorder handed it a request of its own, and an empty
-// route for the mux's own 404 and 405. A caller's X-Correlation-Id is kept as its printable ASCII,
-// at most 256 bytes.
 func TestTheLineNamesTheRouteAndTheCallersCorrelationID(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/things/{name}", func(w http.ResponseWriter, _ *http.Request) {
@@ -465,16 +425,6 @@ func TestTheLineNamesTheRouteAndTheCallersCorrelationID(t *testing.T) {
 	}
 }
 
-// TestTheEdgesAnswersNameTheirPortAndItsUnroutedOnesWriteNoLine: behind EdgeMiddleware, a route's
-// refusal writes its line naming port=edge and is counted with port="edge", and the mux's own 404,
-// 405 and the 400 it answers a request for * (GET * HTTP/1.1), which anyone on the internet can
-// send at any rate, are counted with port="edge" and write no line. The same requests behind
-// Middleware, the API port's, write a line for each of the four, none naming a port, and count
-// samples with no port label.
-//
-// The named reverts: record the edge with Middleware, and its lines name no port and its 404, 405
-// and 400 write lines; drop unrouted's check, and the edge's 404, 405 and 400 write lines; drop its
-// request-for-* clause, and the edge's 400 writes a line.
 func TestTheEdgesAnswersNameTheirPortAndItsUnroutedOnesWriteNoLine(t *testing.T) {
 	mux := func() *http.ServeMux {
 		m := http.NewServeMux()
@@ -627,14 +577,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 	}
 }
 
-// The bound on a refusal line's names takes 32 KiB of names as the line writes them, each with its
-// two quotes, and not a byte more: a request naming 128 names of 254 bytes, 256 each as written,
-// lists all 128, with secrets_count 128 and no secrets_omitted, and one naming 129 lists the first
-// 128 and says it left one out. The first name past the bound ends the list, so a short name after
-// it that would still fit is left out too and the list stays a prefix of what the request named,
-// whether the two come in one note or each in a note of its own, as a release notes its grant's
-// names (requests/machine_read.go). Each other row notes its names in two notes, which the line
-// reads as one.
 // If this test fails because it is brittle, delete it.
 func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 	named := make([]string, 129)
@@ -644,12 +586,10 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 	}
 	shortAfter := slices.Concat(named[:127], []string{strings.Repeat("Y", 200), named[127], "SHORT"})
 	for _, row := range []struct {
-		name   string
-		noted  []string
-		listed int
-		// omitted is the line's secrets_omitted, nil for a line that carries none.
-		omitted any
-		// eachAlone notes each name in a note of its own, rather than the names in two notes.
+		name      string
+		noted     []string
+		listed    int
+		omitted   any
 		eachAlone bool
 	}{
 		{"128 names of 254 bytes", named[:128], 128, nil, false},
@@ -689,12 +629,6 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 	}
 }
 
-// A refusal's line counts each name it lists by what it writes for it, not by the name's own
-// bytes: a request naming 40,000 names of one control byte, each written as "\u0001", 8 bytes,
-// lists the first 4,096 of them, 32 KiB as written, and says it left the rest out. Its line, read
-// as the broker writes it, stays under the 262,144 bytes of one Cloud Logging entry; counted by
-// the names' own bytes, the list would take 32,768 of them, and the line would be about 288 KiB,
-// which GKE drops.
 // If this test fails because it is brittle, delete it.
 func TestARefusalsLineCountsTheNamesAsItWritesThem(t *testing.T) {
 	const (
@@ -751,23 +685,6 @@ func TestARefusalsLineCountsTheNamesAsItWritesThem(t *testing.T) {
 	}
 }
 
-// Every text field of a line the broker writes about a request is cut to its first 256 bytes where
-// it enters the line (answer.ClipFields), so the line stays under the 262,144 bytes of one Cloud
-// Logging entry whatever the caller sends (ca-refusal-record, Verification v15). Each row sends
-// 300 KB through one field: the API port's method and X-Correlation-Id, through the recorder; a
-// correlation id handed to answer.RefusalLine whole; a port's own field before correlation_id and
-// one after it, as the airlock's proxy port names its host and its slot; and the forms a line
-// built by answer.ClipFields alone writes, as the airlock's call line is - a string, an error, as
-// its upstream failure line names the transport's, a slog.Attr holding either, and a key with no
-// value after it, which slog writes as the value of !BADKEY. Each row writes its line through the
-// broker's own JSON handler (logging.NewCloudHandler), reads its length, and reads the field back
-// as the first 256 bytes of what was sent. The airlock's own rows, sent through its proxy, are
-// proxy's TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote.
-//
-// The named revert: let one field pass answer.ClipFields uncut; that field's row writes a line of
-// about 300 KB and fails. The X-Correlation-Id row is the one exception, since the recorder keeps
-// at most 256 bytes of that header before the line is built (answer.CorrelationID): reverting
-// both that and the clip is what fails it.
 // If this test fails because it is brittle, delete it.
 func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 	const entryLimit = 256 << 10
@@ -784,8 +701,7 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 		Method: http.MethodGet, CallerClass: answer.CallerAirlock}
 	for _, row := range []struct {
 		name, field string
-		// write writes the row's one line.
-		write func()
+		write       func()
 	}{
 		{"the API port's method", "method", func() {
 			refused(func(req *http.Request) { req.Method = sent })
@@ -842,15 +758,6 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 	}
 }
 
-// A port that hands a refusal's line many fields of its own, before correlation_id and after it,
-// gets every one of them back from answer.RefusalLine.Fields, in order, each text value cut to its
-// first 256 bytes: the line's own fields, the names, the hint, then the extras, then
-// correlation_id, then the trailing fields. Fields builds the list by append from a fixed
-// capacity, not from one summed from the lengths of what it is handed, whose sum could overflow.
-// The caller's own slices are not cut in place: the line is a copy.
-//
-// The named reverts: drop the hint, the extras or the trailing fields, put correlation_id after
-// the trailing fields, or skip ClipFields, and this fails.
 // If this test fails because it is brittle, delete it.
 func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 	const pairs = 5000
@@ -887,11 +794,6 @@ func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 	}
 }
 
-// The bound counts each name as the bytes the line writes for it (answer.ListedBytes), measured
-// here on what the broker's own JSON handler writes for a secrets list naming that name alone,
-// for each escape the list's writer makes: a quote and a backslash, the control bytes with a short
-// escape and those without, U+2028 and U+2029, bytes that are not UTF-8, and the bytes it writes
-// as they are, the HTML characters among them. The count allocates nothing.
 // If this test fails because it is brittle, delete it.
 func TestTheBoundCountsANameAsTheLineWritesIt(t *testing.T) {
 	const opening = `"secrets":[`
@@ -917,13 +819,10 @@ func TestTheBoundCountsANameAsTheLineWritesIt(t *testing.T) {
 	}
 }
 
-// unwrapping is a writer a handler wraps the recorder in, as http.ResponseController expects.
 type unwrapping struct{ http.ResponseWriter }
 
 func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
-// A handler reaches the recorder through its request's context and through a writer that wraps
-// it, and one that runs behind none notes nothing and does not fail.
 // If this test fails because it is brittle, delete it.
 func TestAHandlerReachesTheRecorderItRunsBehind(t *testing.T) {
 	r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -951,11 +850,6 @@ func TestAHandlerReachesTheRecorderItRunsBehind(t *testing.T) {
 	}
 }
 
-// A refusal streamed with io.Copy, from a reader that is no io.WriterTo so the copy reaches the
-// recorder's ReadFrom, is held and gains its answer_id as one written with Write does; a handler
-// that flushes its refusal sends it at once, and the line still names its code from what it had
-// written. A connection a handler takes is the handler's, the answer counted, once the handler
-// has returned, as the 101 an upgrade is.
 // If this test fails because it is brittle, delete it.
 func TestARecordedAnswerStillStreamsFlushesAndHijacks(t *testing.T) {
 	copied := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1026,7 +920,6 @@ func TestARecordedAnswerStillStreamsFlushesAndHijacks(t *testing.T) {
 	}
 }
 
-// A handler that panics is counted failed, and its panic goes on to the server.
 func TestAPanickingHandlerIsCountedFailed(t *testing.T) {
 	r := newRig(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(http.ErrAbortHandler)

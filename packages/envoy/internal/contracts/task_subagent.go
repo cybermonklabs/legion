@@ -5,10 +5,8 @@ import (
 	"strings"
 )
 
-// TaskSubagentPrefix reserves an agent address namespace for task subagents.
 const TaskSubagentPrefix = "subagent~"
 
-// TaskSubagentOwner reads the parent session from a task subagent's agent address.
 func TaskSubagentOwner(address string) (string, bool) {
 	rest, ok := strings.CutPrefix(address, TaskSubagentPrefix)
 	if !ok {
@@ -31,7 +29,6 @@ func TaskSubagentOwner(address string) (string, bool) {
 	return string(parent), true
 }
 
-// TaskSubagentTopicOwner reads the parent of an exact subagent agent subject in either form.
 func TaskSubagentTopicOwner(topic string) (string, bool) {
 	address, ok := strings.CutPrefix(topic, AgentTopicPrefix)
 	if !ok {

@@ -42,7 +42,6 @@ func TestChangedRecheckUsesDatabaseTimeWithoutBackdatingTheCut(t *testing.T) {
 	changed := first
 	changed.ID = newID(t)
 	changed.BaseSHA = "rechecked base"
-	// This stale timestamp must be ignored for a recheck of the held judgement.
 	if inserted, err := s.RecordGroup(t.Context(), changed); err != nil || !inserted {
 		t.Fatalf("changed recheck inserted=%t error=%v", inserted, err)
 	}

@@ -1,7 +1,5 @@
 //go:build twobuild
 
-// Compare role-holder publication across two builds that share a database.
-
 package main
 
 import (
@@ -10,12 +8,10 @@ import (
 	"testing"
 )
 
-// roleHolderAgent is the header of a session's request on the shared agent token.
 func roleHolderAgent() http.Header {
 	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 }
 
-// roleHolderBody is body with actor naming session, as an agent on the shared token names it.
 func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	t.Helper()
 	named := map[string]any{"actor": map[string]string{"kind": "session", "id": session}}
@@ -25,8 +21,6 @@ func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	return jsonBody(t, named)
 }
 
-// publishRoleHolders publishes issue's role holders through p as the daemon of project, on the
-// shared token (PUT /api/v1/issues/{key}/role-holders), and requires 200.
 func publishRoleHolders(t *testing.T, p *dispatchProcess, project, issue string, holders []map[string]string) {
 	t.Helper()
 	answer := p.send(t, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders",
@@ -36,7 +30,6 @@ func publishRoleHolders(t *testing.T, p *dispatchProcess, project, issue string,
 	}
 }
 
-// createLegionIssue creates a Legion-labelled issue as the test's person and returns its key.
 func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) string {
 	t.Helper()
 	body := map[string]any{
@@ -52,7 +45,6 @@ func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) 
 	return created.Key
 }
 
-// Each build reads the other's role-holder publication from the shared database.
 func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The hold and the landed of a merge forward go to the worker of the phase they name, a role whose
-// step runs as that phase, where that role works the head: the planner, the tester, the reviewer
-// and the merger. The workflow addresses them by that rule, and a row is held to the same rule where
-// it is queued, so a hold or a landed naming one phase and going to the worker of another is
-// refused, and the planner's is taken as the tester's is.
 func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 23, 22, 0, 0, 0, time.UTC)
 	message := func(role claim.Role, step MergeForwardStep, at phase.Phase) MergeForwardMessage {
 		m := MergeForwardMessage{Role: role, Step: step, Head: "c0de", Base: "main", Phase: at, PullRequest: 42, Why: ConflictCheckNotGreen}
@@ -45,8 +41,6 @@ func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 			})
 		}
 	}
-	// The architect works the owner's acceptance, and no hold or landed reaches it: the ask's
-	// checks-red notice tells it.
 	owners := Issue{Key: "LEGION-208", Running: []RunningStep{{Task: "default", Place: TaskPlace{Kind: PlaceStep, Position: 5}, Role: claim.RoleArchitect, Phase: phase.Accepting}}}
 	for _, step := range []MergeForwardStep{MergeForwardHold, MergeForwardLanded} {
 		if worker, told := MergeForwardWorker(step, owners, nil, "", phase.Accepting); told || worker != claim.RoleArchitect {
@@ -55,12 +49,6 @@ func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 	}
 }
 
-// At step, where the plan names the role, the hold and the landed of a merge forward go to the
-// worker of the step of the task whose pull request it is (PullRequest.Task): the role of that
-// task's open run, whichever task comes first, and the role the plan names at that task's step
-// while its run has not started. Two tasks of one issue stand at step here, a at the linter's step
-// and b at the checker's, and a's run alone is open: the merge forward of b's pull request goes to
-// the checker, and that of a's to the linter.
 func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
 	t.Parallel()
 	issue := Issue{Key: "LEGION-208", Phase: phase.Step, Running: []RunningStep{
@@ -80,11 +68,8 @@ func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
 	}
 }
 
-// The withdrawal of an ask tells the implementer that the merge forward it was asked for is no
-// longer its work (workflow's mergeForward and withdrawUnowed). It goes to the implementer alone,
-// names the head, the base, the phase the issue stands in, the pull request and why the act was
-// taken, as the ask and the hold of the same act do, and names no head that landed.
 func TestAWithdrawalGoesToTheImplementerAlone(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 	withdrawn := MergeForwardWithdrawn
 	for _, tc := range []struct {

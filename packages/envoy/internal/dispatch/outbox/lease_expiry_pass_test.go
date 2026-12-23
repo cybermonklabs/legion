@@ -26,39 +26,17 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// expiryPassRole is the role the rows of this file route an event to. No session claims it, so a
-// scan keeps the event's copy on the role's kept lane, and the expiry pass keeps that copy again.
 const expiryPassRole = "expiry-pass-held"
 
-// passGate holds one call of the expiry pass. Once armed, it lets a given number of calls of its
-// kind through and holds the next: that call reports that it has begun (reached) and goes on only
-// once the gate opens, or ends with its context's error when its context ends first. A gate that
-// waited past the call's context would measure the gate rather than the holder, whose own end of
-// that context is what the rows test. Every call after the held one goes through.
-//
-// The call's context carries a deadline when the gate sits inside a bound - New puts
-// boundedKeptLanes and boundedKeptExpiryNotices, probeTimeout, in front of a gate on
-// Deps.KeptLanes or Deps.KeptExpiryNotices - and that deadline counts from the moment the gate is
-// reached, not from the moment the row cuts or freezes the proxy. A held call that deadline ends
-// before the gate opens ended on a healthy connection, before the row acted, and the row would
-// then pass by another path than the call it names. So the gate records such an end (outlived),
-// and the row fails on it: once its own bound was met (requireHeld) and, whatever failed first, as
-// the test ends. An end by cancellation is the product's own - the pass's watcher ending the pass
-// at a connection event - and is not recorded.
 type passGate struct {
-	// due counts down the calls the gate lets through; the call that brings it to zero is the one
-	// held. It stays below zero before the gate is armed and after the held call.
 	due      atomic.Int64
 	reached  chan struct{}
-	ended    chan error // the held read's answer, including an end at the gate
+	ended    chan error
 	open     chan struct{}
 	opened   sync.Once
 	outlived atomic.Bool
 }
 
-// newPassGate is a gate not yet armed. It opens at the latest as the test ends, so a call it still
-// holds then goes on, and the test fails then when its held call's deadline ended that call before
-// the gate opened.
 func newPassGate(t *testing.T) *passGate {
 	gate := &passGate{reached: make(chan struct{}), ended: make(chan error, 1), open: make(chan struct{})}
 	t.Cleanup(func() {
@@ -70,11 +48,8 @@ func newPassGate(t *testing.T) *passGate {
 	return gate
 }
 
-// arm has the gate let skip calls of its kind through and hold the next one.
 func (g *passGate) arm(skip int64) { g.due.Store(skip + 1) }
 
-// takes reports whether this call is the one the gate holds, and marks the gate reached when it
-// is.
 func (g *passGate) takes() bool {
 	if g.due.Add(-1) != 0 {
 		return false
@@ -83,8 +58,6 @@ func (g *passGate) takes() bool {
 	return true
 }
 
-// wait is the held call's wait: until the gate opens, or until ctx ends, whose error it answers.
-// An end by ctx's deadline while the gate is still shut is recorded (outlived).
 func (g *passGate) wait(ctx context.Context) error {
 	select {
 	case <-g.open:
@@ -101,11 +74,8 @@ func (g *passGate) wait(ctx context.Context) error {
 	}
 }
 
-// release opens the gate.
 func (g *passGate) release() { g.opened.Do(func() { close(g.open) }) }
 
-// requireHeld fails the row when its held call's deadline ended that call before the gate opened
-// (outlived): the row met its bound by another path than the call it names.
 func (g *passGate) requireHeld(t *testing.T) {
 	t.Helper()
 	if g.outlived.Load() {
@@ -113,8 +83,6 @@ func (g *passGate) requireHeld(t *testing.T) {
 	}
 }
 
-// gatedLanes is the kept-lane reader a process reads its kept lanes through (Deps.KeptLanes), with
-// a gate in front of its stored-message reads of one subject.
 type gatedLanes struct {
 	KeptLaneReader
 	subject string
@@ -161,8 +129,6 @@ func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.Kept
 	return envoybus.KeptExpiryEvent{DeliveryID: stored.MsgID, Sequence: stored.Sequence, Subject: stored.Subject, Data: stored.Data}, nil
 }
 
-// gatedClaims is the role bucket a process reads a role's claim from (Deps.RoleClaims), with a gate
-// in front of its reads of one role's claim.
 type gatedClaims struct {
 	roles.ClaimStore
 	role string
@@ -179,11 +145,6 @@ func (c gatedClaims) RoleClaim(ctx context.Context, role string) (_ envoystore.R
 	return c.ClaimStore.RoleClaim(ctx, role)
 }
 
-// gatedKeeps is the client a process publishes through (Deps.Publisher), whose windows have a gate
-// in front of their keeps on one subject. A send takes no context, so the held keep hands its
-// window an answer channel at once and is sent, and that channel answered, only once the gate
-// opens: the pass waits for that answer within its own context (awaitAnswer), and that is what
-// ends its wait.
 type gatedKeeps struct {
 	Publisher
 	subject string
@@ -211,26 +172,16 @@ func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envel
 	return answer
 }
 
-// expiryPassCall is one NATS call of the expiry pass (passKeptExpiries) that a row holds at a gate.
-// gateOn puts the gate in front of that call in the Deps of the process under test, whose readers
-// and publisher the row has set to that process's own clients; skip is how many calls of the same
-// kind the gate lets through once armed, before the one it holds. recorded says the call is the
-// keep's (keepExpiredCopiesAgain), which comes once the notice is recorded, so the row checks, when
-// the call is held, that the notice's expiry is recorded and still owed its keep.
 type expiryPassCall struct {
 	name     string
 	gateOn   func(deps *Deps, gate *passGate)
 	skip     int64
 	recorded bool
-	keep     bool // the gate holds an asynchronous send, not a read with its own context
-	stored   bool // wait for this read to reach the bus's confirmed flush before moving the clock
+	keep     bool
+	stored   bool
 	notices  bool // the held read goes out on the notice reader's connection, not the client's
 }
 
-// expiryPassCalls is each NATS call of the expiry pass, in the order the pass makes them. The gate
-// is armed once the scan that kept the event's copy has published the event, so the reads and the
-// keep of that scan are done by then, and the scan's keep, and its handover's read of the role's
-// claim, are not the calls it holds.
 var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of the expiry notices",
@@ -241,9 +192,6 @@ var expiryPassCalls = []expiryPassCall{
 		notices: true,
 	},
 	{
-		// The notice's record reads the copy it names first (recordKeptExpiry, noticedCopy), and
-		// the keep the notice owes reads it again (readExpiredCopy): the gate lets the first
-		// through.
 		name: "the read of an expired copy",
 		gateOn: func(deps *Deps, gate *passGate) {
 			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
@@ -269,11 +217,6 @@ var expiryPassCalls = []expiryPassCall{
 	},
 }
 
-// expiryPassRow is two processes on one database, each with a NATS client of its own: held, whose
-// client and notice reader reach the server through proxy and whose expiry pass is held at gate,
-// and working, which reaches the server directly. recorder is the default logger both write to.
-// window is the clock of held's client's windows and flushes, and noticeWindow the clock of its
-// notice reader's flushes, on the same fake, so a row tells the reader's flush from the client's.
 type expiryPassRow struct {
 	proxy        *testnats.Proxy
 	database     *store.Store
@@ -298,16 +241,6 @@ func (r *expiryPassRow) readWindow(call expiryPassCall) *probeClock {
 	return r.window
 }
 
-// startExpiryPassRow installs the row's recorder as the default logger, starts the row's two
-// processes, held, named name, first, so it takes the publisher hold, and brings held's expiry
-// pass to call's gate. An event routed to a role nobody holds has held's scan keep its copy on the
-// role's kept lane; the expiry notice of that copy is stored as a listener's walk stores it at the
-// end of the copy's hour; and an event written through held wakes it to scan and then make its
-// expiry pass, which reads the notice, records it and keeps the copy again. held reads the kept
-// lanes and the role and session buckets through its own client, as cmd/dispatch wires them, and
-// the notices through a reader with a connection of its own, as cmd/dispatch's
-// envoybus.ConnectKeptExpiries makes it, so what the proxy does reaches every NATS call of the
-// pass.
 func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *clocktest.Fake, silent bool) *expiryPassRow {
 	t.Helper()
 	recorder := &logtest.Recorder{}
@@ -375,12 +308,6 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	return row
 }
 
-// After a cut inside any of the expiry pass's four NATS calls, the holder releases at
-// natsLossGrace and the other process alone publishes what was written after the cut. The three
-// rows that hold a read also check that it ends on cancellation or reconnect, not its deadline:
-// the gate opens once both of held's connections, its client's and its notice reader's, have seen
-// the cut.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 	for _, call := range expiryPassCalls {
@@ -416,12 +343,6 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 	}
 }
 
-// A silence inside any of the expiry pass's four NATS calls has no connection event. The watcher
-// starts a probe at probeTimeout, and the failed flush ends the pass so the other holder can
-// publish. The silent holder must probe again before it can take back the free hold. A held read
-// is seen in its confirmed flush on the clock of the connection it went out on (readWindow), and
-// the probe's flush on the client's.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t *testing.T) {
 	for _, call := range expiryPassCalls {
@@ -465,10 +386,6 @@ func (r *expiryPassRow) requireStillHeld(t *testing.T, event model.Event) {
 	}
 }
 
-// answeredOnce is a test publisher with no NATS whose connection answers the first probe made of
-// it and no probe after, as a connection that goes silent just after a probe answered: every probe
-// after the first fails at once, wrapping bus.ErrUnavailable as a flush probe that ran out of time
-// does. probes counts the probes made, and answered is closed as the first one answers.
 type answeredOnce struct {
 	publishOnly
 	probes   atomic.Int32
@@ -489,22 +406,6 @@ func (p *answeredOnce) Probe(time.Duration) error {
 	return fmt.Errorf("test connection: %w: the flush probe got no answer", bus.ErrUnavailable)
 }
 
-// An expiry pass that returns after a probe of its connection answered, and before the next probe
-// is due, is probed again as it returns when it reports a failure or ran probeTimeout or longer
-// since it began, and its watcher answers silent when that probe fails (watchExpiryPass). That is
-// a silence that starts just after a probe answered: a call the pass makes then waits out its
-// bound, at least probeTimeout, and fails, or the pass reports a failure of its own, and the pass
-// returns before the next probe is due. The rule at 0abe7e89 answered such a return finished at
-// once while the last probe that answered was sent less than probeTimeout before it
-// (returned && time.Since(lastAnswer) < probeTimeout), so the watcher took the answer from before
-// the silence for the connection's, the holder kept the hold, and the silence was found only by
-// the next batch or pass, past the take-over; under that rule this test fails.
-//
-// The watcher runs alone, on an outbox whose publisher has no NATS (answeredOnce), with no
-// connection-change channel: the first probe, due probeTimeout after began, answers, and every
-// probe after it fails. Once the first answer is in and the watcher is blocked again, return the
-// pass without moving the clock to the second probe's due time. Only the return can cause that
-// probe. Each subtest is one value of the failed the pass reports.
 func TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

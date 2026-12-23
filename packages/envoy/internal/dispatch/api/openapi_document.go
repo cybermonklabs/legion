@@ -9,17 +9,11 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 )
 
-// openAPIEmit is one document as the emitter built it, with the emitter that learned what it
-// declares (the Go type each schema name took, the rawFieldSchemas rows its fields matched).
 type openAPIEmit struct {
 	spec    *openapi31.Spec
 	emitter *openAPIEmitter
 }
 
-// openAPIDocuments builds the document of each version of the API, and refuses the emit, naming
-// every fault of both, where either document or the emitter's tables are wrong: a row of
-// schemaNames or rawFieldSchemas serves both documents, so it is stale only when neither declares
-// what it names.
 func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	documents := map[apiVersion]openAPIEmit{}
 	var failures []string
@@ -60,19 +54,10 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	return documents, nil
 }
 
-// openAPIDocument builds the document of one version, and answers the emitter beside it, whose
-// failures are the faults of this document alone. It walks the table with its test hooks in,
-// since a hook's route is a route of the table wherever a deployment leaves it out, and marks
-// each hook's operation x-test-hook so a reader of the document can tell them apart
-// (openAPIHookRoutes).
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
 	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
 
-// renderV2OpenAPIDocument is the /api/v2 document of routes, the /api/v2 routes one server mounts,
-// written by the emitter RenderOpenAPI uses, each test hook among them marked x-test-hook. It fails
-// on the emitter's own failures. The checks over both documents of the tables (openAPIDocuments)
-// stay with RenderOpenAPI: they hold the tables, not one server's mounts.
 func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
 	if err != nil {
@@ -85,8 +70,6 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	return encodeOpenAPISpec(apiV2, spec)
 }
 
-// openAPIDocumentFor builds the document of version from routes: the table for a committed file
-// or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
 func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
 	for _, body := range bothDirections {
@@ -168,16 +151,10 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 	return emitter, spec, nil
 }
 
-// openAPIRoutes are the routes the document of version describes: every route that version
-// serves, with the test hooks in, since a hook's route is a route of the table wherever a
-// deployment leaves it out.
 func openAPIRoutes(version apiVersion) []apiRoute {
 	return servedAt(version, (&server{deps: Deps{TestHooksEnabled: true}}).routes())
 }
 
-// openAPIHookRoutes names every route of version the table mounts only with
-// Deps.TestHooksEnabled, read as the difference between the two tables rather than listed, so a
-// hook added to routes() is marked without this file being touched.
 func openAPIHookRoutes(version apiVersion) map[string]bool {
 	served := map[string]bool{}
 	for _, route := range (&server{}).routes() {

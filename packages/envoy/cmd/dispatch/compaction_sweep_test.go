@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Dispatch run with DISPATCH_NATS_DISABLED=1 compacts the documents it never opened: a log whose
-// rows came of age before the process started - written by the process a restart replaced, which
-// held them in a compaction queue that went with it - folds into its head within the sweep's first
-// tick, which comes at the boot, and the document reads as it did.
 func TestTheCompactionSweepFoldsABackdatedLogWithNATSDisabled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,8 +48,6 @@ func TestTheCompactionSweepFoldsABackdatedLogWithNATSDisabled(t *testing.T) {
 			t.Fatalf("append %q: %v", markdown, err)
 		}
 	}
-	// The appends owe no settlement for the boot to resume: a settlement could write the
-	// document again, a young row this test would then have to tell apart from the fold.
 	if _, err := database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("clear the appends' settlement marker: %v", err)
 	}

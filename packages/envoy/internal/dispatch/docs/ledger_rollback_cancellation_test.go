@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// TestLedgerRollbackHonorsCallerCancellation ends a route's context at the entry of the rollback
-// of a ledger's write phase that a callback refused, before pgx sends it (storetest.StatementGate),
-// with the route's transaction open and holding the probe row its first step wrote. The row runs
-// with the store's link frozen at the rollback (storetest.LinkedStore), as a database that stops
-// answering while a shutdown waits for the route, and with it carrying bytes, as a row of
-// storetest.CancelAtRollback.
 func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 	t.Parallel()
 	storetest.LinkRows(t, func(t *testing.T, frozen bool) {

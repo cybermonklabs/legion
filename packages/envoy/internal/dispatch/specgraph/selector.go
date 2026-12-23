@@ -8,16 +8,10 @@ import (
 	"unicode"
 )
 
-// ErrSelector is the refusal of a selector that picks no one test or model property.
 var ErrSelector = errors.New("specgraph: selector is not <import path> <TopLevelTestName> for runner go or <model id> <property> for runner models")
 
-// topLevelTestName is the name of a top-level Go test: Test, then nothing or an identifier that
-// does not start with a lower-case letter, as go test runs it. A subtest's "/" is not part of it.
 var topLevelTestName = regexp.MustCompile(`^Test(?:[A-Z0-9_][A-Za-z0-9_]*)?$`)
 
-// ParseSelector reads the selector of a go check: a Go import path and the name of one top-level
-// test in it, separated by one space. The path holds no white space, no empty element, no "." or
-// ".." element, and starts with neither "/" nor ".".
 func ParseSelector(selector string) (importPath, name string, err error) {
 	path, test, ok := strings.Cut(selector, " ")
 	if !ok || !importPathForm(path) || !topLevelTestName.MatchString(test) {
@@ -26,13 +20,8 @@ func ParseSelector(selector string) (importPath, name string, err error) {
 	return path, test, nil
 }
 
-// ModelsPackagePrefix starts the package a models check's test is of in a job's report:
-// models:<model id>, as MatchTests matches a models selector.
 const ModelsPackagePrefix = "models:"
 
-// MatchTests picks report entries with the exact package and test of a go selector or the
-// exact model and property of a models selector. An unknown runner or invalid selector
-// gives an error wrapping ErrSelector.
 func MatchTests(t Test, ran []TestOutcome) ([]TestOutcome, error) {
 	var path, name string
 	var err error

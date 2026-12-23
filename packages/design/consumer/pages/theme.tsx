@@ -1,4 +1,3 @@
-/** The package's colour roles, each a swatch drawn with its own class and its name. */
 const ROLES = [
   ["bg", "bg-bg"],
   ["surface", "bg-surface"],

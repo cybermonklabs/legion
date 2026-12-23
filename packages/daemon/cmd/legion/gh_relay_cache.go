@@ -26,14 +26,11 @@ import (
 )
 
 const (
-	// Body, encoded response metadata and its length prefix, before sealing.
 	ghCacheAnswerBound   = 8 << 20
 	ghCacheTotalBound    = 256 << 20
 	ghCacheLifetime      = time.Hour
 	ghCacheMetadataBound = http.DefaultMaxHeaderBytes
-	// Let concurrent pod writers finish, but cap a completed answer's wait on a stuck lock.
 	ghCacheFinalizeBound = 5 * time.Second
-	// The clear header and complete entry name are authenticated additional data.
 	ghCacheVersionOffset = 0
 	ghCacheTimeOffset    = ghCacheVersionOffset + 1
 	ghCacheNonceOffset   = ghCacheTimeOffset + 8
@@ -46,25 +43,17 @@ const (
 
 var errGhCachePrivate = errors.New("the gh cache is not a private regular store")
 
-// ghRelayCache is shared by all sockets of a call and, through dir, all sessions of a pod.
-// Its settings are immutable once requests start; tests inject small bounds and a clock here.
-// A missing directory is recreated, since the volume trimmer may remove it at any time.
 type ghRelayCache struct {
 	dir                     string
 	uid                     int
 	now                     func() time.Time
 	answerBound, totalBound int64
 	readsBound              int
-	// Tests advance the completed store's deadline only after it finds a held lock.
-	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
-	// load's open of an entry, ghOpenPrivate. Tests act between its answer and load's use of it.
-	openEntry func(dir, name string, uid int) (*os.File, os.FileInfo, error)
-	// The record's write, ghReplaceFile. Tests stop it as a killed process would: after its
-	// temporary, before its rename.
-	replaceRecord func(path, prefix string, data []byte) error
-	// Pending publications belong to this call, not the shared on-disk cache.
-	mu      sync.Mutex
-	pending map[string]*ghCachePublication
+	finalizeContext         func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	openEntry               func(dir, name string, uid int) (*os.File, os.FileInfo, error)
+	replaceRecord           func(path, prefix string, data []byte) error
+	mu                      sync.Mutex
+	pending                 map[string]*ghCachePublication
 }
 
 type ghCachePublication struct {
@@ -72,7 +61,6 @@ type ghCachePublication struct {
 	publishers int
 }
 
-// Wait only for responses already publishing this exact key, never for an upstream request.
 func (c *ghRelayCache) wait(ctx context.Context, name string) bool {
 	for {
 		c.mu.Lock()
@@ -101,7 +89,6 @@ func (c *ghRelayCache) publish(name string) *ghCachePublication {
 	return publication
 }
 
-// release also runs on a handler abort. Other cold misses may still publish this key.
 func (s *ghCacheCapture) release() {
 	if s == nil || s.publication == nil {
 		return
@@ -135,8 +122,6 @@ type ghCacheAnswer struct {
 	Trailer http.Header
 }
 
-// Only the metadata uses gob: strings keep HTTP's opaque header bytes, including obs-text.
-// The body stays raw in the same buffer that GCM seals, never serialized or base64-encoded.
 func ghCacheEncodeAnswer(answer ghCacheAnswer) ([]byte, error) {
 	size := 0
 	for _, header := range []http.Header{answer.Header, answer.Trailer} {
@@ -169,7 +154,6 @@ type ghCacheEntry struct {
 	info   os.FileInfo
 }
 
-// ghCacheRead belongs to one eligible request. A caller-supplied validator never creates one.
 type ghCacheRead struct {
 	ctx     context.Context
 	cache   *ghRelayCache
@@ -219,8 +203,6 @@ func (r *ghCacheRead) authenticatedData(header []byte) []byte {
 	return data[:]
 }
 
-// Length prefixes distinguish field and repeated-header boundaries without building a second
-// copy of the key material. Authorization itself is never part of a filename or persisted data.
 func ghCacheKeyField(digest hash.Hash, value string) {
 	var length [8]byte
 	binary.BigEndian.PutUint64(length[:], uint64(len(value)))
@@ -292,10 +274,6 @@ func (c *ghRelayCache) request(request *http.Request, onError func()) *ghCacheRe
 	return r
 }
 
-// ghFinishedObjects are the REST paths of objects GitHub never changes once they exist: a job's
-// log, an attempt's logs, an artifact's archive, and a blob, which its SHA names. A second read of
-// one in a pod is one a cache kept for the pod's life would answer. A run's logs are not one: a
-// re-run gives the same path the new attempt's logs, so such a cache would answer with stale ones.
 var ghFinishedObjects = []string{
 	"/repos/*/*/actions/jobs/*/logs",
 	"/repos/*/*/actions/runs/*/attempts/*/logs",
@@ -312,12 +290,6 @@ func ghFinishedObject(urlPath string) bool {
 	return false
 }
 
-// finishedRead keeps an answered read of a finished object in the pod's record, and answers
-// whether an earlier read of the pod had read its exact path: Repeated, or First where none had. It
-// counts and sends nothing else. A read GitHub refused or did not answer is no read, and any other
-// request answers neither. Where the record cannot be read or written, onError counts a cache
-// error and the read answers neither. Like a completed answer's store, the record's write is
-// bounded by its own deadline rather than gh's hangup.
 func (c *ghRelayCache) finishedRead(request *http.Request, status int, onError func()) ghRouteCounts {
 	if !strings.EqualFold(request.URL.Hostname(), "api.github.com") || request.Method != http.MethodGet ||
 		status < http.StatusOK || status >= http.StatusBadRequest || !ghFinishedObject(request.URL.Path) {
@@ -343,10 +315,6 @@ func (c *ghRelayCache) finishedRead(request *http.Request, status int, onError f
 	}
 }
 
-// recordRead holds the directory's lock. It answers whether the record holds digest, and keeps
-// digest as the most recently read. A record that is no whole list of digests within the bound
-// is replaced by one holding digest alone, and the read is answered with an error, since nothing
-// can say whether it was read before.
 func (c *ghRelayCache) recordRead(digest [sha256.Size]byte) (bool, error) {
 	var data []byte
 	file, info, err := ghOpenPrivate(c.dir, ghCacheReadsFile, c.uid)
@@ -389,10 +357,6 @@ func (c *ghRelayCache) recordRead(digest [sha256.Size]byte) (bool, error) {
 	return found >= 0, c.writeRecord(data)
 }
 
-// writeRecord holds the directory's lock and replaces the record with data. Like a store, it
-// marks the directory before it makes its temporary, so a process killed before the rename leaves
-// .writing and the next store reclaims the temporary. A marker already there is an earlier
-// writer's and stays for that store.
 func (c *ghRelayCache) writeRecord(data []byte) error {
 	marker := filepath.Join(c.dir, ".writing")
 	dirty, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
@@ -413,9 +377,6 @@ func (c *ghRelayCache) writeRecord(data []byte) error {
 
 func (r *ghCacheRead) load() *ghCacheEntry {
 	c := r.cache
-	// Only the open's own answer tells a miss from a refused entry: another call of the pod may
-	// publish this key just after it, and a second look at the path would take that for refused.
-	// An entry another call renamed over the one just opened is a miss too, and stays.
 	file, info, err := c.openEntry(c.dir, r.name, c.uid)
 	if os.IsNotExist(err) || errors.Is(err, errGhReplaced) {
 		return nil
@@ -430,7 +391,6 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	}
 	defer file.Close()
 	size := info.Size()
-	// The constant clamp lets CodeQL prove the allocation bound; settings only lower it.
 	if size < ghCacheHeaderSize+ghCacheTagSize+4 ||
 		size-ghCacheHeaderSize-ghCacheTagSize > min(c.answerBound, int64(ghCacheAnswerBound)) {
 		return bad(errGhCachePrivate)
@@ -468,8 +428,6 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	return &ghCacheEntry{answer: answer, body: plain[:bodySize], info: info}
 }
 
-// response runs only after the upstream status was counted. In particular its replacement of
-// a 304 with a stored 200 must not turn that upstream request into a charged one.
 func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCacheCapture) {
 	if r == nil {
 		return response, nil
@@ -482,13 +440,10 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 			return &http.Response{StatusCode: entry.answer.Status, Header: entry.answer.Header, Trailer: entry.answer.Trailer,
 				ContentLength: int64(len(entry.body)), Body: io.NopCloser(bytes.NewReader(entry.body))}, nil
 		}
-		// Any answered non-304 invalidates the old answer, even if this body is interrupted.
-		// Release its buffer before collecting the new body.
 		r.failed(r.cache.remove(r.ctx, r.name, entry.info))
 		r.entry = nil
 	}
 	answer := ghCacheAnswer{Status: response.StatusCode, Header: response.Header, Trailer: response.Trailer}
-	// Keep the constant clamp so CodeQL can prove the capture's allocation bound.
 	answerBound := min(r.cache.answerBound, int64(ghCacheAnswerBound))
 	if !ghCacheStorable(answer) || answerBound < 4 || response.ContentLength > answerBound {
 		return response, nil
@@ -513,15 +468,10 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	capture := &ghCacheCapture{read: r, answer: answer, metadata: metadata,
 		limit: int(answerBound) + ghCacheHeaderSize + ghCacheTagSize,
 		data:  make([]byte, ghCacheHeaderSize, int(capacity)+overhead)}
-	// Register before the handler exposes any response bytes to the next request.
 	capture.publication = r.cache.publish(r.name)
 	return response, capture
 }
 
-// ghCacheCapture receives bytes only as they stream to gh. The raw body is followed by binary
-// metadata and its uint32 length, then sealed in place: no base64 body or second full body copy.
-// The answer bound includes the body, metadata and length prefix, but not the fixed seal envelope.
-// Crossing it drops the buffer, not any part of the caller's response.
 type ghCacheCapture struct {
 	read           *ghCacheRead
 	answer         ghCacheAnswer
@@ -541,9 +491,6 @@ func (s *ghCacheCapture) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-// grow reserves room within the capture's fixed byte limit, including its seal envelope.
-// Choose the smallest half-limit capacity that fits. Allocation sizes derive only from
-// the bounded limit, never a sum or product of lengths supplied by the stream.
 func (s *ghCacheCapture) grow(extra int) bool {
 	if extra > s.limit-len(s.data) {
 		return false
@@ -569,11 +516,8 @@ func (s *ghCacheCapture) store() {
 	if s.data == nil {
 		return
 	}
-	// gh can close after the last byte, and relay shutdown cancels its HTTP context.
-	// Only finalization gets this bound; upstream work and invalidations keep the request context.
 	ctx, cancel := s.read.cache.finalizeContext(context.WithoutCancel(s.read.ctx), ghCacheFinalizeBound)
 	defer cancel()
-	// Transport fills trailer values at EOF, after the initial metadata was encoded.
 	if len(s.answer.Trailer) != 0 {
 		var err error
 		s.metadata, err = ghCacheEncodeAnswer(s.answer)
@@ -604,12 +548,9 @@ func (s *ghCacheCapture) store() {
 }
 
 func (c *ghRelayCache) remove(ctx context.Context, name string, old os.FileInfo) error {
-	// Like a trimmer's removal, this leaves .size conservatively high until a scan.
 	return c.withOwnedEntry(ctx, name, old, os.Remove)
 }
 
-// A reader must not remove or touch the new inode another writer put under the same key.
-// Missing files, including a trimmer's deletion, are ordinary misses rather than cache errors.
 func (c *ghRelayCache) withOwnedEntry(ctx context.Context, name string, old os.FileInfo, work func(string) error) error {
 	return ghWithDirLock(ctx, c.dir, c.uid, func() error {
 		if err := ctx.Err(); err != nil {
@@ -658,7 +599,6 @@ func (c *ghRelayCache) total() (int64, bool, error) {
 	if err != nil || total < 0 {
 		return 0, false, errGhCachePrivate
 	}
-	// A reservation left by an interrupted store can exceed the bound. Rescan it.
 	return total, total <= c.totalBound, nil
 }
 
@@ -670,9 +610,6 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		}
 		total, known, readError := c.total()
 		sizeError = readError
-		// A store marks itself before creating any temporary. A killed writer leaves this
-		// marker, so the next store reclaims its temporaries and recounts under .lock.
-		// Hits and clean stores need no extra directory scan.
 		dirtyPath := filepath.Join(c.dir, ".writing")
 		_, dirtyErr := os.Lstat(dirtyPath)
 		if dirtyErr == nil {
@@ -715,8 +652,6 @@ func (c *ghRelayCache) store(ctx context.Context, name string, data []byte) erro
 		}
 		reserved := max(total, max(0, total-oldSize)+int64(len(data)))
 		total = max(0, total-oldSize) + int64(len(data))
-		// Record the upper bound before the rename: an interrupted store must leave
-		// .size high, never low. A later scan corrects failed writes and trimmer deletions.
 		sizePath := filepath.Join(c.dir, ".size")
 		if err := ghReplaceFile(sizePath, ".size-", []byte(strconv.FormatInt(reserved, 10))); err != nil {
 			return err
@@ -753,9 +688,6 @@ type ghCacheDiskEntry struct {
 	used time.Time
 }
 
-// trim holds .lock. The clear timestamp permits eviction across tokens without their keys;
-// lookup authenticates it before using an answer. Evicting a changed header can only cost a
-// miss. Modification time orders last use and never decides an entry's lifetime.
 func (c *ghRelayCache) trim() (int64, error) {
 	dir, err := ghOpenDir(c.dir)
 	if err != nil {
@@ -774,8 +706,6 @@ func (c *ghRelayCache) trim() (int64, error) {
 		}
 		for _, item := range batch {
 			name := item.Name()
-			// Only these private regular temporaries belong to ghReplaceFile's cache
-			// writes and the record's. Every writer holds .lock, so none can still be active here.
 			suffix, temporary := strings.CutPrefix(name, ".entry-")
 			if !temporary {
 				suffix, temporary = strings.CutPrefix(name, ".size-")

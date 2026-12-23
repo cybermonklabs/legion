@@ -1,0 +1,5 @@
+kind: Fixed
+body: A task no longer shows an agent wait when its agent is free and the workflow core has recorded its start.
+time: 2026-12-22T16:22:11Z
+custom:
+    Issue: pr12197

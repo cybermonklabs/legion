@@ -13,37 +13,21 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// lockPoll is how often a test of the boot's bounds asks PostgreSQL whether a statement of the
-// daemon's waits on a lock the test holds. The moment a wait ends is read as the first poll that
-// finds it ended, so the reading is late by up to one poll.
 const lockPoll = 50 * time.Millisecond
 
-// testLock is a lock a test holds against the daemon: a transaction on a connection of the test's
-// own, never the store's pool, so the daemon's pool keeps every connection it has and the lock
-// outlives any context of the daemon's. pid is the backend that holds it, which pg_blocking_pids
-// names for a statement that waits on it.
 type testLock struct {
 	what string
 	tx   pgx.Tx
 	pid  int
 }
 
-// holdLock takes the lock statement takes, in a transaction it leaves open, on a connection opened
-// from poolConfig, the parsed configuration of the store's pool, and returns it held. The connection
-// runs the pool's AfterConnect, the store's codec rule, as holdFacts' does, so a row it writes
-// passes the rule the daemon's writes pass, and it is opened from the parsed configuration rather
-// than the DSN, since a plain pgx.Connect would send the DSN's pool_max_conns to the server as a
-// setting. It sets idle_in_transaction_session_timeout to 0 before its begin: the store's pool
-// sets that bound (30 s), and the server would end a transaction left idle longer, dropping the
-// lock while the test still means to hold it. Everything runs on the test's own context
-// (testwait.Context), never on a call of the daemon's. The lock is let go when the test ends, if
-// the test has not let it go itself; what names it in the test's messages.
 func holdLock(t *testing.T, poolConfig *pgxpool.Config, what, statement string, args ...any) *testLock {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -75,10 +59,6 @@ func holdLock(t *testing.T, poolConfig *pgxpool.Config, what, statement string, 
 	return l
 }
 
-// commit lets the lock go by committing its transaction, and answers the server's clock
-// (clock_timestamp()) read on that transaction just before the commit: a statement that waited on
-// the lock went on no earlier than that, and a statement the daemon began only once it went on
-// has a later pg_stat_activity.query_start, which reads the same server's clock.
 func (l *testLock) commit(t *testing.T) time.Time {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -92,8 +72,6 @@ func (l *testLock) commit(t *testing.T) time.Time {
 	return at
 }
 
-// lockWaiter is a statement of the daemon's that waits on a lock a test holds: its backend, the
-// moment the statement began (pg_stat_activity.query_start), its text, and the lock it waits on.
 type lockWaiter struct {
 	pid   int
 	began time.Time
@@ -101,10 +79,6 @@ type lockWaiter struct {
 	lock  *testLock
 }
 
-// waiterOn reads the earliest statement that waits on one of locks and whose text is like like (a
-// SQL LIKE pattern; "%" for any), and whether there is one. A wait is read from pg_locks
-// (lockwaittest.Waiting) and the lock it waits on from pg_blocking_pids, never from the wait
-// event, which reads nothing each time the waiter is woken.
 func waiterOn(ctx context.Context, pool *store.Pool, like string, locks ...*testLock) (lockWaiter, bool, error) {
 	holders := make([]int32, len(locks))
 	for i, l := range locks {
@@ -133,17 +107,12 @@ func waiterOn(ctx context.Context, pool *store.Pool, like string, locks ...*test
 	return lockWaiter{}, false, rows.Err()
 }
 
-// stillWaits answers whether w's backend still waits on the lock it waited on.
 func (w lockWaiter) stillWaits(ctx context.Context, pool *store.Pool) (bool, error) {
 	var waits bool
 	err := pool.QueryRow(ctx, "select $1::int = any(pg_blocking_pids($2::int))", w.lock.pid, w.pid).Scan(&waits)
 	return waits, err
 }
 
-// awaitWaiter waits, asking every lockPoll, for a statement of the daemon's whose text is like like
-// to wait on one of locks, and answers it. what names that statement in the test's failure. A
-// daemon that returns first fails the test with the error run returned, and so does the end of
-// testwait.Context.
 func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, what, like string, locks ...*testLock) lockWaiter {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -167,24 +136,12 @@ func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBu
 	}
 }
 
-// letGoWrite is one of the daemon's writes the test held on its lock and then let go: the
-// statement that waited, and the server's clock just before the commit that let it go on
-// (testLock.commit).
 type letGoWrite struct {
 	waiter    lockWaiter
 	committed time.Time
 }
 
-// holdEachWrite holds, for hold, each write of the daemon's that waits on one of locks, one write
-// after another in the order the daemon makes them, and then commits the lock that write waits
-// on; it answers each write, in that order. It reads which lock a write waits on from the backend
-// pg_blocking_pids names, so it needs no order of its own. While it holds a write it watches done:
-// a daemon that returns then fails the test with the error run returned, naming the lock whose
-// write it held. Just before each commit it checks that the write still waits on that lock; a
-// write that does not ended before the test let it go, so the test waits for run's error
-// (testwait.ReceiveWithin, as long as a daemon may take to stop, and a minute more) and fails with
-// it.
-func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, hold time.Duration, locks ...*testLock) []letGoWrite {
+func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, clock *clocktest.Fake, bound, hold time.Duration, locks ...*testLock) []letGoWrite {
 	t.Helper()
 	ctx := testwait.Context(t)
 	pending := slices.Clone(locks)
@@ -192,13 +149,13 @@ func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *sync
 	for len(pending) > 0 {
 		w := awaitWaiter(t, pool, done, logs, fmt.Sprintf("a write of the daemon's (%d of %d)", len(held)+1, len(locks)), "%", pending...)
 		t.Logf("a statement of the daemon's waits on the lock on %s from %s: %s", w.lock.what, w.began.UTC().Format(time.RFC3339Nano), w.query)
-		timer := time.NewTimer(hold)
+		requireBootTimers(t, clock, clock.Now().Add(bound))
+		clock.Advance(hold)
 		select {
 		case err := <-done:
-			timer.Stop()
-			t.Fatalf("run returned %v (a deadline: %t) while the test held the write that waits on the lock on %s, %s after the write began; log:\n%s",
-				err, errors.Is(err, context.DeadlineExceeded), w.lock.what, time.Since(w.began), logs)
-		case <-timer.C:
+			t.Fatalf("run returned %v (a deadline: %t) while the test held the write that waits on the lock on %s; log:\n%s",
+				err, errors.Is(err, context.DeadlineExceeded), w.lock.what, logs)
+		default:
 		}
 		waits, err := w.stillWaits(ctx, pool)
 		if err != nil {
@@ -217,11 +174,6 @@ func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *sync
 	return held
 }
 
-// requireBeganAfterLetGo fails t unless second's statement began after the test let first go:
-// second's start (pg_stat_activity.query_start) after first's commit, as testLock.commit read it
-// on the lock's own transaction just before committing. Both moments are the server's clock, so a
-// second call that began while the first still waited, the two overlapping, reads as no later
-// than that commit.
 func requireBeganAfterLetGo(t *testing.T, first, second letGoWrite) {
 	t.Helper()
 	if !second.waiter.began.After(first.committed) {
@@ -230,8 +182,6 @@ func requireBeganAfterLetGo(t *testing.T, first, second letGoWrite) {
 	}
 }
 
-// awaitStarted waits for the daemon to log `legion daemon started`. A daemon that returns first
-// fails the test with the error run returned, and so does the end of testwait.Context.
 func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -248,7 +198,6 @@ func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
 	}
 }
 
-// openTestStore is a store of the test's own over cfg's database, closed when the test ends.
 func openTestStore(t *testing.T, cfg config.Config) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), cfg.PostgresDSN)
@@ -259,7 +208,6 @@ func openTestStore(t *testing.T, cfg config.Config) *store.Store {
 	return st
 }
 
-// claimProjectOf is cfg's project as a claim token spells it (claim.ProjectToken).
 func claimProjectOf(t *testing.T, cfg config.Config) string {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -269,11 +217,6 @@ func claimProjectOf(t *testing.T, cfg config.Config) string {
 	return project
 }
 
-// seedUnfinishedLaunches stores one claim of cfg's project on each of issues, all on one tree, each
-// launching with no process recorded, as a daemon that stopped mid-launch leaves it, with a role
-// prompt to relaunch it with (TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch's
-// claim). The boot's restore repairs each to launch_uncertain and writes it (supervisor.restore's
-// PutClaim), one claim after another. It answers the claims' tokens, in the order of issues.
 func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) []claim.Token {
 	t.Helper()
 	project := claimProjectOf(t, cfg)
@@ -291,8 +234,6 @@ func seedUnfinishedLaunches(t *testing.T, cfg config.Config, issues ...string) [
 	return tokens
 }
 
-// holdClaimRows holds a row lock (`for update`) on each claim of tokens, each on a connection of
-// its own (holdLock), so the boot's write of each claim waits on it.
 func holdClaimRows(t *testing.T, poolConfig *pgxpool.Config, tokens ...claim.Token) []*testLock {
 	t.Helper()
 	locks := make([]*testLock, len(tokens))

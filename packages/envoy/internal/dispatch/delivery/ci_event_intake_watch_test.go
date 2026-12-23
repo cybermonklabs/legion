@@ -18,15 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The gap and lag watch (D6, "Gaps and lag" and "The stream's epoch"), at each bind and after each
-// fetch while the intake runs, and the intake's create of a durable the hub does not hold.
-
-// recordingRegistry is a registry whose one handler of ciTestKind records each message.
 func recordingRegistry(calls *recordingCI) *cievents.Registry {
 	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_recording", calls, nil))
 }
 
-// publishOutsideFilters publishes n messages on a CI-lane subject outside the durable's filters.
 func (r *ciRig) publishOutsideFilters(n int) {
 	r.t.Helper()
 	for i := range n {
@@ -36,8 +31,6 @@ func (r *ciRig) publishOutsideFilters(n int) {
 	}
 }
 
-// purge removes every message of the stream below seq ($JS.API.STREAM.PURGE with seq: NATS purges up
-// to and not including it).
 func (r *ciRig) purge(seq uint64) {
 	r.t.Helper()
 	if err := r.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
@@ -45,7 +38,6 @@ func (r *ciRig) purge(seq uint64) {
 	}
 }
 
-// awaitGaps waits until the watch has recorded n gap rows, and answers them.
 func (r *ciRig) awaitGaps(n int) []ciGap {
 	r.t.Helper()
 	return testwait.Until(r.t, fmt.Sprintf("%d gap rows", n), func() ([]ciGap, bool) {
@@ -54,8 +46,6 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 	})
 }
 
-// awaitStreamFirst waits until the stream's first sequence reaches first: every message below it
-// has left the stream (MaxAge or a purge).
 func (r *ciRig) awaitStreamFirst(first uint64) {
 	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the stream's first sequence to reach %d", first), func() (uint64, bool) {
@@ -67,8 +57,6 @@ func (r *ciRig) awaitStreamFirst(first uint64) {
 	})
 }
 
-// gapCounter is envoy_dispatch_ci_intake_gap_messages_total summed over every intake the rig started
-// on its registry, each of which registers a counter of its own: 0 where none has a sample.
 func (r *ciRig) gapCounter() int {
 	total := 0
 	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_gap_messages_total"), "\n") {
@@ -80,12 +68,6 @@ func (r *ciRig) gapCounter() int {
 	return total
 }
 
-// The first bind, with no stored position, records no gap and no ERROR (V8-2; W2-E1's code review):
-// (a) the stream's first sequence 1,000 and the durable created after the purge: it stores the
-// durable's delivered sequence with the stream's epoch; (b) the durable created long before, its
-// delivered sequence below messages MaxAge has since removed (oldDurableFirstBind). Mutants: no
-// position read as 0 (a gap of 999; fails on a); the delivered sequence stored alone (a gap of the
-// expired messages; fails on b).
 func TestTheFirstBindRecordsNoGap(t *testing.T) {
 	t.Parallel()
 	t.Run("a: the durable created after the purge", func(t *testing.T) {
@@ -98,7 +80,6 @@ func TestTheFirstBindRecordsNoGap(t *testing.T) {
 	})
 }
 
-// newDurableFirstBind is case (a) of TestTheFirstBindRecordsNoGap.
 func newDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	r.publishOutsideFilters(999)
@@ -120,9 +101,6 @@ func newDurableFirstBind(t *testing.T) {
 	}
 }
 
-// Two watches in a row of a stream that has not changed, whose created time has nanosecond digits,
-// record no gap, write no ERROR and keep the stored position (the control of V9-1). Mutant: the epoch
-// stored as a timestamptz or compared in nanoseconds (the second watch reads a re-creation; fails).
 func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
@@ -157,8 +135,6 @@ func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	}
 }
 
-// insertRunAt stores check run id completed with conclusion at (epoch, seq), as an earlier stream's
-// delivery stored it.
 func (r *ciRig) insertRunAt(id int64, conclusion string, epoch int64, seq uint64) {
 	r.t.Helper()
 	at := time.Now().UTC().Add(-time.Hour)
@@ -173,10 +149,6 @@ func (r *ciRig) insertRunAt(id int64, conclusion string, epoch int64, seq uint64
 	}
 }
 
-// Sequences of a stream created again compare by their epoch: a run stored at (A, 5,000) is settled
-// by a repair answer whose boundary is (B, 10) in the new stream; a parked row and a gap row of
-// epoch B take the same sequences as rows of epoch A beside them. Mutant: raw sequences compared
-// (the answer leaves the run Unresolved, the parked insert collides; fails).
 func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
@@ -218,8 +190,6 @@ func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 	}
 }
 
-// Expiration while a batch is blocked is detected by the next fetch's check;
-// a recreated stream is detected at the next bind.
 func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("messages expire", func(t *testing.T) {
@@ -261,12 +231,6 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 	})
 }
 
-// The intake exports the durable's pending count as its lag and the age of the last applied
-// message's publish while messages are pending, set by the check after each fetch, and both fall to
-// 0 once it has caught up: a first batch held back 2 s while 50 messages wait, then the check after
-// it commits, while the next batch is held back, reads 50 pending and an age of 2 s or more.
-// Mutants: the lag gauge left unset; the oldest pending age left unset (either never reads its
-// value; fails).
 func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
@@ -311,7 +275,6 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	})
 }
 
-// DeliverNew must skip copies already present before the first bind.
 func TestDispatchCreatesItsCIDurableOnTheNotificationsStream(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
@@ -344,13 +307,6 @@ func TestDispatchCreatesItsCIDurableOnTheNotificationsStream(t *testing.T) {
 	}
 }
 
-// A fetch the intake records while a watch runs, of messages published after the watch read the
-// stream, is no re-creation: the watch reads the stream only once the position is locked, so the
-// fetch's record waits for the watch, and the reading's last sequence is never below a fetched
-// sequence it does not hold. The race MeasureW2E1's 10x load found (one false gap row, a stream
-// read as created again at its first sequence 1, the position moved back). Mutant: the stream read
-// before the lock (the record goes through between the reading and the position's read, and the
-// last sequence 12 below the fetched 15 reads as a stream created again; fails).
 func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -364,8 +320,6 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	}
 	recorded := make(chan error, 1)
 	read := func(context.Context) (ciStreamReading, error) {
-		// The stream as it answered: its last sequence 12. A fetch of sequences up to 15, published
-		// after that answer, then records them; the watch is given the record's time to land.
 		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
 		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
 		select {
@@ -394,7 +348,6 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	}
 }
 
-// A failed fetch on a recreated stream causes a bind and refreshes the epoch.
 func recreatedWhileRunning(t *testing.T) {
 	r := newCIRig(t, writingRegistry(&recordingCI{}, nil), ciRigOptions{})
 	r.rowsTable()
@@ -442,10 +395,6 @@ func recreatedWhileRunning(t *testing.T) {
 	}
 }
 
-// oldDurableFirstBind is case (b) of TestTheFirstBindRecordsNoGap: the first bind of a durable created
-// long before, whose delivered sequence still points below messages MaxAge has since removed, stores
-// max(delivered, first - 1), so with its first batch handed back the checks after it find nothing
-// lost.
 func oldDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
 	for i := range 5 {

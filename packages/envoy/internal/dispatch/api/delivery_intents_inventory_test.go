@@ -82,15 +82,11 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	}
 }
 
-// deliveryRetryRoutes are the four Retry routes, which the inventory selects by their patterns: a
-// message Retry's body names only its mode and its actor (createDeliveryInput).
 var deliveryRetryRoutes = []string{
 	"POST /api/v1/comments/{id}/deliveries", "POST /api/v2/comments/{id}/deliveries",
 	"POST /api/v1/messages/{id}/deliveries", "POST /api/v2/messages/{id}/deliveries",
 }
 
-// deliveryWriteRoutes is every write route of the table that makes a delivery, by
-// "<method> <pattern>", with what about it the predicate selects it for.
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
 	for _, route := range (&server{}).routes() {
@@ -120,8 +116,6 @@ func deliveryWriteRoutes() map[string]string {
 	return selected
 }
 
-// routeRequestTypes is every Go type a route's request body may be: its shape's request
-// (apiRoute.shape), or each arm of a state or kind union, whose shape leaves the request out.
 func routeRequestTypes(route apiRoute) []reflect.Type {
 	var requests []any
 	switch route.Body.Kind {
@@ -141,9 +135,6 @@ func routeRequestTypes(route apiRoute) []reflect.Type {
 	return types
 }
 
-// deliveryMembersOf is each member of the JSON object request decodes, an embedded struct's
-// members among them, whose name is one a delivery is addressed by: mentions, target or
-// session_ids.
 func deliveryMembersOf(request reflect.Type) []string {
 	for request.Kind() == reflect.Pointer {
 		request = request.Elem()
@@ -172,9 +163,6 @@ func deliveryMembersOf(request reflect.Type) []string {
 	return members
 }
 
-// inventoryRig is the server the inventory's rows write on: its listener stand-in knows two
-// running sessions, s-alpha and s-beta, and the role r-alpha, which s-alpha holds, and it holds a
-// project document beside its issue for the rows of a document's comments.
 type inventoryRig struct {
 	*intentRig
 	document string
@@ -188,9 +176,6 @@ func newInventoryRig(t *testing.T) *inventoryRig {
 		"s-alpha": {title: "alpha", capabilities: steer},
 		"s-beta":  {title: "beta", capabilities: steer},
 	}, map[string]string{"r-alpha": "s-alpha"})
-	// No relay beside the server: this rig reads what each request asked of the listener while
-	// it ran, and a relay would call the listener for the intents that request committed, inside
-	// that window (dispatch://INFRA-7343).
 	rig := &inventoryRig{intentRig: newIntentRig(t, "INV", listener, nil, testServerOptions{})}
 	rig.document = createProjectDocument(t, rig.handler, "INV", "Inventory notes", "# Inventory notes\n").ID
 	rig.commits = &deliveryCommits{database: rig.database}
@@ -198,11 +183,6 @@ func newInventoryRig(t *testing.T) *inventoryRig {
 	return rig
 }
 
-// deliveryCommits is the inventory server's beforeDeliveryCommit. While a row's write runs
-// (reading) it reads, through the write's own transaction, the delivery intents that transaction
-// holds and the committed ones do not - the write's own - with each one's event and the claim its
-// attempt row holds, and lets the write commit, or ends it in a rollback while rollback is set. A
-// row's setup writes, which run while it is not reading, pass through it untouched.
 type deliveryCommits struct {
 	database *store.Store
 
@@ -212,9 +192,6 @@ type deliveryCommits struct {
 	held     []heldDeliveryWrite
 }
 
-// heldDeliveryWrite is what one write's transaction held at the seam: the write as it named
-// itself, its own delivery intents, the event each names and the claim each one's attempt row
-// holds, or the failure of that read.
 type heldDeliveryWrite struct {
 	write   deliveryWrite
 	intents []model.DeliveryIntent
@@ -223,8 +200,6 @@ type heldDeliveryWrite struct {
 	err     error
 }
 
-// heldIntentEvent is one event a held write's intent names, as its transaction reads it: its
-// type, its seq and the post its payload names.
 type heldIntentEvent struct {
 	kind string
 	seq  int64
@@ -251,7 +226,6 @@ func (c *deliveryCommits) beforeCommit(ctx context.Context, tx pgx.Tx, write del
 	return nil
 }
 
-// read is what the write's transaction tx holds of its own delivery intents.
 func (c *deliveryCommits) read(ctx context.Context, tx pgx.Tx, write deliveryWrite) heldDeliveryWrite {
 	held := heldDeliveryWrite{write: write, events: map[int64]heldIntentEvent{}, claims: map[string]*time.Time{}}
 	inTransaction, err := readDeliveryIntents(ctx, tx, `true`)
@@ -259,7 +233,6 @@ func (c *deliveryCommits) read(ctx context.Context, tx pgx.Tx, write deliveryWri
 		held.err = fmt.Errorf("read delivery_intents through the write's own transaction: %w", err)
 		return held
 	}
-	// The committed rows, read on a connection of the pool's own, outside the write's request.
 	committed, err := readDeliveryIntents(context.Background(), c.database.Pool, `true`)
 	if err != nil {
 		held.err = fmt.Errorf("read the committed delivery_intents: %w", err)
@@ -301,8 +274,6 @@ func (c *deliveryCommits) read(ctx context.Context, tx pgx.Tx, write deliveryWri
 	return held
 }
 
-// during runs send with the seam reading, ending each write in a rollback when rollback is set,
-// and answers its response, the writes the seam held while it ran and the listener calls it made.
 func (rig *inventoryRig) during(rollback bool, send func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, []heldDeliveryWrite, []listenerRequest) {
 	c := rig.commits
 	c.mu.Lock()
@@ -318,35 +289,24 @@ func (rig *inventoryRig) during(rollback bool, send func() *httptest.ResponseRec
 	return response, held, rig.listened.since(heard)
 }
 
-// inventoryRow is one write that makes a delivery: its name, the routes it covers, and prepare,
-// which makes whatever the write needs first and answers the write itself.
 type inventoryRow struct {
-	name    string
-	routes  []string
-	prepare func(t *testing.T) inventoryWrite
-	// status is what a committed run answers, and broadcast says the write keeps its reads of
-	// its sessions before its transaction (the plan's D3), the only listener calls it makes.
+	name      string
+	routes    []string
+	prepare   func(t *testing.T) inventoryWrite
 	status    int
 	broadcast bool
 }
 
-// inventoryWrite is one run of a row: send makes the request, and expect reads a committed run's
-// answer for what its transaction must hold.
 type inventoryWrite struct {
 	send   func() *httptest.ResponseRecorder
 	expect func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation
 }
 
-// inventoryExpectation is what one committed write's transaction holds: the write as its seam
-// names it, and one intent per addressee.
 type inventoryExpectation struct {
 	postKind, postID string
 	intents          []wantIntent
 }
 
-// wantIntent is one delivery intent a write commits, by the columns of the plan's W2: the attempt
-// row it settles, its addressee and reason, its dedupe id (D2), and its event, named by its type,
-// the post its payload names and its owner's key.
 type wantIntent struct {
 	postKind, postID, target string
 	attempt                  int
@@ -356,8 +316,6 @@ type wantIntent struct {
 	eventOwner               string
 }
 
-// mentionIntent is the intent of comment's mention of target in mode steer, attempt attempt, a
-// destination of the comment's event of eventType on owner.
 func mentionIntent(comment, target string, attempt int, eventType, owner string) wantIntent {
 	return wantIntent{
 		postKind: model.IntentPostComment, postID: comment, target: target, attempt: attempt,
@@ -367,9 +325,6 @@ func mentionIntent(comment, target string, attempt int, eventType, owner string)
 	}
 }
 
-// messageIntent is the intent of message's attempt attempt to target in mode steer, for reason,
-// a destination of the message's message.created on owner; kind is a message's or a broadcast
-// copy's.
 func messageIntent(kind, message, target string, attempt int, reason, owner string) wantIntent {
 	return wantIntent{
 		postKind: kind, postID: message, target: target, attempt: attempt,
@@ -378,8 +333,6 @@ func messageIntent(kind, message, target string, attempt int, reason, owner stri
 	}
 }
 
-// addresseeOf is who a route names: the session of session:<id>, or the role's token of
-// role:<name>.
 func addresseeOf(target string) string {
 	if role, ok := strings.CutPrefix(target, "role:"); ok {
 		return role
@@ -438,12 +391,10 @@ func (rig *inventoryRig) rows() []inventoryRow {
 	return rows
 }
 
-// inventoryBody is a body no other post of the run carries.
 func inventoryBody(what string) string {
 	return what + " (" + uuid.NewString() + ")"
 }
 
-// writtenPostID is the id a write's answer names, which fails t for an answer other than want.
 func writtenPostID(t *testing.T, what string, response *httptest.ResponseRecorder, want int) string {
 	t.Helper()
 	if response.Code != want {
@@ -454,8 +405,6 @@ func writtenPostID(t *testing.T, what string, response *httptest.ResponseRecorde
 	}](t, response).ID
 }
 
-// commentCreate writes a comment at path mentioning target through its mentions member, a
-// comment of owner.
 func (rig *inventoryRig) commentCreate(path, target, owner string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory comment with a mention")
@@ -473,16 +422,12 @@ func (rig *inventoryRig) commentCreate(path, target, owner string) func(*testing
 	}
 }
 
-// mentionedComment writes, as a row's setup, a comment on the rig's issue mentioning target, and
-// answers its id.
 func (rig *inventoryRig) mentionedComment(t *testing.T, what, target string) string {
 	t.Helper()
 	return writtenPostID(t, "set up "+what, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments",
 		map[string]any{"body": inventoryBody(what), "mentions": []map[string]any{{"target": target}}}, "alice"), http.StatusCreated)
 }
 
-// commentEdit edits a comment that mentions s-alpha so that its body names s-beta too: the edit
-// adds the mention of s-beta, in mode steer, a destination of the edit's comment.edited.
 func (rig *inventoryRig) commentEdit(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		comment := rig.mentionedComment(t, "An inventory comment an edit adds a mention to", "session:s-alpha")
@@ -502,8 +447,6 @@ func (rig *inventoryRig) commentEdit(version string) func(*testing.T) inventoryW
 	}
 }
 
-// agentMessage sends a message to s-alpha on the agents route: an ownerless message, ordered on
-// the session's own lane.
 func (rig *inventoryRig) agentMessage(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory message to a session")
@@ -522,7 +465,6 @@ func (rig *inventoryRig) agentMessage(version string) func(*testing.T) inventory
 	}
 }
 
-// roleMessage posts a message on the rig's issue to the role r-alpha.
 func (rig *inventoryRig) roleMessage(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory message to a role")
@@ -541,7 +483,6 @@ func (rig *inventoryRig) roleMessage(version string) func(*testing.T) inventoryW
 	}
 }
 
-// broadcastAnswer is a broadcast create's answer: the broadcast and its copies, by recipient.
 type broadcastAnswer struct {
 	ID         string `json:"id"`
 	Recipients []struct {
@@ -552,8 +493,6 @@ type broadcastAnswer struct {
 	} `json:"recipients"`
 }
 
-// broadcast sends a broadcast to s-alpha and s-beta under a key of its own, as the dashboard sends
-// one: a copy for each, each an ownerless message on its session's own lane.
 func (rig *inventoryRig) broadcast(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory broadcast")
@@ -581,8 +520,6 @@ func (rig *inventoryRig) broadcast(version string) func(*testing.T) inventoryWri
 	}
 }
 
-// mentionRetry retries the mention of s-alpha of a comment that made it: the Retry's attempt, of
-// the mention's own key, a destination of the comment's comment.created.
 func (rig *inventoryRig) mentionRetry(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		comment := rig.mentionedComment(t, "An inventory comment whose mention is retried", "session:s-alpha")
@@ -603,8 +540,6 @@ func (rig *inventoryRig) mentionRetry(version string) func(*testing.T) inventory
 	}
 }
 
-// messageRetry retries a message to s-alpha: the Retry's attempt, of the message's key in its
-// mode, a destination of the message's message.created.
 func (rig *inventoryRig) messageRetry(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		message := writtenPostID(t, "set up the message to retry", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/s-alpha/messages",
@@ -627,9 +562,6 @@ func (rig *inventoryRig) messageRetry(version string) func(*testing.T) inventory
 	}
 }
 
-// check runs row twice: once committed, where its transaction held its intents at the seam, and
-// once ended in a rollback there, which leaves none of them; each time calling nothing of the
-// listener it may not.
 func (rig *inventoryRig) check(t *testing.T, row inventoryRow) {
 	for _, rollback := range []bool{false, true} {
 		ending := map[bool]string{false: "the committed run", true: "the run rolled back at the seam"}[rollback]
@@ -659,9 +591,6 @@ func (rig *inventoryRig) check(t *testing.T, row inventoryRow) {
 	}
 }
 
-// requireListenerUntouched fails t for a listener call a write made while its request ran: any
-// call at all, or, for a broadcast, whose reads of its sessions stay before its transaction, a
-// send, a role lookup or anything but a read.
 func requireListenerUntouched(t *testing.T, ending string, broadcast bool, heard []listenerRequest) {
 	t.Helper()
 	var refused []string
@@ -676,8 +605,6 @@ func requireListenerUntouched(t *testing.T, ending string, broadcast bool, heard
 	}
 }
 
-// requireHeldIntents fails t unless held is the write want names, holding want's intents and no
-// other, each pending and claimed by the claim its attempt row holds.
 func requireHeldIntents(t *testing.T, held heldDeliveryWrite, want inventoryExpectation) {
 	t.Helper()
 	if held.write.PostKind != want.postKind || held.write.PostID != want.postID {
@@ -731,8 +658,6 @@ func requireHeldIntents(t *testing.T, held heldDeliveryWrite, want inventoryExpe
 	}
 }
 
-// requireRolledBack fails t for anything of held, a write its seam rolled back, that the database
-// holds once it has: one of its intents, or the attempt row one of them settles.
 func requireRolledBack(t *testing.T, database *store.Store, held heldDeliveryWrite) {
 	t.Helper()
 	if len(held.intents) == 0 {
@@ -770,8 +695,6 @@ func requireRolledBack(t *testing.T, database *store.Store, held heldDeliveryWri
 	}
 }
 
-// keyedRepeatRow is one keyed write a repeat under its key answers: its name, and the write, made
-// under key, with the posts whose intents and attempts the repeat must leave as they are.
 type keyedRepeatRow struct {
 	name  string
 	write func(t *testing.T, key string) *httptest.ResponseRecorder
@@ -822,8 +745,6 @@ func (rig *inventoryRig) keyedRows() []keyedRepeatRow {
 	}
 }
 
-// checkRepeat writes row under a key, then again under the same key: the repeat answers what the
-// first run answered, commits no intent and no attempt, and calls nothing of the listener.
 func (rig *inventoryRig) checkRepeat(t *testing.T, row keyedRepeatRow) {
 	key := uuid.NewString()
 	first := row.write(t, key)
@@ -855,8 +776,6 @@ func (rig *inventoryRig) checkRepeat(t *testing.T, row keyedRepeatRow) {
 	}
 }
 
-// attemptRowsOf is every attempt row of the posts, a comment's or a message's, as
-// "<post> <target> <attempt> <state>", in order.
 func attemptRowsOf(t *testing.T, database *store.Store, posts []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

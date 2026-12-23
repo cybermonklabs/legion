@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The issue result preview and write routes document the refusals for versioned check references.
+  The routes reuse `UNKNOWN_CHECK` for missing or stale pins and `BLOCK_INDEX_OWED` when indexing still lags after a retry.
+time: 2026-12-23T07:22:14Z
+custom:
+  Issue: result-check-version

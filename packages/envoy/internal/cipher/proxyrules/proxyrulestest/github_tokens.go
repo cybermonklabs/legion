@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_tokens.go
-// The GitHub stand-in's tokens: the string it answers for a scope, the scope each minted token
-// reaches and holds, a personal token's reads, and the end of a token by its revoke, its expiry
-// or EndTokens. Every route reads a credential through these.
 package proxyrulestest
 
 import (

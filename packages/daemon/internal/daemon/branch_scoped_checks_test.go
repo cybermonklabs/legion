@@ -31,10 +31,12 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 		{name: "each_pass_on_its_own_pull_request_closes", resultHead: doneByChecksSecondHead, wantWhole: record.CheckStatePass},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{
 				issues:              []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: verification, number: doneByChecksPull, head: stepRecordsHead}},
 				seedStagedDocuments: true,
 			})
+			r.readAfterDispatchMerge = true
 			r.walkToReview(stepRecordsHead)
 			r.awaitResultFact(r.recordCheck(partCheck, "pass", stepRecordsHead))
 			r.walkReviewToMerging(doneByChecksPull, stepRecordsHead)
@@ -45,6 +47,7 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 			r.awaitResultFact(r.recordCheck(wholeCheck, "pass", tc.resultHead))
 			r.standIn.merge(doneByChecksSecondPull, doneByChecksSecondMerge)
 			r.awaitProcessed("github", r.publishPull(doneByChecksSecondPull, "closed"))
+			r.awaitDispatchMerge(doneByChecksSecondPull, doneByChecksSecondMerge)
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the other pull request's merge in the daemon's set", func() bool {
 				return r.pullState(liveRepo, doneByChecksSecondPull) == "merged"
 			})

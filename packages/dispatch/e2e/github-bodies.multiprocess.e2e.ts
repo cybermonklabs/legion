@@ -27,14 +27,10 @@ import {
 import { githubBodiesRun } from "./harness-github-events";
 import { expect, test } from "./test";
 
-/** A repository of the row's own, so no other row's delivery is stored on its subjects. */
 function ownRepository(label: string): string {
   return `ebc-${randomBytes(4).toString("hex")}/${label}`;
 }
 
-/** Posts `delivery`, which the listener must answer 200, and reads back every envelope the
- *  listener stored for it. The listener answers 2xx only once the stream acknowledged each copy it
- *  publishes of the delivery, so one read after the answer finds them all. */
 async function postAndRead(
   nc: NatsConnection,
   delivery: SignedDelivery
@@ -50,14 +46,10 @@ async function postAndRead(
   return stored;
 }
 
-/** The `github_*` fields of `envelope`, by name. */
 function githubFields(envelope: Record<string, unknown>): string[] {
   return Object.keys(envelope).filter((key) => key.startsWith("github_"));
 }
 
-/** Holds `envelope`, one copy of `delivery`, to what the run's switch asks: the event and the
- *  body byte for byte with bodies on, and no `github_*` field with them off. Its capped payload
- *  stays either way: a JSON object of the listener's fields. */
 function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
   const { envelope, subject } = stored;
   if (githubBodiesRun) {
@@ -76,8 +68,6 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
   expect(typeof payload.kind, `${subject}'s payload kind`).toBe("string");
 }
 
-/** The deliveries of the first row: one of each non-CI kind, each example as the events README
- *  lists it, with the row's repository written over it where the event names one. */
 function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
   const over = repositoryOverrides(fullName);
   const rows: [GithubEvent, string, boolean][] = [

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// A scenario that the format does not take exits 2, with one line on stderr that names the file
-// and the fault, and nothing on stdout.
 func TestScenarioRefusals(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -373,13 +371,6 @@ func TestScenarioRefusals(t *testing.T) {
 	})
 }
 
-// A node of approved.json sets removed and partly_checked: one that sets neither would read as
-// false, so a check that the approved spec removed would be judged, and could make its statement
-// met where it reads unknown, and a statement would lose its "partly checked". Each row takes the
-// member out of the node of carry's check a-restart-loses-no-message (node 5 of the file) and runs
-// state on the scenario, and compare on its files at c2 with its approved.json: each exits 2 with
-// nothing on stdout and one line on stderr that names the file, the node and the member, in the
-// words in which the entry of the library refuses the same node.
 func TestAnApprovedNodeSetsRemovedAndPartlyChecked(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -405,13 +396,6 @@ func TestAnApprovedNodeSetsRemovedAndPartlyChecked(t *testing.T) {
 	}
 }
 
-// A key of ties.json, history.json and uncited.json is the writer's own text, and a refusal of a
-// value of another type names the place of the value, so the place holds the key. Each row: a key
-// of 262,144 bytes whose value is of another type. The command exits 2 with nothing on stdout and
-// one line on stderr that names the file, the form and the place, and the place as it prints it
-// holds at most placeBound bytes: the bound of decodeJSON, which prints a place whole up to 100
-// bytes, else its first and its last 50 bytes with … between them. The line names the place by its
-// start and its end, and grows with no byte of the key.
 func TestARefusalNamesALongKeyOfTheWriterInPart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -453,14 +437,6 @@ func TestARefusalNamesALongKeyOfTheWriterInPart(t *testing.T) {
 	}
 }
 
-// Each other value of a scenario's files that a refusal of the reader prints is the writer's own
-// text too: a commit of a subject, a check, a kind and an outcome of a result, a commit and a path of
-// the history, a commit and a check of uncited.json, a commit, a check and an entry of a tie, and a
-// unit and the ids that it names. Each row: a value of 262,144 bytes where the reader refuses it.
-// The command exits 2 with nothing on stdout and one line on stderr that names the file and the
-// value by its first and its last bytes, and that holds at most 700 bytes beside the path of the
-// scenario, since each value prints as decodeJSON prints a place, whole up to 100 bytes, else its
-// first and its last 50 bytes with … between them.
 func TestARefusalNamesALongValueOfTheWriterInPart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")

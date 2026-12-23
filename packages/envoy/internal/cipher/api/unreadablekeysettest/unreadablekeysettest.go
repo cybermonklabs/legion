@@ -1,14 +1,3 @@
-// Package unreadablekeysettest reads the secrets broker's own answers to a token check that
-// reached no verdict because the key set of the token's issuer could not be read: one answer of
-// each shape a client reads, captured from the broker's real HTTP server into
-// internal/cipher/api/testdata/unreadable-key-set-answers.json by internal/cipher/api's
-// TestTheUnreadableKeySetAnswersAreTheFixture, which fails in every other run where the server
-// answers otherwise. A client's test replays the answer of its shape (Answer.Write) rather than a
-// body written by hand, so it reads what the broker sends. It is an ordinary package rather than a
-// _test.go file so the broker's test and every client's read one copy; Go cannot share test-only
-// code across packages. It imports the standard library and testcheckout alone, and testcheckout
-// imports the standard library alone, so a test of any package, one inside a package the broker's
-// own code imports included, imports it without a cycle.
 package unreadablekeysettest
 
 import (
@@ -50,9 +39,6 @@ type Answer struct {
 	Body        json.RawMessage `json:"body"`
 }
 
-// Write answers w with a as the broker sent it: its Content-Type, its Retry-After when it has
-// one, its status and its body. A test whose row is about another wait writes its copy that asks
-// for that wait instead (Asking).
 func (a Answer) Write(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", a.ContentType)
 	if a.RetryAfter != "" {
@@ -62,15 +48,11 @@ func (a Answer) Write(w http.ResponseWriter) {
 	_, _ = w.Write(a.Body)
 }
 
-// Asking is a with its Retry-After replaced by seconds, "" for none.
 func (a Answer) Asking(seconds string) Answer {
 	a.RetryAfter = seconds
 	return a
 }
 
-// Captured is the answer a server sent to request, its status, header and body, as the file holds
-// it: its status, its Retry-After and Content-Type headers, and its body with the white space
-// between its JSON tokens taken out (json.Compact). A body that is not JSON fails t.
 func Captured(t testing.TB, request string, status int, header http.Header, body []byte) Answer {
 	t.Helper()
 	var compact bytes.Buffer
@@ -83,9 +65,6 @@ func Captured(t testing.TB, request string, status int, header http.Header, body
 	}
 }
 
-// Read is the file, found from this file's own path rather than from the process's working
-// directory, so the test of every package reads the one file wherever its binary runs. A member
-// the file holds and Answers does not, or an answer with no JSON body, fails t.
 func Read(t testing.TB) Answers {
 	t.Helper()
 	_, self, _, ok := runtime.Caller(0)

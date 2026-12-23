@@ -22,8 +22,6 @@ func TestStallNoticeSynchronizeBurstReadsTheNewestHead(t *testing.T) {
 	latest := older
 	latest.Before, latest.HeadSHA, latest.UpdatedAt = older.HeadSHA, newer, older.UpdatedAt.Add(time.Minute)
 
-	// Do not let the reader take the kick before all four deliveries arrive. Give even identical
-	// copies distinct delivery IDs so intake deduplication cannot hide the lifecycle check.
 	applyFact(t, rig.pool, "github", "sync-newer", latest, rig.w.handlers...)
 	applyFact(t, rig.pool, "github", "sync-older", older, rig.w.handlers...)
 	applyFact(t, rig.pool, "github", "sync-newer-copy", latest, rig.w.handlers...)

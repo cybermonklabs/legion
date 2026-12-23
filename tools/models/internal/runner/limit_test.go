@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,7 +23,7 @@ func TestModelLimitDuringTLCRunLeavesPropertyUndecided(t *testing.T) {
 	m.Depths["ci"] = depth
 	t.Setenv("MODELS_JAVA", "1")
 	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
-	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 	verified := false
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 		switch {
@@ -156,9 +155,9 @@ func TestModelLimitsAreIndependent(t *testing.T) {
 		}
 		return lakeOutput(t, c)
 	}
-	r.InstallLean = func(ctx context.Context, _ checker.Env, _ string) error {
+	r.PrepareLean = func(ctx context.Context, _ checker.Env, _ string) error {
 		if _, has := ctx.Deadline(); has {
-			t.Error("tool installation inherited the model deadline")
+			t.Error("tool preparation inherited the model deadline")
 		}
 		return nil
 	}

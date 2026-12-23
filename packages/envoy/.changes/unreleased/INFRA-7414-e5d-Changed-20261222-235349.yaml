@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Limited members can read only their own search records. They can assign issues, hand off asks, and notify only people whose identities are already visible in the project. The spec form checks names from that same set.
+  Limited members cannot change project settings, either while signed in or through an agent token.
+time: 2026-12-22T23:53:49Z
+custom:
+    Issue: INFRA-7414

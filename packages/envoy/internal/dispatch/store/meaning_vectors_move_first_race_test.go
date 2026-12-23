@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A destination row can become visible while a re-embed waits on an older vector.
 func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {

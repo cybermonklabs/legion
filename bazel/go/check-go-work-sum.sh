@@ -7,9 +7,7 @@ root=$TEST_TMPDIR/workspace
 worker=$TEST_TMPDIR/worker-workspace
 mkdir -p "$root" "$worker"
 
-# Sync and tidy need the package imports, but only the module files may change.
 cp -R -- "$skeleton/." "$root/"
-# Bazel marks the generated skeleton read-only, including its directories.
 chmod -R u+w -- "$root"
 install -m 0644 -- go.work go.work.sum "$root/"
 go work edit -json go.work | jq -ej '.Use[] | .DiskPath + "\u0000"' > "$TEST_TMPDIR/workspace-uses"

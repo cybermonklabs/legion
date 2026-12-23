@@ -1,0 +1,165 @@
+{
+  "files": {
+    "chromium": {
+      "coedit.multiprocess.e2e.ts": 3.206,
+      "cross-build.multiprocess.e2e.ts": 0.058,
+      "document-delete-outlived-room.multiprocess.e2e.ts": 8.136,
+      "document-delete-stale-readers.multiprocess.e2e.ts": 21.241,
+      "newer-content.multiprocess.e2e.ts": 5.513,
+      "ordinary-edits-checked.multiprocess.e2e.ts": 4.63,
+      "read-marker-disk-stall.multiprocess.e2e.ts": 2.149,
+      "rum.multiprocess.e2e.ts": 4.161,
+      "schema-switch.multiprocess.e2e.ts": 6.191,
+      "task-comment-drawing.multiprocess.e2e.ts": 2.036,
+      "update-refused.multiprocess.e2e.ts": 7.037
+    }
+  },
+  "projects": { "chromium": 2.063 },
+  "rows": {
+    "chromium": {
+      "coedit.multiprocess.e2e.ts": {
+        "two people on two processes see each other's typing and cursor within a second, on one socket each that stays connected": 3.206
+      },
+      "cross-build.multiprocess.e2e.ts": {
+        "a comment edit (a): a page of this tree's build (Dispatch A) against the server of this tree's build (Dispatch B) is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor": 0.046,
+        "a comment edit (b): an edit a page of this tree's build (Dispatch B) kept unsent is never sent by a page of this tree's build (Dispatch A) reloaded in the same tab, which shows it beside the body, and a page of this tree's build (Dispatch B) reloaded after it finds the record as it wrote it and makes the edit": 0.037,
+        "a comment edit (c): an edit a page of this tree's build (Dispatch B) kept after Dispatch stored it, its answer lost, is ended as made by a page of this tree's build (Dispatch A) reloaded in the same tab, which sends nothing": 1.105,
+        "a comment edit (d): a save a page of this tree's build (Dispatch A) kept unsent is listed in the Pending changes of a page of this tree's build (Dispatch B) reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of this tree's build (Dispatch A) reloaded after it sends the save held to the ETag the edit was made against": 0.029,
+        "a comment edit (e): a save of an edit with no whitespace at its ends (the control) a page of this tree's build (Dispatch A) kept unsent is made by a page of this tree's build (Dispatch B) reloaded in the same tab, as typed less its ends, each block keeping its id": 0.031,
+        "a comment edit (e): a save of an edit with whitespace at its ends a page of this tree's build (Dispatch A) kept unsent is made by a page of this tree's build (Dispatch B) reloaded in the same tab, as typed less its ends, each block keeping its id": 0.026,
+        "a document holding newer content shows that state and no replace drop zone": 7.807,
+        "a kept write a page of A kept while Dispatch was unreachable lands once from a page of B after a reload in the same tab": 1.537,
+        "a kept write a page of B kept while Dispatch was unreachable lands once from a page of A after a reload in the same tab": 1.896,
+        "a page of this tree's build (Dispatch A) against the server of this tree's build (Dispatch B) reads its references as their targets' names": 2.324,
+        "a page of this tree's build (Dispatch A) sends a comment naming a session and a role against the server of this tree's build (Dispatch B)": 1.73,
+        "a page of this tree's build (Dispatch A) works against the server of this tree's build (Dispatch B)": 2.799,
+        "a page of this tree's build (Dispatch B) syncs writable on the server of this tree's build (Dispatch A) while a writer holds the document's lock, and its saved rows are applied": 7.27,
+        "a page of this tree's build (Dispatch B) works against the server of this tree's build (Dispatch A)": 8.685,
+        "a rollback: with this tree's build (Dispatch B) serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents this tree's build (Dispatch A) removed, whose restores it was asked for and whose check state it settled, with no failed region": 0.027,
+        "a tab of a retired build keeps its refused write and its drafts through the reload Dispatch asks for, into build A": 0.043,
+        "an already-loaded page of this tree's build (Dispatch A) lazy-loads from this tree's build (Dispatch B)": 0.746,
+        "an already-loaded page of this tree's build (Dispatch B) lazy-loads from this tree's build (Dispatch A)": 1.76,
+        "residual R-1: a page of this tree's build (Dispatch B) admitted read-only by the server of this tree's build (Dispatch A) prunes the rows of its own key that change nothing": 0.034,
+        "residual R-2: a page of this tree's build (Dispatch B) admitted writable by the server of this tree's build (Dispatch A) drops the rows of its own key whose text the document already holds": 0.058,
+        "saved edits (c-pages): a page of this tree's build (Dispatch A) answered 404 ARTIFACT_NOT_FOUND by the server of this tree's build (Dispatch B) keeps its saved edits and shows them in the removed-document view": 0.027,
+        "saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of this tree's build (Dispatch B) deletes an edit a page of this tree's build (Dispatch A) typed on another browser's edit that failed to store, and a page of this tree's build (Dispatch A) shows it after a reload": 0.026,
+        "saved edits (c-text-404): a page of this tree's build (Dispatch B) keeps its saved edits of a document removed under the server of this tree's build (Dispatch A) and shows that server's sentence, where the same step under its own server deletes them": 0.052,
+        "saved edits (hidden project): a page of this tree's build (Dispatch B) keeps its saved edits of a document whose project the server of this tree's build (Dispatch A) hides from its person, which answers its text read as it answers an id no document has": 0.302,
+        "saved edits (login): bob is shown none of the edits alice saved on a page of this tree's build (Dispatch A), which stay stored, and is shown the edit a page of this tree's build (Dispatch B) saved, which names no login": 0.034,
+        "saved edits (rollback): with this tree's build (Dispatch B) serving alone, its page's 404 deletes the rows saved in its own key and none a page of this tree's build (Dispatch A) saved, which a page of this tree's build (Dispatch A) lists once A serves again": 0.026
+      },
+      "document-delete-outlived-room.multiprocess.e2e.ts": {
+        "keystrokes typed into a room whose process slept through its document's removal are stored nowhere, and the page keeps them": 8.136
+      },
+      "document-delete-stale-readers.multiprocess.e2e.ts": {
+        "a page that opens the document's address on A as A runs again after sleeping through its removal meets the document gone and is never shown what was typed into A's room": 21.241,
+        "reads of the blocks on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room": 20.189,
+        "reads of the text on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room": 23.385
+      },
+      "newer-content.multiprocess.e2e.ts": {
+        "a document holding newer content, opened on Dispatch A, shows that state, offers no replace drop zone and is not written over": 5.513,
+        "a document holding newer content, opened on Dispatch B, shows that state, offers no replace drop zone and is not written over": 5.374
+      },
+      "ordinary-edits-checked.multiprocess.e2e.ts": {
+        "a stored document outside the schema loads on the other process, and the page's deletion of its invalid block applies and is stored": 1.935,
+        "each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes": 33.507,
+        "proof metadata through setMarkdown: a flag whose id nests 100 deep never reaches Yjs, one whose id nests 99 deep is stored, and the page's setMarkdown and deletion, sent on its reconnect, are stored with no refusal and no close": 1.45,
+        "reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit": 6.916,
+        "reconnect after an unstored relay: a page that holds a relayed edit A never stored, and its own dependent edit, reconnects to B when A dies, and both edits are stored": 6.38,
+        "reconnect to a behind room: the page's dependent edit reaches B before its held SyncStep2, parks with no refusal and no close, and lands once the SyncStep2 brings its predecessor": 4.63,
+        "the mounted editor's retype of a paragraph inside an ask into a callout is sent, applied and stored with no refusal, and the other page shows it": 2.297,
+        "two concurrent body-row deletions remain applied on each room and fresh load after both processes restart": 9.462,
+        "two concurrent body-row deletions, from pages on one process and then on two, are each applied with no refusal and no close, and each room, a fresh load and the API read hold their merge": 4.378,
+        "typing while a reconnect's SyncStep2 is held: the dependent edit goes out, parks, and is stored once the SyncStep2 is released": 1.754
+      },
+      "read-marker-disk-stall.multiprocess.e2e.ts": {
+        "a read marker whose page closed while the database's disk did not answer holds nothing the next reset empties": 2.149
+      },
+      "rum.multiprocess.e2e.ts": {
+        "Dispatch A forwards the Inbox's RUM view to the intake": 0.649,
+        "Dispatch B forwards the Inbox's RUM view to the intake": 4.161
+      },
+      "schema-switch.multiprocess.e2e.ts": {
+        "two processes agree on the installed schema": 6.191
+      },
+      "task-comment-drawing.multiprocess.e2e.ts": {
+        "task drawing/transition arrow-left-after in task-form-checked-heading: ArrowLeft from after the comment puts a node selection over it and its box draws a mark, which ArrowLeft past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.354,
+        "task drawing/transition arrow-left-after in task-form-checked-quote: ArrowLeft from after the comment puts a node selection over it and its box draws a mark, which ArrowLeft past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.519,
+        "task drawing/transition arrow-left-after in task-form-unchecked-heading: ArrowLeft from after the comment puts a node selection over it and its box draws a mark, which ArrowLeft past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 3.244,
+        "task drawing/transition arrow-left-after in task-form-unchecked-quote: ArrowLeft from after the comment puts a node selection over it and its box draws a mark, which ArrowLeft past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.407,
+        "task drawing/transition arrow-right-before in task-form-checked-heading: ArrowRight from before the comment puts a node selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.402,
+        "task drawing/transition arrow-right-before in task-form-checked-quote: ArrowRight from before the comment puts a node selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.357,
+        "task drawing/transition arrow-right-before in task-form-unchecked-heading: ArrowRight from before the comment puts a node selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.856,
+        "task drawing/transition arrow-right-before in task-form-unchecked-quote: ArrowRight from before the comment puts a node selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.63,
+        "task drawing/transition backspace-after in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every key": 1.192,
+        "task drawing/transition backspace-after in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.695,
+        "task drawing/transition backspace-after in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every key": 5.324,
+        "task drawing/transition backspace-after in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.391,
+        "task drawing/transition backspace-before in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every key": 1.69,
+        "task drawing/transition backspace-before in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.574,
+        "task drawing/transition backspace-before in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every key": 4.691,
+        "task drawing/transition backspace-before in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.769,
+        "task drawing/transition compose-after in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every input method step": 1.653,
+        "task drawing/transition compose-after in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every input method step": 1.779,
+        "task drawing/transition compose-after in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every input method step": 5.109,
+        "task drawing/transition compose-after in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every input method step": 1.707,
+        "task drawing/transition compose-backspace-after in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.036,
+        "task drawing/transition compose-backspace-after in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.164,
+        "task drawing/transition compose-backspace-after in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 3.279,
+        "task drawing/transition compose-backspace-after in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.063,
+        "task drawing/transition compose-backspace-before in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.104,
+        "task drawing/transition compose-backspace-before in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.019,
+        "task drawing/transition compose-backspace-before in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 4.79,
+        "task drawing/transition compose-backspace-before in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.178,
+        "task drawing/transition compose-before in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every input method step": 1.675,
+        "task drawing/transition compose-before in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every input method step": 2.158,
+        "task drawing/transition compose-before in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every input method step": 4.758,
+        "task drawing/transition compose-before in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every input method step": 1.709,
+        "task drawing/transition compose-enter-after in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 1.846,
+        "task drawing/transition compose-enter-after in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.253,
+        "task drawing/transition compose-enter-after in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 1.999,
+        "task drawing/transition compose-enter-after in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.122,
+        "task drawing/transition compose-enter-before in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 1.92,
+        "task drawing/transition compose-enter-before in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 2.501,
+        "task drawing/transition compose-enter-before in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every input method step and key": 5.428,
+        "task drawing/transition compose-enter-before in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every input method step and key": 1.81,
+        "task drawing/transition enter-after in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every key": 1.254,
+        "task drawing/transition enter-after in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.38,
+        "task drawing/transition enter-after in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every key": 2.444,
+        "task drawing/transition enter-after in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.46,
+        "task drawing/transition enter-before in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every key": 1.467,
+        "task drawing/transition enter-before in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every key": 1.399,
+        "task drawing/transition enter-before in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every key": 6.49,
+        "task drawing/transition enter-before in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every key": 2.555,
+        "task drawing/transition move-or-untask: Backspace joins the form's paragraph into the plain item above, and the comment it no longer qualifies shows": 1.378,
+        "task drawing/transition remote-text in task-form-checked-heading: a peer's words beside the comment show it and their removal hides it again": 4.67,
+        "task drawing/transition remote-text in task-form-checked-quote: a peer's words beside the comment show it and their removal hides it again": 6.103,
+        "task drawing/transition remote-text in task-form-unchecked-heading: a peer's words beside the comment show it and their removal hides it again": 5.772,
+        "task drawing/transition remote-text in task-form-unchecked-quote: a peer's words beside the comment show it and their removal hides it again": 4.651,
+        "task drawing/transition shift-arrow-right-before in task-form-checked-heading: Shift+ArrowRight from before the comment puts a text selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.347,
+        "task drawing/transition shift-arrow-right-before in task-form-checked-quote: Shift+ArrowRight from before the comment puts a text selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 2.534,
+        "task drawing/transition shift-arrow-right-before in task-form-unchecked-heading: Shift+ArrowRight from before the comment puts a text selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.462,
+        "task drawing/transition shift-arrow-right-before in task-form-unchecked-quote: Shift+ArrowRight from before the comment puts a text selection over it and its box draws a mark, which ArrowRight past it takes away, as the head draws each html node as the predicate reads its own tree after every key": 1.503,
+        "task drawing/transition typing-after in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every key": 2.193,
+        "task drawing/transition typing-after in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every key": 3.302,
+        "task drawing/transition typing-after in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every key": 2.163,
+        "task drawing/transition typing-after in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every key": 2.111,
+        "task drawing/transition typing-before in task-form-checked-heading: the head draws each html node as the predicate reads its own tree after every key": 2.369,
+        "task drawing/transition typing-before in task-form-checked-quote: the head draws each html node as the predicate reads its own tree after every key": 4.694,
+        "task drawing/transition typing-before in task-form-unchecked-heading: the head draws each html node as the predicate reads its own tree after every key": 2.343,
+        "task drawing/transition typing-before in task-form-unchecked-quote: the head draws each html node as the predicate reads its own tree after every key": 2.59
+      },
+      "update-refused.multiprocess.e2e.ts": {
+        "a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again": 7.037,
+        "a pending row the decoder cannot read (a node attribute of 101 arrays around a scalar) gets SyncStatus(0), no refusal message and no close, and is kept, through a reconnect and a reload": 3.299,
+        "a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard": 19.901,
+        "a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it": 4.488
+      }
+    }
+  },
+  "source": {
+    "command": "Bazel uncached Chromium dashboard timings from build-cluster run 20261223T185828Z-62e894ce19f0-622b",
+    "read": "2026-12-23T21:00:12Z",
+    "runs": []
+  }
+}

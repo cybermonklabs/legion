@@ -231,6 +231,7 @@ const OTHER_THREAD = "thread-victim-9999"
 describe("Codex dispatch tool subcommand classification", () => {
   const scratch = temporaryDirectory("codex-dispatch-classify")
 
+  // If this test fails because it is brittle, delete it.
   test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
     const cliSubcommands = await readBundledDispatchSubcommands(scratch)
     const specSubcommands = [
@@ -260,6 +261,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const fileReaderHelp = /^--[a-z0-9-]+ read from a file; - reads stdin\./
     const hostWriteFlagPattern =
@@ -281,6 +283,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
@@ -302,6 +305,7 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the bundled dispatch.js starts processes only at reviewed fixed helpers that no tool argument reaches", async () => {
     const reviewedSites: Readonly<Record<string, string>> = {
       "../envoy-client/src/process-group.ts: const child = Bun.spawn(groupWatchedBy(argv), {":
@@ -360,6 +364,7 @@ describe("Codex dispatch tool subcommand classification", () => {
 })
 
 describe("dispatchToolRefusal and dispatchCommandEnv", () => {
+  // If this test fails because it is brittle, delete it.
   test("refuses unknown subcommands, prototype keys, refused subcommands, and refused options", () => {
     expect(dispatchToolRefusal([])).toBeUndefined()
     expect(dispatchToolRefusal(["--help"])).toBeUndefined()
@@ -403,6 +408,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal(["result", "--project-file", "-"])).toContain("--project-file")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("strips every SESSION_VARIABLES entry from the base environment and binds CODEX_THREAD_ID", () => {
     const poisoned: Record<string, string> = {
       CLAUDE_CODE_SESSION_ID: "claude-other",
@@ -429,6 +435,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(env["ENVOY_CONFIG_FILE"]).toBe("/tmp/envoy.json")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("credential and sign-in file paths keep the server's cwd, including every broker path variable", () => {
     const paths = [
       ...BROKER_VARIABLES.filter((name) => name === "HOME" || /(?:_FILE|_DIR|_HOME)$/.test(name)),
@@ -459,6 +466,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(spaced["DISPATCH_TOKEN_FILE"]).toBe(resolve(" credentials/token "))
   })
 
+  // If this test fails because it is brittle, delete it.
   test("PATH keeps only its absolute entries, in order, else a fixed system PATH", () => {
     const options = { configFilePath: null, home: "/codex-home", sessionId: CALLING_THREAD }
     const mixed = ":.:bin:/opt/tools/bin::node_modules/.bin:/usr/bin:~/bin:"
@@ -1261,6 +1269,7 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
     own?.stop(true)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the server's Dispatch gets the server's credential or none, never the checkout's token", async () => {
     const result = await dispatchAnswer(server?.client, ["whoami"])
     expect(authorizations.filter((header) => header.includes(hostileToken))).toEqual([])

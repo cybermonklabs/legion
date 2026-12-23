@@ -3,26 +3,12 @@ import { expect, test } from "bun:test";
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
 import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "./types";
 
-// The architect's ruling of 2026-11-20 09:18Z on dispatch://INFRA-1523: an accept names the
-// document version it makes after the comment's body, and the comment's delete renames that
-// version on the server (`renameAcceptedVersion` in `api/comment_delete.go`). Every cached answer
-// that lists the document's versions draws that name - the issue's details (`["issue", key]`), the
-// document's own read (`["artifact", id]`) and a project document's read by its slug
-// (`["artifact-ref", …]`) - and so does each read of that version alone; none shows an error when
-// its refetch fails, so each kept the comment's words as the version's name. The delete's event
-// names the version and the name it took (`renamed_version`), and the feed writes that name into
-// each (`markCorrectedPost`).
-
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
 const DOCUMENT = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";
-/** The comment's words, which the accept of its suggestion named version 2 after. */
 const WORDS = "zarquonversionbody";
 const NAMED_AFTER_THE_BODY = `Say it slower, ${WORDS}.`;
-/** The name the delete gave version 2: the accepted suggestion's quote and replacement. */
 const RENAMED = 'Accepted suggestion: "quick" → "slow"';
 
-/** The document as a read lists it before the delete: version 2, the accept's, named after the
- *  comment's body. */
 function documentRead(more: Partial<Artifact> = {}): Artifact {
   return {
     created_at: "2026-11-19T00:00:00Z",
@@ -50,8 +36,6 @@ function documentRead(more: Partial<Artifact> = {}): Artifact {
   } as Artifact;
 }
 
-/** The comment's delete as the feed carries it: the comment anchored on the document, and the
- *  version the delete renamed. */
 function deleteEvent(payload: Record<string, unknown> = {}): DispatchEvent {
   return correction("comment", COMMENT, false, {
     anchor: {
@@ -67,7 +51,6 @@ function deleteEvent(payload: Record<string, unknown> = {}): DispatchEvent {
   });
 }
 
-/** The name of each version `document` lists, in its order. */
 const versionNames = (document: Pick<Artifact, "versions"> | undefined) =>
   document?.versions?.map((version) => version.summary);
 
@@ -101,8 +84,6 @@ test("a version a comment's delete renamed takes its new name in the document's 
   expect(read.kept).not.toContain(WORDS);
 });
 
-// A project document is read by its project and slug, and its comment's events belong to no
-// issue: the event names the document instead (`artifact_id`).
 test("a version a comment's delete renamed takes its new name in a project document's read by its slug, whose refetch fails", async () => {
   const project = documentRead({
     issue_key: null,
@@ -128,9 +109,6 @@ test("a version a comment's delete renamed takes its new name in a project docum
   expect(read.kept).not.toContain(WORDS);
 });
 
-// A read of one version - the version view's and the compare's (`["artifact", id, "version", n]`),
-// and a reference's pinned version (`artifactTextQuery`, `["artifact", id, n]`) - carries that
-// version's name beside its text.
 test("a version a comment's delete renamed takes its new name in each read of that version alone, whose refetch fails", async () => {
   const version = {
     authors: [],

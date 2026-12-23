@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A relay socket's replica publishes a session's receipt on its own NATS connection, which keeps
-// no reconnect buffer, so nats.go refuses that publish at once while it reconnects. The socket
-// closes 1013 nats_unavailable, and its WARN names the reconnect ("bus: NATS is reconnecting"), not
-// nats.go's "nats: outbound buffer limit exceeded". Control: endNATS logging the error as nats.go
-// gave it; the row fails naming that text.
 func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const closed = "listener: the relay socket could not reach NATS; it is closed"

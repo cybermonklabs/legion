@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A completed pass that changes a repository's stack lending appends one
-// merge_window.stack_lending_changed on each project that names the repository (ACME, its default,
-// and OTHR, by an issue's repository) and on no other (ELSE), quiet, with the whole lending it
-// leaves by pull request number and no issue key; so does a process's first pass of the repository
-// (told false) that leaves the lending as it was. The controls: a later pass that leaves the same
-// lending appends nothing, and a pass that ends the lending appends an empty one.
 func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -106,7 +100,6 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	// Each pass's two events share its number, and each later pass's number is greater.
 	for i := 0; i+1 < len(passes); i += 2 {
 		if passes[i] <= 0 || passes[i] != passes[i+1] || i > 0 && passes[i] <= passes[i-1] {
 			t.Errorf("the passes' numbers are %v, want one number for each pass's two events, each pass's greater than the one before", passes)

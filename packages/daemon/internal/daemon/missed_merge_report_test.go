@@ -36,7 +36,6 @@ func TestAMergersReportRecoversADroppedMergeDelivery(t *testing.T) {
 			if broker == "" {
 				t.Parallel()
 			} else if tc.deliver {
-				// The delivered control must not leave events on the live proof's broker.
 				broker = testnats.InProcessURL(t)
 			}
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{natsURL: broker, issues: []doneByChecksIssueSpec{
@@ -174,7 +173,6 @@ func TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed(t *testing.T) {
 }
 
 func TestConcurrentMergeReportsAcknowledgeTheSameCompletion(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 	}})
