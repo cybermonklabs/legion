@@ -1,6 +1,5 @@
 SELECT s.session_id AS episode_key, 'Long session with no matching issue record' AS title,
-  concat('The transcript spans ', toString(dateDiff('minute', s.started_at,s.ended_at)),
-  ' minutes. No matching recent stage or claim record, or issue key in the title, was found. This does not prove that the session had no issue.') AS reason,
+  concat(toString(dateDiff('minute', s.started_at,s.ended_at)), ' min of transcript; no matching issue record found.') AS reason,
   s.ended_at AS occurred_at, concat('agent/',s.session_id) AS evidence
 FROM transcripts.sessions_latest AS s
 WHERE s.ended_at >= {from:DateTime64(3)} AND s.ended_at < {to:DateTime64(3)}

@@ -1,5 +1,5 @@
 SELECT w.ask_id AS episode_key, concat(w.issue_key, ': answer and open wait') AS title,
-  'Dispatch has an answer receipt, but the wait view still lists this ask as open. The views can arrive at different times; this does not establish that the asker is still waiting.' AS reason,
+  'Answer recorded; wait view still lists the ask as open.' AS reason,
   a.answered_at AS occurred_at, concat(w.issue_key, '/ask/',w.ask_id) AS evidence
 FROM events.person_waits_public AS w
 INNER JOIN (SELECT JSONExtractString(payload,'id') AS id, max(issued_at) AS answered_at

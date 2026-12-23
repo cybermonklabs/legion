@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { discoveryFact } from "./discovery-facts";
 
 export type Evidence = { label: string; url: string };
 export type Episode = {
@@ -82,11 +83,15 @@ export function openDiscovery(path: string): DiscoveryStore {
         ORDER BY c.occurredAt DESC,c.id DESC LIMIT 200`
         )
         .all(issueKeys ? JSON.stringify(issueKeys) : null);
-      return rows.map((row) => ({
-        ...row,
-        issueKey: row.issueKey ?? undefined,
-        evidence: JSON.parse(row.evidence) as Evidence[],
-      }));
+      return rows.map((row) => {
+        const evidence = JSON.parse(row.evidence) as Evidence[];
+        return {
+          ...row,
+          reason: discoveryFact(row.title, row.reason, evidence),
+          issueKey: row.issueKey ?? undefined,
+          evidence: [...new Map(evidence.map((link) => [link.url, link])).values()],
+        };
+      });
     },
     resolve(id: number, status: Decision) {
       return (

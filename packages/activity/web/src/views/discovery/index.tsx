@@ -1,4 +1,4 @@
-import { Button, Collapsible } from "@legion/design/ui";
+import { Button, Collapsible, Icon } from "@legion/design/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Candidate, Decision, DiscoveryRun } from "../../../../server/discovery-store";
@@ -50,12 +50,14 @@ function CandidateRow({
     <li className="flex min-w-0 flex-col gap-3 px-4 py-4 sm:flex-row sm:justify-between sm:px-5">
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className="text-[15px] font-semibold break-words">{candidate.title}</h2>
+          <h2 className="text-[15px] font-semibold break-words">
+            {candidate.issueKey ? `${candidate.issueKey} · ` : ""}
+            {candidate.reason}
+          </h2>
           <time className="shrink-0 text-xs text-text-muted" dateTime={candidate.occurredAt}>
             {localDate.format(new Date(candidate.occurredAt))}
           </time>
         </div>
-        <p className="max-w-prose text-sm leading-relaxed text-text-muted">{candidate.reason}</p>
         <div className="flex flex-wrap items-center gap-x-4">
           {candidate.evidence.map(({ label, url }) => (
             <a
@@ -66,7 +68,7 @@ function CandidateRow({
               className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-accent underline decoration-current/25 underline-offset-4 hover:decoration-current sm:min-h-7"
             >
               {evidenceLabel(url, label)}
-              <span aria-hidden="true">↗</span>
+              <Icon name="external-link" />
             </a>
           ))}
         </div>
@@ -149,9 +151,7 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
         question="Which records are worth checking?"
         readAt={checked?.to}
       />
-      <p className="text-sm text-text-muted">
-        Hourly checks look back 24 hours. Review the evidence before confirming a lead.
-      </p>
+      <p className="text-sm text-text-muted">Leads to check, not confirmed problems.</p>
       {read.isPending ? (
         <p role="status" className="text-sm text-text-muted">
           Loading candidates…
@@ -207,7 +207,7 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
                         ? " · Read incomplete"
                         : check.hits
                           ? ` · ${check.hits} candidates returned`
-                          : " · No matching records; unknown"}
+                          : " · No matching records"}
                     </span>
                   </li>
                 ))}
@@ -222,7 +222,7 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
           {list.length === 0 ? (
             <p className="rounded-xl border border-border bg-surface p-4 text-sm text-text-muted">
               {checked
-                ? "No candidates to show. That does not establish that everything is normal."
+                ? "No candidates to show."
                 : "Candidates will appear here after the first read."}
             </p>
           ) : (
