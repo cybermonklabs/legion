@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -589,7 +591,7 @@ func restoredHead(ctx context.Context, run Runner, workspace Workspace) (string,
 		return "", err
 	}
 	head, _, _ := strings.Cut(strings.TrimSpace(parents.Stdout), "\n")
-	if !commitID.MatchString(head) {
+	if !commitid.Valid(head) {
 		return "", fmt.Errorf("workspace %s: jj printed no parent commit for its working copy: %q", workspace.Dir, parents.Stdout)
 	}
 	return head, nil
@@ -695,7 +697,7 @@ func gitHeadInView(view, name string) (string, bool, error) {
 		raw := strings.TrimSpace(entry[len(want)])
 		commit, hasPrefix := strings.CutPrefix(raw, `"`)
 		commit, hasSuffix := strings.CutSuffix(commit, `",`)
-		if !hasPrefix || !hasSuffix || !commitID.MatchString(commit) {
+		if !hasPrefix || !hasSuffix || !commitid.Valid(commit) {
 			return "", false, fmt.Errorf("jj's view records git's HEAD of %q at %q, which is no commit id", name, raw)
 		}
 		return commit, true, nil
