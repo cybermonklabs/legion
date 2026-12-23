@@ -406,7 +406,10 @@ func bootReadsBackfillStep(t *testing.T) {
 	at.preActivation = time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
 	seed(9)
 	seed(12)
-	testwait.Pause(time.Until(at.preActivation.Add(2 * time.Second)))
+	testwait.Until(t, "the pre-activation facts to be in the past", func() (time.Time, bool) {
+		now := time.Now()
+		return now, !now.Before(at.preActivation.Add(2 * time.Second))
+	})
 	at.activation = bootReadsLaneControl(t, binary, database.Pool, databaseURL, natsURL, contracts.LaneActivate, 1, "boot-reads-backfill-1")
 	if !at.activation.After(at.preActivation.Add(time.Second)) {
 		t.Fatalf("the activation is stored at %s, not after B10's and B13's facts of %s", at.activation, at.preActivation)
@@ -520,7 +523,10 @@ func bootReadsBackfillStep(t *testing.T) {
 	waitPast := func(activation time.Time) {
 		start := activation.Add(ciBackfillWait + 15*time.Second)
 		t.Logf("waiting until %s, more than %s after the latest activation's stored time %s, to start the next run", start.Format(time.RFC3339), ciBackfillWait, activation.Format(time.RFC3339Nano))
-		testwait.Pause(time.Until(start))
+		testwait.Until(t, "the activation to be old enough for backfill", func() (time.Time, bool) {
+			now := time.Now()
+			return now, !now.Before(start)
+		})
 	}
 	open := func(names ...string) map[string]bool {
 		allowed := map[string]bool{}
