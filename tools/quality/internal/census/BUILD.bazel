@@ -13,14 +13,12 @@ go_library(
 
 go_test(
     name = "census_test",
+    size = "small",  # keep
     srcs = [
         "census_test.go",
         "testmain_test.go",
     ],
-    data = [
-        "//:.gitattributes",  # keep
-    ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":census"],
     deps = ["//tools/quality/internal/testgit"],
 )

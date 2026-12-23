@@ -178,6 +178,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/tlstimeout",
         "@com_github_zricethezav_gitleaks_v8//config",
         "@com_github_zricethezav_gitleaks_v8//detect",
@@ -217,6 +218,7 @@ go_test_part(
     # in place of a value the runner's environment had to supply.
     tools = [
         "git",
+        "jj",
         "prepush_strace",
     ],
 )

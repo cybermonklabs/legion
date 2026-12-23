@@ -21,11 +21,11 @@ the go_test of the package compiled with the tag, which go_tagged_inner (//bazel
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
 under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
 sandbox under block-network, composed as every shell service owner's is (service_runner_test,
-//bazel/sh:defs.bzl). With tools (bazel/tools/defs.bzl's TOOLS) and no services, the runner runs
-under with-tools.sh (with_tools_test), which readies them first: bun_checkout publishes the declared
-Bun install into the checkout, under its lock, for a scenario whose tests bundle or run this tree's
-dispatch command there. With a deadline the whole run, the builds' preparation and the servers'
-start included, runs under //bazel/sh:deadline.sh, and the test is tagged deadline:<seconds>.
+//bazel/sh:defs.bzl). With tools (bazel/tools/defs.bzl's TOOLS), with-tools.sh readies them before
+the runner: bun_checkout publishes the declared Bun install into the checkout for a scenario
+whose tests bundle or run this tree's dispatch command there. With a deadline the whole run,
+including build preparation and service startup, runs under //bazel/sh:deadline.sh and the test
+is tagged deadline:<seconds>.
 
 Everything of the target is on the public test: its tags (no-sandbox where it prepares a build,
 and the class tag), its env, env_inherit, data, size, timeout and deadline. No test depends on
@@ -78,10 +78,8 @@ build the same app twice on every change to it.
 """
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
-# The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
-# in main's history, which no pin names.
 _PREPARED = ["previous"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
@@ -92,8 +90,6 @@ _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 _WRAPPER = "//bazel/go:wrapper.sh"
 
-# The Bun the rows run each build's `dispatch` command with (`bun dispatch.js`), first on the
-# inner's PATH.
 _BUN = "@bun//:bun"
 
 def _is_label(value):
@@ -145,10 +141,8 @@ def dispatch_build_test(
         TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
-      tools: tools of bazel/tools/defs.bzl's TOOLS that with-tools.sh readies before the runner:
-        bun and bun_checkout for a scenario whose tests bundle or run this tree's dispatch
-        command in the checkout, which reads the checkout's node_modules. None by default; a
-        scenario with services takes none.
+      tools: tools that with-tools.sh readies before the runner, such as bun and bun_checkout
+        when a scenario runs the checkout's Dispatch CLI and needs its node_modules.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
     if (tag == None) == (test == None):
@@ -168,8 +162,6 @@ def dispatch_build_test(
             fail("%s: %s names the build %s, which is neither a label nor one of %s" % (name, variable, build, ", ".join(_PREPARED)))
     if prepared and "no-sandbox" not in tags:
         fail("%s: the builds it prepares read the checkout's git history, so the target takes the tag no-sandbox" % name)
-    if tools and services:
-        fail("%s: tools and services are two runners (with_tools_test, service_runner_test); a scenario takes one" % name)
 
     runner_args = []
     files = []
@@ -193,7 +185,6 @@ def dispatch_build_test(
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
     else:
-        # Verbose, so the check reads the test's own pass from the inner's output.
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
         inner_args.append("-test.v=test2json")
@@ -205,10 +196,6 @@ def dispatch_build_test(
             inherited.append("LEGION_BASE_SHA")
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 
-    # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper
-    # to each attribute its inner sets, and passes on GO_TEST_RUN_FROM_BAZEL=1, the variable
-    # rules_go's go_test gives its test so that it changes to its package's directory. A target
-    # that prepares no build holds neither the preparation nor the pin that finds the checkout.
     checkout = ["//packages/envoy/scripts:dispatch_build_prepare", "//:bazel_pins"] if prepared else []
     for label in data + held + files + runner_tools + [inner, _RUNNER] + checkout + _inner_data(inner):
         if label not in files:
@@ -231,11 +218,18 @@ def dispatch_build_test(
             deadline_test(src = _RUNNER, **attributes)
         return
 
-    # The servers start inside the sandbox under block-network, through the composition every
-    # shell service owner shares (service_runner_test): the target reads no job's server.
+    runner = _RUNNER
+    if tools:
+        declared = tool_attributes(tools)
+        env.update(declared.env)
+        env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % _RUNNER
+        files = merge_data(files, declared.data)
+        inherited = [variable for variable in inherited if variable not in declared.env]
+        runner = "//bazel/tools:with-tools.sh"
+
     service_runner_test(
         name = name,
-        runner = _RUNNER,
+        runner = runner,
         args = runner_args,
         data = files,
         env = env,
@@ -337,8 +331,6 @@ def _dispatch_release_source_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
-        # No PATH of the host's beyond the system directories (git, tar, find): the action puts the
-        # pinned Bun first, as bun, bunx and node, and runs the pinned go by its path.
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"requires-network": "1"},
         mnemonic = "DispatchReleaseSource",
@@ -405,10 +397,6 @@ def _dispatch_release_build_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
-        # No PATH of the host's beyond the system directories (git, tar, sha256sum): the action
-        # puts the pinned Bun, as bun, bunx and node, and the pinned go first. No requires-network:
-        # the sandbox gives it no network (--nosandbox_default_allow_network, .bazelrc), and it
-        # reads the commit, its install and its modules from source.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
@@ -494,7 +482,6 @@ def _dispatch_next_release_build_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
-        # No requires-network: the modules come from the declared tree alone.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
         progress_message = "Building release N+1 of this tree for %{label}",

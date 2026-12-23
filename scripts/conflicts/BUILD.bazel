@@ -1,11 +1,30 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the conflict measurement script's lint (`bunx biome check --error-on-warnings
-# --diagnostic-level=warn --max-diagnostics=none scripts/conflicts` from the root), with the root
-# biome.json and .gitignore, which its vcs.useIgnoreFile reads.
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(["__tests__/*.test.ts"]),
+    bun_args = ["scripts/conflicts/__tests__"],
+    data = [
+        "__fixtures__/after.json",
+        "__fixtures__/window.json",
+        "analyse.ts",
+        "git.ts",
+        "github.ts",
+        "measure.ts",
+        "render.ts",
+        "summary.ts",
+        "types.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -21,10 +40,9 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Job test-arm64: the conflict measurement script's typecheck (`bunx tsc --noEmit -p
-# scripts/conflicts` from the root, whose manifest pins TypeScript and Bun's types).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -38,5 +56,4 @@ bun_script_test(
     tools = ["node"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

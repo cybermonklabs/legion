@@ -1,6 +1,12 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-exports_files(["packages.lock.json"])
+exports_files([
+    "bubblewrap.lock.json",
+    "patch.lock.json",
+    "postgresql.lock.json",
+    "tar.lock.json",
+    "tmux.lock.json",
+    "zsh.lock.json",
+])
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

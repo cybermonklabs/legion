@@ -1,64 +1,4 @@
 #!/usr/bin/env bash
-# The runner of the Bun test targets (bazel/bun/defs.bzl): runs a command in a copy of the files
-# the target declares, so a file it does not declare is not there and the read fails.
-#
-# A copy and not the runfiles tree: Bun resolves a module to its real path, and a runfiles entry
-# is a link into the source tree, so in the runfiles tree every import reads the checkout and the
-# sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
-#
-# Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
-# The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
-# the one, from the root, the command runs in. A command whose first word is `bun` runs the
-# pinned Bun. Options:
-#   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
-#                         command (one `bun test`, or a `bun run` of a script that is one `bun
-#                         test`: Bun gives the flags to the script's last command)
-#   --check PATH          once the command has passed, run PATH (a runfiles path, as the Bun's)
-#                         over that report, `PATH $XML_OUTPUT_FILE`, from the command's directory
-#                         with the command's environment; the test fails with the check's status
-#                         when the check fails, and the check never runs after a failed command.
-#                         Takes --junit
-#   --tmpdir-left-empty   fail when the command leaves anything in its own $TMPDIR
-#   --output-file PATH    keep this file, relative to the command's directory, in Bazel's
-#                         $TEST_UNDECLARED_OUTPUTS_DIR after the command, pass or fail; repeatable
-#   --checkout            run in the checkout itself, with no copy and no install: for a target
-#                         tagged no-sandbox that reads git's index of the whole tree (its data is
-#                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
-#                         .bazelversion runfile links to
-#   --git-index PATH      make the copy a git repository whose index holds each path the runfiles
-#                         file PATH lists that the copy holds: the target's declared source files
-#                         (bazel/bun/defs.bzl's <name>_tracked), for tests that ask git which files
-#                         the checkout tracks (`git ls-files`), where a copy is no repository, and
-#                         for a $BUN_RUNNER_BEFORE that commits the copy (git add writes each file's
-#                         object). The checkout's own index is never read
-#   --git-index-ids       with --git-index, index each file by its object id and stat data alone
-#                         and write no object (git update-index --add --info-only): what git reads
-#                         from the index and the copy's files (ls-files, ls-files -s, a work-tree
-#                         grep, status, diff-files) works; what reads a blob back (show, cat-file,
-#                         diff of a changed file in any form, grep --cached, which exits 1 as for
-#                         no match, stash, write-tree, a commit) fails. For a target that only
-#                         lists or greps a large tree, where git add's compressed object of each
-#                         file is the setup's largest cost (INFRA-7852)
-#   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
-#                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
-#                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
-#                         <name>_runfile_kinds)
-#   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
-#                         where the filesystem allows it and copied where it does not, in place of
-#                         the one link to it: for tests that hold what a build reads to paths
-#                         inside the repository's root, which a store outside the copy is not
-#   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
-#                         files are each at their path from the root: copy them onto the copy's
-#                         root, in place of the directory itself, before the install and
-#                         $BUN_RUNNER_BEFORE; repeatable. A browser spec group's inputs
-#                         (packages/dispatch/e2e/import-closure.bzl) are such a directory
-# $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
-# command, with the same environment: a step a target's tests need first (a build in the copy).
-# BUN_RUNNER_RUNFILE_ONLY_<name> names a declared rlocationpath consumed from TEST_SRCDIR,
-# not the copy: a file a Bazel action wrote. Its _main path is omitted from the copy. One that
-# --runfile-kinds lists as a source file, which the copy would then hide, is refused, and so is one
-# it does not list, however the runfiles tree holds the file (a link or a real file).
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
@@ -133,7 +73,6 @@ fi
 shift
 
 checkout_root() {
-  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
   local pins
   pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
   dirname "$pins"
@@ -146,10 +85,6 @@ if [ "$checkout" = true ]; then
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
-  # These declared runfiles are read through TEST_SRCDIR, not from the copy: copying them into the
-  # synthetic Git tree makes every tree_key hash their large contents. Each must be a file an
-  # action wrote, by the kind Bazel gave it (--runfile-kinds), whatever the runfiles tree makes of
-  # it: a source file, which leaving it out would hide from the copy, is refused.
   excludes=()
   runfile_only=()
   while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
@@ -194,8 +129,6 @@ else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
-  # A build output is read-only: the copies take default modes, and -f replaces a read-only file
-  # the copy holds already, so the steps after this one can write beside them.
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
@@ -203,9 +136,6 @@ fi
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
-  # A linked worktree's .git is a file naming the checkout's own git directory: `git init` here
-  # would reinitialize that repository and the index below would be the checkout's. //:all_files
-  # leaves it out; a copy that holds one anyway is refused.
   if [ -e "$ws/.git" ] || [ -L "$ws/.git" ]; then
     echo "runner.sh: --git-index: the copy holds .git, which would make it the checkout's own repository" >&2
     exit 2
@@ -222,10 +152,6 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
 if [ "$deps_manifest" != - ]; then
   deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
   mkdir -p "$ws/node_modules"
@@ -250,33 +176,17 @@ if [ "$deps_manifest" != - ]; then
 fi
 
 export HOME="$TEST_TMPDIR/home"
-# TMPDIR is a short directory of this run's own under /tmp, as CI's steps run with the runner's
-# /tmp: a Unix socket's path holds at most 107 bytes, and $TEST_TMPDIR's path alone can pass that;
-# and it is a directory, not a link, since scripts that resolve their paths (pwd -P) must name
-# the path the tests name. The sandbox's /tmp is the run's own; the directory goes when the
-# runner ends.
 mkdir -p "$HOME"
 TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
 trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
-# Playwright keeps its transform cache at /tmp/playwright-transform-cache-<uid> on Linux, whatever
-# TMPDIR says, and each write there first deletes its path's entries; the targets Bazel runs at
-# once outside the sandbox read each other's half-written entries (ENOENT in a listing), so each
-# run keeps its own.
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
 export BUN_INSTALL_CACHE_DIR="$TEST_TMPDIR/bun-cache"
 export DO_NOT_TRACK=1
 export NO_COLOR=1
-# A package script or a test that runs `bun` or `bunx` runs this Bun, the one .bun-version pins:
-# Bun reads its name off argv[0], so a link named bunx is `bun x`.
 mkdir -p "$TEST_TMPDIR/bin"
 ln -s "$bun" "$TEST_TMPDIR/bin/bun"
 ln -s "$bun" "$TEST_TMPDIR/bin/bunx"
-# The rest of PATH is the one the test started with, less its relative entries: Bazel's
-# test-setup.sh puts `.` first on it (for a test at the top of the tree), and a relative entry
-# names whichever directory a process is in, so the command would run what its own directory
-# holds. The PATH a CI step runs with has none, and the skill scenarios' rig refuses a pane PATH
-# that holds one (packages/pi-legion/scripts/skill-scenarios/controller-p0-world-check.ts).
 absolute=$TEST_TMPDIR/bin
 IFS=: read -ra entries <<<"$PATH"
 for entry in "${entries[@]}"; do

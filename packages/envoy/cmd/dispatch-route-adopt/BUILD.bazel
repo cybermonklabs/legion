@@ -23,11 +23,19 @@ go_binary(
 
 go_test(
     name = "dispatch-route-adopt_test",
-    timeout = "long",  # keep
+    size = "small",
     srcs = ["adopt_test.go"],
-    data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    data = [
+        "testdata/main_routes_shapes.go.txt",
+        "testdata/main_routes_table.go.txt",
+        "testdata/old_read_classes.go.txt",
+        "testdata/old_routes_shapes.go.txt",
+        "testdata/old_routes_table.go.txt",
+    ],
     embed = [":dispatch-route-adopt_lib"],
     tools = ["jj"],  # keep
-    deps = ["//packages/envoy/testexec"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+    ],
 )

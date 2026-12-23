@@ -56,14 +56,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The generator's tsconfig.json, which packages/dispatch's e2e/__tests__/manifest-resolution.test.ts
-# reads as tsc does (//packages/dispatch:bun_test_harness).
-# keep
-exports_files(
-    ["tsconfig.json"],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 # Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
@@ -78,9 +70,10 @@ harness_test(
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
 # package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
 # the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
-# pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
-# the pinned Bun. The bun_checkout tool publishes its install into the checkout first. The
-# base's modules need not be in the declared module proxy.
+# pmdoc at the base from git and at the head with the declared Go SDK (GOWORK=off). The base can
+# fetch modules that are absent from the current tree's proxy, so the target stays external.
+# bun_checkout publishes the declared install before Bun reads the corpus. At the head,
+# pmdoc_go_srcs includes the embedded schema and test_files includes the corpus.
 tool_step_test(
     name = "differential",
     command = [
@@ -110,6 +103,7 @@ tool_step_test(
     tools = [
         "bun",
         "bun_checkout",
+        "go_sdk",
     ],
 )
 

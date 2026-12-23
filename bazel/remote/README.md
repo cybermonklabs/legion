@@ -20,8 +20,10 @@ It holds:
 - `build:remote --remote_executor=grpcs://<executor>.internal.example:443`, the service's address.
 - `build:remote --remote_instance_name=<instance>`, the instance the service runs this repository's actions under.
 - One credential route: `build:remote --credential_helper=<executor>.internal.example=<path to a helper>`, or `build:remote --tls_client_certificate=<path>` with `build:remote --tls_client_key=<path>`.
-- `test:remote --test_env=LEGION_RUNNER_TOOLS=<identity>`, `test:remote --test_env=LEGION_SERVICE_IMAGES=<identity>` and `test:remote --test_env=LEGION_SERVICE_SETTINGS=<identity>`: the identities of the executor's tools, of the container image its actions run in, and of that container's settings, in the encoding `tools/bazelci/cmd/runtime-inputs` writes for a CI leg.
-  These optional values put an operator's executor identity into the remote test key. The repository's CI configuration, by contrast, does not add a runner-wide tool digest.
+- `test:remote --test_env=LEGION_PLATFORM=<digest>` when the client runs local-only test actions with system programs.
+- `test:remote --test_env=LEGION_SERVICE_IMAGES=<identity>` and `test:remote --test_env=LEGION_SERVICE_SETTINGS=<identity>` for a test's service image and settings.
+
+Put the pinned executor image in the execution platform so a change to the image changes remote action keys.
 
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
@@ -57,3 +59,4 @@ Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends a
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 So on every route the test selection refuses such a test and names it, and a pull request that adds one fails before a runner's staging would run it on the runner's own host.
+The one exception is `no-remote-exec` on a `requires-docker` or `requires-userns` test: `bazel/sh/defs.bzl`'s `test_tags` adds it to each such test and to no other, so the test runs where the CI job runs, on a leg that starts the test Docker or allows user namespaces, and the `docker=1` and `userns=1` pools take none of them.

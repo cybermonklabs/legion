@@ -15,6 +15,7 @@ go_library(
         "config.go",
         "created.go",
         "fetch.go",
+        "gitcache.go",
         "gitworktree.go",
         "jjgit.go",
         "origin.go",
@@ -33,6 +34,8 @@ go_library(
         "steps.go",
         "taskcopylock.go",
         "verified_history.go",
+        "virtual.go",
+        "virtual_fetch.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
@@ -51,6 +54,10 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwsv1",
+        "//packages/daemon/stockgit",
+        "//packages/envoy/commitid",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "//packages/envoy/programfile",
@@ -95,6 +102,10 @@ go_test(
         "review_object_test.go",
         "review_prepare_test.go",
         "reviewclone_test.go",
+        "sha256_bookmark_steps_test.go",
+        "sha256_cache_sources_test.go",
+        "sha256_repository_test.go",
+        "sha256_workspace_steps_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
         "start_at_branch_lifecycle_test.go",
@@ -108,6 +119,14 @@ go_test(
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
         "verified_history_test.go",
+        "virtual_gitcache_test.go",
+        "virtual_gitworktree_test.go",
+        "virtual_halfbuilt_test.go",
+        "virtual_kept_test.go",
+        "virtual_refs_test.go",
+        "virtual_retry_test.go",
+        "virtual_test.go",
+        "virtual_treeless_test.go",
         "work_test.go",
         "workspace_test.go",
     ],
@@ -115,9 +134,11 @@ go_test(
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "@bubblewrap//:bwrap",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workspace"],
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
     tags = ["x86_64"],
     # The workspace's reads need Git's --no-lazy-fetch, which older host Git refuses.
     tools = [
@@ -142,6 +163,9 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwstest",
+        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

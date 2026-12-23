@@ -24,7 +24,6 @@ cd "$work/src"
 bash packages/envoy/scripts/forced-order.sh -C "$module" -compile "$out" "$@"
 """
 
-# The linked suite's race build needs two CPU slots and up to 3,300 MB.
 def _build_resources(_os, _inputs):
     return {"cpu": 2, "memory": 3300}
 

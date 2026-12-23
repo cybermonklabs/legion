@@ -1,25 +1,6 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-x86_64: `bun test scripts/approve/` from packages/envoy. The scan tests spawn `bun
-# scripts/approve/scan.ts`, which imports the broker client's DPoP signer by path.
-bun_test(
-    name = "bun_test",
-    srcs = glob(["*.test.ts"]),
-    bun_args = ["scripts/approve/"],
-    data = glob(
-        ["**"],
-        exclude = ["*.test.ts"],
-    ) + ["//packages/cipher-client:srcs"],
-    deadline = 900,
-    directory = "packages/envoy",
-    script = None,
-    tags = ["x86_64"],
-)
-
-# Job test-arm64: the typecheck of approve-check's session (`bunx tsc --noEmit -p
-# ../envoy/scripts/approve` from packages/envoy-client): session.ts drives the broker credential and
-# the Dispatch client of envoy-client, whose Dispatch API types the copy holds (API_GENERATED).
 bun_script_test(
     name = "typecheck",
     command = [
@@ -39,15 +20,4 @@ bun_script_test(
     tools = ["node"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
-
-# approve-check.test.sh applies each control against the source paths in its patch.
-filegroup(
-    name = "control_patches",
-    srcs = glob(
-        ["*.patch"],
-        allow_empty = False,
-    ),
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-)

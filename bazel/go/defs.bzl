@@ -17,15 +17,16 @@ Gazelle reads as false. A step that reads every non-test Go file of a module hol
 the module's directory, which holds the `go_files` of every package under it outside a Go module
 of its own below it, and what those packages' Go targets read besides (`go_tree_srcs`).
 
-all_files() declares the three aggregates of every package, and every package calls it: through
+The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
+Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
+
+all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
 Each aggregate holds its package's own files and the aggregate of each subpackage directly below
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
 through its own all_files().
 
-Each also declares its package's `test_files`, once: every file of the package but its BUILD file
-and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
-document under testdata or another directory is a fixture and stays).
+Each also declares its package's `test_files`, once: its `.go` files and files under `testdata/`.
 
 Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
@@ -34,16 +35,12 @@ package that gains its first such file gets the test with no edit.
 go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. The bytes of the package's BUILD file and top-level documents
-are no input of a Go test of the package that does not name them in its data (the file, or
-:all_files): an edit to a document, or to a part of the BUILD file no rule of the test reads (a
-comment, another target), changes no such test's key, while an edit to the test's own attributes
-(its args, deps or data) still does, and an external test still runs on every route that requests
-it. A test that lists its own directory lists only the files it reads (filepath.Glob("*.go") for
-its Go files, which test_files holds), since a listing of everything would see fewer files and
-could pass having read less; a file test_files leaves out, it names in its data. Bazel reads the
-pin as no label, so this is how a change to it reaches every Go test, and its runfile is where a
-test that runs in the checkout finds the checkout (packages/envoy/testcheckout).
+finds it there only through data. Files outside these defaults, such as a fixture alongside the
+test, belong in the data of the test that reads them. A test that lists its own directory lists
+only what it reads (for example, `filepath.Glob("*.go")`), so a narrower runfiles tree cannot make
+it silently pass after reading less. `.bazelversion` has no implicit input edge: declaring
+`//:bazel_pins` makes pin changes reach every Go test and gives tests that run in the checkout a
+way to find it (packages/envoy/testcheckout).
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
@@ -61,10 +58,8 @@ resolved, and fails when the largest process of the inner's tree passes the cap,
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
 
-go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
-go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
-loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers, with a
-part of its own for the census tests that stat the module's files, whose data is their paths alone.
+go_analysis_test is the go_test of a package of analyzers, with a part of its own for tests that
+stat the module's file paths.
 
 A wrapped go_test: a test with services, tools, a memory cap, a deadline, a check or a tag, and
 go_tagged_test.
@@ -100,7 +95,6 @@ and that reader reads either).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
-load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
@@ -112,9 +106,12 @@ load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
+load("//tools:source_checks.bzl", "tools_source_checks")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -209,15 +206,12 @@ def _services_of(test):
 # the context keeps, so a package whose kept file this leaves out fails that check.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
-# The files of a package that no Go test holds unless it names them in its data: its BUILD file and
-# its top-level documents. A glob's * stops at a slash, so a document under testdata stays a
-# fixture of the package's tests.
-TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
+def all_files(include_sleep_rule = True):
+    """The package's filegroups and their recursive aggregates, once.
 
-def all_files():
-    """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
-    and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
+    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope,
+    unless include_sleep_rule is False.
+    """
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -231,10 +225,9 @@ def all_files():
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("test_files"):
-        # Empty where the package holds only its BUILD file and documents.
         native.filegroup(
             name = "test_files",
-            srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
+            srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_files"):
@@ -244,12 +237,20 @@ def all_files():
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("go_import_files"):
+        native.filegroup(
+            name = "go_import_files",
+            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
     if not native.existing_rule("tree"):
         _aggregates()
-    if not native.existing_rule("sleep_rule"):
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()
+    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
+        tools_source_checks()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
@@ -268,11 +269,28 @@ def _aggregates():
         srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
         visibility = ["//visibility:public"],
     )
+    native.filegroup(
+        name = "go_import_tree",
+        srcs = [":go_import_files"] + [prefix + sub + ":go_import_tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
 
     # A go.mod of this package below its own directory starts a Go module of its own, whose
     # packages are none of this go_tree's; a subpackage that holds a go.mod gives nothing through
     # its go_subtree.
     modules = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
+    module = vet_module(package)
+    if module:
+        vet_targets(
+            name = "vet_inputs",
+            children = [
+                prefix + sub + ":vet_inputs_tree"
+                for sub in below
+                if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in modules])
+            ],
+            visibility = ["//" + module + ":__subpackages__"],
+        )
+
     native.filegroup(
         name = "go_tree",
         srcs = [":go_files", ":go_tree_srcs"] + [
@@ -356,6 +374,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
     all_files()
+    vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
@@ -468,14 +487,21 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         # The deal of the inner's tests over its shards, held: each test the binary lists runs in
         # exactly one shard (bazel/go/shard-partition-check.sh). It holds the inner, so it carries
         # the inner's data and env, as every test that runs an inner does (bazel/test-inventory.sh).
-        sh_test(
+        # Listing runs TestMain, so it needs the same command-line tools as the shards.
+        checker = "//bazel/go:shard-partition-check.sh"
+        partition = dict(
             name = name + "_shards_test",
-            srcs = ["//bazel/go:shard-partition-check.sh"],
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
+            # List the same architecture's race binary that the shards run.
+            tags = [tag for tag in tags if tag == "x86_64"],
             target_compatible_with = attrs.get("target_compatible_with"),
         )
+        if tools:
+            with_tools_test(test = checker, tools = tools, **partition)
+        else:
+            sh_test(srcs = [checker], **partition)
 
 def _public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None):
     """The public tests that run the go_test `inner` with inner_args: one, `name`, or with shards
@@ -586,13 +612,6 @@ def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
     `^(A|B)$`; the `$` is written `$$`, since Bazel expands make variables in a test's args."""
     return "^(" + "|".join(names) + ")$$"
-
-# The args of a go_test_part that runs every benchmark of its package once and no test, so a
-# benchmark that fails or does not finish fails CI: BenchmarkKeystrokeOnTheFixtureBesideReads
-# waited out its binary's deadline for five days before INFRA-7430 found it, since CI ran no
-# benchmark. `$$` is `$`, as in anchored. Which packages have such a part:
-# docs/testing/running-tests-with-bazel.md#benchmarks-a-gate-reads.
-BENCH_ONCE = ["-test.run", "^$$", "-test.bench", ".", "-test.benchtime", "1x"]
 
 # Parts inherit user env and build attributes from the inner, and run attributes from the public
 # test. The public test's env also holds generated tool variables: inheriting those would give a
@@ -790,7 +809,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         target_compatible_with = target_compatible_with,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -809,6 +828,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       deadline: the hard outer deadline, in whole seconds.
       check: the label of an executable run over the inner's output once it passes.
       images: the images it loads, `of`'s unless it names its own ([] for none; go_test_part).
+      shards: the count of its shards, as go_test's shards.
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
@@ -832,9 +852,9 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
-def go_tagged_inner(name, of, tag, data = None):
+def go_tagged_inner(name, of, tag, data = None, visibility = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name
     (`<its public test>_inner`), `of`'s sources, dependencies, embedded library, data, x_defs,
     gc_goopts and target_compatible_with (its inner's, for a wrapper) compiled with
@@ -845,16 +865,18 @@ def go_tagged_inner(name, of, tag, data = None):
       name: the inner go_test's name.
       of: the go_test whose package's tests it compiles.
       tag: the build tag.
-      data: the files the tag's tests read, in place of `of`'s data, with the package's all_files
-        and //:bazel_pins added, as go_tagged_test adds them: `of`'s data serves every tag's tests
-        and makes a test that reads less rerun on a change to what only the others read.
+      data: None inherits `of`'s data. An explicit list always gets //:bazel_pins and gets the
+        package's all_files if nonempty. Use [] when the wrapper supplies the runtime inputs.
+      visibility: the packages allowed to use the inner directly.
     """
     _, build = _of(name, of)
     if data == None:
         data = build["data"]
     else:
-        all_files()
-        data = data + [":all_files", "//:bazel_pins"]
+        if data:
+            all_files()
+            data = data + [":all_files"]
+        data = data + ["//:bazel_pins"]
     _go_test(
         name = name,
         srcs = build["srcs"],
@@ -867,6 +889,7 @@ def go_tagged_inner(name, of, tag, data = None):
         gotags = [tag],
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner", "manual"],
+        visibility = visibility,
     )
 
 def _vet_each_tag_set(goos, goarch, tool):

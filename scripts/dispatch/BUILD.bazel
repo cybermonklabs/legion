@@ -1,9 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# What the census scripts import beside their directory: envoy-client's Dispatch client and its
-# test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
-# document route-answers.ts reads, and @legion/test-fixtures.
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
@@ -13,12 +10,9 @@ _DATA = glob(
     "//packages/test-fixtures:srcs",
 ]
 
-# Job test-arm64: the Dispatch census script's test (`bun test scripts/dispatch` from the root). Its
-# test imports envoy-client's route-answers.ts, which reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/dispatch"],
     data = _DATA,
@@ -27,10 +21,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the Dispatch census script's lint (`bunx biome check --error-on-warnings
-# --diagnostic-level=warn --max-diagnostics=none scripts/dispatch` from the root).
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -46,10 +39,9 @@ bun_script_test(
     tools = ["node"],
 )
 
-# Job test-arm64: the Dispatch census script's typecheck (`bunx tsc --noEmit -p scripts/dispatch`
-# from the root), over the Dispatch API's generated types (API_GENERATED).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -67,5 +59,4 @@ bun_script_test(
     tools = ["node"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

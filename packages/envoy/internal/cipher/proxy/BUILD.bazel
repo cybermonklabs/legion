@@ -170,8 +170,3 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
-
-exports_files(
-    ["dpop.go"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-)

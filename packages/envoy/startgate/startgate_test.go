@@ -3,6 +3,7 @@ package startgate
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -129,14 +130,19 @@ func (f fixture) args() []string { return []string{f.store, testServer, f.pod, f
 // volume mounts is run.
 func eachShell(t *testing.T, test func(t *testing.T, sh []string)) {
 	t.Helper()
+	eachShellWithScript(t, Script, test)
+}
+
+func eachShellWithScript(t *testing.T, script string, test func(t *testing.T, sh []string)) {
+	t.Helper()
 	t.Run("command string", func(t *testing.T) {
 		t.Parallel()
-		test(t, []string{"/bin/sh", "-c", Script, "start-gate"})
+		test(t, []string{"/bin/sh", "-c", script, "start-gate"})
 	})
 	t.Run("script file", func(t *testing.T) {
 		t.Parallel()
 		file := filepath.Join(t.TempDir(), "start-gate")
-		if err := os.WriteFile(file, []byte(Script), 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(script), 0o644); err != nil {
 			t.Fatalf("write the script to %s: %v", file, err)
 		}
 		test(t, []string{"/bin/sh", file})
@@ -155,8 +161,17 @@ type gate struct {
 // startGate runs the gate through sh with args. It is killed when the test ends.
 func startGate(t *testing.T, sh []string, args ...string) *gate {
 	t.Helper()
+	return runGate(t, gateCommand(t, sh, args...))
+}
+
+func gateCommand(t *testing.T, sh []string, args ...string) *exec.Cmd {
+	t.Helper()
+	return exec.CommandContext(testwait.Context(t), sh[0], slices.Concat(sh[1:], args)...)
+}
+
+func runGate(t *testing.T, cmd *exec.Cmd) *gate {
+	t.Helper()
 	g := &gate{done: make(chan struct{})}
-	cmd := exec.CommandContext(testwait.Context(t), sh[0], slices.Concat(sh[1:], args)...)
 	cmd.Stdout = &g.log
 	cmd.Stderr = &g.log
 	if err := cmd.Start(); err != nil {
@@ -180,20 +195,65 @@ func (g *gate) passed(t *testing.T, what string) string {
 	return g.log.String()
 }
 
-// awaitWaiting waits for the gate's line that it waits on the store at storeDir, and fails the
-// test if the gate ends first: no test gives it a release before that line.
-func (g *gate) awaitWaiting(t *testing.T, storeDir string) {
+// Stop at the first poll until the test advances it. A second poll means the
+// first one did not observe the release.
+const controlledPoll = `
+poll_started=
+sleep() {
+	[ -z "$poll_started" ] || exit 1
+	poll_started=yes
+	printf . >&3 || exit 1
+	IFS= read -r step || exit 1
+}
+`
+
+func startGateAtPoll(t *testing.T, sh []string, args ...string) (*gate, io.Writer) {
 	t.Helper()
-	want := waitsLine(storeDir)
-	testwait.Until(t, "the gate's line "+strconv.Quote(want), func() (string, bool) {
-		select {
-		case <-g.done:
-			t.Fatalf("the gate ended with %v before any release; it logged:\n%s", g.err, g.log.String())
-		default:
+	cmd := gateCommand(t, sh, args...)
+	step, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = step.Close() })
+	ready, notify, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ready.Close(); _ = notify.Close() })
+	cmd.ExtraFiles = []*os.File{notify}
+	g := runGate(t, cmd)
+	if err := notify.Close(); err != nil {
+		t.Fatal(err)
+	}
+	atPoll := make(chan error, 1)
+	go func() {
+		var signal [1]byte
+		_, err := io.ReadFull(ready, signal[:])
+		atPoll <- err
+	}()
+	if err := testwait.Receive(t, "the gate to reach its first poll", atPoll); err != nil {
+		t.Fatalf("the gate did not poll: %v; it logged:\n%s", err, g.log.String())
+	}
+	return g, step
+}
+
+func requireReleaseFields(t *testing.T, log, source, file, id, store string) {
+	t.Helper()
+	waited := false
+	for line := range strings.Lines(log) {
+		line = " " + strings.TrimSpace(line) + " "
+		if !strings.Contains(line, " server="+testServer+" ") || !strings.Contains(line, " store_dir="+store+" ") {
+			continue
 		}
-		logged := g.log.String()
-		return logged, slices.Contains(strings.Split(logged, "\n"), want)
-	})
+		if !strings.Contains(line, " source=") {
+			waited = true
+		}
+		if waited && strings.Contains(line, " source="+source+" ") && strings.Contains(line, " file="+file+" ") &&
+			strings.Contains(line, " recovery_id="+id+" ") {
+			return
+		}
+	}
+	t.Fatalf("the gate did not report waiting and then taking %s release %q from %s for %s:\n%s", source, id, file, store, log)
 }
 
 // requireWaitedThenReleased fails the test unless log is the gate's line that it waits on the
@@ -282,60 +342,49 @@ func TestAStoreThatHoldsDataPassesAtOnceAndIsLeftAsItWas(t *testing.T) {
 	})
 }
 
-// An empty store waits at the gate, which says so at once, until the pod's release file holds a
-// recovery id, written only once the gate waits; the gate then passes, naming the id and the file,
-// and leaves the store as it was.
-func TestAnEmptyStoreWaitsUntilThePodsRelease(t *testing.T) {
+// An empty store waits for a nonblank release, reports its source and ID, and leaves the store intact.
+func TestAnEmptyStoreWaitsForARelease(t *testing.T) {
 	t.Parallel()
-	eachShell(t, func(t *testing.T, sh []string) {
-		f := newFixture(t)
-		emptyStore.build(t, f.store)
-		before := tree(t, f.store)
-		g := startGate(t, sh, f.args()...)
-		g.awaitWaiting(t, f.store)
-		const id = "recovery-pod-1"
-		release(t, f.pod, id+"\n")
-		log := g.passed(t, "the gate's pass once the pod's release holds "+id)
-		requireWaitedThenReleased(t, log, f.store, releasedLine("pod", f.pod, id, f.store))
-		requireUnchanged(t, f.store, before)
-		requireAbsent(t, f.bootstrap)
-	})
-}
-
-// With no store directory at all the gate waits as on an empty store, and takes the hub's bootstrap
-// release where the pod has none: it passes naming the bootstrap file and the id, and makes no
-// store directory and no pod release.
-func TestAnEmptyStoreTakesTheHubsBootstrapRelease(t *testing.T) {
-	t.Parallel()
-	eachShell(t, func(t *testing.T, sh []string) {
-		f := newFixture(t)
-		g := startGate(t, sh, f.args()...)
-		g.awaitWaiting(t, f.store)
-		const id = "recovery-bootstrap-1"
-		release(t, f.bootstrap, id+"\n")
-		log := g.passed(t, "the gate's pass once the bootstrap release holds "+id)
-		requireWaitedThenReleased(t, log, f.store, releasedLine("bootstrap", f.bootstrap, id, f.store))
-		requireAbsent(t, f.store, f.pod)
-	})
-}
-
-// A store whose jetstream directory holds only empty directories holds no data: the gate waits
-// until the pod's release, as on an empty store, and leaves those directories as they were.
-func TestAnEmptyJetStreamDirectoryIsAnEmptyStore(t *testing.T) {
-	t.Parallel()
-	eachShell(t, func(t *testing.T, sh []string) {
-		f := newFixture(t)
-		emptyJetStreamStore.build(t, f.store)
-		before := tree(t, f.store)
-		g := startGate(t, sh, f.args()...)
-		g.awaitWaiting(t, f.store)
-		const id = "recovery-pod-2"
-		release(t, f.pod, id+"\n")
-		log := g.passed(t, "the gate's pass once the pod's release holds "+id)
-		requireWaitedThenReleased(t, log, f.store, releasedLine("pod", f.pod, id, f.store))
-		requireUnchanged(t, f.store, before)
-		requireAbsent(t, f.bootstrap)
-	})
+	for _, row := range []struct {
+		name, source, id, text string
+		layout                 *storeLayout
+		blankReleases          bool
+	}{
+		{name: "empty store takes pod release", source: "pod", id: "recovery-pod-1", text: "recovery-pod-1\n", layout: &emptyStore},
+		{name: "absent store takes bootstrap release", source: "bootstrap", id: "recovery-bootstrap-1", text: "recovery-bootstrap-1\n"},
+		{name: "empty JetStream directories take pod release", source: "pod", id: "recovery-pod-2", text: "recovery-pod-2\n", layout: &emptyJetStreamStore},
+		{name: "blank releases wait for a trimmed ID", source: "pod", id: "recovery-pod-5", text: "\t recovery-\r\npod-5 \r\n", layout: &emptyStore, blankReleases: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			eachShellWithScript(t, controlledPoll+Script, func(t *testing.T, sh []string) {
+				f := newFixture(t)
+				if row.layout != nil {
+					row.layout.build(t, f.store)
+				}
+				if row.blankReleases {
+					writeFile(t, f.pod, " \t\r\n \r\n")
+					writeFile(t, f.bootstrap, "")
+				}
+				file, unused := f.pod, f.bootstrap
+				if row.source == "bootstrap" {
+					file, unused = f.bootstrap, f.pod
+				}
+				before := tree(t, f.store)
+				g, step := startGateAtPoll(t, sh, f.args()...)
+				release(t, file, row.text)
+				if _, err := io.WriteString(step, "\n"); err != nil {
+					t.Fatalf("advance the gate's poll: %v", err)
+				}
+				log := g.passed(t, "the gate to pass on the "+row.source+" release")
+				requireReleaseFields(t, log, row.source, file, row.id, f.store)
+				requireUnchanged(t, f.store, before)
+				if !row.blankReleases {
+					requireAbsent(t, unused)
+				}
+			})
+		})
+	}
 }
 
 // A release file that holds a recovery id when the gate starts passes an empty store at once, with
@@ -377,25 +426,6 @@ func TestAReleaseGivenBeforeTheStartPassesAtOnceThePodsFirst(t *testing.T) {
 			})
 		})
 	}
-}
-
-// A release file is read with every CR and LF removed and the blanks at both ends trimmed: one that
-// holds only those, or nothing at all, releases nothing, so the gate waits, and the id a release
-// then gives is the text between the blanks.
-func TestAReleaseIsReadWithoutItsLineEndsAndBlanks(t *testing.T) {
-	t.Parallel()
-	eachShell(t, func(t *testing.T, sh []string) {
-		f := newFixture(t)
-		emptyStore.build(t, f.store)
-		writeFile(t, f.pod, " \t\r\n \r\n")
-		writeFile(t, f.bootstrap, "")
-		g := startGate(t, sh, f.args()...)
-		g.awaitWaiting(t, f.store)
-		const id = "recovery-pod-5"
-		release(t, f.pod, "\t "+id+" \r\n")
-		log := g.passed(t, "the gate's pass once the pod's release holds "+id)
-		requireWaitedThenReleased(t, log, f.store, releasedLine("pod", f.pod, id, f.store))
-	})
 }
 
 // The gate refuses to run without each of its four arguments, given empty or not given, and with a

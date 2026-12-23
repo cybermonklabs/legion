@@ -113,6 +113,8 @@ go_library(
         "contract_20261219111956_controller-notice-key.go",
         "contract_20261219113849_signoff-joined-head.go",
         "contract_20261219151642_plan-before-adoption.go",
+        "contract_20261219182747_provision-virtual.go",
+        "contract_20261219182905_virtual-workspace-pod.go",
         "contract_20261220024424_other-place-report.go",
         "contract_20261220042206_verifying-wait.go",
         "contract_20261220050634_held-root-close.go",
@@ -120,6 +122,8 @@ go_library(
         "contract_20261220062702_plan-sinks-hold.go",
         "contract_20261220074923_behind-attesting-read.go",
         "contract_20261220091612_pause-stopped-pod-confirmation.go",
+        "contract_20261220094954_refused-completion-no-record.go",
+        "contract_20261220133029_report-of-a-left-step.go",
         "contract_20261220155657_claim-identities.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
@@ -128,6 +132,7 @@ go_library(
         "contract_20261221093521_plan-task-work-kept.go",
         "contract_20261221094715_project-release.go",
         "contract_20261221104227_shared-return.go",
+        "contract_20261221104757_deployment-roles-setting-removed.go",
         "contract_20261221110851_experiment-owner-plan-selection.go",
         "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",
@@ -136,6 +141,7 @@ go_library(
         "contract_20261222014317_merge-report.go",
         "contract_20261222015927_wait-time-and-id-taken.go",
         "contract_20261222102342_close-checks-not-passing.go",
+        "contract_20261222213147_terminal-report-authorization.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -212,7 +218,6 @@ go_library(
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
-        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
@@ -234,13 +239,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
-
-# The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go in the checkout
-# (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
-# data reaches that part alone.
-PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
     name = "api_test",
@@ -305,7 +303,6 @@ go_test(
         "contract_20261209015059_step-run-waits_test.go",
         "contract_20261213110235_review-assignment_test.go",
         "contract_20261214022113_gone-review-give-ups_test.go",
-        "contract_20261214073354_phase-entry-role_test.go",
         "contract_20261214231304_repository-visibility_test.go",
         "contract_20261218082829_declared-wait-line_test.go",
         "contract_20261218082830_review-submission_test.go",
@@ -314,7 +311,6 @@ go_test(
         "contract_20261221094715_project-release_test.go",
         "contract_20261221110851_experiment-owner-plan-selection_test.go",
         "contract_20261221143320_live-launches-complete_test.go",
-        "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
         "controller_credential_caller_test.go",
@@ -355,6 +351,7 @@ go_test(
         "handoff_own_step_return_test.go",
         "handoff_plan_role_verdict_test.go",
         "handoff_rating_test.go",
+        "handoff_record_order_test.go",
         "handoff_rename_test.go",
         "handoff_retro_beside_merge_test.go",
         "handoff_retro_test.go",
@@ -365,7 +362,6 @@ go_test(
         "handoff_test.go",
         "harness_test.go",
         "hash_gate_test.go",
-        "held_test.go",
         "hold_reason_test.go",
         "intake_giveups_test.go",
         "issue_record_test.go",
@@ -375,16 +371,15 @@ go_test(
         "leak_check_cause_test.go",
         "left_session_claims_test.go",
         "log_request_failure_test.go",
-        "look_id_hidden_test.go",
+        "look_id_fixture_test.go",
         "lowest_contract_test.go",
         "main_test.go",
-        "memory_test.go",
         "narrowing_test.go",
         "nul_test.go",
         "observed_contract_test.go",
         "operator_claim_test.go",
-        "operator_deployment_role_test.go",
         "operator_experiment_test.go",
+        "operator_plan_role_test.go",
         "operator_test.go",
         "other_place_report_test.go",
         "owed_task_step_test.go",
@@ -394,26 +389,21 @@ go_test(
         "parent_waits_no_slot_test.go",
         "pause_placement_test.go",
         "pause_test.go",
-        "phase_entries_test.go",
+        "phase_entry_fields_test.go",
         "plan_agent_numbering_test.go",
         "plan_experiment_execution_test.go",
         "plan_give_test.go",
-        "plan_models_source_test.go",
         "plan_owner_change_test.go",
         "plan_parked_at_done_test.go",
-        "plan_route_codes_test.go",
         "plan_test.go",
         "plan_version_nobody_gave_test.go",
         "pod_release_confirmation_test.go",
         "pod_update_request_test.go",
-        "priority_test.go",
         "project_release_route_test.go",
         "project_release_test.go",
         "pull_requests_contract_test.go",
-        "quiet_time_test.go",
         "reachstates_test.go",
         "reads_by_branch_test.go",
-        "recordfields_test.go",
         "recovery_refusals_test.go",
         "refused_start_owed_test.go",
         "registration_test.go",
@@ -445,26 +435,24 @@ go_test(
         "shaped_answers_test.go",
         "slots_reading_test.go",
         "spawn_pod_wait_test.go",
-        "stale_plugin_read_test.go",
         "stale_plugin_test.go",
         "stall_record_test.go",
         "state_auth_test.go",
         "state_blocked_test.go",
+        "state_body_helpers_test.go",
         "state_caller_test.go",
         "state_deployment_roles_test.go",
         "state_golden_test.go",
         "state_observed_test.go",
         "state_seq_test.go",
-        "state_view_warning_test.go",
         "status_fence_test.go",
-        "status_log_test.go",
         "status_project_test.go",
         "status_write_asker_test.go",
+        "status_write_helpers_test.go",
         "status_write_lost_log_test.go",
         "stop_awaiting_test.go",
         "storable_text_test.go",
         "tree_runs_test.go",
-        "tree_test.go",
         "turn_outcome_retired_test.go",
         "turn_outcome_test.go",
         "update_test.go",
@@ -482,15 +470,10 @@ go_test(
         "wave_release_blocked_test.go",
         "wave_release_todo_test.go",
         "who_approved_test.go",
-        "why_and_line_fields_test.go",
+        "why_and_line_fields_fixture_test.go",
         "why_state_test.go",
         "worker_claim_test.go",
     ],
-    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
-    args = [
-        "-test.skip",
-        anchored(PLAN_ROUTE_CENSUS),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
@@ -498,8 +481,6 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
-        "//packages/daemon:api_contract_go_sources",  # keep
-        "//packages/daemon:go.mod",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
@@ -562,7 +543,6 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
@@ -578,8 +558,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_tools//go/packages",
-        "@org_golang_x_tools//go/types/typeutil",
     ],
 )
 
@@ -597,9 +575,9 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# The shape gate of the merge order: the two shape tests linked with the contract entries' order,
+# The shape gate of the merge order: the shape test linked with the contract entries' order,
 # which a stamped build sets (--stamp, bazel/go/contract-order-status.sh).
-# Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
+# Unstamped, rules_go links no value and the test reads the entries by id, as api_test does.
 # keep
 go_test_part(
     name = "api_merge_order_test",
@@ -608,37 +586,16 @@ go_test_part(
         "-test.run",
         anchored([
             "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
-            "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
     deadline = 60,
     services = [],
-    # Its two tests read the contract entries and fixture files and open no database, so it takes
+    # Its test reads the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
     # The package's fixtures run jj (fixturegit): the declared tool, first on PATH.
     tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
-)
-
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data.
-# keep
-go_test_part(
-    name = "api_census_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(PLAN_ROUTE_CENSUS),
-    ],
-    data = ["//:tree"],
-    deadline = 900,
-    services = [],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

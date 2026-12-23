@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "repocache_test",
+    size = "medium",  # keep
     srcs = [
         "bucket_test.go",
         "listed_packs_test.go",
@@ -40,10 +41,11 @@ go_test(
         "server_test.go",
         "verified_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":repocache"],
-    # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go), and
-    # TestMain's fixtures run jj, the declared tool; they start no NATS server.
+    # Separate processes run the Git and storage cases, which share state within one process.
+    shards = 6,  # keep
+    # TestMain probes Git and jj; the tests also run stat and /bin/sh, but start no NATS server.
     tags = [
         "x86_64",
     ],  # keep

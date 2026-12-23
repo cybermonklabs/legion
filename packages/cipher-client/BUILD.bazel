@@ -1,57 +1,92 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`).
+_DEVICE_TESTS = [
+    "src/__tests__/device-login*.test.ts",
+]
+
+_TYPESCRIPT = [
+    "scripts/**/*.ts",
+    "src/**/*.ts",
+    "test/**/*.ts",
+]
+
+_WORKSPACE_DEPS = [
+    "//packages/contracts:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+_REFUSAL_DESCRIPTIONS = "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json"
+
+bun_test(
+    name = "bun_test_device_login",
+    size = "small",
+    srcs = glob(_DEVICE_TESTS),
+    data = glob(
+        ["src/*.ts"],
+        exclude = ["src/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "test/device-logins.ts",
+        "test/refusal-corpus.ts",
+        "tsconfig.json",
+        _REFUSAL_DESCRIPTIONS,
+    ] + _WORKSPACE_DEPS,
+)
+
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    size = "small",
+    srcs = glob(
+        [
+            "scripts/**/*.test.ts",
+            "src/**/*.test.ts",
+        ],
+        exclude = _DEVICE_TESTS,
+    ),
     data = glob(
-        ["**"],
+        [
+            "src/**/*.ts",
+            "test/**/*.ts",
+        ],
         exclude = ["**/*.test.ts"],
     ) + [
-        # The workspace packages it imports: @legion/contracts (and bunfig.toml's preload of its
-        # held-secrets preload) and @legion/test-fixtures (the test script's --preload).
-        "//packages/contracts:srcs",
-        "//packages/test-fixtures:srcs",
-        # The Go corpora its tests hold the client to, read by relative path.
+        "bunfig.toml",
+        "scripts/print-trade.ts",
+        "tsconfig.json",
         "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
         "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
-        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+        _REFUSAL_DESCRIPTIONS,
         "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
         "//packages/envoy/internal/cipherclient:testdata/machine-identities.json",
         "//packages/envoy/internal/cipherclient:testdata/renewal.json",
         "//packages/envoy/internal/cipherclient:testdata/wire.json",
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
-    ],
+    ] + _WORKSPACE_DEPS,
 )
 
-# What the typecheck reads: every file of the package, and the contracts and test fixtures its
-# sources import. The control test of issue-create-clients.sh's signin-scopes reads them too
-# (//scripts:control_issue_create_clients_signin_scopes).
 filegroup(
     name = "typecheck_files",
-    srcs = glob(["**"]) + [
-        "//packages/contracts:api_documents",
-        "//packages/contracts:srcs",
-        "//packages/test-fixtures:srcs",
-    ],
+    srcs = glob(_TYPESCRIPT) + ["tsconfig.json"] + _WORKSPACE_DEPS,
     visibility = ["//scripts:__pkg__"],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
-# src/, test/ and scripts/).
 bun_script_test(
     name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
     data = [":typecheck_files"],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
-# The sources a package that imports @legion/cipher-client reads: the modules and test helpers
-# its manifest's exports map names, the manifest and tsconfig.json, @legion/contracts, which
-# they import, and the broker's refusal corpus, which the helper test/refusal-corpus.ts reads by
-# relative path.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -69,8 +104,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
-# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
@@ -79,5 +112,4 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

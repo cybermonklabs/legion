@@ -134,8 +134,3 @@ go_test(
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
     ],
 )
-
-exports_files(
-    ["load.go"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-)
