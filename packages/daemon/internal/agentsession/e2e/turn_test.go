@@ -327,13 +327,21 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 		c := r.dial()
 		sid := r.session(c)
 		first := c.prompt(sid, text, id)
+		r.waitEvent(sid, "the turn to start", event.KindTurnStarted, nil)
+		c2 := r.dial()
+		second := c2.prompt(sid, text, id)
 		r.waitEvent(sid, "the turn's tool to start", event.KindToolStarted, nil)
-		second := r.dial().prompt(sid, text, id)
 		again := c.submit(t, sid, text, id)
 		if n := len(ofKind(r.events(sid), event.KindToolResult)); n != 0 {
 			t.Fatalf("the turn's tool had ended (%d results) when the repeats were in: they must land while the turn runs", n)
 		}
+		r.file("work/e2e-dup-go", "")
 		one, two := first.wait(t, time.Minute), second.wait(t, time.Minute)
+		// The response barrier delivers earlier notifications before Prompt
+		// returns. A reply from history has no streamed end on this client.
+		if !c2.gotTurnEnded(sid, 1) {
+			t.Fatal("the second connection did not stream the turn's end")
+		}
 
 		evs := r.events(sid)
 		inputs := ofKind(evs, event.KindInput)

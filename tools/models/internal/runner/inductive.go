@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/buildjob"
@@ -210,7 +211,7 @@ func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags
 		start = startApalache
 	}
 	env := maps.Clone(s.env)
-	env["JVM_ARGS"] = "-Xmx" + ind.bounds.Heap + " -Xss16m"
+	env["JVM_ARGS"] = strings.TrimSpace(env["JVM_ARGS"] + " -Xmx" + ind.bounds.Heap + " -Xss16m " + statisticsOptInDomain)
 	launcher := filepath.Join(s.env["QUINT_HOME"], "apalache-dist-"+s.apalache, "apalache", "bin", "apalache-mc")
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: work, Env: env}, 0)
@@ -231,7 +232,7 @@ func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags
 	}
 	dir := filepath.Join(tree, ind.model.Dir)
 	args := append([]string{s.env["QUINT"], "verify", filepath.Join(dir, ind.file), "--main", ind.module}, flags...)
-	args = append(args, "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=3")
+	args = append(args, "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, proc.Port()), "--verbosity=3")
 	out = s.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: s.env, Timeout: limit, Deadline: deadline})
 	if out.Problem == "" && out.Code != 0 && proc.Exited() {
 		out.Problem = fmt.Sprintf("%s exited (%s): %s", serverName(proc), proc.Exit(), proc.Tail())

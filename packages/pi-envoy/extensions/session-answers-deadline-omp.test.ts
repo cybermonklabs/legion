@@ -43,6 +43,7 @@ async function hiddenFailure(home: string): Promise<string> {
   return warned[0] as string;
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(f) a stalled answers route holds no top-level request for a second and is not read by a subagent",
   async () => {

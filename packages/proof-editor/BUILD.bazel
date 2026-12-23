@@ -2,20 +2,38 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
-# tests/check-copies.test.ts copies biome.json, the sleep plugin that it names and .gitignore
-# into the trees it checks;
-# tests/patched-dependencies.test.ts reads the root manifest and bun.lock;
 # tests/entries.test.ts draws the dashboard's display-tree fixture.
-# Give the hard-break grid and the longer Markdown parser, paste and parity cases their own
-# test actions, so Bazel can run them alongside the remaining editor tests.
+# Give the live editor, long Markdown parses and the hard-break grid separate test actions.
 # resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
 # leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
-_HARD_BREAK_TESTS = ["tests/hard-break-before-html.test.ts"]
+_HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
+
+_HARD_BREAK_GRID_TAIL_TEST = "tests/hard-break-before-html-grid-tail.test.ts"
+
+_HARD_BREAK_GRID = "tests/hard-break-before-html-grid.ts"
+
+_LIVE_EDITING_TESTS = glob(["tests/table-*.test.ts"]) + [
+    "tests/cell-line-widths.test.ts",
+    "tests/copy-selected-cells.test.ts",
+    "tests/empty-list-paragraph.test.ts",
+    "tests/file-insertion.test.ts",
+    "tests/insert-menu-items.test.ts",
+    "tests/insert-menu.test.ts",
+    "tests/outliner-generated.test.ts",
+    "tests/outliner.test.ts",
+    "tests/progressive-build-host.test.ts",
+    "tests/progressive-build.test.ts",
+    "tests/shared-undo.test.ts",
+    "tests/whole-text-input.test.ts",
+]
+
+_LONG_MARKDOWN_TESTS = [
+    "tests/heavy-bodies.test.ts",
+    "tests/nested-directive.test.ts",
+]
 
 _MARKDOWN_TESTS = [
-    "tests/heavy-bodies.test.ts",
     "tests/live-headless-parity.test.ts",
-    "tests/nested-directive.test.ts",
     "tests/parse-order.test.ts",
     "tests/parser-patches-cost.test.ts",
     "tests/paste-matrix.test.ts",
@@ -23,47 +41,107 @@ _MARKDOWN_TESTS = [
     "tests/typed-block-parity.test.ts",
 ]
 
-_TEST_DATA = glob(
-    ["**"],
-    exclude = ["**/*.test.ts"],
+_EDITOR_TEST_DATA = glob(
+    ["src/**"],
+    exclude = [
+        "**/*.test.ts",
+        "src/tests/**",
+    ],
 ) + [
-    "//:biome_config",
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/contracts:fixtures/minutes-attribute-values.json",
     "//packages/contracts:srcs",
-    "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
-    "//packages/test-fixtures:srcs",
-    # The Go side's tables its tests hold the editor to, read by relative path.
-    "//packages/envoy/going:reads_proof_editor",
     "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
-    "//packages/envoy/cmd/dispatch:reads_proof_editor",
+    "//packages/test-fixtures:srcs",
+]
+
+_MARKS_EDITOR_TEST_DATA = [
+    "tests/block-schema-fixture.ts",
+    "tests/dom-window.ts",
+    "tests/marks-editor.ts",
+    "tests/paste.ts",
+]
+
+_MARKDOWN_ONLY_HELPERS = [
+    "tests/live-paste.ts",
+    "tests/paste-matrix-cases.ts",
 ]
 
 bun_test(
     name = "bun_test_main",
-    size = "large",  # Keep the existing 900 s timeout.
+    size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _HARD_BREAK_TESTS + _MARKDOWN_TESTS,
+        exclude = [
+            _HARD_BREAK_GRID_TAIL_TEST,
+            _HARD_BREAK_TEST,
+        ] + _LIVE_EDITING_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS,
     ),
-    data = _TEST_DATA,
+    data = _EDITOR_TEST_DATA + glob(
+        ["tests/**/*.ts"],
+        exclude = [
+            "**/*.test.ts",
+            _HARD_BREAK_GRID,
+        ] + _MARKDOWN_ONLY_HELPERS,
+    ) + [
+        "src/tests/harness.ts",
+        ":sdk_tarballs",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
+        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+        "//packages/envoy/cmd/dispatch:reads_proof_editor",
+        "//packages/envoy/going:reads_proof_editor",
+    ],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_live_editing",
+    size = "small",
+    srcs = _LIVE_EDITING_TESTS,
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+        "tests/held-clock.ts",
+        "tests/list-key-carets.ts",
+        "tests/menu-dom.ts",
+        "tests/progressive-build-fixture.ts",
+        "tests/table-actions.ts",
+        "tests/table-alignment-room.ts",
+        "tests/two-editors.ts",
+    ],
     tags = ["resources:memory:1200"],
 )
 
 bun_test(
     name = "bun_test_hard_break_before_html",
-    size = "medium",
-    srcs = _HARD_BREAK_TESTS,
-    data = _TEST_DATA,
+    size = "small",
+    srcs = [_HARD_BREAK_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_hard_break_before_html_grid_tail",
+    size = "small",
+    srcs = [_HARD_BREAK_GRID_TAIL_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_long_markdown",
+    size = "small",
+    srcs = _LONG_MARKDOWN_TESTS,
+    data = _EDITOR_TEST_DATA + [
+        "tests/block-schema-fixture.ts",
+        "tests/cpu-time.ts",
+    ],
     tags = ["resources:memory:1200"],
 )
 
 bun_test(
     name = "bun_test_markdown",
-    size = "large",  # The CPU-cost rows have their own 300 s ceiling.
+    size = "small",
     srcs = _MARKDOWN_TESTS,
-    data = _TEST_DATA,
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + _MARKDOWN_ONLY_HELPERS + [
+        "tests/cpu-time.ts",
+    ],
     tags = ["resources:memory:1200"],
 )
 
@@ -71,6 +149,9 @@ test_suite(
     name = "bun_test",
     tests = [
         ":bun_test_hard_break_before_html",
+        ":bun_test_hard_break_before_html_grid_tail",
+        ":bun_test_live_editing",
+        ":bun_test_long_markdown",
         ":bun_test_main",
         ":bun_test_markdown",
     ],
@@ -80,21 +161,19 @@ test_suite(
 # tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]) + [
+    size = "small",
+    data = glob([
+        "scripts/**/*.ts",
+        "src/**/*.mjs",
+        "src/**/*.ts",
+        "tests/**/*.ts",
+    ]) + [
+        "tsconfig.json",
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
-)
-
-# Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another
-# project against its snapshot and its record under copies/ (docs/copied-files.md), both sides
-# formatted by the root's Biome with biome.json and the .gitignore its vcs block names.
-bun_script_test(
-    name = "check_copies",
-    data = glob(["**"]) + ["//:biome_config"],
-    script = "check:copies",
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map

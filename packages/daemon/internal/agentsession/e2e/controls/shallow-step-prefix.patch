@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/e2e/steps_long_test.go
++++ b/packages/daemon/internal/agentsession/e2e/steps_long_test.go
+@@ -50,7 +50,7 @@
+ 		c := r.dial()
+ 		stats = r.steps(c, r.session(c), prompt, rule, stop+1)
+ 	} else {
+-		depth := start
++		depth := start - 1
+ 		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth)
+ 		r.startAll()
+ 		// Verify the model saw the preceding exchanges, not just a counter

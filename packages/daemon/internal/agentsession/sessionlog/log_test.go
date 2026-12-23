@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -776,25 +777,31 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		at := rng.IntN(len(pool) - eventSize/2)
 		return pool[at : at+eventSize/2]
 	}
-	reply := func() event.Event {
+	reply := func(text string, raw []byte) event.Event {
 		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
 			Turn: 1, Step: 1, Model: "m",
-			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: string(slice(textPool))}}}},
+			Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: text}}}},
 		})
-		ev.Raw = slice(rawPool)
+		ev.Raw = raw
 		return ev
+	}
+	randomReply := func() event.Event {
+		return reply(string(slice(textPool)), slice(rawPool))
+	}
+	// These replies are all before covers. Their logical body and raw lengths
+	// still count toward the read bound, but Postgres can compress their payloads.
+	prefixReply := reply(strings.Repeat("a", eventSize/2), make([]byte, eventSize/2))
+	var prefix [batch]event.Event
+	for i := range prefix {
+		prefix[i] = prefixReply
 	}
 	start := time.Now()
 	for written := 0; written < history; written += batch * eventSize {
-		evs := make([]event.Event, batch)
-		for i := range evs {
-			evs[i] = reply()
-		}
-		if _, err := l.Write(ctx, sid, epoch, evs...); err != nil {
+		if _, err := l.Write(ctx, sid, epoch, prefix[:]...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tailBefore := []event.Event{reply(), reply(), reply()}
+	tailBefore := []event.Event{randomReply(), randomReply(), randomReply()}
 	seqs, err := l.Write(ctx, sid, epoch, tailBefore...)
 	if err != nil {
 		t.Fatal(err)
@@ -805,7 +812,7 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, "summary")},
 		Provider:    &event.ProviderRef{Provider: "openai", API: "openai-responses", ModelID: "m", ServedModel: "m-2026"},
 	})
-	cpSeqs, err := l.Write(ctx, sid, epoch, cp, reply(), reply())
+	cpSeqs, err := l.Write(ctx, sid, epoch, cp, randomReply(), randomReply())
 	if err != nil {
 		t.Fatal(err)
 	}

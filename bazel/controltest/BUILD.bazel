@@ -83,7 +83,7 @@ go_control_run_test(
     patch = "//packages/daemon/internal/agentsession/e2e:controls/driver-ignores-record.patch",
     services = ["postgres"],
     tags = ["x86_64"],
-    test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_reconcile_test",
 )
 
 go_control_run_test(
@@ -106,7 +106,7 @@ go_control_run_test(
     patch = "data.patch",
     services = ["postgres"],
     tags = ["x86_64"],
-    test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_reconcile_test",
 )
 
 shadowed_override_test(

@@ -83,15 +83,23 @@ run_side() (
 	export LEGION_HARNESS_E2E_PAIR_SIDE=$side
 	export LEGION_HARNESS_E2E_PAIR_OTHER=$other
 	snapshot >"$out/before.log"
-	TMPDIR=$bin/tmp "$bin/e2e.test" -test.run "^TestStepOverhead$/^$mode\$" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
-	if ((status == 0)) && ! grep -Eq "^ +--- PASS: TestStepOverhead/$mode " "$out/test.log"; then
-		printf 'No completed TestStepOverhead/%s reading\n' "$mode" >>"$out/test.log"
+	local name="TestStepOverhead/$mode" filter="^TestStepOverhead$/^$mode\$"
+	if "$bin/e2e.test" -test.list '^TestStepOverheadLongRun$' | grep -Fxq TestStepOverheadLongRun; then
+		local suffix=${mode^}
+		name="TestStepOverheadLong$suffix"
+		filter="^$name\$"
+	fi
+	TMPDIR=$bin/tmp "$bin/e2e.test" -test.run "$filter" -test.v -test.timeout 3h >"$out/test.log" 2>&1 || status=$?
+	if ((status == 0)) && ! grep -Eq "^ *--- PASS: $name " "$out/test.log"; then
+		printf 'No completed %s reading\n' "$name" >>"$out/test.log"
 		status=1
 	fi
-	if ((status == 0)) && [[ ! -f "$scratch/barrier/$side.deep" ]]; then
-		printf 'TestStepOverhead/%s did not use the paired workload barriers\n' "$mode" >>"$out/test.log"
-		status=1
-	fi
+	for workload in fresh read fixture deep; do
+		if ((status == 0)) && [[ ! -f "$scratch/barrier/$side.$workload" ]]; then
+			printf 'No paired reading reached the %s barrier\n' "$workload" >>"$out/test.log"
+			status=1
+		fi
+	done
 	snapshot >"$out/after.log"
 	return "$status"
 )

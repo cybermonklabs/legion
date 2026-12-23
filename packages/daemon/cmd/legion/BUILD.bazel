@@ -648,14 +648,17 @@ filegroup(
     ],
 )
 
-# The tmux runtime's real-tmux tests take this network-disabled Legion binary as a runfile.
+# The daemon and the real-tmux tests take this network-disabled Legion binary as a runfile.
 # keep
 go_binary(
     name = "legion_test_nonetwork",
     basename = "legion",
     embed = [":legion_lib"],
     race = "off",
-    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/runtime/tmux:__pkg__",
+    ],
     x_defs = _TEST_NO_NETWORK_X_DEFS,
 )
 

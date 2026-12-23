@@ -443,50 +443,79 @@ func TestStepReportComparesHarnessTime(t *testing.T) {
 	}
 }
 
-// TestStepOverhead (c-footprint), in each mode, the modes one after the other so neither's timing
-// carries the other's load: 1,000 model steps of one turn against a mock model that answers at
-// once, then 100 model steps with a file read, then 50 steps on a session with 200 MiB of history.
-// It reports the harness's time between the end of one model answer and the next model request,
-// each stage at p50 and p99, and the bytes the driver reads from Postgres per step.
-//
-// It reports fresh-turn timing growth separately from the checks on bytes read and driver time
-// for a long history (control: a driver that reads the whole log at each step).
-func TestStepOverhead(t *testing.T) {
-	reportedDurability := false
-	for _, m := range modes {
-		t.Run(string(m), func(t *testing.T) {
-			r := newRig(t, m)
-			if !reportedDurability {
-				r.logStepDurability()
-				reportedDurability = true
-			}
-			r.startAll()
-			c := r.dial()
-			pairBarrier(t, "fresh")
-			fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
-			t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
-			if limit := 3*fresh.driverFirst + 10*time.Millisecond; fresh.driverLast > limit {
-				t.Logf("REPORT: the driver's median grew from %s in the first tenth to %s in the last; limit %s", fresh.driverFirst, fresh.driverLast, limit)
-			}
-			r.file("work/e2e-file-steps.txt", "a line\n")
-			pairBarrier(t, "read")
-			reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
-			t.Logf("%s: 100 read steps: %s", m, reads)
-			pairBarrier(t, "fixture")
-			long, _ := r.fixture(200)
-			if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
-				t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
-			}
-			pairBarrier(t, "deep")
-			deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
-			t.Logf("%s: 50 steps on 200 MiB of history: %s", m, deep)
-			if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
-				t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
-			}
-			if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
-				t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
-			}
-		})
+// Bazel runs the independent read and deep workloads; steps-pair.sh runs
+// all three workloads in order without restarting the rig between them.
+func TestStepOverheadReadsRun(t *testing.T)   { stepOverheadReads(t, together) }
+func TestStepOverheadReadsSplit(t *testing.T) { stepOverheadReads(t, apart) }
+
+func TestStepOverheadDeepRun(t *testing.T)   { stepOverheadDeep(t, together) }
+func TestStepOverheadDeepSplit(t *testing.T) { stepOverheadDeep(t, apart) }
+
+func stepOverheadPaired(t *testing.T, m mode) {
+	t.Helper()
+	r := newRig(t, m)
+	r.logStepDurability()
+	r.startAll()
+	c := r.dial()
+	pairBarrier(t, "fresh")
+	fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
+	t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
+	if limit := 3*fresh.driverFirst + 10*time.Millisecond; fresh.driverLast > limit {
+		t.Logf("REPORT: the driver's median grew from %s in the first tenth to %s in the last; limit %s", fresh.driverFirst, fresh.driverLast, limit)
+	}
+	r.measureReadSteps(c)
+	pairBarrier(t, "fixture")
+	long, _ := r.fixture(200)
+	r.measureDeepSteps(c, long)
+}
+
+func stepOverheadReads(t *testing.T, m mode) {
+	t.Helper()
+	r := newRig(t, m)
+	r.startAll()
+	r.measureReadSteps(r.dial())
+}
+
+func (r *rig) measureReadSteps(c *client) {
+	t := r.t
+	t.Helper()
+	r.file("work/e2e-file-steps.txt", "a line\n")
+	pairBarrier(t, "read")
+	reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
+	t.Logf("%s: 100 read steps: %s", r.mode, reads)
+}
+
+// c-footprint. Control: driver-reads-whole-log (controls.sh) fails both bounds.
+func stepOverheadDeep(t *testing.T, m mode) {
+	t.Helper()
+	r := newRig(t, m)
+	// Seed before the driver subscribes to avoid waking it for every fixture
+	// commit. Compress only the history the checkpoint already covered.
+	long, _ := r.fixture(200, "--compressible-prefix")
+	r.startAll()
+	r.measureDeepSteps(r.dial(), long)
+}
+
+func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
+	t := r.t
+	t.Helper()
+	freshID := r.session(c)
+	if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
+		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
+	}
+	pairBarrier(t, "deep")
+	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
+	t.Logf("%s: 50 steps on 200 MiB of history: %s", r.mode, deep)
+	testwait.Eventually(t, "the deep session's lease to be released", func() bool { return r.heldLeases() == 0 })
+	// Measure the fresh session next, on the same database and processes.
+	// Overlapping the turns would mix their read counters.
+	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
+	t.Logf("%s: 50 steps on a new session: %s", r.mode, fresh)
+	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
+		t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
+	}
+	if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
+		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
 	}
 }
 
@@ -565,6 +594,8 @@ type stepStats struct {
 	// The first and last tenth show how the driver's cost changes as the request window grows.
 	driverFirst, driverLast time.Duration
 	bytesPerStep            int64
+	// Raw observations let the worker combine the long-turn parts, not their percentiles.
+	harnessSamples, totalSamples, driverSamples []time.Duration
 }
 
 func (s stepStats) String() string {
@@ -590,12 +621,26 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	if end.Code != string(event.CodeDone) {
 		t.Fatalf("the steps' turn ended %s", end.Code)
 	}
+	return r.measureSteps(sid, end.InputSeq, rule, 0, want, read)
+}
+
+func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want int, read int64) stepStats {
+	t := r.t
+	t.Helper()
 	reqs := r.model.forRule(t, rule)
 	if len(reqs) != want {
 		t.Fatalf("the model got %d requests of %s, want %d", len(reqs), rule, want)
 	}
 	slices.SortFunc(reqs, func(a, b modelRequest) int { return a.Step - b.Step })
-	evs, err := r.log.Range(r.ctx, sid, end.InputSeq, math.MaxInt64)
+	for i, req := range reqs {
+		if req.Step != offset+i {
+			t.Fatalf("model request %d had step %d, want %d in the open turn", i, req.Step, offset+i)
+		}
+	}
+	if offset != 0 {
+		checkStepPrefix(t, reqs[0].Request, offset)
+	}
+	evs, err := r.log.Range(r.ctx, sid, from, math.MaxInt64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +704,8 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 		firstModelDelay: reqs[0].Delay,
 		total:           stage{p50: percentile(total, 50), p99: percentile(total, 99)},
 		driverFirst:     percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
-		bytesPerStep: read / int64(want),
+		bytesPerStep:   read / int64(want),
+		harnessSamples: harness, totalSamples: total, driverSamples: driver,
 	}
 	for i, durations := range samples {
 		stats.stages[i] = stage{p50: percentile(durations, 50), p99: percentile(durations, 99)}

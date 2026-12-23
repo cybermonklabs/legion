@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,15 +144,14 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	if err != nil {
 		return err
 	}
+	// Keep the heap the fit rule counts and suppress the statistics collector's DNS lookup.
+	env := maps.Clone(q.env)
+	env["JVM_ARGS"] = strings.TrimSpace(fmt.Sprintf("%s -Xmx%dg -Xss16m %s", env["JVM_ARGS"], manifest.TranspileHeapGiB, statisticsOptInDomain))
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")
 	start := q.StartServer
 	if start == nil {
 		start = startApalache
 	}
-	// In place of the launcher's 4G default heap (apalache-mc:45-49): the fit rule counts this
-	// server at manifest.TranspileHeapGiB.
-	env := maps.Clone(q.env)
-	env["JVM_ARGS"] = fmt.Sprintf("-Xmx%dg -Xss16m", manifest.TranspileHeapGiB)
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	began := time.Now()

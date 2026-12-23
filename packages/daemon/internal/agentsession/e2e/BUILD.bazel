@@ -1,17 +1,58 @@
-load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
+load("//bazel:controls.bzl", "data_control_test", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
 # gazelle:build_tags harnesslive
 # gazelle:exclude smoke_live_test.go
 
-# The long tests, each a part of its own with a deadline of its own.
 # keep
-STEP_TESTS = [
-    "TestStepOverhead",
-    "TestStepClocksChargeTheRightIntervals",
-    "TestStepReportComparesHarnessTime",
-]
+E2E_PARTS = {
+    "e2e_recovery_test": [
+        "TestAnExecutorThatIsGoneEndsItsCalls",
+        "TestChildResumesOnAnotherDriver",
+        "TestColdRestartRebuildsCheckpointAndTail",
+        "TestHeldChildWaitsForStartCommit",
+        "TestSecondDriverTakesOver",
+    ],
+    "e2e_recovery_continue_test": ["TestRecoveryFollowsTheModelsNextDecision"],
+    "e2e_reconcile_test": ["TestExecutorReconcile"],
+    "e2e_reconcile_stopped_test": ["TestExecutorReconcileStoppedCalls"],
+    "e2e_smoke_test": [
+        "TestASignalDuringListenerStartupExitsCleanly",
+        "TestASmokeTurnAgainstTheModelGateway",
+        "TestOneBinaryDefaultAndSplit",
+    ],
+    "e2e_turns_test": [
+        "TestADuplicateDeliveryCommitsOnce",
+        "TestATurnWithBashReadEditAndASubagent",
+        "TestCancelStopsEveryRunningGroup",
+        "TestEveryTurnEndCode",
+        "TestNotesBelongToTheirSession",
+        "TestUnsupportedPromptContentLeavesSessionUsable",
+    ],
+    "e2e_sendable_inputs_test": ["TestAcceptedInputsStaySendable"],
+    "e2e_steps_test": [
+        "TestStepClocksChargeTheRightIntervals",
+        "TestStepReportComparesHarnessTime",
+    ],
+    "e2e_steps_long_run_test": ["TestStepOverheadLongRun"],
+    "e2e_steps_long_split_test": ["TestStepOverheadLongSplit"],
+    "e2e_steps_long_400_run_test": ["TestStepOverheadLong400Run"],
+    "e2e_steps_long_400_split_test": ["TestStepOverheadLong400Split"],
+    "e2e_steps_long_600_run_test": ["TestStepOverheadLong600Run"],
+    "e2e_steps_long_600_split_test": ["TestStepOverheadLong600Split"],
+    "e2e_steps_long_800_run_test": ["TestStepOverheadLong800Run"],
+    "e2e_steps_long_800_split_test": ["TestStepOverheadLong800Split"],
+    "e2e_steps_long_999_run_test": ["TestStepOverheadLong999Run"],
+    "e2e_steps_long_999_split_test": ["TestStepOverheadLong999Split"],
+    "e2e_steps_reads_run_test": ["TestStepOverheadReadsRun"],
+    "e2e_steps_reads_split_test": ["TestStepOverheadReadsSplit"],
+    "e2e_steps_deep_run_test": ["TestStepOverheadDeepRun"],
+    "e2e_steps_deep_split_test": ["TestStepOverheadDeepSplit"],
+}
+
+# keep
+PART_TESTS = [test for tests in E2E_PARTS.values() for test in tests]
 
 # keep
 MEMORY_PARTS = [
@@ -66,7 +107,7 @@ exports_files(
 
 go_test(
     name = "e2e_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "acp_test.go",
         "actors_test.go",
@@ -75,19 +116,21 @@ go_test(
         "recovery_test.go",
         "rig_test.go",
         "smoke_test.go",
+        "steps_long_test.go",
         "tooluser_test.go",
         "turn_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+        anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = E2E_DATA,  # keep
-    deadline = 240,  # keep
+    deadline = 60,  # keep
     env = E2E_ENV,  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = [
         "//bazel/controltest:__pkg__",
@@ -143,19 +186,27 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# Each mode runs alone: 1,050 bash steps, 100 read steps and a 200 MiB history fixture.
+# The parts select exact names from the same compiled binary. A long turn and
+# a history fixture never share the same deadline.
 # keep
-go_test_part(
-    name = "e2e_steps_test",
-    size = "large",
-    of = "e2e_test",
-    args = [
-        "-test.run",
-        anchored(STEP_TESTS),
-    ],
-    deadline = 900,
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        shared = True,
+        visibility = [
+            "//bazel/controltest:__pkg__",
+            "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+        ],
+    )
+    for name, tests in E2E_PARTS.items()
+]
 
 # Each turns and checkpoint-history test runs one mode alone. The a10 workload
 # is short enough to run both modes in one test.
@@ -180,6 +231,14 @@ go_test_part(
     )
     for part, test in MEMORY_PARTS
 ]
+
+# keep
+data_control_test(
+    name = "control_e2e_shallow_step_prefix",
+    size = "small",
+    patch = "controls/shallow-step-prefix.patch",
+    source = "steps_long_test.go",
+)
 
 # keep
 go_control_test(
@@ -436,7 +495,7 @@ _A18_CONTROLS = [
             "nightly-harness-control",
             "x86_64",
         ],
-        test = ":e2e_test",
+        test = ":e2e_sendable_inputs_test",
         test_args = [
             "-test.run=^TestAcceptedInputsStaySendable$/^(run|split)$/" + cases,
             "-test.v",

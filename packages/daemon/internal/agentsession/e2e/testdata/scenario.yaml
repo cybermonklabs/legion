@@ -255,7 +255,7 @@ rules:
     steps:
       - calls:
           - name: bash
-            input: {command: "echo start >> e2e-dup.marks; sleep 8; echo dup-finished"}
+            input: {command: "echo start >> e2e-dup.marks; until test -f e2e-dup-go; do sleep 0.05; done; echo dup-finished"}
       - text: e2e-dup done
 
   # Recovery: a tool still running, one that exited, and one whose record is lost.
@@ -271,7 +271,7 @@ rules:
     steps:
       - calls:
           - name: bash
-            input: {command: "echo start >> e2e-exited.marks; sleep 2; echo exited-finished"}
+            input: {command: "echo start >> e2e-exited.marks; until test -f e2e-exited-go; do sleep 0.05; done; echo exited-finished"}
       - text: e2e-exited done
   - name: lost
     match: e2e-lost
@@ -306,11 +306,45 @@ rules:
     steps:
       - text: e2e-resume done
   - name: steps
-    match: e2e-steps
+    match: "e2e-steps:"
     steps:
       - calls:
           - name: bash
             input: {command: "true step {{step}}"}
+        repeat: 999
+      - text: e2e-steps done
+  # End each measured window on receipt of the cut's final request. The next
+  # window starts with that request on a log containing the completed prefix.
+  - name: steps-200
+    match: e2e-steps-200
+    steps:
+      - calls: &step-shell
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 200
+      - text: e2e-steps done
+  - name: steps-400
+    match: e2e-steps-400
+    steps:
+      - calls: *step-shell
+        repeat: 400
+      - text: e2e-steps done
+  - name: steps-600
+    match: e2e-steps-600
+    steps:
+      - calls: *step-shell
+        repeat: 600
+      - text: e2e-steps done
+  - name: steps-800
+    match: e2e-steps-800
+    steps:
+      - calls: *step-shell
+        repeat: 800
+      - text: e2e-steps done
+  - name: steps-999
+    match: e2e-steps-999
+    steps:
+      - calls: *step-shell
         repeat: 999
       - text: e2e-steps done
   - name: file-steps
@@ -323,12 +357,15 @@ rules:
       - text: e2e-file-steps done
   - name: short-steps
     match: e2e-short-steps
-    steps:
+    steps: &short-steps
       - calls:
           - name: bash
             input: {command: "true step {{step}}"}
         repeat: 49
       - text: e2e-short-steps done
+  - name: baseline-steps
+    match: e2e-baseline-steps
+    steps: *short-steps
 
   - name: clock-delayed
     match: e2e-clock-delayed

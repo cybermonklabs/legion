@@ -49,6 +49,15 @@ func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	s, m := searchFixture(t)
 	servers := withFakeServers(t, s)
 	s.env["QUINT_HOME"] = "/quint-home"
+	s.env["JVM_ARGS"] = "-Dlegion.fixture=true"
+	start := s.StartServer
+	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
+		want := []string{"-Dlegion.fixture=true", fmt.Sprintf("-Xmx%dg", manifest.TranspileHeapGiB), "-Xss16m", statisticsOptInDomain}
+		if got := strings.Fields(c.Env["JVM_ARGS"]); !slices.Equal(got, want) {
+			t.Errorf("Apalache JVM arguments = %q, want %q", got, want)
+		}
+		return start(ctx, c, port)
+	}
 	s.options.Jobs = 2
 	m.Properties = append(m.Properties, manifest.Property{Name: "reached", Kind: "witness"})
 	for _, name := range []string{"first", "second"} {
@@ -766,7 +775,7 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 			t.Fatal(err)
 		}
 		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
-			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", e.file},
+			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, port), "--verbosity=0", e.file},
 			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})
 		if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
 			t.Fatalf("%s on a server of its own: %+v", e.name, out)

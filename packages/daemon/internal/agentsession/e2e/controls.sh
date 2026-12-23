@@ -25,7 +25,7 @@ declare -A runs=(
 	[driver-ignores-record]='^TestExecutorReconcile$/^(run|split)$/^a_running_tool_is_attached$'
 	[driver-keeps-history]='^TestDriverMemory'
 	[driver-loads-whole-history]='^TestDriverMemoryCheckpointHistory(Run|Split)$'
-	[driver-reads-whole-log]='^(TestDriverMemory.*|TestStepOverhead)$'
+	[driver-reads-whole-log]='^(TestDriverMemory.*|TestStepOverheadDeep(Run|Split))$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[fail-when-no-compaction-fits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^no_compaction_fits_the_first_route$'
 	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
@@ -38,6 +38,7 @@ declare -A runs=(
 	[log-permits-every-actor]='^TestActorsAcceptance$'
 	[loader-reads-and-discards-older]='^TestDriverMemory'
 	[measure-tail-by-index]='^TestMeteredSizeCountsInputCommittedDuringTheCall$'
+	[shallow-step-prefix]='^TestStepOverheadLong999Run$'
 	[treat-all-images-as-wide]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_small_images_past_twenty$'
 	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
@@ -62,6 +63,7 @@ declare -A messages=(
 	[log-permits-every-actor]="the peer must not read the owner's session"
 	[loader-reads-and-discards-older]='resume read an event from before the newest checkpoint'
 	[measure-tail-by-index]='the metering-gap request went to "small", want big'
+	[shallow-step-prefix]='step window resumed at the wrong depth'
 	[treat-all-images-as-wide]='the 21st small-image request carried 20 images'
 	[unbound-summary-transcript]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 )
@@ -96,29 +98,37 @@ for control in "${controls[@]}"; do
 	) >"$work/overlay.json"
 	test_dir=$here
 	test_args=(.)
+	legion=$work/legion
+	harness=$work/legion-harness
+	toolwrap=$work/legion-toolwrap
 	if [ "$control" = measure-tail-by-index ]; then
 		test_dir=$daemon
 		test_args=(-overlay "$work/overlay.json" ./internal/agentsession/driver)
+	elif [ "$control" = shallow-step-prefix ]; then
+		# Only the test binary changes. Use the normal fixture binaries.
+		legion=${LEGION_HARNESS_E2E_LEGION:-}
+		harness=${LEGION_HARNESS_E2E_HARNESS:-}
+		toolwrap=${LEGION_HARNESS_E2E_TOOLWRAP:-}
 	else
 		# The mutant's legion-toolwrap, from the same overlay, is the one the tests pass to --toolwrap.
-		if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$work/legion" ./cmd/legion &&
-			go build -overlay "$work/overlay.json" -o "$work/legion-harness" ./cmd/legion-harness &&
-			go build -overlay "$work/overlay.json" -o "$work/legion-toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
+		if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$legion" ./cmd/legion &&
+			go build -overlay "$work/overlay.json" -o "$harness" ./cmd/legion-harness &&
+			go build -overlay "$work/overlay.json" -o "$toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
 			echo "control $control: the mutant does not build ($work/build.log)"
 			failed=1
 			continue
 		fi
 	fi
-	# The footprint test also calls the loader directly to see its store-boundary counters.
+	# These controls mutate code called by the test binary itself.
 	case "$control" in
-		driver-loads-whole-history|loader-reads-and-discards-older) test_args=(-overlay "$work/overlay.json" .) ;;
+		driver-loads-whole-history|loader-reads-and-discards-older|shallow-step-prefix) test_args=(-overlay "$work/overlay.json" .) ;;
 	esac
 	if [ "$control" = driver-loads-whole-history ]; then
 		# Require each topology's 200 MiB memory and read assertions, not any one
 		# failure in the package. A crash or a timeout is not a positive control.
 		status=0
-		(cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_HARNESS=$work/legion-harness \
-			LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap \
+		(cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_HARNESS=$harness \
+			LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap \
 			go test -json -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1 || status=$?
 		if [ "$status" -ne 1 ] || ! jq -es --arg memory "${wanted[0]}" --arg bytes "${wanted[1]}" --arg floor "${wanted[2]}" '
 			def failed($case): any(.[]; .Test == $case and .Action == "fail");
@@ -138,8 +148,8 @@ for control in "${controls[@]}"; do
 				(.Output | contains($memory) or contains($bytes) or contains($floor))) | .Test + ": " + .Output' "$work/test.log"
 		continue
 	fi
-	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$work/legion LEGION_HARNESS_E2E_HARNESS=$work/legion-harness \
-		LEGION_HARNESS_E2E_TOOLWRAP=$work/legion-toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
+	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_HARNESS=$harness \
+		LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
 		continue

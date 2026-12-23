@@ -29,11 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestExecutorReconcile kills the driver with SIGKILL while a turn's tool runs, and starts it
-// again. A tool still running is attached and its result collected; one that exited while no
-// driver ran is collected; one whose executor record was deleted, after its executor and toolwrap
-// were killed too, is shown to the model as a call that may have run. No tool runs twice: each
-// writes one line to a file outside the harness when it starts.
+// TestExecutorReconcile kills the driver while a tool runs, then checks that the
+// replacement collects that tool's own result, without starting it a second time.
 //
 // Control (c-recovery): a driver that ignores the executor's answer to Reconcile reports the
 // running tool as one that may have run, and the attach case fails.
@@ -47,8 +44,17 @@ func TestExecutorReconcile(t *testing.T) {
 			r.start(r.driverRole())
 			r.checkCollected(sid, call, "long", "long-finished")
 		})
+	})
+}
+
+// TestExecutorReconcileStoppedCalls restarts the driver after a tool has exited
+// or after its process and record are lost. Neither tool may run a second time.
+func TestExecutorReconcileStoppedCalls(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
 		t.Run("a tool that exited is collected", func(t *testing.T) {
+			t.Parallel()
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-exited", "exited")
+			r.file("work/e2e-exited-go", "")
 			if m == apart {
 				// The executor can commit the result and remove the exit record while the driver is down.
 				r.waitEvent(sid, "the executor to commit the tool result while no driver runs", event.KindToolResult, func(ev event.Event) bool {
@@ -64,6 +70,7 @@ func TestExecutorReconcile(t *testing.T) {
 			r.checkCollected(sid, call, "exited", "exited-finished")
 		})
 		t.Run("a call whose record is lost may have run", func(t *testing.T) {
+			t.Parallel()
 			r, sid, call := startToolThenKillDriver(t, m, "e2e-lost", "lost")
 			if m == apart {
 				r.kill9("executor")
@@ -153,6 +160,7 @@ func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
 		}},
 	} {
 		t.Run(leg.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, apart)
 			startExecutor, runReply := r.executorWithRunReply()
 			startExecutor()
@@ -432,6 +440,7 @@ func TestRecoveryFollowsTheModelsNextDecision(t *testing.T) {
 		call bool
 	}{{"choose", true}, {"no-call", false}} {
 		t.Run(leg.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, apart)
 			r.startAll()
 			c := r.dial()

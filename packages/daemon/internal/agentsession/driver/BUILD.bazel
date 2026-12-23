@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "driver",
@@ -33,18 +33,36 @@ go_library(
     ],
 )
 
+# keep
+EXECUTOR_TESTS = [
+    "TestAFailedReconcileIsTriedAgainAtTheNextRenewal",
+    "TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal",
+    "TestARenewalReconcilesCallsOfARestartedExecutor",
+    "TestARenewalSettlementErrorStopsTheSession",
+    "TestARenewalSettlesCallsOfARemovedExecutor",
+    "TestARestartAtTheSameAddressIsReconciledOnce",
+    "TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor",
+    "TestHungExecutorDoesNotBlockTheLoop",
+]
+
 go_test(
     name = "driver_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "driver_test.go",
         "rig_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(EXECUTOR_TESTS),
+    ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
+    deadline = 60,  # keep
     embed = [":driver"],
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
     services = ["postgres"],
+    shared_inner = True,  # keep
     visibility = [
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
         "//packages/daemon/internal/agentsession/e2e:__pkg__",
@@ -67,6 +85,20 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "driver_executor_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(EXECUTOR_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # TestSimulation's controls act-before-saving and rerun-in-doubt (internal/agentsession/sim/controls),

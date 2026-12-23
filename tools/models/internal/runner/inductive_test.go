@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -141,6 +143,8 @@ func rowFor(t *testing.T, rows []report.Row, property, fault, stage string) repo
 func TestInductiveServerPerCheck(t *testing.T) {
 	s, m, servers := inductiveFixture(t)
 	s.options.Jobs = 4
+	inductiveArgs := "-Xmx3G -Xss16m " + statisticsOptInDomain
+	transpileArgs := fmt.Sprintf("-Xmx%dg -Xss16m %s", manifest.TranspileHeapGiB, statisticsOptInDomain)
 	inner := answers{base: indOK, patched: indStep, tlcCatches: true}.capture(t)
 	var mu sync.Mutex
 	running, verifies := 0, 0
@@ -157,7 +161,7 @@ func TestInductiveServerPerCheck(t *testing.T) {
 		servers.mu.Lock()
 		var own []*fakeServer
 		for i, server := range servers.servers {
-			if servers.commands[i].Env["JVM_ARGS"] != "-Xmx3G -Xss16m" {
+			if servers.commands[i].Env["JVM_ARGS"] != inductiveArgs {
 				continue
 			}
 			if !server.wasStopped() {
@@ -179,11 +183,11 @@ func TestInductiveServerPerCheck(t *testing.T) {
 	heaps := map[string]int{}
 	for i, c := range servers.commands {
 		heaps[c.Env["JVM_ARGS"]]++
-		if heap := c.Env["JVM_ARGS"]; heap == "-Xmx3G -Xss16m" && !servers.servers[i].wasStopped() {
+		if c.Env["JVM_ARGS"] == inductiveArgs && !servers.servers[i].wasStopped() {
 			t.Errorf("the inductive check's server %d was left running", servers.servers[i].pid)
 		}
 	}
-	if want := map[string]int{"-Xmx2g -Xss16m": 1, "-Xmx3G -Xss16m": 2}; verifies != 2 || len(servers.commands) != 3 || heaps["-Xmx2g -Xss16m"] != want["-Xmx2g -Xss16m"] || heaps["-Xmx3G -Xss16m"] != want["-Xmx3G -Xss16m"] {
+	if want := map[string]int{transpileArgs: 1, inductiveArgs: 2}; verifies != 2 || len(servers.commands) != 3 || !maps.Equal(heaps, want) {
 		t.Fatalf("%d verify checks started servers at heaps %v, want 2 checks and %v", verifies, heaps, want)
 	}
 	if row := rowFor(t, s.results.Rows, "proved", "", "inductive"); row.Verdict.Status != verdict.Pass {
@@ -508,7 +512,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			}
 			s.model(t.Context(), chosen[0], nil)
 			if rows, exit := rowsOf(s.results.Rows), s.results.ExitCode(); !slices.Equal(rows, tc.rows) || exit != tc.exit {
-				t.Fatalf("rows %q, exit %d; want %q, exit %d", rows, exit, tc.rows, tc.exit)
+				t.Fatalf("rows %q, exit %d; want %q, exit %d; report: %+v", rows, exit, tc.rows, tc.exit, s.results.Rows)
 			}
 		})
 	}
@@ -566,7 +570,7 @@ func TestCIPartsProofObligations(t *testing.T) {
 			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
 			s.model(t.Context(), chosen[0], nil)
 			if exit := s.results.ExitCode(); calls != 1 || exit != tc.exit {
-				t.Fatalf("checker ran %d times and exited %d; want 1 run and exit %d: %v", calls, exit, tc.exit, rowsOf(s.results.Rows))
+				t.Fatalf("checker ran %d times and exited %d; want 1 run and exit %d: %+v", calls, exit, tc.exit, s.results.Rows)
 			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(s.options.Report), "inductive-fixture-obligation.out")); err != nil {
 				t.Fatal(err)
