@@ -1352,6 +1352,9 @@ export interface HostDriver {
   /** The bridge that takes receipts answers the Send's line taken under a row id of its own,
    *  whose save fails once, then sends its settled line. A named event. */
   takenRowUnsaved?(): Promise<void>;
+  /** The bridge that takes receipts refuses the Send's line with no code, having written nothing
+   *  of it. A named event. */
+  lineRefused?(): Promise<void>;
   /** Restart as `restartWithinBound` does, where the restore's read of the host's transcript
    *  fails and the next read succeeds. A named event. */
   restartReadFails?(): Promise<void>;
@@ -1546,6 +1549,10 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           if (driver.takenRowUnsaved === undefined)
             throw new Error("The host has no taken answer whose row save fails");
           await driver.takenRowUnsaved();
+          break;
+        case "line-refused":
+          if (driver.lineRefused === undefined) throw new Error("The host has no refused line");
+          await driver.lineRefused();
           break;
         case "restart-read-fails":
           if (driver.restartReadFails === undefined)

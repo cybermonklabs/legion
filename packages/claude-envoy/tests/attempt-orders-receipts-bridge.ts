@@ -3,12 +3,15 @@
  * plugin's real inbox notifier (`createInboxNotifier`, ../src/legion-inbox.ts) on a Unix socket
  * this bridge serves. It answers each line other than a person's Send taken at once. It holds a
  * person's line, as the bridge keeps it queued whatever becomes of the connection it came on, until
- * the driver answers it: taken, with the `settled` receipt once its row is durable, or withdrawn
- * by a Stop. Each receipts line goes on the latest receipts connection, and again on each later
+ * the driver answers it: taken, with the `settled` receipt once its row is durable, refused, or
+ * withdrawn by a Stop. Each receipts line goes on the latest receipts connection, and again on each later
  * one, until the plugin acknowledges it (`Journal.Receipts`).
  */
 import { once } from "node:events"
 import { createServer, type Server, type Socket } from "node:net"
+
+/** The bridge's answer to a line it refused with no code, having written nothing of it. */
+const LINE_REFUSED = "the delivery was refused"
 
 /** One line the plugin wrote, as the bridge reads it. */
 export interface BridgeLine {
@@ -131,6 +134,14 @@ export class ReceiptsBridge {
       const answer = { id: held.line.id, ok: false, code: "withdrawn", error: reason }
       held.socket.write(`${JSON.stringify(answer)}\n`)
     } else this.#receipt(held.line, { kind: "refused", count: 1, error: reason, withdrawn: true })
+  }
+
+  /** The bridge refuses the line with no code, having written nothing of it. */
+  refuse(held: HeldLine): void {
+    held.answered = true
+    if (!held.socket.destroyed) {
+      held.socket.write(`${JSON.stringify({ id: held.line.id, ok: false, error: LINE_REFUSED })}\n`)
+    }
   }
 
   /** Ends the connection `held` came on before the bridge answers it, leaving the line queued. */

@@ -837,6 +837,50 @@ for (const [name, labels, stops] of [
   })
 }
 
+// Beside the bridge that takes receipts, a line the bridge refuses having written nothing of it
+// gives the hand-over back, so a redelivered frame hands the Send over again, which is written
+// once. A Stop after that refusal withdraws the reserved Send by its record, and where the Stop's
+// save fails it keeps the withdrawal, which a later save lands: a frame redelivered before
+// Dispatch answers the Stop reads it and hands nothing over, the Stop's answer names it, and the
+// Send never runs, past a restart too. Control: a Stop's save that fails and takes its withdrawal
+// back.
+for (const [name, labels, observed, inputs] of [
+  [
+    "a redelivered frame hands the Send over again, which is written once",
+    ["redeliver@0.1", "write@0.1"],
+    { written: 1, dispatch: { writeReceipt: "written" } },
+    2,
+  ],
+  [
+    "a Stop whose save fails keeps its withdrawal, names it once a save lands, and the Send never runs",
+    [
+      "stop-save-fails@0.1",
+      "saves-land@0.1",
+      "redeliver@0.1",
+      "stop-answer@0.1",
+      "restart@0.1",
+      "pass@1.1",
+    ],
+    { sees: "not-run", written: 0, dispatch: { stored: "withdrawn" } },
+    1,
+  ],
+] as const) {
+  test(`beside a bridge that takes receipts, after the bridge refused a line having written nothing of it, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "receipts" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-refused@0.1",
+      ...labels,
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject(observed)
+    expect(driver.nativeInputs).toHaveLength(inputs)
+  })
+}
+
 // In a pane whose released bridge writes each row under an id of its own, only the row's words tie
 // it to the Send. A Send the bridge answers taken takes the row of its words, and gets its write
 // receipt. A Send whose write may have run unseen, its line left unanswered or a restart cutting

@@ -238,6 +238,8 @@ export const ATTEMPT_EVENTS = {
   "handed-save-lands": "The saves of the session's turn file the disk held land.",
   "taken-row-unsaved":
     "The bridge that takes receipts answers the plain Send's line taken under a row id of its own, whose save this session cannot make, then sends its settled line, which saves that row.",
+  "line-refused":
+    "The bridge that takes receipts refuses the plain Send's line with no code, having written nothing of it.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1748,6 +1750,7 @@ export const ORDER_EVENTS = [
   "handed-save-held",
   "handed-save-lands",
   "taken-row-unsaved",
+  "line-refused",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1817,6 +1820,7 @@ export const ORDER_DRIVERS = {
       "handed-save-held",
       "handed-save-lands",
       "taken-row-unsaved",
+      "line-refused",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -2957,8 +2961,10 @@ export function nextOrderSteps(
     });
     if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
       candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
-    if (variant.mode === "receipts")
+    if (variant.mode === "receipts") {
       candidates.push({ event: "taken-row-unsaved", generation, occurrence: 1 });
+      candidates.push({ event: "line-refused", generation, occurrence: 1 });
+    }
     if (variant.mode === "released")
       candidates.push({
         event: "write-not-taken",
@@ -3472,6 +3478,12 @@ export function advanceOrderState(
       }
       break;
     }
+    case "line-refused":
+      // The bridge wrote nothing of the line, so the plugin takes its hand-over back, and the frame
+      // that handed it over fails, so the next frame hands it over again.
+      state.ready = false;
+      state.frameHolds = false;
+      break;
     case "broker-redeliver":
       state.brokerRedeliveries++;
       state.queue.push("frame");
@@ -4163,6 +4175,8 @@ const effects: Record<OrderEvent, string> = {
     "Land the held saves: the frame reads the record again and hands the Send over only if it is still handed, so a Stop that withdrew it during the save leaves it unwritten.",
   "taken-row-unsaved":
     "Keep the take of a Send whose row save failed, so no Stop withdraws it, and report it taken with its row unsaved; the settled line then saves the row, and its written receipt follows.",
+  "line-refused":
+    "Take the hand-over back from a line the bridge refused having written nothing, and fail the frame that handed it over, so the next frame hands the Send over again.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {

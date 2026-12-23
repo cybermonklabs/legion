@@ -1122,6 +1122,14 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
+  /** The bridge that takes receipts refuses the Send's line, having written nothing of it. */
+  lineRefused(): Promise<void> {
+    const held = this.#bridge?.unanswered()[0]
+    if (held === undefined) throw new Error("The bridge holds no line to refuse")
+    this.#bridge?.refuse(held)
+    return Promise.resolve()
+  }
+
   /** The bridge's line of the Send is out of a Stop's reach: on its way to the bridge, or being
    *  taken by Claude Code as the cancel comes. */
   lineUnreached(): Promise<void> {
