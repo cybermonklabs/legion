@@ -5,16 +5,19 @@ package leanlink
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheoremsRefusesAnAxiomOutsideTheThree(t *testing.T) {
 	th := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved", "classical", "unproved"}}
+	ctx := testwait.Context(t)
 	for _, name := range []string{"proved", "classical"} {
-		if err := th.Verify(name); err != nil {
+		if err := th.Verify(ctx, name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := th.Verify("unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
+	if err := th.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
 }
@@ -23,10 +26,11 @@ func TestTheoremsRefusesAnAxiomOutsideTheThree(t *testing.T) {
 // such theorem still answers for its own axioms.
 func TestTheoremsReadsAPrimedName(t *testing.T) {
 	th := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved'", "unproved'"}}
-	if err := th.Verify("proved'"); err != nil {
+	ctx := testwait.Context(t)
+	if err := th.Verify(ctx, "proved'"); err != nil {
 		t.Errorf("proved': %v", err)
 	}
-	if err := th.Verify("unproved'"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
+	if err := th.Verify(ctx, "unproved'"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved': got %v, want a refusal naming sorryAx", err)
 	}
 }
@@ -36,15 +40,16 @@ func TestTheoremsReadsAPrimedName(t *testing.T) {
 func TestNewTheoremsShareOneLoad(t *testing.T) {
 	proved := NewTheorems("testdata/axioms", "Axioms", "proved", "classical")
 	unproved := NewTheorems("testdata/axioms", "Axioms", "unproved")
+	ctx := testwait.Context(t)
 	for _, name := range []string{"proved", "classical"} {
-		if err := proved.Verify(name); err != nil {
+		if err := proved.Verify(ctx, name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if err := unproved.Verify("unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
+	if err := unproved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
-	if err := proved.Verify("unproved"); err == nil || !strings.Contains(err.Error(), "is not one of") {
+	if err := proved.Verify(ctx, "unproved"); err == nil || !strings.Contains(err.Error(), "is not one of") {
 		t.Errorf("proved answered for another Theorems' name: %v", err)
 	}
 	if proved.batch != unproved.batch || proved.batch.found.names == nil {

@@ -489,6 +489,54 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## Slack login grants
+
+A `slack-login` secret releases a Slack access token, never its refresh token.
+Its seed is one JSON object with `client_id`, `token_url` (either `https://slack.com/api/oauth.v2.user.access` or `https://slack.com/api/oauth.v2.access`) and an `xoxe-` `refresh_token`.
+It can also hold an HTTPS `resource` and a `client_secret`.
+Set `BROKER_SLACK_CHAIN_KMS_KEY` to a symmetric Cloud KMS key's full resource name; the broker needs permission to encrypt and decrypt with that key.
+Without the setting, releases of this type fail with `class=binding`.
+
+The broker records a unique refresh claim before calling Slack. Only that claim can store the
+encrypted pair and clear the in-flight marker before release. If storing fails, the broker retries
+the database write in the background without contacting the Slack token endpoint again.
+When a replacement seed's first pair is stored, the broker retires chains for older seeds. A request
+still holding a retired seed cannot start its chain again.
+
+The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
+If a refresh claim expires, the exchange outcome is uncertain, or Slack omits a new refresh token,
+the broker stops the chain rather than resend the same token. The operator must sign in again and
+store a new seed. A Slack HTTP `429` or explicit JSON `ratelimited` refusal leaves the refresh token
+unspent. The broker retries once if the `Retry-After` wait and a full attempt fit within the mint's
+deadline. Before resending, it takes the source lock and checks that the claim is still current,
+the seed is not retired, and a full attempt still fits. If there is not enough time or Slack rate
+limits the retry, the live chain remains available for a later mint.
+
+## User data grants
+
+A `userdata` secret gives a session a Google access token for the prefix `users/<email>/` of one
+Cloud Storage bucket, where `<email>` is the address of the person the session acts for, in lower
+case. Its stored value is a JSON object: `service_account`, the Google service account the broker
+mints as, `bucket`, a bucket name with no dot, and `domain`, the domain of the people it serves.
+`BROKER_SERVICE_ACCOUNT_SECRETS` binds each such secret to one account, as it binds a
+`google-service-account` secret. A release mints the bound account's access token at IAM's
+`generateAccessToken`, at the `cloud-platform` scope, and trades it at
+`POST https://sts.googleapis.com/v1/token` (the token-exchange grant, an access token in and out)
+for a token whose Credential Access Boundary makes `roles/storage.objectUser` available on the
+bucket under one condition: the object's name starts with the person's prefix, or a list names
+that prefix. The release hands over that token alone. Its expiry is the exchange's `expires_in`,
+counted from before the exchange, or an hour when the answer names none, and never later than
+the account's own token or an hour after the exchange began.
+
+A release for a session that acts for no person (a service's pod, a machine's own session) is
+refused `class=refused` before any call, and so is one for a person whose address is not of the
+value's domain, or whose part before the `@` holds anything but lowercase letters, digits, `.`,
+`_` and `-`: such an address could leave the condition's string or name another prefix. The secret
+names its `requesters`, people and groups alone (the broker refuses it otherwise as
+`requesters-not-owner`), at either tier, with no `max-grant` required and no `scopes`. It is
+behind no kind of its own; a deployment that wants it behind the airlock names a kind whose ways
+hold `mint`.
+
 ## Test
 
 ```sh
