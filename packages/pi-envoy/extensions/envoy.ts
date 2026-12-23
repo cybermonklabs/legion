@@ -1042,8 +1042,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== sessionID) {
-      // Before the DELETE below, so no registration of the next visit carries a topic that the
-      // left visit's registrations never had accepted.
       undoPendingFollows();
       clearSubagentTopics();
       hasRelayedSubagentTopics = false;
@@ -3080,8 +3078,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const followedSubjects = (): string[] => {
     if (sessionID === "") return [];
-    // A tagged topic stays out of the record until its visit accepts it, so returning to the
-    // session cannot restore a topic that the switch away undid.
     return replayFollowedSubjects(
       legacyAgentSubject(sessionID),
       followed,
