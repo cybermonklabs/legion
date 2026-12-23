@@ -309,7 +309,7 @@ func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 
 // A pull request advances the work if its final head contains any merge already reached.
 // Walk in depth order so the first proof of each merge leaves the most room to follow it.
-// Only the candidates on the default branch need merge times.
+// A known earlier landing cannot hold the source merge; missing times leave that to ancestry.
 func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
 	states := make(map[int]mergeState, len(queue)+len(candidates))
 	for _, step := range queue {
@@ -330,6 +330,9 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 		for _, landing := range set.pulls {
 			if states[landing.Number] == mergeHeld ||
 				depth == mergeLandings && landing.BaseRef != branch && landing.BaseRef != noMergedBranch {
+				continue
+			}
+			if landing.MergedAt != nil && step.pull.MergedAt != nil && landing.MergedAt.Before(*step.pull.MergedAt) {
 				continue
 			}
 			if !sourceRead {

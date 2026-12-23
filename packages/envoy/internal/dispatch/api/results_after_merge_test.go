@@ -399,6 +399,78 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 	})
 }
 
+func TestProbeTheLandingWalkSkipsLandingsOlderThanTheMerge(t *testing.T) {
+	t.Parallel()
+	const (
+		repo    = "acme/widgets"
+		develop = "develop"
+		s1      = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+		s2      = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+		s3      = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+		newHead = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+		landing = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+	)
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "Work merged into a long-lived branch", afterMergeChecks)
+	rig.github.carry("main", landing)
+	rig.github.hold(s1, newHead, landing)
+	start := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	put := func(number int, head, headRef, baseRef, commit string, issueKey *string, mergedAt time.Time) {
+		t.Helper()
+		row := delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: head, HeadRef: headRef, BaseRef: baseRef, State: "merged",
+			IssueKey: issueKey, MergedAt: &mergedAt, MergeCommitSHA: commit,
+			Title: "Merge into " + baseRef, URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		}
+		if issueKey != nil {
+			row.AttributionSource, row.AttributionComplete = "title", true
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, row); err != nil {
+			t.Fatalf("store the merge of #%d into %s: %v", number, baseRef, err)
+		}
+	}
+	var oldHeads [10]string
+	for index := range oldHeads {
+		head := fmt.Sprintf("%040x", 0xa000+index)
+		oldHeads[index] = head
+		put(101+index, head, develop, "main", fmt.Sprintf("%040x", 0xb000+index), nil, start.Add(time.Duration(index)*time.Minute))
+	}
+	sourceTime, landingTime := start.Add(time.Hour), start.Add(2*time.Hour)
+	put(70, fmt.Sprintf("%040x", 0xc070), "work/70", develop, s1, &issue, sourceTime)
+	put(111, newHead, develop, "main", landing, nil, landingTime)
+	put(71, fmt.Sprintf("%040x", 0xc071), "work/71", develop, s2, &issue, start.Add(3*time.Hour))
+	put(72, fmt.Sprintf("%040x", 0xc072), "work/72", develop, s3, &issue, start.Add(4*time.Hour))
+
+	read := rig.read(t, issue)["k5"]
+	wantBases(t, "the selected landing", read, branchBasis("main", landing))
+	asked := 0
+	for _, head := range oldHeads {
+		asked += rig.github.comparesOf(head, s1) + rig.github.comparesOf(head, s2)
+	}
+	t.Logf("ancestry compares of ten earlier landings against the first two side merges: %d", asked)
+	if asked != 0 {
+		t.Errorf("the selector asked GitHub %d times whether an earlier landing holds a later merge, want none", asked)
+	}
+
+	for _, test := range []struct {
+		name                string
+		sourceAt, landingAt *time.Time
+	}{
+		{name: "unknown source time", landingAt: &landingTime},
+		{name: "unknown landing time", sourceAt: &sourceTime},
+		{name: "equal merge times", sourceAt: &sourceTime, landingAt: &sourceTime},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads
+				set merged_at = case number when 70 then $2::timestamptz else $3::timestamptz end
+				where repo = $1 and number in (70, 111)`, repo, test.sourceAt, test.landingAt); err != nil {
+				t.Fatalf("set merge times: %v", err)
+			}
+			wantBases(t, test.name, rig.read(t, issue)["k5"], branchBasis("main", landing))
+		})
+	}
+}
+
 // TestAResultBeforeTheLinkedMergeDoesNotCount: an issue whose only merge is acme/tools#9, a pull
 // request it links, merged into acme/tools' main as toolsMerge. Its `after_merge` check compares
 // with its own main, which holds no merge of the work, and with acme/tools' main at toolsMerge,
