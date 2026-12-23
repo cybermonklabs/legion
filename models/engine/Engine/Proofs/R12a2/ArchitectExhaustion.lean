@@ -3,6 +3,9 @@ import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12a2.Effects
 import Engine.Proofs.R12a2.GrantMailbox
 import Engine.Proofs.R12a2.ReleaseRetry
+import Engine.Proofs.R12a2.RetryLoop
+import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.FairContinuation.Script
 import Engine.Proofs.R12b.Quiet
 
 namespace Engine.V7.Contracts.Proofs.R12a2.ArchitectExhaustion
@@ -328,6 +331,182 @@ theorem exhaustedMutantRefutesSessionRecovery (merge : OpaqueMerge.State) (b : B
     ¬ SessionRecovery (exhaustionTail merge) b :=
   missedStartBreaksSessionRecovery (exhaustedMutantKeepsOwedStart merge b) (exhaustionAvailability merge b)
     (fun _ _ => (cut merge).notWaiting)
+
+private theorem exhaustionGoodSeed (merge : OpaqueMerge.State) : RetryLoop.Frame (retryDue merge) 4 := by
+  refine ⟨cut merge, rfl, Nat.le_refl _, rfl, (fun _ => rfl), rfl, (fun _ _ => rfl), ?_, ?_⟩
+  · intro id a found
+    change put (put (fun _ : SessionId => none) 3 (some ⟨key, .architect, .pending⟩))
+      3 (some ⟨key, .architect, .ended⟩) id = some a at found
+    by_cases first : id = 3
+    · subst id
+      have state : (⟨key, .architect, .ended⟩ : Attempt) = a := Option.some.inj found
+      subst a
+      exact ⟨by decide, rfl⟩
+    · simp [put, first] at found
+  · intro id later
+    have other : id ≠ 3 := by omega
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+    · change put (fun _ : SessionId => none) 3 (some firstTicket) id = _
+      simp [put, other]
+    · change put (fun _ : SessionId => none) 3 (some (.timedOut 1 : StartResult)) id = _
+      simp [put, other]
+    · exact (ReleaseRetry.transmissionLeavesOtherDrain (s := grantLaunchState merge 4)
+        (key := key) (id := 3) (j := id) other 0 .start).1.trans rfl
+    · exact (ReleaseRetry.transmissionLeavesOtherDrain (s := grantLaunchState merge 4)
+        (key := key) (id := 3) (j := id) other 0 .executionGrant).1.trans rfl
+    · exact (ReleaseRetry.transmissionLeavesOtherDrain (s := grantLaunchState merge 4)
+        (key := key) (id := 3) (j := id) other 0 .start).2.1.trans rfl
+    · exact (ReleaseRetry.transmissionLeavesOtherDrain (s := grantLaunchState merge 4)
+        (key := key) (id := 3) (j := id) other 0 .start).2.2.trans rfl
+
+private def exhaustionPolicy (bad : Bool) : Rules := if bad then mutant else Original
+private abbrev launchMail := GrantMailbox.received 3 (.committed ⟨0, 2⟩)
+
+private theorem transportLaunch {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t) :
+    RuleRunner.Step mutant s p (.fleet e) t := by
+  have permits (next : TimedFleet.State) :
+      Original.permitsNativeFleet s e next → mutant.permitsNativeFleet s e next := by
+    intro native
+    cases cfg : s.native.limits with
+    | none => simp [Rules.permitsNativeFleet, cfg, mutant]
+    | some limits =>
+      simp only [Rules.permitsNativeFleet, cfg] at native ⊢
+      refine ⟨?_, ?_⟩
+      · cases pending : s.native.pendingInput with
+        | none => trivial
+        | some incoming =>
+          have guard := native.1
+          cases incoming <;> simp [Rules.allowsNormal, pending] at guard
+      · cases e <;> try exact native.2
+        case base action =>
+          cases action <;> try exact native.2
+          case engine action =>
+            cases action <;> try exact native.2
+            case engine event => cases event <;> exact native.2
+          case admission action => cases action <;> exact native.2
+          case work action => cases action <;> exact native.2
+  cases move with
+  | fleet move mode gap permitted parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap permitted parent (permits _ native) drain
+  | admission move mode gap permitted parent native drain =>
+    exact .admission _ move mode gap permitted parent (permits _ native) drain
+  | parent move mode gap permitted native drain =>
+    exact .parent _ move mode gap permitted (permits _ native) drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem transportVerdict {s t : RuleRunner.State} {v : EligibilityVerdict}
+    (move : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
+    RuleRunner.Step mutant s .dispatch (.eligibility v) t := by
+  cases move
+  exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private def exhaustionTape (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n < 6 then grantLaunchState merge n else
+  match n with
+  | 6 | 7 | 8 | 9 => sent merge
+  | 10 => due merge
+  | 11 => failed merge
+  | _ => retryDue merge
+
+private def exhaustionTapeSender (n : Nat) : SenderState :=
+  if n ≤ 6 then {} else
+  match n with
+  | 7 => GrantMailbox.offered 3
+  | 8 => GrantMailbox.arrived 3
+  | _ => launchMail
+
+private def exhaustionTapeWire : Nat → Option SenderAction
+  | 6 => some (.offer (.grant 3))
+  | 7 => some (.arrive (.grant 3))
+  | 8 => some (.receive (.grant 3))
+  | _ => none
+
+private def exhaustionTapeEvent (n : Nat) : RuleRunner.Event :=
+  if n < 6 then grantLaunchEvent n else
+  match n with
+  | 6 => .sender (.offer (.grant 3))
+  | 7 => .sender (.arrive (.grant 3))
+  | 8 => .sender (.receive (.grant 3))
+  | 10 => .fleet (.timeout 3)
+  | _ => .fleet .tick
+
+private def exhaustionTapeOwner (n : Nat) : Part :=
+  if n < 6 then grantLaunchOwner n else if n = 6 then .dispatch else .daemon
+
+private theorem exhaustionFromBoot (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 12) :
+    ComposedStep (exhaustionPolicy bad) (exhaustionTape merge n) (exhaustionTapeSender n)
+      (exhaustionTapeOwner n) (exhaustionTapeEvent n) (exhaustionTapeWire n)
+      (exhaustionTape merge (n + 1)) (exhaustionTapeSender (n + 1)) := by
+  have mail : (exhaustionPolicy bad).allowsNormal (sent merge).native := by cases bad <;> trivial
+  have exchange := GrantMailbox.settle (rules := exhaustionPolicy bad) (s := sent merge) (id := 3)
+    (reply := .committed ⟨0, 2⟩) (by intro impossible; cases impossible) rfl rfl
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  case zero =>
+    cases bad
+    · exact CloseMail.normalLocalStep (grantLaunchStep merge 0 (by decide)) trivial
+    · exact CloseMail.normalLocalStep (transportLaunch (grantLaunchStep merge 0 (by decide))) trivial
+  next =>
+    cases bad
+    · exact CloseMail.normalLocalStep (grantLaunchStep merge 1 (by decide)) trivial
+    · exact CloseMail.normalLocalStep (transportVerdict (grantLaunchStep merge 1 (by decide))) trivial
+  next =>
+    cases bad
+    · exact CloseMail.normalLocalStep (grantLaunchStep merge 2 (by decide)) trivial
+    · exact CloseMail.normalLocalStep (transportLaunch (grantLaunchStep merge 2 (by decide))) trivial
+  next =>
+    cases bad
+    · exact CloseMail.normalLocalStep (grantLaunchStep merge 3 (by decide)) trivial
+    · exact CloseMail.normalLocalStep (transportLaunch (grantLaunchStep merge 3 (by decide))) trivial
+  next =>
+    cases bad
+    · exact CloseMail.normalLocalStep (grantLaunchStep merge 4 (by decide)) trivial
+    · exact CloseMail.normalLocalStep (transportLaunch (grantLaunchStep merge 4 (by decide))) trivial
+  next =>
+    cases bad
+    · exact CloseMail.normalLocalStep (grantLaunchStep merge 5 (by decide)) trivial
+    · exact CloseMail.normalLocalStep (transportLaunch (grantLaunchStep merge 5 (by decide))) trivial
+  next => exact exchange.1
+  next => exact exchange.2.1
+  next => exact exchange.2.2
+  next =>
+    exact CloseMail.normalLocalStep
+      (settledClockStep (sent merge) 0 rfl rfl rfl rfl (noWorkerAtSend merge)) mail
+  next =>
+    have mode : (exhaustionPolicy bad).mode = .original := by cases bad <;> rfl
+    have parent : (exhaustionPolicy bad).parent = .original := by cases bad <;> rfl
+    exact CloseMail.normalLocalStep (expiredMove merge _ mail mode parent) mail
+  next =>
+    exact CloseMail.normalLocalStep
+      (settledClockStep (failed merge) 1 rfl rfl rfl rfl (noWorkerAfterFailure merge)) mail
+  next => omega
+
+private def exhaustionPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (exhaustionPolicy bad) 12 where
+  state := exhaustionTape merge
+  sender := exhaustionTapeSender
+  owner := exhaustionTapeOwner
+  event := exhaustionTapeEvent
+  senderEvent := exhaustionTapeWire
+  valid := exhaustionFromBoot merge bad
+
+private def exhaustionArmTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (exhaustionPolicy bad) := by
+  cases bad
+  · exact RetryLoop.run (exhaustionGoodSeed merge) launchMail
+  · exact exhaustionTail merge
+
+private theorem exhaustionSplice (merge : OpaqueMerge.State) (bad : Bool) :
+    (exhaustionArmTail merge bad).originalUntil = 0 ∧
+    (exhaustionArmTail merge bad).state 0 = (exhaustionPrefix merge bad).state 12 ∧
+    (exhaustionArmTail merge bad).sender 0 = (exhaustionPrefix merge bad).sender 12 := by
+  cases bad <;> exact ⟨rfl, rfl, rfl⟩
+
+def exhaustionArm (merge : OpaqueMerge.State) (bad : Bool) : Runner (exhaustionPolicy bad) :=
+  let splice := exhaustionSplice merge bad
+  (exhaustionPrefix merge bad).join (exhaustionArmTail merge bad) splice.1 splice.2.1 splice.2.2
+
+#print axioms exhaustionArm
 
 #print axioms exhaustedMutantClockRuns
 #print axioms exhaustedMutantKeepsOwedStart

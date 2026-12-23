@@ -11,6 +11,28 @@ open Engine.V7.Proofs.R12b (atClock settledClockStep)
 abbrev fault : Rules := { parent := .dropsChildFailureDuty }
 abbrev enqueue (key : ParentDutyKey) : TimedFleet.Event := ParentCapacityControls.enqueueEvent key
 
+private theorem dutyCannotEnqueue (e : NativeDuties.Event) (key : ParentDutyKey) :
+    e.timedEvent ≠ some (enqueue key) := by
+  intro seen
+  cases e with
+  | delivery duty attempt =>
+    cases duty with
+    | parent id =>
+      have h : some (.parentDelivered id attempt) = some (enqueue key) := seen
+      cases h
+    | work | refusal =>
+      have h : none = some (enqueue key) := seen
+      cases h
+  | answer ask _ =>
+    have h : some (.base (.engine (.engine (.answerAsk ask)))) = some (enqueue key) := seen
+    cases h
+  | check subject _ _ _ =>
+    have h : some (.base (.engine (.engine (.basisRecorded subject.issue)))) = some (enqueue key) := seen
+    cases h
+  | finalized | session =>
+    have h : none = some (enqueue key) := seen
+    cases h
+
 private theorem enqueueRouting {e : RuleRunner.Event} {key : ParentDutyKey}
     (seen : timedEvent e = some (enqueue key)) :
     e = .fleet (enqueue key) ∨ e = .gap (.fleet (enqueue key)) := by
@@ -22,10 +44,7 @@ private theorem enqueueRouting {e : RuleRunner.Event} {key : ParentDutyKey}
   case eligibility => cases seen
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> cases seen
-  case duties event =>
-    change event.timedEvent = some (enqueue key) at seen
-    cases event <;> try (cases ‹NativeDuties.Duty›) <;>
-      simp [NativeDuties.Event.timedEvent, ParentCapacityControls.enqueueEvent] at seen
+  case duties event => exact (dutyCannotEnqueue event key seen).elim
 
 private theorem plainDrop {s good : RuleRunner.State} {key : ParentDutyKey}
     (cause : key.cause = .childArchitectFailed) (configured : s.native.limits.isSome = true)
