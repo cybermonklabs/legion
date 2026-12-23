@@ -2,8 +2,8 @@ kind: Changed
 body: |-
   The command bar's card answers with its own model group, `DISPATCH_COMMAND_BAR_MODEL_*` (an
   Anthropic Messages service, asked for no reasoning, its calls carrying cache marks), in place of
-  `DISPATCH_ANSWERER` and the `DISPATCH_CHAT_*` and `DISPATCH_AZURE_CHAT_*` settings, which are
-  removed. The card answers from its seeding search's first 15 hits in one model call, a second only
+  `DISPATCH_ANSWERER` and the `DISPATCH_CHAT_*` and `DISPATCH_AZURE_CHAT_*` settings, which Dispatch
+  no longer reads (the boot warns where one is set). The card answers from its seeding search's first 15 hits in one model call, a second only
   where the server's check refuses the first reply, and is offered no tool. An issue the question
   names by key, and the asker may read, joins those hits first, in the place of the lowest ranked.
   It names each hit by a short reference number, which the server maps back to the hit's link, and
