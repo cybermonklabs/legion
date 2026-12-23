@@ -34,7 +34,6 @@ _TESTS = {
     "e2e_tooluser": struct(
         label = _HARNESS + "e2e:e2e_tooluser_test",
         attrs = {
-            "deadline": 900,
             "env": _E2E_ENV | CREDENTIAL_ENV | {
                 "LEGION_HARNESS_E2E_DEFAULT_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)",
                 "LEGION_HARNESS_E2E_SCENARIO": "$(rlocationpath :testdata/scenario.yaml)",
@@ -45,13 +44,13 @@ _TESTS = {
         },
         images = CREDENTIAL_IMAGES,
     ),
-    "executor_core": struct(label = _HARNESS + "executor:executor_core_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion_harness_config": struct(label = _LEGION + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
     "legion_harness_runtime": struct(label = _LEGION + ":harness_cli_runtime_test", attrs = _HARNESS_CLI_ATTRS),
-    "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
+    "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"tags": ["block-network", "x86_64"]}),
 }
 
@@ -68,6 +67,8 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
 
     if test.startswith("legion_harness_"):
         attrs.update(size = "small", deadline = 55)
+    elif test in ("executor_recovery", "gateway", "sessionlog"):
+        attrs.update(size = "small", deadline = 60)
     elif (attrs.get("services") or getattr(target, "images", [])) and not test.startswith("e2e_memory_"):
         attrs.update(size = "medium", deadline = 300)
     else:

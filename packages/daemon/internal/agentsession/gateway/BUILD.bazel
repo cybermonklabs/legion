@@ -34,7 +34,7 @@ go_library(
 
 go_test(
     name = "gateway_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "actors_test.go",
         "gateway_test.go",
@@ -42,6 +42,7 @@ go_test(
         "rig_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 60,  # keep
     embed = [":gateway"],
     embedsrcs = [
         "testdata/alpha-4000x3000.webp.gz",
