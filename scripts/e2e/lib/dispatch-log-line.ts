@@ -25,20 +25,28 @@ export function dispatchJsonLogLine(line: string): DispatchLogLine | undefined {
 /** A line in any form a Dispatch writes, its level named as Cloud Logging names it (slog's WARN is
  *  WARNING): a JSON object with a string `severity` and `message`, one with a string `level` and
  *  `msg`, or slog's text line, which opens with `time=`, `level=` and `msg=`. Undefined for any
- *  other line, another program's line that holds a `key=value`, a JSON value that is no object and
- *  a line still being written among them. */
+ *  other line, another program's line that holds a `key=value`, a text line with a field slog does
+ *  not write, a JSON value that is no object and a line still being written among them. */
 export function dispatchLogLine(line: string): DispatchLogLine | undefined {
   if (line.startsWith("{")) return jsonLogLine(line);
-  if (!SLOG_TEXT_OPENING.test(line)) return undefined;
+  if (!SLOG_TEXT_LINE.test(line)) return undefined;
   const fields: Record<string, string> = {};
-  for (const [, key, value] of line.matchAll(/(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
+  for (const [, key, value] of line.matchAll(SLOG_TEXT_FIELD)) {
     if (key === undefined || value === undefined) continue;
     fields[key] = value.startsWith('"') ? goQuoted(value) : value;
   }
   return slogLine(fields);
 }
 
-const SLOG_TEXT_OPENING = /^time=\S+ level=\S+ msg=(?:"(?:[^"\\]|\\.)*"|\S*)(?: |$)/;
+// A text line's fields as Go's dispatchlog.TextLine reads them: a key holds no space, quote or
+// equals sign, and a value is a quoted Go string that ends at a space or the line's end, or a word
+// that does not open with a quote. TextLine refuses a line with any other field whole, so this
+// reader does too rather than read the fields around it.
+const TEXT_VALUE = String.raw`(?:"(?:[^"\\]|\\.)*"|[^" ][^ ]*)?`;
+const SLOG_TEXT_LINE = new RegExp(
+  `^time=${TEXT_VALUE} level=${TEXT_VALUE} msg=${TEXT_VALUE}(?: [^ "=]+=${TEXT_VALUE})* ?$`
+);
+const SLOG_TEXT_FIELD = new RegExp(`(?:^| )([^ "=]+)=(${TEXT_VALUE})`, "g");
 
 function jsonLogLine(line: string): DispatchLogLine | undefined {
   let parsed: unknown;

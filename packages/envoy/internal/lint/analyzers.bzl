@@ -46,6 +46,7 @@ CODE_RULES = [
     "specgraphimports",
     "storereads",
     "storewriters",
+    "textreaders",
     "threadwrites",
     "v2rawquery",
 ]

@@ -186,6 +186,7 @@ filegroup(
         "process-tree.sh",
         "report-port.sh",
         "rig.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
     ],
     visibility = ["//scripts:__pkg__"],
 )

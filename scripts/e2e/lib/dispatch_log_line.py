@@ -16,8 +16,13 @@ named as Cloud Logging names it (slog's WARN is WARNING), and a text line's valu
 import json
 import re
 
-TEXT_FIELD = re.compile(r'(?:^| )([A-Za-z_][A-Za-z0-9_.]*)=("(?:[^"\\]|\\.)*"|\S*)')
-TEXT_OPENING = re.compile(r'time=\S+ level=\S+ msg=(?:"(?:[^"\\]|\\.)*"|\S*)(?: |$)')
+# A text line's fields as Go's dispatchlog.TextLine reads them: a key holds no space, quote or equals
+# sign, and a value is a quoted Go string that ends at a space or the line's end, or a word that does
+# not open with a quote. TextLine refuses a line with any other field whole, so line_fields does too
+# rather than read the fields around it.
+TEXT_VALUE = r'(?:"(?:[^"\\]|\\.)*"|[^" ][^ ]*)?'
+TEXT_LINE = re.compile(rf'time={TEXT_VALUE} level={TEXT_VALUE} msg={TEXT_VALUE}(?: [^ "=]+={TEXT_VALUE})* ?')
+TEXT_FIELD = re.compile(rf'(?:^| )([^ "=]+)=({TEXT_VALUE})')
 
 
 def json_line_fields(line):
@@ -31,8 +36,8 @@ def line_fields(line):
     """The fields of one line of a server's stderr, without its newline, in any form: a JSON object
     with a string severity and message as it is, or a line of slog's forms, a JSON object with a
     string level and msg or a text line that opens with time=, level= and msg=. None for a line of
-    no form, another program's line that holds a key=value, a JSON value that is no object and a
-    line still being written among them."""
+    no form, another program's line that holds a key=value, a text line with a field slog does not
+    write, a JSON value that is no object and a line still being written among them."""
     if line.startswith("{"):
         try:
             fields = json.loads(line)
@@ -43,7 +48,7 @@ def line_fields(line):
         if isinstance(fields.get("severity"), str) and isinstance(fields.get("message"), str):
             return fields
         return slog_fields(fields)
-    if not TEXT_OPENING.match(line):
+    if not TEXT_LINE.fullmatch(line):
         return None
     fields = {key: go_quoted(value) if value.startswith('"') else value for key, value in TEXT_FIELD.findall(line)}
     return slog_fields(fields)

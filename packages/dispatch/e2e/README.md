@@ -469,7 +469,7 @@ a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `DATABASE_URL`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT` and the broker switch's
 input (`FAKE_BROKER_PORT`, or an empty `DISPATCH_E2E_AGENT_SECRETS_URL`) set and
 `DISPATCH_E2E_PORT` unset, it writes the server's listening line to stderr once the server serves:
-slog's text line `msg="dispatch: listening" addr=127.0.0.1:<port>`, or one JSON object, `{"time":…,"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:<port>",…}`, from a build that `DISPATCH_E2E_SERVER_BIN` names and that writes its lines in that form.
+slog's text line, or one JSON object from a build that `DISPATCH_E2E_SERVER_BIN` names and that writes its lines in that form, each with the message `dispatch: listening` and the attribute `addr`, `127.0.0.1:<port>`.
 Read the port from that line, in either form.
 `$!` of a backgrounded run is the server's pid.
 A caller that needs the port before the server starts (the broker docs rig

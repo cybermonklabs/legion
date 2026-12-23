@@ -4,10 +4,10 @@ title: Access log
 ## Access log
 
 Dispatch writes one INFO access-log line, `dispatch: request`, when a covered request ends, with no setting to turn it off.
-Each field after the message is an attribute of that line, shown here in slog's text form, as the server writes it:
+Each field after the message is an attribute of that line; these are the keys every line holds, in the order the server writes them in either form, and the optional ones follow them:
 
 ```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
+method route path caller_kind caller host address peer user_agent status elapsed_ms bytes db_ms db_calls db_wait_ms roster_wait_ms github_calls
 ```
 
 The log covers API, WebSocket, sign-in and GitHub proxy requests, not dashboard page loads or routine probes.

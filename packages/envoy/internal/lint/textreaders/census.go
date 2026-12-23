@@ -1,5 +1,35 @@
 package textreaders
 
+// Class is why a raw read stays.
+type Class int
+
+const (
+	// ChangesWithTheFormat is a read that changes in the change that makes the server write the
+	// Cloud form: a reader of packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go, one
+	// that main added after a159b46f, or a writer test that asserts the text form.
+	ChangesWithTheFormat Class = iota + 1
+	// OlderBuilds is a reader of older builds' logs, which hold text lines.
+	OlderBuilds
+	// OwnLogger is a test's read of a logger it builds itself, which writes the form the test
+	// chose, or a parser's text fixtures.
+	OwnLogger
+)
+
+// Entry is why the raw reads of one text stay in one file: their class, the evidence of it, which
+// is prose nothing reads, and their count, the number of raw reads of the file that hold the text,
+// which the entry admits and no more.
+type Entry struct {
+	Class    Class
+	Evidence string
+	Reads    int
+}
+
+// admitting is e with a count of reads.
+func (e Entry) admitting(reads int) Entry {
+	e.Reads = reads
+	return e
+}
+
 // TextReaders is the census of the raw reads the rule admits: each file, by its path within
 // packages/envoy, and the text of the reads it admits there, with their class, their evidence and
 // their count. A value is admitted where it holds the text, up to the entry's count of reads of the
@@ -65,7 +95,8 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: decisions step stated rows written before this release on the store"`: mainAddedInMigrateStep,
 	},
 	"internal/dispatch/accesslog/accesslog_test.go": {
-		`path=/api/v1/issues`: {OwnLogger, "the access log's own test, which writes the request line through a slog text handler on its own buffer", 2},
+		`path=/api/v1/issues`: accesslogTestLogger.admitting(2),
+		`route=refused`:       accesslogTestLogger,
 	},
 	"internal/dispatch/accesslog/accesslogtest/accesslogtest.go": {
 		`msg="dispatch: request"`: {OwnLogger, "Lines, a helper of the access log's tests, which reads a log each caller writes through slog's text handler on its own buffer (the tests of accesslog, api, githubapi and store), never a server process's output", 1},
@@ -76,27 +107,16 @@ var TextReaders = map[string]map[string]Entry{
 		`route=/api/v1/agents/{session_id}/`: apiTestLogger.admitting(2),
 		`route=/api/v1/issues`:               apiTestLogger.admitting(2),
 	},
-	"internal/dispatch/api/broker_token_test.go": {
-		`msg="dispatch: the DPoP proof store could not record a proof"`:                    ownDefaultLogger,
-		`msg="dispatch: the secrets broker could not be reached to check an access token"`: ownDefaultLogger,
-	},
 	"internal/dispatch/api/credential_requests_test.go": {
 		`msg="dispatch: request"`: apiTestLogger,
 	},
 	"internal/dispatch/api/document_socket_test.go": {
 		`path=/ws/doc/`: apiTestLogger,
 	},
-	"internal/dispatch/api/duplicates_test.go": {
-		`msg="dispatch: the near-copy check did not answer within its bound"`: apiTestLogger,
-	},
 	"internal/dispatch/api/handler_errors_test.go": {
 		`msg="dispatch: API handler failed"`:           ownDefaultLogger,
 		`msg="dispatch: request closed by its client"`: ownDefaultLogger,
 		`route=/api/v1/projects`:                       ownDefaultLogger,
-	},
-	"internal/dispatch/api/meaning_vectors_owner_repair_test.go": {
-		`msg="dispatch: meaning vector owner repair failed"`: apiTestLogger.admitting(2),
-		`msg="dispatch: meaning vector owners repaired"`:     apiTestLogger,
 	},
 	"internal/dispatch/api/private_project_document_socket_test.go": {
 		`path=/ws/doc/`: apiTestLogger,
@@ -109,15 +129,8 @@ var TextReaders = map[string]map[string]Entry{
 	"internal/dispatch/api/rewrite_define_test.go": {
 		`msg="dispatch: model aid run"`: {OwnLogger, "the test reads the run record from its own recorder of the default logger (logtest.Recorder)", 1},
 	},
-	"internal/dispatch/api/search_busy_test.go": {
-		`msg="dispatch: related-item check searches by keywords only"`:                          apiTestLogger,
-		`msg="dispatch: the related-item check offers no answered question of another project"`: apiTestLogger,
-	},
 	"internal/dispatch/api/write_advice_nested_reads_test.go": {
 		`msg="dispatch: write advice omitted"`: apiTestLogger.admitting(2),
-	},
-	"internal/dispatch/api/write_advice_test.go": {
-		`msg="dispatch: write advice omitted"`: apiTestLogger,
 	},
 	"internal/dispatch/docs/default_logger_test.go": {
 		`msg="dispatch: a document room failed"`:                                                 ownDefaultLogger,
@@ -207,12 +220,20 @@ var TextReaders = map[string]map[string]Entry{
 	"internal/store/stopped_interest_test.go": {
 		`msg="reaper deleted an interest it could not stop"`: storeTestLogger,
 	},
+	"loadtest/opendocs_logging.go": {
+		`textPayload:"route=/ws/doc/{room}"`: {OlderBuilds, "openDocsLogFilter, the Cloud Logging filter of the open-docs series, which reads the request lines of the load test's " +
+			"Dispatch container log in either form, a build that writes text lines among them; it names the Cloud form beside the text form", 1},
+	},
+	"loadtest/opendocs_series_test.go": {
+		`textPayload:"route=/ws/doc/{room}"`: {OlderBuilds, "the series' test asserts that its Cloud Logging read names openDocsLogFilter's text term (opendocs_logging.go, this class), " +
+			"the filter of both forms; main restored the file after a159b46f (7c072035b7, #12347)", 1},
+	},
 	"loadtest/request_line_test.go": {
 		`msg="dispatch: request"`: {OwnLogger, "a row of readServerLine's refusals, which changes one field of a captured text line of testdata/request-lines-forms.txt; the parser's text fixture", 2},
 	},
 	"loadtest/server_latency_test.go": {
-		`msg="dispatch: request"`:                      mainAddedServerLatency.admitting(3),
-		`msg="dispatch: request closed by its client"`: mainAddedServerLatency.admitting(2),
+		`msg="dispatch: request"`:                      serverLatencyFixture.admitting(3),
+		`msg="dispatch: request closed by its client"`: serverLatencyFixture.admitting(2),
 	},
 }
 
@@ -220,8 +241,9 @@ var TextReaders = map[string]map[string]Entry{
 var (
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
-	mainAddedServerLatency = Entry{ChangesWithTheFormat, "main added it after 5b70d2ad1add: the file is not in 5b70d2ad1add's tree, and git log --diff-filter=A of it names f2d632fd64, " +
-		"the load generator's regression coverage (#12415), which git merge-base --is-ancestor finds on origin/main", 1}
+	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +
+		"and changes one field of them (strings.Replace); it reads no server's output", 1}
+	accesslogTestLogger = Entry{OwnLogger, "the access log's own test, which writes the request line through a slog text handler on its own buffer", 1}
 	ownDefaultLogger    = Entry{OwnLogger, "the test installs slog's text handler on its own buffer as the default logger (logtest.SetDefault) and reads that buffer", 1}
 	exitReportFixture   = Entry{OwnLogger, "a line the test writes into a stand-in process's output, which the harness's exit report quotes in whatever form it holds: a text fixture of that report", 1}
 	apiTestLogger       = Entry{OwnLogger, "the test reads the logger its package's helpers build on the test's own buffer, a slog text handler, and starts no server process", 1}
