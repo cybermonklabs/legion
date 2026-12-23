@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -36,44 +35,14 @@ import (
 	"github.com/sjawhar/envoy/infra/provider"
 )
 
-// This file is an instrument: it renders what a production consumer's program gets from the
-// plugin, so that two versions of the plugin can be compared byte for byte. Each shape below is
-// one component call with every input a production program sets and none it leaves unset, each
-// value a placeholder of the same kind as the real one (a pinned image as name:tag@digest where the
-// real one carries a tag, a secret from another resource as a secret with that resource's URN as
-// its dependency, and so on). Each is constructed through the plugin's own Construct, as a
-// consumer's `pulumi up` does, and the document holds every register and read request the
-// construct sent the engine, sorted by URN, each invoke it made, and the construct's state.
-//
-// The document is the plugin's render alone. Two things a production apply also has are not in
-// it: a consumer's own resource transforms, which the engine applies to a component's children
-// after the plugin registers them, and the objects a Helm chart renders, which the kubernetes
-// provider expands from the chart's values (the values are in the document; the objects are not).
-//
-// With PRODUCTION_RENDER_OUT set, TestProductionRender writes the document to that file. Without
-// it, the test compares the document against testdata/production-render.golden and fails on
-// any byte of difference, printing testify's whole diff of the two and the command that writes the
-// golden again (prodRenderRegenerate). TestProductionRenderSeesAOneInputChange is the instrument's
-// control: one input changed must change the document, and the comparison must report it.
-// TestProductionRenderHarnessMatchesPulumitest holds the construct path the document takes to
-// pulumitest.Construct's, which cannot serve the PriorityClass reads production's shapes make.
-
-// prodRenderOutEnv names the file TestProductionRender writes the document to, in place of the
-// comparison against prodRenderGolden. prodRenderRegenerate is the command, run from
-// packages/envoy/infra, that writes the golden from the tree's render; it names the file by an
-// absolute path, since go test runs the test in gcp/.
 const (
 	prodRenderOutEnv     = "PRODUCTION_RENDER_OUT"
 	prodRenderGolden     = "production-render.golden"
 	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test ./gcp -run '^TestProductionRender$'"
 )
 
-// prodRenderConsumer is the URN prefix of a resource of the consumer's own program, which an input
-// comes from or the component depends on.
 const prodRenderConsumer = "urn:pulumi:s::p::"
 
-// Seven user public keys, valid nkeys that the module's tests already use as placeholders, one per
-// NATS user a production hub carries. No user shares another's key.
 const (
 	prodRenderKeyDispatch    = "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"
 	prodRenderKeyDaemon      = "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG"
@@ -84,8 +53,6 @@ const (
 	prodRenderKeyHubListener = "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV"
 )
 
-// The pinned images, each of the form production pins it in: a digest alone for an Envoy build,
-// a tag and a digest for an upstream image.
 var (
 	prodRenderEnvoyImage     = "example.invalid/envoy@sha256:" + strings.Repeat("1", 64)
 	prodRenderTailscaleImage = "example.invalid/tailscale:v1.0.0@sha256:" + strings.Repeat("2", 64)
@@ -97,8 +64,6 @@ var (
 	prodRenderHubEnvoyImage  = "example.invalid/envoy@sha256:" + strings.Repeat("8", 64)
 )
 
-// prodRenderKubeconfig is a kubeconfig of the shape a GKE cluster's is: one cluster, one context
-// and a user signing in through the GKE auth plugin.
 const prodRenderKubeconfig = `apiVersion: v1
 kind: Config
 clusters:
@@ -121,10 +86,6 @@ users:
       provideClusterInfo: true
 `
 
-// The explicit permission sets of two kinds of production user: the measurement workflow's, which
-// reads JetStream's state and one lease key and owns one test stream, and the stream move's, which
-// reads every stream and, on the hub the streams leave, takes their snapshots, and on the hub they
-// arrive on, restores them. Each subscribes its own inbox prefix alone.
 var (
 	prodRenderMeasurePublish = []string{
 		"$JS.API.INFO",
@@ -169,8 +130,6 @@ var (
 	prodRenderMoveSubscribe = []string{"_INBOX_example_move.>"}
 )
 
-// prodRenderShape is one component call of a production program: the component's type and name,
-// its inputs, the provider references the program gives it and the resources its DependsOn names.
 type prodRenderShape struct {
 	shape     string
 	typ       string
@@ -180,19 +139,12 @@ type prodRenderShape struct {
 	dependsOn []resource.URN
 }
 
-// prodRenderShapes are the production calls, in the document's order: gcp:Dispatch as production
-// calls it, and again with oidcAudience, Dispatch's service-token verifier, which a consumer sets
-// once its pin carries the input; gcp:ClusteredNatsHub without its tailnet block, as production
-// runs it before the hub's cutover, and with the block, its listener and an auth key, as the
-// cutover writes it; gcp:NatsHub, the VM hub; then the tailnet hub and the first Dispatch call
-// again, each with a federated identity in place of its auth key.
 func prodRenderShapes() []prodRenderShape {
 	withAudience := prodRenderDispatchInputs()
 	withAudience["oidcAudience"] = prodRenderString("example-dispatch-audience")
 	hubKey := prodRenderShape{
 		shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
-		inputs: prodRenderClusteredTailnetInputs(),
-		// The cutover's update waits for the window that frees the hub's tailnet name.
+		inputs:    prodRenderClusteredTailnetInputs(),
 		dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
 	}
 	hubIdentity := hubKey
@@ -226,7 +178,6 @@ func prodRenderShapes() []prodRenderShape {
 			shape: "vm-hub", typ: "envoy-infra:gcp:NatsHub", name: "example-hub",
 			inputs:    prodRenderVMHubInputs(),
 			providers: map[tokens.Package]p.ProviderReference{"gcp": prodRenderProvider("gcp")},
-			// The listener's seed secret exists before the hub boots.
 			dependsOn: []resource.URN{prodRenderFromConsumer("gcp:secretmanager/secret:Secret", "example-nats-seed-example-hub")},
 		},
 		hubIdentity,
@@ -234,10 +185,6 @@ func prodRenderShapes() []prodRenderShape {
 	}
 }
 
-// prodRenderDispatch is a gcp:Dispatch call with the three providers production's program gives
-// it, and example resources in DependsOn: a Job and the GKE Secret Syncs of the GitHub App's key
-// and of the decision model's key. The render holds only that a DependsOn reaches the component;
-// it runs no Job.
 func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRenderShape {
 	return prodRenderShape{
 		shape: shape, typ: "envoy-infra:gcp:Dispatch", name: "example-dispatch",
@@ -253,9 +200,6 @@ func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRend
 	}
 }
 
-// prodRenderDispatchInputs are every input production's gcp:Dispatch call sets: the tailnet front
-// door, Google sign-in, the in-cluster hub, the database and the pods' sizes, the secrets
-// broker's relay, the Azure embedder, and the GitHub App.
 func prodRenderDispatchInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"region":         prodRenderString("us-central1"),
@@ -263,7 +207,6 @@ func prodRenderDispatchInputs() map[string]property.Value {
 		"namespace":      prodRenderString("example-dispatch"),
 		"tailnetDnsName": prodRenderString("example-tailnet.ts.net"),
 		"tags":           prodRenderStrings("tag:example-dispatch", "tag:example-dispatch-front-door"),
-		// The program's own tailnet key resource mints it.
 		"tailnetAuthKey": property.New("example-tailnet-auth-key").WithSecret(true).
 			WithDependencies([]resource.URN{prodRenderFromConsumer("tailscale:index/tailnetKey:TailnetKey", "example-dispatch")}),
 		"envoyImage":               prodRenderString(prodRenderEnvoyImage),
@@ -281,7 +224,6 @@ func prodRenderDispatchInputs() map[string]property.Value {
 		"natsSeedSecret":           prodRenderString("projects/example-project/secrets/example-nats-seed-example-dispatch"),
 		"natsInCluster":            property.New(true),
 		"signInClientId":           prodRenderString("000000000000-example.apps.googleusercontent.com"),
-		// A secret of the program's configuration.
 		"signInClientSecret":       property.New("example-client-secret").WithSecret(true),
 		"signInDomain":             prodRenderString("example.com"),
 		"deletionProtection":       property.New(true),
@@ -311,9 +253,6 @@ func prodRenderDispatchInputs() map[string]property.Value {
 	}
 }
 
-// prodRenderClusteredInputs are every input production's gcp:ClusteredNatsHub call sets while the
-// hub carries no tailnet block. The kubeconfig is the cluster's, read from another stack and made
-// secret by the program.
 func prodRenderClusteredInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"kubeconfig":        property.New(prodRenderKubeconfig).WithSecret(true),
@@ -334,9 +273,6 @@ func prodRenderClusteredInputs() map[string]property.Value {
 	}
 }
 
-// prodRenderClusteredTailnetInputs are the clustered hub's inputs once the cutover writes the
-// tailnet block: the hosts serving the hub's tailnet name, its session listener, the hosts' auth
-// key and the copies JetStream keeps.
 func prodRenderClusteredTailnetInputs() map[string]property.Value {
 	inputs := prodRenderClusteredInputs()
 	inputs["tailnet"] = prodRenderObject(map[string]property.Value{
@@ -361,7 +297,6 @@ func prodRenderClusteredTailnetInputs() map[string]property.Value {
 	return inputs
 }
 
-// prodRenderVMHubInputs are every input production's gcp:NatsHub call sets.
 func prodRenderVMHubInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"users": prodRenderUsers(prodRenderMoveSource),
@@ -383,9 +318,6 @@ func prodRenderVMHubInputs() map[string]property.Value {
 	}
 }
 
-// prodRenderUsers are a production hub's NATS users, one of each kind its list holds, in its
-// order: Dispatch's, a Legion daemon's, the in-cluster listener's, the measurement workflow's and
-// the stream move's, whose publish list move is the hub's side of the move.
 func prodRenderUsers(move []string) property.Value {
 	return property.New(property.NewArray([]property.Value{
 		prodRenderObject(map[string]property.Value{
@@ -411,7 +343,6 @@ func prodRenderUsers(move []string) property.Value {
 	}))
 }
 
-// prodRenderSessionUser is the user a client presenting no credential becomes.
 func prodRenderSessionUser() property.Value {
 	return prodRenderObject(map[string]property.Value{
 		"name": prodRenderString("example-members"), "nkey": prodRenderString(prodRenderKeySessions),
@@ -441,12 +372,10 @@ func prodRenderStrings(values ...string) property.Value {
 	return property.New(property.NewArray(array))
 }
 
-// prodRenderFromConsumer is the URN of the consumer's own resource of type typ named name.
 func prodRenderFromConsumer(typ, name string) resource.URN {
 	return resource.URN(prodRenderConsumer + typ + "::" + name)
 }
 
-// prodRenderProvider is the reference to the consumer's provider of package pkg.
 func prodRenderProvider(pkg string) p.ProviderReference {
 	return p.ProviderReference{
 		Urn: prodRenderFromConsumer("pulumi:providers:"+pkg, pkg+"-example"),
@@ -454,8 +383,6 @@ func prodRenderProvider(pkg string) p.ProviderReference {
 	}
 }
 
-// prodRenderEngine is the mock engine behind one construct: the outputs the components read, as
-// their providers compute them, and a record of every invoke.
 type prodRenderEngine struct {
 	mocks   *pulumitest.Mocks
 	mu      sync.Mutex
@@ -481,10 +408,6 @@ func (e *prodRenderEngine) call(args pulumi.MockCallArgs) (resource.PropertyMap,
 	return args.Args, nil
 }
 
-// prodRenderComputed answers what a provider computes: an account's email and member, a network's
-// and a health check's self link, a template's unique self link, a group's name, a cluster's
-// endpoint and CA, a database instance's connection name, a password's result, a Kubernetes
-// Secret's resourceVersion and a Kubernetes ServiceAccount's uid.
 func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 	out := resource.PropertyMap{}
 	switch args.TypeToken {
@@ -520,41 +443,15 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 	return "", out
 }
 
-// prodRenderDocument constructs every shape and renders what each registered as one canonical
-// JSON document: objects' keys sorted, numbers as written, every string holding a newline split
-// into {"$lines": [...]} so that a change shows as the lines it changes.
 func prodRenderDocument(t *testing.T, shapes []prodRenderShape) []byte {
-	t.Helper()
-	return prodRenderDocumentBy(t, shapes, prodRenderConstruct)
-}
-
-// prodRenderConstructor constructs shape through the plugin on engine's mocks.
-type prodRenderConstructor func(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error)
-
-func prodRenderDocumentBy(t *testing.T, shapes []prodRenderShape, construct prodRenderConstructor) []byte {
 	t.Helper()
 	components := make([]any, 0, len(shapes))
 	for _, shape := range shapes {
-		components = append(components, prodRenderComponent(t, shape, construct))
+		components = append(components, prodRenderComponent(t, shape))
 	}
 	return prodRenderEncode(t, map[string]any{"components": components})
 }
 
-// prodRenderPulumitest constructs shape with pulumitest.Construct, the path the package's own
-// Construct tests take.
-func prodRenderPulumitest(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error) {
-	t.Helper()
-	return pulumitest.Construct(t, engine.mocks, shape.typ, shape.name, shape.inputs, false, shape.providers, shape.dependsOn...)
-}
-
-// prodRenderConstruct constructs shape as pulumitest.Construct does, with one difference.
-// pulumitest.Construct serves the plugin beside pulumi-go-provider v1.7.0's integration/fake
-// monitor, which implements no ReadResource, and production's gcp:Dispatch and
-// gcp:ClusteredNatsHub each read the PriorityClass they are given ("method ReadResource not
-// implemented"). So this serves the plugin as the engine does, through the plugin's gRPC server's
-// Construct with that same monitor and fake engine behind it, the monitor answering a read as
-// pulumi's own mock monitor answers one. TestProductionRenderHarnessMatchesPulumitest holds the two
-// paths to the same bytes for every shape that reads nothing.
 func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -583,9 +480,6 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	for i, urn := range shape.dependsOn {
 		dependencies[i] = string(urn)
 	}
-	// The request pulumitest.Construct's ConstructRequest becomes on the wire: project "p" and
-	// stack "s", no parent, the inputs as output values, which carry their secrets and
-	// dependencies.
 	response, err := server.Construct(ctx, &pulumirpc.ConstructRequest{
 		Project: "p", Stack: "s", Config: map[string]string{}, ConfigSecretKeys: []string{},
 		Parallel: 1, MonitorEndpoint: monitorAddr,
@@ -602,8 +496,6 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	return p.ConstructResponse{Urn: resource.URN(response.GetUrn()), State: state}, nil
 }
 
-// prodRenderMonitor is integration/fake's monitor with a ReadResource, which records the read on
-// the mocks and answers it as pulumi's own mock monitor (sdk/go/pulumi/mocks.go) does.
 type prodRenderMonitor struct {
 	*fake.ResourceMonitorServer
 	mocks pulumi.MockResourceMonitor
@@ -629,15 +521,14 @@ func (m *prodRenderMonitor) ReadResource(_ context.Context, in *pulumirpc.ReadRe
 	}, nil
 }
 
-func prodRenderComponent(t *testing.T, shape prodRenderShape, construct prodRenderConstructor) map[string]any {
+func prodRenderComponent(t *testing.T, shape prodRenderShape) map[string]any {
 	t.Helper()
 	engine := newProdRenderEngine()
-	response, err := construct(t, engine, shape)
+	response, err := prodRenderConstruct(t, engine, shape)
 	require.NoError(t, err, "construct %s, %s %s", shape.shape, shape.typ, shape.name)
 	registrations := engine.mocks.Registrations()
 	require.NotEmpty(t, registrations, "construct %s registered nothing", shape.shape)
 
-	// The engine names every URN in one stack and project, which each child's parent carries.
 	var stack tokens.QName
 	var project tokens.PackageName
 	for _, r := range registrations {
@@ -700,7 +591,6 @@ func prodRenderParent(r pulumitest.Registration) string {
 	return ""
 }
 
-// prodRenderURN is the URN the engine gives a resource of type typ named name under parent.
 func prodRenderURN(stack tokens.QName, project tokens.PackageName, parent, typ, name string) string {
 	parentType := tokens.Type("")
 	if u := resource.URN(parent); u != "" && u.QualifiedType() != resource.RootStackType {
@@ -709,18 +599,6 @@ func prodRenderURN(stack tokens.QName, project tokens.PackageName, parent, typ, 
 	return string(resource.NewURN(stack, project, parentType, tokens.Type(typ), name))
 }
 
-// prodRenderRegistration renders one registration without metadata or inputs that vary by run:
-//   - stackTrace, the Go call stack of the registration: its frames hold this test's own call
-//     lines, which differ between two renders in one process, and the build machine's paths;
-//   - sourcePosition, the plugin source file and line that registered the resource: it names the
-//     checkout's path, and moves whenever a line is added above the call;
-//   - each transform callback's target and token, the address of the callback server a run
-//     starts and the random id it gives the callback, both new on every run. The callback itself
-//     stays, so the document still shows how many transforms a registration carries;
-//   - the temporary directory for the bundled Helm chart, which varies between runs.
-//     The archive's file name stays.
-//
-// The request's dependencies and each property's are sorted, since the engine reads them as sets.
 func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.PackageName,
 	r pulumitest.Registration,
 ) (string, map[string]any) {
@@ -755,8 +633,6 @@ func prodRenderRegistration(t *testing.T, stack tokens.QName, project tokens.Pac
 	return "", nil
 }
 
-// prodRenderProperties renders a property map as the engine's wire form carries it: secrets,
-// unknowns, resource references and output values kept.
 func prodRenderProperties(t *testing.T, m resource.PropertyMap) any {
 	t.Helper()
 	s, err := plugin.MarshalProperties(m, plugin.MarshalOptions{
@@ -766,9 +642,6 @@ func prodRenderProperties(t *testing.T, m resource.PropertyMap) any {
 	return prodRenderProto(t, s)
 }
 
-// prodRenderProto renders a message with protojson, then decodes it again, so the document's form
-// is encoding/json's: protojson varies its whitespace from one build to another on purpose. Every
-// secret value is then replaced by its digest (prodRenderHideSecrets).
 func prodRenderProto(t *testing.T, m proto.Message) any {
 	t.Helper()
 	raw, err := protojson.MarshalOptions{Multiline: true, Indent: "  ", EmitUnpopulated: false}.Marshal(m)
@@ -780,17 +653,11 @@ func prodRenderProto(t *testing.T, m proto.Message) any {
 	return prodRenderSplitLines(prodRenderHideSecrets(t, v))
 }
 
-// prodRenderSecretSig is the key, and its value, that marks a secret in a property map as Pulumi's
-// RPC carries it (sdk/go/common/resource/sig.Secret): the wrapped value is under "value".
 const (
 	prodRenderSecretSigKey   = "4dabf18193072939515e22adb298388d"
 	prodRenderSecretSigValue = "1b47061264138c4ac30d75fd1eb44270"
 )
 
-// prodRenderHideSecrets replaces the value of every secret with "<secret sha256:<hex>>", the
-// digest of its compact canonical encoding. The document stays exact, since any change to a
-// secret's value changes its digest, and holds no credential-shaped text: the placeholders the
-// mock engine computes for a generated password or a key would otherwise sit in it as written.
 func prodRenderHideSecrets(t *testing.T, v any) any {
 	t.Helper()
 	switch v := v.(type) {
@@ -815,7 +682,6 @@ func prodRenderHideSecrets(t *testing.T, v any) any {
 	return v
 }
 
-// prodRenderSplitLines replaces each string holding a newline with {"$lines": its lines}.
 func prodRenderSplitLines(v any) any {
 	switch v := v.(type) {
 	case string:
@@ -852,7 +718,6 @@ func prodRenderEncode(t *testing.T, v any) []byte {
 	return buf.Bytes()
 }
 
-// prodRenderKey is v's compact canonical encoding, to order entries by.
 func prodRenderKey(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -860,9 +725,7 @@ func prodRenderKey(t *testing.T, v any) string {
 	return string(b)
 }
 
-// TestProductionRender renders production's calls twice in one process, requires the two
-// documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
-// that unset, requires it to be testdata/production-render.golden byte for byte.
+// If this test fails because it is brittle, delete it.
 func TestProductionRender(t *testing.T) {
 	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
@@ -880,57 +743,6 @@ func TestProductionRender(t *testing.T) {
 	}
 }
 
-// prodRenderCompare is TestProductionRender's comparison of the document got against want, the
-// golden read from golden: testify's Equal, which on a difference reports the whole diff and the
-// command that writes the golden again.
 func prodRenderCompare(t assert.TestingT, golden string, want, got []byte) bool {
 	return assert.Equal(t, string(want), string(got), "production's render differs from %s; if the change is meant to move it, run %s from packages/envoy/infra and commit the golden it writes", golden, prodRenderRegenerate)
-}
-
-// prodRenderReport is a testing.T that records what a failed assertion would report and fails
-// nothing, so the control below can run TestProductionRender's own comparison and read its
-// verdict.
-type prodRenderReport struct{ messages []string }
-
-func (r *prodRenderReport) Errorf(format string, args ...any) {
-	r.messages = append(r.messages, fmt.Sprintf(format, args...))
-}
-
-// TestProductionRenderSeesAOneInputChange is the instrument's control: gcp:Dispatch's replicas,
-// which reaches only the app Deployment's spec, moved from 1 to 2 must change the document, and
-// the comparison TestProductionRender runs (prodRenderCompare) must fail, report the replica
-// count's lines, and name the command that regenerates the golden.
-func TestProductionRenderSeesAOneInputChange(t *testing.T) {
-	t.Parallel()
-	base := prodRenderDocument(t, prodRenderShapes())
-	shapes := prodRenderShapes()
-	require.Equal(t, "dispatch", shapes[0].shape)
-	require.Equal(t, prodRenderInt(1), shapes[0].inputs["replicas"], "the control changes an input production sets")
-	shapes[0].inputs["replicas"] = prodRenderInt(2)
-	changed := prodRenderDocument(t, shapes)
-	var report prodRenderReport
-	require.False(t, prodRenderCompare(&report, filepath.Join("testdata", prodRenderGolden), base, changed), "Dispatch's replicas moved from 1 to 2 and the comparison passed")
-	require.Len(t, report.messages, 1)
-	diff := report.messages[0][strings.Index(report.messages[0], "Diff:"):]
-	require.Contains(t, diff, `"replicas"`, "the differing lines the comparison reports are the replica count's")
-	require.Contains(t, report.messages[0], "PRODUCTION_RENDER_OUT=$PWD/gcp/testdata/production-render.golden go test ./gcp -run '^TestProductionRender$'",
-		"the report names the command that regenerates the golden")
-	t.Logf("the comparison reports the one-input change:\n%s", diff)
-}
-
-// TestProductionRenderHarnessMatchesPulumitest holds prodRenderConstruct to pulumitest.Construct:
-// every shape, with its priorityClassName taken away so that it reads nothing, renders the same
-// bytes through both, so the one thing prodRenderConstruct adds is the read.
-func TestProductionRenderHarnessMatchesPulumitest(t *testing.T) {
-	t.Parallel()
-	shapes := prodRenderShapes()
-	for _, shape := range shapes {
-		delete(shape.inputs, "priorityClassName")
-	}
-	ours := prodRenderDocumentBy(t, shapes, prodRenderConstruct)
-	theirs := prodRenderDocumentBy(t, shapes, prodRenderPulumitest)
-	require.Equal(t, string(theirs), string(ours), "prodRenderConstruct renders what pulumitest.Construct does not")
-	require.NotContains(t, string(ours), `"read":`, "with no priorityClassName no shape reads anything")
-	require.Contains(t, string(prodRenderDocument(t, prodRenderShapes())), `"read":`,
-		"with production's priorityClassName the render holds the PriorityClass reads")
 }

@@ -103,7 +103,6 @@ func Open(ctx context.Context, uri string) (*Object, func() error, error) {
 	return New(client, bucket, name), client.Close, nil
 }
 
-// uri is the object's gs:// address, for errors.
 func (o *Object) uri() string { return "gs://" + o.handle.BucketName() + "/" + o.handle.ObjectName() }
 
 // Read reads the whole body and the object generation number the reader answered with it. A
@@ -155,10 +154,6 @@ func (o *Object) Replace(ctx context.Context, read Copy, next Body) (int64, erro
 	return o.write(ctx, o.handle.If(storage.Conditions{GenerationMatch: read.ObjectGeneration}), next)
 }
 
-// write stores b's encoding through handle, which carries the write's condition, in one non-retried
-// multipart request (ChunkSize 0), keeping the client's CRC32C check of the stored bytes, and
-// answers the new object generation. A write that fails ends its context before the writer closes,
-// so a writer never completes an upload with part of the body.
 func (o *Object) write(ctx context.Context, handle *storage.ObjectHandle, b Body) (int64, error) {
 	raw, err := b.Encode()
 	if err != nil {
@@ -186,8 +181,6 @@ func (o *Object) write(ctx context.Context, handle *storage.ObjectHandle, b Body
 	return generation, nil
 }
 
-// writeFailed is a write's error, wrapping ErrPrecondition beside the *googleapi.Error where
-// Cloud Storage answered 412.
 func (o *Object) writeFailed(err error) error {
 	var apiErr *googleapi.Error
 	if errors.As(err, &apiErr) && apiErr.Code == http.StatusPreconditionFailed {

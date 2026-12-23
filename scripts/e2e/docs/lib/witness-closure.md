@@ -34,8 +34,3 @@ It requires `DISPATCH_E2E_WITNESS_HARNESS_COMMIT`, which the driver passes expli
 It writes `<out>/harness-closure.txt`, prints `overlay-closure: N files`, and prints the sorted failures to stderr with exit `1` or confirms that every file of the witness specs' import closure is the harness commit's with exit `0`.
 Missing CLI inputs exit `2` with usage.
 The module needs only Bun and its built-in Node APIs, so the check runs before dependency installation.
-
-`witness-closure.test.ts` checks temporary source and harness trees through the reader, without running Git against the repository.
-It covers overlay-derived entries, import and data dependencies, relative reads resolved against the run directory rather than the module's, code files named by URL, shell and Python scripts compared without a scan, unfollowed directory, data and template-literal URLs, URLs that name a testdata directory or a directory inside one, cycles, differing and missing files, unresolved imports, unresolved literal testdata and code-file URLs and scanning a missing source file's harness dependencies.
-The library's Bun test and typecheck targets include both files by glob, and the test imports the module directly.
-The `.gitattributes` rules classify the module and test as TypeScript and this document as Markdown.

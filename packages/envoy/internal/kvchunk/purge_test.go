@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// malformedChunkKeys are keys under the chunk prefix that no write of this build makes, and that any
-// writer of a bucket could get a watcher to deliver: wildcards a purge filter would widen to every
-// chunk, a generation of the wrong length or alphabet, and an index that is not a plain decimal.
 var malformedChunkKeys = []string{
 	kvchunk.Prefix + ">",
 	kvchunk.Prefix + "*.*",
@@ -31,11 +28,6 @@ var malformedChunkKeys = []string{
 	kvchunk.Prefix + strings.Repeat("A", 26) + ".0.1",
 }
 
-// A chunk key becomes a purge filter only in the shape this build writes,
-// `=chunk.<26-character base32 generation>.<decimal index>`: PurgeMarkers refuses any other key
-// under the prefix before it sends a purge, so a wildcard key cannot widen a purge to every chunk
-// subject of the bucket, and a refused key purges nothing. A well-formed key's marker is the
-// control: it is purged.
 func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	conn := kvchunktest.SmallPayloadNATS(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -62,9 +54,6 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 		return len(info.State.Subjects)
 	}
 	before := subjects()
-	// The purges run under the test's own deadline: PurgeMarkers bounds each request whose context
-	// names no deadline by bus.RequestTimeout on the wall clock (markers.go), which no option of the
-	// held client reaches.
 	for _, key := range malformedChunkKeys {
 		if purged, err := kvchunk.PurgeMarkers(testwait.Context(t), kv, []string{key}); err == nil || purged != 0 {
 			t.Fatalf("a purge of the malformed chunk key %q answered %d purged (%v), want it refused", key, purged, err)
@@ -74,7 +63,6 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 		}
 	}
 
-	// The control: the marker a well-formed chunk key's delete leaves is purged.
 	replaced := written.Layout.Keys()[0]
 	if err := kv.Delete(replaced); err != nil {
 		t.Fatalf("delete a chunk: %v", err)
