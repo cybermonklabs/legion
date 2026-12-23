@@ -34,8 +34,6 @@ const unlinked: GitHubAccountStatus = {
   state: "unlinked",
 };
 
-/** Renders the section for alice with her account `connected`; each read of the account after
- *  the first answers `reread`. `done` unmounts it and restores the stubs. */
 function renderSection(reread: Promise<GitHubAccountStatus>) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(alice);
   const getGitHubAccount = spyOn(api, "getGitHubAccount")
@@ -44,7 +42,7 @@ function renderSection(reread: Promise<GitHubAccountStatus>) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      {/* The shell draws Settings inside main. */}
+      {}
       <main>
         <GitHubAccountSection />
       </main>
@@ -62,8 +60,6 @@ function renderSection(reread: Promise<GitHubAccountStatus>) {
   };
 }
 
-// Disconnect's answer is the account unlinked, which takes Disconnect away in the answer's own
-// commit: the focus goes to Connect GitHub, drawn in its place.
 test("Disconnect GitHub hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -86,9 +82,6 @@ test("Disconnect GitHub hands the focus on once its write lands", async () => {
   }
 });
 
-// Dispatch made the disconnect and lost its answer (`409 KEY_COMMITTED`): the account is read
-// again, and Disconnect goes only once that read draws the account unlinked. The focus goes to
-// Connect GitHub, drawn in its place, never to the page's body.
 test("Disconnect GitHub answered KEY_COMMITTED hands the focus on once its re-read lands", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -124,9 +117,6 @@ test("Disconnect GitHub answered KEY_COMMITTED hands the focus on once its re-re
   }
 });
 
-// A disconnect that may have been made - stopped, with no verdict of Dispatch's - is read again
-// as one that landed with no answer is: that read draws the account unlinked, which takes
-// Disconnect away while the press is still the reader's, and the focus goes to Connect GitHub.
 test("Disconnect GitHub that may have been made reads the account again and hands the focus on once that read lands", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();

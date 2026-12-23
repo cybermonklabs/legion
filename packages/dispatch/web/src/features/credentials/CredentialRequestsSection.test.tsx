@@ -323,7 +323,7 @@ test("Dismiss hands the focus on once its write lands", async () => {
     render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          {/* The shell draws the Inbox inside main. */}
+          {}
           <main>
             <button type="button">Inbox filters</button>
             <Requests />

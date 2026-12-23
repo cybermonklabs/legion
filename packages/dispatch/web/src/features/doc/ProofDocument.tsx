@@ -388,8 +388,6 @@ export function ProofDocument({
     queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
-  // Where this document's uploads go: its issue, or its project for a project document. The
-  // repair (`repairUpload`, below) and the editor's inserts (`DocumentInsertions`) upload there.
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   const readmitRef = useRef<(() => void) | undefined>(undefined);
@@ -426,8 +424,6 @@ export function ProofDocument({
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
   const [, holdThroughRecovery] = useReadBound(recoveryKey);
   const recoveryCommit = useRef<(() => void) | null>(null);
-  // The text observer readmits in a passive effect. The read settling alone does not mean the
-  // recovery offer has left the page, so keep the press live through that next commit.
   useEffect(() => {
     if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
   }, [repairError, rebuildError]);
@@ -447,7 +443,6 @@ export function ProofDocument({
       if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
     }
   };
-  // A repair replaces this document whatever the picked file is called.
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -1208,7 +1203,6 @@ export function ProofDocument({
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
-          // The guard sees a save started before React draws it as pending.
           if (!nameSubmitGuard.held()) resetNameVersion();
           setIsNameDialogOpen(false);
         }}

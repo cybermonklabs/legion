@@ -45,8 +45,6 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   readonly field: (props: AskAnswerFieldProps) => ReactNode;
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;
-  /** The host refuses the draft while its own write is out: the field keeps the focus,
-   *  `readOnly` in place of `disabled`, and takes no paste, drop or Ctrl/Cmd+Enter. */
   readonly readOnly?: boolean;
   readonly reasonMark?: Readonly<Record<string, string>>;
   readonly refusals: Readonly<Record<Name, string | null>>;

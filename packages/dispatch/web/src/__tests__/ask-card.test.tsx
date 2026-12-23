@@ -2904,7 +2904,6 @@ test("a reply composer remounted while its send is out shows the draft held and 
     expect(heldNotDisabled(field, "Reply field")).toBe(true);
     expect(field.readOnly).toBe(true);
     const send = second.getByRole("button", { name: "Replying…" }) as HTMLButtonElement;
-    // and a press of it posts nothing a second time.
     expect(heldNotDisabled(send, "Reply button")).toBe(true);
     act(() => send.focus());
     await user.click(send);
