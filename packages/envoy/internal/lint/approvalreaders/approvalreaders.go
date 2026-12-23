@@ -2,13 +2,9 @@
 // Go code: each declaration that holds model.ArtifactReview, and each file whose strings name
 // artifact_reviews, has an anchor of the inventory in it.
 //
-// The approval reader inventory, packages/contracts/testdata/approval-readers.json, lists every
-// reader of an approval in the repository (packages/contracts/src/approval-readers.test.ts
-// describes its members), each with anchors: a file, relative to packages/, and a text that stands
-// in it. An anchor of this module may name a package directory instead, written with a trailing /,
-// whose text stands in one of its non-test Go files, so a declaration can move between the files of
-// its package without moving its anchor. go vet gives an analyzer no file outside the module, so
-// Anchors holds the inventory's anchors of this module's files.
+// Anchors is the source of truth for Envoy. Paths are relative to packages/. A trailing /
+// names a package directory: its anchor may stand in any of its non-test Go files. The
+// contracts package's approval reader inventory retains the non-Envoy anchors.
 //
 // The holding arm reads the declarations at the top level of each non-test file: a function, or a
 // type or variable spec, a spec of a declaration without parentheses with its keyword. A
@@ -62,7 +58,7 @@ var Analyzer = newAnalyzer(Anchors)
 func newAnalyzer(anchors []Anchor) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "approvalreaders",
-		Doc:      "reports a declaration of a non-test file that holds model.ArtifactReview, and a non-test file outside the packages approvalreaders.Excluded names whose string names artifact_reviews, in which no anchor of the approval reader inventory (approvalreaders.Anchors) starts, and an anchor of a non-test file, or of a package directory, that cites text its file, or each non-test file of the directory, does not hold",
+		Doc:      "reports a declaration of a non-test file that holds model.ArtifactReview, and a non-test file outside the packages approvalreaders.Excluded names whose string names artifact_reviews, in which no anchor in approvalreaders.Anchors starts, and an anchor of a non-test file, or of a package directory, that cites text its file, or each non-test file of the directory, does not hold",
 		Requires: []*analysis.Analyzer{sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, anchors) },
 	}
@@ -75,8 +71,7 @@ type Anchor struct {
 	ID, File, Text string
 }
 
-// Anchors is each anchor of packages/contracts/testdata/approval-readers.json whose file is a file
-// of this module, in the inventory's order.
+// Anchors lists Envoy's approval reader anchors.
 var Anchors = []Anchor{
 	{"G1", "envoy/internal/dispatch/model/", "type ArtifactReview struct {"},
 	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func ScanReview("},
@@ -168,7 +163,7 @@ var Excluded = map[string]string{
 const (
 	modelPath  = report.ModulePath + "/internal/dispatch/model"
 	reviewName = "ArtifactReview"
-	inventory  = "packages/contracts/testdata/approval-readers.json"
+	anchorFile = "packages/envoy/internal/lint/approvalreaders/approvalreaders.go"
 	fileRoot   = "envoy/"
 )
 
@@ -216,8 +211,8 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 	}
 	for i, anchor := range anchors {
 		if dirs[anchor.File] && !held[i] {
-			report.Absence(pass, token.NoPos, "anchor %s of the approval reader inventory (%s) cites %q, which no non-test file of %s holds, so it lists nothing: correct it there and in approvalreaders.Anchors",
-				anchor.ID, inventory, anchor.Text, anchor.File)
+			report.Absence(pass, token.NoPos, "approval reader anchor %s (%s) cites %q, which no non-test file of %s holds: correct it in approvalreaders.Anchors",
+				anchor.ID, anchorFile, anchor.Text, anchor.File)
 		}
 	}
 	anchoredWithin := func(file *ast.File, start, end token.Pos) bool {
@@ -260,8 +255,8 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 			continue
 		}
 		reported[declared.start] = true
-		report.Reportf(pass, declared.start, "%s holds model.ArtifactReview (%s), and no anchor of the approval reader inventory (%s) stands in it: give an entry of the inventory an anchor whose text stands in it, and add the anchor to approvalreaders.Anchors",
-			declared.name, held.what, inventory)
+		report.Reportf(pass, declared.start, "%s holds model.ArtifactReview (%s), and no approval reader anchor stands in it: give approvalreaders.Anchors (%s) an anchor whose text stands in it",
+			declared.name, held.what, anchorFile)
 	}
 
 	if excluded(pass.Pkg.Path()) {
@@ -296,8 +291,8 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 		if selectsTable.MatchString(first.text) {
 			how = "selects from artifact_reviews"
 		}
-		report.Reportf(pass, first.pos, "%s %s, in %s: %q, and no anchor of the approval reader inventory (%s) stands in the file: give an entry of the inventory an anchor whose text stands in the file, and add the anchor to approvalreaders.Anchors",
-			names[file], how, first.in, first.text, inventory)
+		report.Reportf(pass, first.pos, "%s %s, in %s: %q, and no approval reader anchor stands in the file: give approvalreaders.Anchors (%s) an anchor whose text stands in the file",
+			names[file], how, first.in, first.text, anchorFile)
 	}
 	return nil
 }
@@ -331,8 +326,8 @@ func anchorOffsets(pass *analysis.Pass, file *ast.File, filename, name string, a
 		case anchor.File == dir:
 			held[i] = held[i] || len(offsets) > found
 		case len(offsets) == found:
-			report.Reportf(pass, file.Package, "anchor %s of the approval reader inventory (%s) cites %q, which %s does not hold, so it lists nothing: correct it there and in approvalreaders.Anchors",
-				anchor.ID, inventory, anchor.Text, name)
+			report.Reportf(pass, file.Package, "approval reader anchor %s (%s) cites %q, which %s does not hold: correct it in approvalreaders.Anchors",
+				anchor.ID, anchorFile, anchor.Text, name)
 		}
 	}
 	return offsets

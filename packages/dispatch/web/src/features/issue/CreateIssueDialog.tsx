@@ -7,7 +7,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
-import { heldField } from "../../components/held-press";
+import { heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -59,6 +59,7 @@ export function CreateIssueDialog({
   const [projectListOpen, setProjectListOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [spec, setSpec] = useState("");
+  const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
   const refusalId = useId();
   const mutation = useKeyedWrite({
@@ -80,6 +81,7 @@ export function CreateIssueDialog({
       setSpec("");
     },
   });
+  const held = useHeldThroughAnswer(mutation.isPending);
 
   const available = projects.data ?? [];
   const projectLabels = new Map(
@@ -93,25 +95,31 @@ export function CreateIssueDialog({
   const trimmedTitle = title.trim();
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
-  const submit = (force: boolean) =>
-    submitGuard.guard(() =>
+  const duplicate =
+    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
+      ? mutation.error
+      : undefined;
+  const forcing = held && mutation.variables?.force === true;
+  const duplicateMessage =
+    forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
+  const showCreateAnyway = duplicateMessage !== undefined;
+  const submit = (force: boolean) => {
+    if (held || refusal !== null) return;
+    submitGuard.guard(() => {
+      setForcedDuplicateMessage(force ? duplicate?.message : undefined);
       mutation.mutate({
         project: selectedProject,
         title: trimmedTitle,
         ...(spec.trim() === "" ? {} : { spec }),
         ...(force ? { force } : {}),
-      })
-    );
+      });
+    });
+  };
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (refusal === null && !mutation.isPending) {
-      submit(false);
-    }
+    // Implicit submits must pass the same checks as a button press.
+    submit(false);
   };
-  const duplicate =
-    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
-      ? mutation.error
-      : undefined;
 
   return (
     <>
@@ -172,7 +180,7 @@ export function CreateIssueDialog({
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
             Title
             <input
-              {...heldField(mutation.isPending)}
+              {...heldField(held)}
               className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
               maxLength={ISSUE_TITLE_MAX}
               onChange={(event) => {
@@ -188,7 +196,7 @@ export function CreateIssueDialog({
             body={spec}
             className="text-sm"
             fieldRef={specRef}
-            held={mutation.isPending}
+            held={held}
             label="Spec (optional)"
             onChange={(change) => setSpec(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
@@ -200,23 +208,25 @@ export function CreateIssueDialog({
           {mutation.unanswered === undefined ? null : (
             <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
           )}
-          {mutation.isError ? (
-            duplicate === undefined ? (
-              <QueryError
-                message={
-                  stoppedNote(mutation, "the new issue", "made") ??
-                  (mutation.error instanceof ApiError
-                    ? mutation.error.message
-                    : "Could not create the issue.")
-                }
-                onRetry={() => submitGuard.retryLast(mutation)}
-                retrying={mutation.isPending}
-              />
-            ) : (
-              <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
-                {duplicate.message}
-              </p>
-            )
+          {showCreateAnyway ? (
+            <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
+              {duplicateMessage}
+            </p>
+          ) : mutation.isError ? (
+            <QueryError
+              message={
+                // A create the reader stopped may have made the issue, and Retry makes that
+                // very press again (`retryLast`); Create is a press of its own.
+                stoppedNote(mutation, "the new issue", "made") ??
+                (mutation.error instanceof ApiError
+                  ? mutation.error.message
+                  : "Could not create the issue.")
+              }
+              onRetry={() => {
+                if (!held && submitGuard.retryLast(mutation)) setForcedDuplicateMessage(undefined);
+              }}
+              retrying={mutation.isPending}
+            />
           ) : null}
           {}
           {refusal === null ? null : (
@@ -232,9 +242,9 @@ export function CreateIssueDialog({
             >
               Cancel
             </button>
-            {duplicate === undefined ? null : (
+            {showCreateAnyway ? (
               <RefusableButton
-                busy={mutation.isPending ? "Create anyway" : undefined}
+                busy={held ? "Creating…" : undefined}
                 look="secondary"
                 onPress={() => submit(true)}
                 refusal={refusal}
@@ -242,9 +252,9 @@ export function CreateIssueDialog({
               >
                 Create anyway
               </RefusableButton>
-            )}
+            ) : null}
             <RefusableButton
-              busy={mutation.isPending ? "Creating…" : undefined}
+              busy={held ? "Creating…" : undefined}
               className="min-h-11"
               refusal={refusal}
               refusalShownBy={refusalId}

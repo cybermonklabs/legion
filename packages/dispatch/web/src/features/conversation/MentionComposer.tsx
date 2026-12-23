@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -545,8 +546,13 @@ interface MentionComposerProps {
   readonly mutationKey?: MutationKey;
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
-  readonly onClose: () => void;
-  readonly onSent: (answer: unknown) => void;
+  /** The composer closes: by the reader's own Close, Escape or Discard (`byReader`), or as its
+   *  send lands, which hands the focus on itself (its held Send). */
+  readonly onClose: (byReader: boolean) => void;
+  /** Called with Dispatch's answer when the send succeeds, or `null` if there was no answer. The
+   *  read it answers, where it starts one that draws what the send changed, keeps the send's press
+   *  the reader's until it settles, so a control that read takes away hands the focus on. */
+  readonly onSent: (answer: unknown) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
@@ -621,7 +627,7 @@ export function MentionComposer({
   );
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
-    landed: (sent, answer) => landed(sent, answer),
+    landed: (sent, answer, press) => landed(sent, answer, press),
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&
@@ -661,6 +667,7 @@ export function MentionComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
+  const finishingRetry = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1023,6 +1030,8 @@ export function MentionComposer({
   );
   const { heldFieldset, landed } = createHeldSend({
     clearDraft,
+    finishingRetry,
+    formRef,
     inline,
     onClose,
     onSent,
@@ -1192,7 +1201,13 @@ export function MentionComposer({
       changedSave={changedSave}
       readFailure={readFailure}
       deletedReply={deletedReply}
-      discard={discard}
+      // Discard beside a refusal leaves with the draft it drops, so a press of it that held the
+      // focus in the composer hands the focus to the field, which stays; first, so that a host
+      // that closes the composer finds the focus inside it, where its own return looks for it.
+      discard={() => {
+        if (formRef.current?.contains(document.activeElement)) field.current?.textarea()?.focus();
+        discard();
+      }}
       elsewhere={elsewhere}
       footId={footId}
       held={held}
@@ -1209,7 +1224,11 @@ export function MentionComposer({
       refusal={refusal}
       refusedKind={refusedKind}
       rereadComment={editRead.retry}
-      send={() => send(undefined)}
+      send={() => {
+        // Retry's press on a finishing composer: the landing follows only it (`landed`).
+        finishingRetry.current = finishing ? pressOfWrite() : null;
+        send(undefined);
+      }}
       sending={sending}
     />
   );
@@ -1909,6 +1928,7 @@ function ComposerControls({
       )}
       <ComposerReplyRow
         cancelReply={cancelReply}
+        field={controls.field}
         footTone={tones.foot}
         replyQuote={replyQuote}
         sending={controls.sending}

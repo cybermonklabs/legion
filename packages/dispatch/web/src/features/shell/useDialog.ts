@@ -8,7 +8,15 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { firstFocusableIn, focusableIn } from "../../components/focus-place";
+import {
+  armHeldControl,
+  firstFocusableIn,
+  focusableIn,
+  focusLossOwnerOf,
+  focusLost,
+  focusOnPressLandingFrom,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
@@ -74,9 +82,19 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
+interface ReturnTarget {
+  readonly element: HTMLElement;
+  readonly fromPlace: () => void;
+  readonly readLoss: (() => boolean) | null;
+}
+
+function returnTarget(element: HTMLElement): ReturnTarget {
+  return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
+}
+
 interface FocusRecord {
   firstFramePending: boolean;
-  giveBackTo: HTMLElement | null;
+  giveBackTo: ReturnTarget | null;
   madeFocusable: boolean;
   namedFieldTookFocus: boolean;
 }
@@ -98,10 +116,10 @@ function takeOverTargetOfInner(
 ): boolean {
   for (const [inner, innerRecord] of focusRecords) {
     const target = innerRecord.giveBackTo;
-    const targetOutside = target === null || !container.contains(target);
+    const targetOutside = target === null || !container.contains(target.element);
     if (container.contains(inner) && dialogOwnsFocus(inner, active) && targetOutside) {
       record.giveBackTo = target;
-      innerRecord.giveBackTo = container;
+      innerRecord.giveBackTo = returnTarget(container);
       return true;
     }
   }
@@ -123,7 +141,7 @@ function giveBackToEnclosing(container: HTMLElement, record: FocusRecord): void 
   if (nearest === undefined) return;
   const outerRecord = focusRecords.get(nearest);
   if (outerRecord?.firstFramePending !== true) return;
-  record.giveBackTo = nearest;
+  record.giveBackTo = returnTarget(nearest);
   makeFocusableFor(nearest, outerRecord);
 }
 
@@ -136,16 +154,16 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   for (const record of focusRecords.values()) {
-    if (record.giveBackTo === container) {
-      record.giveBackTo = field;
+    if (record.giveBackTo?.element === container) {
+      record.giveBackTo = returnTarget(field);
     }
   }
 }
 
-function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | null): boolean {
+function handOverFocus(container: HTMLElement | null, giveBackTo: ReturnTarget | null): boolean {
   if (giveBackTo === null && container !== null) {
     for (const record of focusRecords.values()) {
-      if (record.giveBackTo !== null && container.contains(record.giveBackTo)) {
+      if (record.giveBackTo !== null && container.contains(record.giveBackTo.element)) {
         record.giveBackTo = null;
       }
     }
@@ -160,7 +178,7 @@ function handOverFocus(container: HTMLElement | null, giveBackTo: HTMLElement | 
       continue;
     }
     held = true;
-    if (record.giveBackTo === null || container?.contains(record.giveBackTo) === true) {
+    if (record.giveBackTo === null || container?.contains(record.giveBackTo.element) === true) {
       record.giveBackTo = giveBackTo;
     }
   }
@@ -178,6 +196,40 @@ export interface DialogHandle<T extends HTMLElement> {
   containerRef: RefObject<T | null>;
 }
 
+/**
+ * Focus trap, Escape-to-close, focus restoration, and a body scroll lock for an overlay
+ * (the search palette, the phone navigation drawer, the phone margin sheet, and the reference
+ * picker all use this). On open the focus moves at once, in the commit that opens the dialog: to
+ * the text field the dialog names (`initialFocusRef`), or, for a dialog that names no text field,
+ * to the dialog itself, and a frame later to the control it names or else to its first control. A
+ * focus the dialog already owns stays. So no key typed straight after opening reaches a control
+ * outside the dialog, nor presses a button inside it. While open it pushes the `dialog` keymap
+ * scope, which masks every page and global binding, and registers Escape there for the innermost
+ * open dialog, whatever element holds focus; a descendant that owns its Escape (the margin
+ * Composer dismissing its picker) stops propagation before the dispatcher sees it, and one whose
+ * Escape is a binding of the `dialog` scope (the Inbox drawer's way back to a row) takes the key
+ * first, the close being that scope's `fallback`. Tab trapping listens on the container.
+ *
+ * The selected words' bar (`threads/SelectedWordsBar.tsx`) is drawn over words selected in a
+ * dialog as it is over the page's, with Quote reply `q` and Define `d` beside its buttons, and
+ * the page's bindings of those keys are masked here: so the innermost open dialog registers them
+ * in its own scope for the words selected inside it, as fallbacks under any binding of the scope
+ * that takes the key first (the Inbox drawer's own, an ask card's).
+ *
+ * At close, the caller's override is read once: null leaves focus alone and invalidates a target
+ * inside this dialog that another dialog would inherit; undefined keeps the standard return.
+ * An open dialog holding focus keeps it and can take over the permitted target. Otherwise focus
+ * goes to that target, or to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is
+ * on the page. The opener's registered owner can answer its loss first. Otherwise walk back
+ * from its recorded place. A live press inside the closing dialog moves to an opener that
+ * stays, so a read after close can still hand focus on if it removes the opener.
+ * Before a dialog with an element reads where the focus is as it opens, it tells every open
+ * panel (`tellPanelsDialogOpens`): a shared panel or a popover the dialog would open under closes
+ * then, and hands the focus it holds to its anchor (`closeUnderDialogs`). The dialog owns a focus
+ * inside its element, and one in a panel of its own, portalled to the body outside that element
+ * (`dialogOwnsFocus`): neither its opening nor its frame takes such a focus away, but for a focus
+ * on its element itself, which its frame hands to its field.
+ */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
@@ -247,7 +299,8 @@ export function useDialog<T extends HTMLElement>({
     const before = container?.contains(active) === true ? openerRef.current : active;
     const record: FocusRecord = {
       firstFramePending: true,
-      giveBackTo: before instanceof HTMLElement && before !== document.body ? before : null,
+      giveBackTo:
+        before instanceof HTMLElement && before !== document.body ? returnTarget(before) : null,
       madeFocusable: false,
       namedFieldTookFocus: false,
     };
@@ -356,24 +409,50 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const override = restoreFocusToRef.current?.();
-      const giveBackTo = override === undefined ? (record?.giveBackTo ?? null) : override;
+      const giveBackTo =
+        override === undefined
+          ? (record?.giveBackTo ?? null)
+          : override === null
+            ? null
+            : returnTarget(override);
       if (handOverFocus(container, giveBackTo) || override === null) return;
       if (override !== undefined) {
         override.focus({ preventScroll: true });
         return;
       }
-      const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);
+      const opener = giveBackTo?.element;
+      if (opener !== undefined && giveBackTo?.readLoss != null) {
+        if (!opener.isConnected) {
+          if (
+            !focusLost() &&
+            !(container !== null && dialogOwnsFocus(container, document.activeElement))
+          ) {
+            return;
+          }
+          if (giveBackTo.readLoss()) return;
+        } else if (container !== null && focusOnPressLandingFrom(container)) {
+          // Keep the loss owner's landing from a press inside the dialog: in the Inbox at 1024 px,
+          // Request changes on the last approval can move focus a commit before the opener leaves.
+          return;
+        }
+      }
+      const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (
-        giveBackTo !== null &&
-        !document.contains(giveBackTo) &&
+        opener !== undefined &&
+        !document.contains(opener) &&
         returnTo !== undefined &&
         document.contains(returnTo)
       ) {
         returnTo.focus({ preventScroll: true });
         return;
       }
-      if (giveBackTo !== null && document.contains(giveBackTo)) {
-        giveBackTo.focus({ preventScroll: true });
+      if (opener !== undefined && document.contains(opener)) {
+        opener.focus({ preventScroll: true });
+        if (container !== null && document.activeElement === opener) {
+          armHeldControl(opener, container);
+        }
+      } else if (giveBackTo !== null) {
+        giveBackTo.fromPlace();
       } else {
         document.body.focus({ preventScroll: true });
       }

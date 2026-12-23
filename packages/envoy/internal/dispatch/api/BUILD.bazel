@@ -1,6 +1,9 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags spellingjob
@@ -219,7 +222,6 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = _API_ENV,  # keep
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 8,  # keep

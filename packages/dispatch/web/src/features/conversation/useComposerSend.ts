@@ -40,6 +40,14 @@ export interface ComposerSend {
   readonly carry: (from: Address, to: CarriedAddress) => void;
 }
 
+/**
+ * The send behind a composer, held by its target rather than by the composer: `mutationKey` names
+ * both, and a composer with none gets a name of its own mount. `landed` and `refused` are the
+ * composer's own part of an outcome - its draft, its host's callbacks - and run only while it is
+ * mounted; the store refreshes what a landed send wrote either way. `landed` is handed Dispatch's
+ * answer with the request, `null` for a landing it had no answer to give for, and the press the
+ * send began under (`HeldSend.focus`).
+ */
 export function useComposerSend(
   mutationKey: MutationKey | undefined,
   {
@@ -48,7 +56,7 @@ export function useComposerSend(
     refused,
   }: {
     readonly composeAddress?: Address;
-    readonly landed: (sent: SentRequest, answer: unknown) => void;
+    readonly landed: (sent: SentRequest, answer: unknown, press: WritePress) => void;
     readonly refused: (held: HeldSend) => void;
   }
 ): ComposerSend {
@@ -81,7 +89,7 @@ export function useComposerSend(
       store.onOutcome((outcome) => {
         if (hashKey(outcome.send.mutationKey) !== id) return;
         if (outcome.kind === "landed")
-          outcomes.current.landed(outcome.send.request, outcome.answer);
+          outcomes.current.landed(outcome.send.request, outcome.answer, outcome.send.focus ?? null);
         if (outcome.kind === "refused") outcomes.current.refused(outcome.send);
       }),
     [id, store]
