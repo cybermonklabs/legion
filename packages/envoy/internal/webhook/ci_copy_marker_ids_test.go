@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A check_run or check_suite delivery whose copy is past the hub's max payload is stored as the
-// copy's marker, and the marker carries the repository's ids as every other payload of the
-// delivery does (INFRA-979 row 76). GitHub's own example of each event, padded past the test
-// server's max payload, is posted through the route with the copies on, over a real bus: the
-// route answers 200 and the notification stream holds a receipt and one marker, on the copy's subject, that
-// carries GitHub's repository.id as repository_id and its node_id as repository_node_id. Control:
-// the same delivery without the two ids is stored as a marker that carries neither key.
 func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -28,7 +21,6 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 			t.Parallel()
 			rig := newCILaneRig(t, nil, WithCICopies(true))
 			setCICopyTTL(t, rig.js)
-			// stored posts the delivery and reads its marker before the receipt.
 			stored := func(t *testing.T, delivery string, withIDs bool, held int) map[string]any {
 				t.Helper()
 				raw := bodyVariant(t, githubFixtureBody(t, tc.fixture), func(body map[string]any) {

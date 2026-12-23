@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// An open that has ended leaves its logical name's count of opens in flight at 0 (opening), so a
-// reader's abandon after it closes the abandoned candidate's connection (closeRetired). Two opens
-// run and end (a first create, then an update of the current); a create another boot left open
-// is planted, and a reader abandons it. The count must be empty, and the daemon must hold no
-// connection of the abandoned candidate. The control is opened's decrement removed: the count
-// stays at 2 and the reader closes nothing, which no other row catches, since the leak row reads
-// on a creator that never opened and the interleaving rows assert only that nothing closes.
 func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

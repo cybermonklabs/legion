@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The two counts a deployment under dispatch_token_broker reads before it removes
-// dispatch_token_transition_file (dispatch://INFRA-4425 R4): the launches since the daemon's boot
-// that carried the transition token, with the time of the last, and the live launches whose start
-// carried a Dispatch token, whichever daemon started them (Runtime.DispatchTokens).
-
-// beforeTheBroker is a tester and an implementer of two issues, each in a pod of its own that a
-// daemon before dispatch_token_broker built (builtBeforeTheBroker), so neither pod carries an exchange
-// identity. Each generation's address record is rewritten as that daemon wrote it
-// (recordedTheSharedBearer): told DISPATCH_URL, and started with the shared bearer. Its launches,
-// and those of every daemon restartedUnder restarts over it, must not give up, so their waits take
-// the rig's default boot timeout (withWaitsToTheirSpan).
 func beforeTheBroker(t *testing.T) (*rig, runtime.Locator, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
@@ -36,11 +25,6 @@ func beforeTheBroker(t *testing.T) (*rig, runtime.Locator, runtime.Locator) {
 	return g, tester, implementer
 }
 
-// recordedTheSharedBearer is an address record as a daemon before dispatch_token_broker wrote it:
-// the generation was told the deployment's Dispatch, testDispatchURL, and started with the shared
-// bearer as DISPATCH_TOKEN in its start command's Files. A daemon of this release holds no bearer,
-// so builtBeforeTheBroker configures no Dispatch, and its records name DISPATCH_URL unset and no
-// token: the entry is replaced, as every handed address has one entry whether set or not.
 func recordedTheSharedBearer(record map[string]any) {
 	told := map[string]any{"variable": "DISPATCH_URL", "name": namedURL(testDispatchURL), "sha256": addressDigest(testDispatchURL)}
 	addresses, _ := record["addresses"].([]any)
@@ -56,10 +40,6 @@ func recordedTheSharedBearer(record map[string]any) {
 	record["addresses"], record["dispatchToken"] = addresses, true
 }
 
-// restartedUnder is a daemon restarted over g's running pods under move, inheriting g's
-// BootTimeout through secondRuntime, with the launcher of each of locs connected to it and
-// reporting the generation loc records, as a real launcher does once it has redialled the restarted
-// daemon.
 func restartedUnder(t *testing.T, g *rig, move func(*Options), locs ...runtime.Locator) *Runtime {
 	t.Helper()
 	r := secondRuntime(t, g, move)()
@@ -78,8 +58,6 @@ func restartedUnder(t *testing.T, g *rig, move func(*Options), locs ...runtime.L
 	return r
 }
 
-// resumedInto is loc's claim resumed at generation 2 by r, on the session its running generation
-// recorded, into the pod it runs in: the launch fails the test if it replaces that pod.
 func resumedInto(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime.Locator {
 	t.Helper()
 	spec := workerSpec(t)
@@ -97,10 +75,6 @@ func resumedInto(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime.
 	return next
 }
 
-// adoptedAndObserved adopts locs into r as a daemon's boot does (ReconcileOrphans), starts its
-// Observe, and returns the channel once it has delivered one Alive observation of each claim. An
-// informer may requeue a claim before another's first observation, so firstOfEach skips same-claim
-// repeats rather than treating a count of observations as a count of adopted claims.
 func adoptedAndObserved(t *testing.T, g *rig, r *Runtime, locs ...runtime.Locator) <-chan runtime.Observation {
 	t.Helper()
 	var known []runtime.Known
@@ -124,11 +98,6 @@ func adoptedAndObserved(t *testing.T, g *rig, r *Runtime, locs ...runtime.Locato
 	return observations
 }
 
-// replacedByItsRound ends loc's pod as its update round does (ReplacePod) and waits for the Gone
-// that pod's end is observed as, which lets loc's process go from the watch. Observe delivers that
-// Gone from a goroutine of its own once the pod store has lost the pod, and blocks until it is read,
-// so it is never dropped; the wait is bounded by testwait.Context, as next's is, never by a short
-// span a loaded machine can put the observer off past.
 func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan runtime.Observation, loc runtime.Locator) {
 	t.Helper()
 	if err := r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue); err != nil {
@@ -150,10 +119,6 @@ func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan ru
 	}
 }
 
-// liveLaunches waits for r's count of live launches carrying a Dispatch token to reach want: the
-// observer lets a process go (forgetIf) once it has delivered the process's Gone, so the count can
-// fall a moment after replacedByItsRound returns. The wait is testwait.Until's, and its failure
-// prints the count it last read.
 func liveLaunches(t *testing.T, r *Runtime, want int, when string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s, the live launches carrying a Dispatch token to number %d", when, want), func() (int, bool) {
@@ -162,7 +127,6 @@ func liveLaunches(t *testing.T, r *Runtime, want int, when string) {
 	})
 }
 
-// logged is every record of logs written with msg, each decoded whole.
 func logged(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -181,12 +145,6 @@ func logged(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 	return records
 }
 
-// Two launches into kept pods built before the setting carry the transition token: each raises the
-// first count, the time of the last is when its start was sent, and both generations are live
-// carrying a token, which the transition line names beside the claim and the pod. A daemon
-// restarted over those pods counts both again from the record each start wrote, while the pods
-// still run, and none of its own boot's transition launches; replacing one pod by its update round
-// lets its process go, and the count falls to 1, then, with the other, to 0.
 func TestTheDispatchTokenCountsFollowTheLaunches(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
@@ -240,8 +198,6 @@ func TestTheDispatchTokenCountsFollowTheLaunches(t *testing.T) {
 	liveLaunches(t, r3, 0, "with both pods replaced by their rounds")
 }
 
-// rewriteRecord edits loc's address record on its Sandbox in the cluster, as JSON, into the record
-// a daemon that wrote it otherwise would have left: a runtime built after it reads it so.
 func rewriteRecord(t *testing.T, g *rig, loc runtime.Locator, edit func(map[string]any)) {
 	t.Helper()
 	slot, _ := loc.Claim.Slot()
@@ -269,10 +225,6 @@ func rewriteRecord(t *testing.T, g *rig, loc runtime.Locator, edit func(map[stri
 	}
 }
 
-// A daemon restarted under the setting counts the live generations an earlier daemon started from
-// the record each start wrote: one whose record lacks the field was started by a daemon before it,
-// which gave every launch the token while Dispatch was configured, so it counts; one recorded as
-// carrying none does not.
 func TestARestartCountsGenerationsAnEarlierDaemonStarted(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
@@ -296,8 +248,6 @@ func TestARestartCountsGenerationsAnEarlierDaemonStarted(t *testing.T) {
 	}
 }
 
-// drained reads observations until the test's context ends, so an observer whose next delivery
-// would block on an unread channel goes on evaluating the claims it is told of.
 func drained(observations <-chan runtime.Observation) {
 	go func() {
 		for range observations {
@@ -305,8 +255,6 @@ func drained(observations <-chan runtime.Observation) {
 	}()
 }
 
-// liveLaunchesComplete waits for r's count of live launches carrying a Dispatch token to be
-// complete at want. The wait is testwait.Until's, and its failure prints the count it last read.
 func liveLaunchesComplete(t *testing.T, r *Runtime, want int, when string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s, the live launches carrying a Dispatch token to be complete at %d", when, want), func() (DispatchTokens, bool) {
@@ -315,10 +263,6 @@ func liveLaunchesComplete(t *testing.T, r *Runtime, want int, when string) {
 	})
 }
 
-// A restarted daemon learns the generations an earlier daemon started only as its observer reads
-// each claim its reconciliation adopted, so until then its count reads low. The count says so: it
-// is not complete before a reconciliation, nor after one while an adopted claim is unread, and it
-// is complete once each adopted claim has been read running.
 func TestARestartedCountIsCompleteOnlyOnceEachAdoptedClaimIsRead(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
@@ -347,10 +291,6 @@ func TestARestartedCountIsCompleteOnlyOnceEachAdoptedClaimIsRead(t *testing.T) {
 	}
 }
 
-// An adopted claim whose generation an observation cannot read running, here because its launcher
-// has not reconnected to the restarted daemon, keeps the count incomplete. The count is complete
-// once that claim is read running, once it leaves the watch because its generation ended while no
-// daemon ran, or once the claim is released with no locator.
 func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -410,9 +350,6 @@ func TestAnUncertainAdoptedClaimKeepsTheCountIncomplete(t *testing.T) {
 	}
 }
 
-// A reconciliation that cannot adopt a known claim naming a process leaves the count incomplete
-// whatever it reads of the others, since that claim's generation may carry a token; the next
-// reconciliation that adopts every known claim completes it once each is read.
 func TestAReconciliationThatRefusesAKnownClaimLeavesTheCountIncomplete(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
@@ -438,7 +375,6 @@ func TestAReconciliationThatRefusesAKnownClaimLeavesTheCountIncomplete(t *testin
 	liveLaunchesComplete(t, r2, 2, "after a reconciliation that adopted both claims")
 }
 
-// A launch this daemon makes counts from its own start, so it leaves a complete count complete.
 func TestALaunchOfThisDaemonLeavesACompleteCountComplete(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
@@ -453,8 +389,6 @@ func TestALaunchOfThisDaemonLeavesACompleteCountComplete(t *testing.T) {
 	}
 }
 
-// A launch this daemon makes counts from its own start, so it completes the count for an adopted
-// claim that no observation has read yet.
 func TestALaunchOfThisDaemonCompletesAnUnreadClaim(t *testing.T) {
 	t.Parallel()
 	g, tester, implementer := beforeTheBroker(t)
@@ -473,11 +407,6 @@ func TestALaunchOfThisDaemonCompletesAnUnreadClaim(t *testing.T) {
 	}
 }
 
-// The minute sweep reads its claims before it reconciles, so it can adopt a claim's earlier
-// locator after a relaunch let the claim go (forget) and before the relaunch records its own. A
-// relaunch whose pod ended records its locator with no start (Launch's ended path, which calls
-// join alone), and that leaves no unread entry of the earlier locator to keep the count
-// incomplete until the next restart.
 func TestARelaunchAfterAStaleAdoptionLeavesNoUnreadClaim(t *testing.T) {
 	t.Parallel()
 	g, tester, _ := beforeTheBroker(t)

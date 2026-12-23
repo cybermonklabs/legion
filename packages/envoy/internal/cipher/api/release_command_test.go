@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// lastRelease is the attributes of the last requests.ReleasedMessage record capture holds for
-// grantID, as the broker's handler receives them.
 func lastRelease(t *testing.T, capture *logtest.Recorder, grantID string) map[string]any {
 	t.Helper()
 	var last map[string]any

@@ -1,23 +1,5 @@
 package sandbox
 
-// A pod in which a project's pause stopped a role goes at a launch's own act over it where its
-// working copy stands on the final head of the issue's squash-merged pull request: GitHub deletes
-// such a pull request's branch, so its final head is on no branch of origin, while the pod's clone
-// keeps it visible. A stop covers P, so a launcher of P reads every head of its disk first
-// (pauseStopRead), and that read is sent the merged heads the launch's spec carries
-// (runtime.SpawnSpec.MergedHeads), which the daemon reads from the issue's record and the read
-// leaves out with their ancestors. Both acts of a launch's own are held to it: (k) the replacement
-// of P for a reason of the launch's own, and (l) the suspension of P's Sandbox that relabels it for
-// the issue's new tree (ensureSandbox).
-//
-// In each case P's disk holds one commit that origin lacks, on which its working copy stands, and
-// the launchers' read counts it unless the read was sent it among its merged heads
-// (diskStandingOn). The commit is the merged head the spec carries, the read finds nothing, and the
-// act goes on. The control's commit is no merged head, and the same read keeps P.
-//
-// Where the read of every head is sent no merged heads, the read counts the merged head as work,
-// and P stays in every case.
-
 import (
 	"context"
 	"fmt"
@@ -35,14 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// squashMergedHead is the final head of the issue's squash-merged pull request, which the launch's
-// spec carries among its merged heads.
 const squashMergedHead = "5a7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c"
 
-// diskStandingOn is a launcher's read of a disk whose working copy stands on commit, its one commit
-// that origin lacks: the read counts commit as work unless the request carries it among its merged
-// heads, which the read leaves out with their ancestors (workspace.ReadAllWork), and it affirms the
-// scope the request asked for, as a launcher of this release does.
 func diskStandingOn(commit string) func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
 	return func(read shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
 		answer := shimwire.WorkspaceWorkResult{OK: true, Head: commit, AllHeads: read.AllHeads}
@@ -53,8 +29,6 @@ func diskStandingOn(commit string) func(shimwire.WorkspaceWork) shimwire.Workspa
 	}
 }
 
-// squashMergedLaunchCases are the commits P's disk holds: the merged head the spec carries, and
-// the control, a commit that is no merged head (tookCommit), which keeps P.
 var squashMergedLaunchCases = []struct {
 	name   string
 	onDisk string
@@ -64,10 +38,6 @@ var squashMergedLaunchCases = []struct {
 	{name: "control:_a_commit_that_is_no_merged_head", onDisk: tookCommit, keeps: true},
 }
 
-// wantEveryHeadReadSentTheMergedHead holds the launch over P, pod, to the one read it sent P's
-// launchers, the read of every head, sent the merged head the spec carries, and to its one line of
-// that read: the keep's where keeps, else the clean read's, naming P's uid, the scope allHeads,
-// what the read found and the merged head it was sent.
 func wantEveryHeadReadSentTheMergedHead(t *testing.T, g *rig, logs *logtest.Buffer, pod string, keeps bool) {
 	t.Helper()
 	if sent := g.workspaceReadsSent(); len(sent) != 1 || !sent[0].AllHeads || !slices.Equal(sent[0].MergedHeads, []string{squashMergedHead}) {
@@ -90,12 +60,6 @@ func wantEveryHeadReadSentTheMergedHead(t *testing.T, g *rig, logs *logtest.Buff
 	}
 }
 
-// (k) over a squash-merged head: the reviewer's start would replace P, the pod the tester runs in,
-// because the reviewer's launcher Secret binds another pod (launcherBound). A pause's stop covers
-// P, so a launcher of P reads every head of its disk first, sent the merged head the reviewer's spec
-// carries. P's one commit that origin lacks is that head, so the read finds nothing, the
-// replacement goes on, and the daemon is handed that read. The control's commit that is no merged
-// head keeps P: the launch writes, records and patches nothing, and waits for P's update round.
 func TestALaunchReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadForItsOwnReason(t *testing.T) {
 	t.Parallel()
 	for _, tc := range squashMergedLaunchCases {
@@ -138,13 +102,6 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInOnTheSquashMergedHeadForItsOwnRe
 	}
 }
 
-// (l) over a squash-merged head: a child of a closed tree, re-admitted as a root of its own, finds
-// the Sandbox its old tree left Running, with P live and no process of the old tree in it, so the
-// launch would suspend the Sandbox to relabel it for the issue's new tree (ensureSandbox). A pause's
-// stop covers P, so a launcher of P reads every head of its disk first, sent the merged head the
-// launch's spec carries. P's one commit that origin lacks is that head, so the read finds nothing
-// and the relabel suspends the Sandbox, once. The control's commit that is no merged head keeps P:
-// the launch sends neither the relabel nor the suspension, and waits for P's update round.
 func TestARelabelSuspendsAPodAPauseStoppedARoleInOnTheSquashMergedHead(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-209-architect")

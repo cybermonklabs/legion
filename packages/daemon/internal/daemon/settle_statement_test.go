@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// settleLine boots a daemon of cfg over rows and holds (seedConflicts), with the tree of each
-// claim in open open, so its relaunch reaches its hold (treelifecycle.CheckWork), and returns it,
-// its runtime, and the settle statement its boot logs for the name held for no claim.
 func settleLine(t *testing.T, cfg config.Config, project, name string, rows []conflictRow, open []claim.Token, holds string, args ...any) (*daemon, *fake.Runtime, string) {
 	t.Helper()
 	seedConflicts(t, cfg.PostgresDSN, project, rows, holds, args...)
@@ -60,8 +57,6 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 	return nil, nil, ""
 }
 
-// operatorSQL runs statement as an operator's session does, with standard_conforming_strings as
-// given ("" leaves the server's default), and answers how many rows it changed.
 func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -90,14 +85,6 @@ func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	return tag.RowsAffected()
 }
 
-// The settle statement the boot prints for a name held for no claim moves that name alone,
-// whatever standard_conforming_strings the operator's session sets (supervise.SQLLiteral, review
-// of round 11 of #4220, F1). A name is an agent's own text, and this one, `\'` before its quote,
-// ends a plain literal with the setting off and comments the statement's guard out after it.
-//
-// The control (the pull request records the run): SQLLiteral writing a plain '…' literal with only
-// its quotes doubled, as before; with the setting off the statement moves every row of the
-// table, the session another claim holds included.
 func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -127,16 +114,6 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 	}
 }
 
-// A first settle run that names the wrong one of the line's claims is undone by the steps the
-// docs give (docs/kubernetes/operator-configuration.md, review of round 11 of #4220, F2): suspend the claim the first
-// run named, forget its session, move the name to the rightful claim, and resume both. The forget
-// comes before the move, while the wrong claim still holds the name, so it asks the listener
-// nothing, and it empties that claim's machine of the hold it was answered with: the wrong claim
-// starts fresh, and only the rightful claim resumes the session.
-//
-// The control (the pull request records the run): the undo without its forget; the wrong claim's
-// machine still answers the hold it cached, and it resumes the session the rightful claim
-// resumes too.
 func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -154,7 +131,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}, []claim.Token{rightful, wrong}, `($1, 'session', $2, '')`, project, shared)
 	operator := func(target claim.Token, route string, body any) {
 		t.Helper()
-		// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
 		want := http.StatusOK
 		if route == "resume" {
 			want = http.StatusAccepted
@@ -173,8 +149,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 		return n
 	}
 
-	// The first run names the wrong claim, which is resumed and comes up under the session: its
-	// machine is answered that it holds the name, and keeps that answer.
 	if moved := operatorSQL(t, cfg.PostgresDSN, strings.ReplaceAll(settle, "<token>", string(wrong)), ""); moved != 1 {
 		t.Fatalf("the wrong first run moved %d rows, want 1", moved)
 	}
@@ -182,7 +156,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	testwait.Eventually(t, "the wrong claim to resume the session", func() bool { return resumes(wrong) == 1 })
 	readyUnder(t, d, rt, wrong, shared, files[wrong])
 
-	// The undo, as the docs give it.
 	operator(wrong, "suspend", nil)
 	operator(wrong, "forget-session", api.ForgetSessionRequest{Session: shared})
 	undo := "update claim_sessions set claim = '" + string(rightful) + "' where project = '" + project +
@@ -206,8 +179,6 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}
 }
 
-// readyUnder registers the claim's latest launch under session and file and reports it ready, as
-// its agent would.
 func readyUnder(t *testing.T, d *daemon, rt *fake.Runtime, token claim.Token, session, file string) {
 	t.Helper()
 	launch := lastLaunch(t, rt, token)

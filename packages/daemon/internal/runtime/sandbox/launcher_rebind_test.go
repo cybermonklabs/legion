@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// secretRequests are the requests of g's runtime on Secrets, reads included, in order.
 func secretRequests(g *rig) []action {
 	var secrets []action
 	for _, request := range g.requests() {
@@ -36,8 +35,6 @@ func secretRequests(g *rig) []action {
 	return secrets
 }
 
-// wantBound fails the test unless the launcher Secret of each of roles in the Sandbox name binds
-// the pod with uid pod.
 func wantBound(t *testing.T, g *rig, name, pod string, roles ...claim.Role) {
 	t.Helper()
 	for _, role := range roles {
@@ -48,13 +45,6 @@ func wantBound(t *testing.T, g *rig, name, pod string, roles ...claim.Role) {
 	}
 }
 
-// A pod the Agent Sandbox controller recreated outside a launch projects the role Secrets the
-// launch bound to the pod before it, so its launchers say hello with each role's current token
-// and a pod uid no Secret binds. The first such hello binds every role Secret of the pod to it,
-// each once however many of its launchers say hello, and the hello is accepted without waiting
-// for a launch. The supervisor's next launch of the role then reads the pod as bound and keeps it,
-// starting the role on the launcher the binding accepted, rather than replacing a pod whose
-// launchers were refused until that launch came.
 func TestAPodTheControllerRecreatedIsBoundAtItsLaunchersHello(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -90,10 +80,6 @@ func TestAPodTheControllerRecreatedIsBoundAtItsLaunchersHello(t *testing.T) {
 	}
 }
 
-// A hello binds only the Sandbox's current pod, and only for a launcher holding its role's current
-// token: a pod the Sandbox does not own, a pod being deleted, a pod that ran to its end, and a
-// hello whose token is not current are each refused, and no role Secret is written or read for
-// them. Each pod stands where the controller stand-in, held, does not replace it.
 func TestAHelloBindsNoPodButTheSandboxsCurrentLiveOne(t *testing.T) {
 	t.Parallel()
 	for label, tc := range map[string]struct {
@@ -147,12 +133,6 @@ func TestAHelloBindsNoPodButTheSandboxsCurrentLiveOne(t *testing.T) {
 	}
 }
 
-// A binding at a hello checks the hello's token against its role's Secret as the API server holds
-// it, not against the credential the runtime holds, which a launch that rewrote the Secret's token
-// and then failed to bind its pod leaves behind (writeLauncherSecrets, bindLauncherSecrets). A
-// hello with the token the runtime still holds, which the Secret no longer does, is refused and
-// writes no Secret; the read it made replaces the held credential, so its next hello is refused
-// from memory, and the hello with the token the Secret holds binds the pod.
 func TestABindingAtAHelloChecksTheTokenItsSecretHoldsNow(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -189,10 +169,6 @@ func TestABindingAtAHelloChecksTheTokenItsSecretHoldsNow(t *testing.T) {
 	wantBound(t, g, name, recreated, claim.RoleTester)
 }
 
-// A launch, a suspension or a release that holds a pod's launch turn decides the pod itself, so a
-// hello that would bind the pod meanwhile is refused without waiting for the turn and writes
-// nothing; once the turn is given back, the launcher's next hello binds the pod. A hello that
-// waited for the turn would wait out its apiTimeout, three times the bound this test gives it.
 func TestAHelloBindsNoPodWhoseLaunchTurnIsHeld(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -224,9 +200,6 @@ func TestAHelloBindsNoPodWhoseLaunchTurnIsHeld(t *testing.T) {
 	wantBound(t, g, name, recreated, claim.RoleTester)
 }
 
-// A binding at a hello that cannot read its pod from the stores, whose feeds the API server
-// refuses, fails as a failed request does: it is logged, as docs/kubernetes/the-daemons-kubernetes-request-rate.md says every binding
-// that fails is, and it is not declined, so it holds the pod off (heldOffCalls).
 func TestABindingAtAHelloThatCannotReadItsPodIsLogged(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
@@ -251,10 +224,6 @@ func TestABindingAtAHelloThatCannotReadItsPodIsLogged(t *testing.T) {
 	}
 }
 
-// blockingLimiter is a client-side rate limiter that lets every request go until it is blocked.
-// Then it holds each request until the test has read what the request is held for (pass), and
-// after that until the request's context ends or the limiter is released, as a limiter whose queue
-// outlasts any caller's deadline does. waiting is told of the first request it holds.
 type blockingLimiter struct {
 	blocked  atomic.Bool
 	waiting  chan struct{}
@@ -264,15 +233,12 @@ type blockingLimiter struct {
 	letting  sync.Once
 }
 
-// newBlockingLimiter is a blockingLimiter that t releases at its end, so no request it holds
-// outlives the test.
 func newBlockingLimiter(t *testing.T) *blockingLimiter {
 	l := &blockingLimiter{waiting: make(chan struct{}, 1), checked: make(chan struct{}), released: make(chan struct{})}
 	t.Cleanup(l.release)
 	return l
 }
 
-// awaitHeld waits until the limiter holds a request, failing the test after guard.
 func (l *blockingLimiter) awaitHeld(t *testing.T, guard time.Duration) {
 	t.Helper()
 	select {
@@ -282,10 +248,8 @@ func (l *blockingLimiter) awaitHeld(t *testing.T, guard time.Duration) {
 	}
 }
 
-// pass lets each request it holds go on to wait for its context or the limiter's release.
 func (l *blockingLimiter) pass() { l.passing.Do(func() { close(l.checked) }) }
 
-// release lets every request it holds go, and every later one.
 func (l *blockingLimiter) release() {
 	l.blocked.Store(false)
 	l.pass()
@@ -314,8 +278,6 @@ func (l *blockingLimiter) TryAccept() bool { return !l.blocked.Load() }
 func (l *blockingLimiter) Stop()           {}
 func (l *blockingLimiter) QPS() float32    { return 50 }
 
-// helloAsync says hello through g's resolver in a goroutine and answers the channel its refusal's
-// reason arrives on, "" for a hello accepted.
 func helloAsync(g *rig, hello shimwire.LauncherHello) <-chan string {
 	refused := make(chan string, 1)
 	go func() {
@@ -328,13 +290,6 @@ func helloAsync(g *rig, hello shimwire.LauncherHello) <-chan string {
 	return refused
 }
 
-// A binding at a hello is one flight per pod, role and token: it checks the token of the hello
-// that began it, so a hello of another role, or of the same role with another token, never joins
-// it. That hello begins a binding of its own, which finds the pod's launch turn held by the one in
-// flight and is declined at once rather than waiting on a binding that checked another token. The
-// first binding is held in flight on the client's rate limiter, and the second is begun on the pod
-// the stores hold, as a hello that passed the resolver's own checks begins it. Once the first
-// binding goes on, its hello is accepted and every role's Secret binds the pod.
 func TestAHelloNeverJoinsABindingAnotherTokenBegan(t *testing.T) {
 	t.Parallel()
 	for label, second := range map[string]func(g *rig, name string) (claim.Role, [sha256.Size]byte){
@@ -381,12 +336,6 @@ func TestAHelloNeverJoinsABindingAnotherTokenBegan(t *testing.T) {
 	}
 }
 
-// A binding at a hello holds its pod's launch turn no longer than its deadline (helloBindBound):
-// its requests waiting on a client rate limiter that would hold them past it are cancelled there,
-// the turn is given back, and the hello is refused, so a launch waiting for the turn waits at most
-// that long. The limiter holds the binding's first request until the test has seen the turn held,
-// whatever the deadline, and then lets it go on to its deadline. The rig's bound is a fraction of
-// the hang guard here; the deployment's is apiTimeout.
 func TestABindingAtAHelloGivesItsPodsTurnBackAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	const bound, guard = 200 * time.Millisecond, 10 * time.Second
@@ -423,10 +372,6 @@ func TestABindingAtAHelloGivesItsPodsTurnBackAtItsDeadline(t *testing.T) {
 	}
 }
 
-// A binding at a hello that the API server refused is not tried again for that Sandbox's pod
-// until credentialRetry has passed, as a failed read of a launcher Secret is not. The launchers'
-// hellos meanwhile are refused without a request, so a pod whose binding fails does not send a
-// stream of Kubernetes requests. Once the retry interval has passed, the next hello binds the pod.
 func TestABindingAtAHelloThatFailedWaitsOutTheRetryInterval(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

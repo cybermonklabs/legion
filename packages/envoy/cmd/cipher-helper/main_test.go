@@ -38,10 +38,6 @@ import (
 
 const registerEnv = "AGENT_SECRETS_HELPER_TEST_REGISTER"
 
-// TestMain runs a copy as a silent systemctl sleeper by its first argument, or as a session
-// root at registerEnv's socket, and runs the tests otherwise. Both roles run no test. A build
-// without this TestMain must start no further copy: copyRefusal guards both roles, and the
-// sleeper's flag-shaped argument stops testing's flag parse.
 func TestMain(m *testing.M) {
 	if startedAsSystemctlSleeper() {
 		if err := sleepAsSystemctlChild(); err != nil {
@@ -141,10 +137,6 @@ func TestServeRefusesWithoutTheBrokerURL(t *testing.T) {
 	}
 }
 
-// TestHelperConfigWithNoMachineSettingAsksNoMetadataServer: the helper's machine identity is the
-// one AGENT_SECRETS_MACHINE_IDENTITY names and nothing else. `agent-secrets` finds a machine's
-// identity with no setting (cipherclient.DetectMachineIdentity), but the helper does not: with no
-// setting it proves no identity, and a metadata server standing by is never asked.
 func TestHelperConfigWithNoMachineSettingAsksNoMetadataServer(t *testing.T) {
 	var requests atomic.Int64
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -170,8 +162,6 @@ func TestHelperConfigWithNoMachineSettingAsksNoMetadataServer(t *testing.T) {
 	}
 }
 
-// TestServeRefusesAMachineFileThatDoesNotParse: a machine file that is there but is not a machine
-// login stops serve before it listens, naming the file, rather than serving with no login.
 func TestServeRefusesAMachineFileThatDoesNotParse(t *testing.T) {
 	dir := t.TempDir()
 	machineFile := filepath.Join(dir, "machine.json")
@@ -187,8 +177,6 @@ func TestServeRefusesAMachineFileThatDoesNotParse(t *testing.T) {
 	}
 }
 
-// TestServeStartsWithoutCredentialAndAnswersSessions: the unit always serves, with no machine
-// login and no operator file, answers `sessions`, and removes its socket when it stops.
 func TestServeStartsWithoutCredentialAndAnswersSessions(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	dir := shortTempDir(t)
@@ -346,11 +334,6 @@ func registerChild(t *testing.T, sock string) {
 	}
 }
 
-// TestServeNamesTheSignalItStopsOn: a SIGTERM or SIGINT from anything but systemd (a test rig's
-// `pkill -f "agent-secrets-helper serve"` matches the unit's helper too) stops the helper as
-// systemd's own stop does, with exit 0, since a non-zero exit would leave every stop failed. The
-// unit's journal then says only that it ended, so the helper's last line names the signal, how
-// many sessions it had and that it held a launcher credential.
 func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	for _, tc := range []struct {
@@ -397,8 +380,6 @@ func TestServeNamesTheSignalItStopsOn(t *testing.T) {
 	}
 }
 
-// TestServeLogsTheBrokerWithoutACredential: a user name and password AGENT_SECRETS_URL carries
-// never reach the helper's journal; its listening line names the broker with both masked.
 func TestServeLogsTheBrokerWithoutACredential(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	dir := shortTempDir(t)
@@ -414,10 +395,6 @@ func TestServeLogsTheBrokerWithoutACredential(t *testing.T) {
 	}
 }
 
-// TestALoginTheBrokerNeverAnswersNamesNoCredential: a machine login against a broker that never
-// answers fails with an error `agent-secrets machine login` prints. For an AGENT_SECRETS_URL
-// redact.URL will not print, it names the URL as redact.NotPrinted and the failure's class
-// alone; for a clean one, it reads as net/http wrote it.
 func TestALoginTheBrokerNeverAnswersNamesNoCredential(t *testing.T) {
 	binary := cmdtest.Build(t, "agent-secrets-helper")
 	np := `"` + redact.NotPrinted + `": `
@@ -477,9 +454,6 @@ func TestALoginTheBrokerNeverAnswersNamesNoCredential(t *testing.T) {
 	}
 }
 
-// TestClaimSocketRefusesALiveHelperAndClearsAStaleSocket: serve never takes over a socket another
-// helper answers on (the error names it, and the socket still answers), and removes one nothing
-// answers on, as a helper that died leaves.
 func TestClaimSocketRefusesALiveHelperAndClearsAStaleSocket(t *testing.T) {
 	sock := filepath.Join(shortTempDir(t), "h.sock")
 	ln, err := net.Listen("unix", sock)
@@ -513,8 +487,6 @@ func TestClaimSocketRefusesALiveHelperAndClearsAStaleSocket(t *testing.T) {
 	}
 }
 
-// TestClaimSocketRefusesWhatIsNotASocket: a regular file at the socket's path (a misconfigured
-// AGENT_SECRETS_HELPER_SOCK) is refused, naming it, and left as it was.
 func TestClaimSocketRefusesWhatIsNotASocket(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "h.sock")
 	if err := os.WriteFile(sock, []byte("mine"), 0o600); err != nil {
@@ -529,9 +501,6 @@ func TestClaimSocketRefusesWhatIsNotASocket(t *testing.T) {
 	}
 }
 
-// TestASecondServeNeverSpendsTheRefreshToken: while one helper holds the socket's claim (before
-// it has even listened), a second serve on the same socket exits with an error naming the socket,
-// and never reaches the broker, so it never spends the refresh token the first one holds.
 func TestASecondServeNeverSpendsTheRefreshToken(t *testing.T) {
 	dir := t.TempDir()
 	var calls atomic.Int64
@@ -563,10 +532,6 @@ func TestASecondServeNeverSpendsTheRefreshToken(t *testing.T) {
 	}
 }
 
-// TestASecondServeOnTheSameMachineFileNeverSpendsItsRefreshToken: while one helper holds the
-// machine file's claim, a serve on another socket but the same machine file exits with an error
-// naming the file by its setting and never reaches the broker, so it never spends the login's
-// refresh token.
 func TestASecondServeOnTheSameMachineFileNeverSpendsItsRefreshToken(t *testing.T) {
 	dir := t.TempDir()
 	var calls atomic.Int64
@@ -616,14 +581,6 @@ func identityHelperConfig(t *testing.T, home string) config {
 	return cfg
 }
 
-// TestAnIdentityHelperKeepsItsKeyAcrossARestart: the broker names a machine's one launcher
-// credential by the thumbprint of the key the trade's proof presented
-// (google.MachineSubject), so a helper that made a new key at every start would ask for a new
-// subject at every restart and leave behind the credential its sessions are enrolled under:
-// those sessions could not revoke their old enrollments under the new credential, and a box
-// enrolled through `enroll-session-key` would be refused ENROLLMENT_NOT_LIVE once the old
-// credential lapsed, with nothing to enrol it again. So the key is kept, 0600 beside the
-// machine login, and a restart trades the same subject.
 func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 	home := t.TempDir()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -662,10 +619,6 @@ func TestAnIdentityHelperKeepsItsKeyAcrossARestart(t *testing.T) {
 	}
 }
 
-// TestAnIdentityHelperRefusesAKeyOthersCanRead: the key this machine's launcher credential is
-// bound to is the whole of its authority over its sessions, so a file others may read stops the
-// start naming the file (where it lives under HOME, never its path) and the fix, as the machine
-// login's own file does.
 func TestAnIdentityHelperRefusesAKeyOthersCanRead(t *testing.T) {
 	home := t.TempDir()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))

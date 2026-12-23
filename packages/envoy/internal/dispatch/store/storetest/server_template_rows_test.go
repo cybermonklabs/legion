@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Shared support for server_template_children_test.go. A row that calls serverTemplate in this
-// process (askRowTemplate) does so on connections of its own: a connection is a session to
-// Postgres, as a process's template connection is, and Postgres never makes a session wait on an
-// advisory lock it holds itself, so a row's "other process" is another connection. Each row makes
-// its templates under a scheme of its own (rowScheme), with a fake migrate that creates one table
-// (rowMigrate), so it never holds, waits on or sweeps a real template, and no real build or listing
-// meets one of its own; and it drops every database it made once it ends (rowAdmin).
-
-// rowScheme is a scheme of the row's own: the prefix storetest_row_ and 8 random hex, and a build
-// lock class and a hold class that carry the same hex, so the row's templates, builds, build lock
-// and holds meet no real template's and no other row's, and a sweep of the row's drops only the
-// row's own.
 func rowScheme(t *testing.T) scheme {
 	t.Helper()
 	tag := randomHex(t, 4)
@@ -38,14 +26,11 @@ func rowScheme(t *testing.T) scheme {
 	}
 }
 
-// rowDigest is the digest of a fake migration set of the row's own: 64 random hex, whose first 16
-// name its template (templateName).
 func rowDigest(t *testing.T) string {
 	t.Helper()
 	return randomHex(t, 32)
 }
 
-// randomHex is n random bytes in hex.
 func randomHex(t *testing.T, n int) string {
 	t.Helper()
 	random := make([]byte, n)
@@ -55,16 +40,10 @@ func randomHex(t *testing.T, n int) string {
 	return hex.EncodeToString(random)
 }
 
-// rowMigrate is the rows' fake migrate: it creates the one table storetest_row_set in the build
-// (migrateRowSet), with no gate.
 func rowMigrate(databaseURL string) error {
 	return migrateRowSet(databaseURL, "")
 }
 
-// rowAdmin opens the row's own connection to the server's postgres database, beside the
-// connections it hands serverTemplate, for what the row reads and makes by hand. When t ends it
-// drops on it every database whose name begins with s's prefix, the row's templates, builds and
-// clones, then closes it. It skips t where DISPATCH_TEST_DATABASE_URL is unset (ready).
 func rowAdmin(t *testing.T, s scheme) *pgx.Conn {
 	t.Helper()
 	ready(t)
@@ -85,7 +64,6 @@ func rowAdmin(t *testing.T, s scheme) *pgx.Conn {
 	return conn
 }
 
-// databasesUnder lists, in order, every database on conn's server whose name begins with prefix.
 func databasesUnder(conn *pgx.Conn, prefix string) ([]string, error) {
 	rows, err := conn.Query(context.Background(), "select datname from pg_database where starts_with(datname, $1) order by datname", prefix)
 	if err != nil {
@@ -94,7 +72,6 @@ func databasesUnder(conn *pgx.Conn, prefix string) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// rowDatabases is databasesUnder for a row, which fails t where the read does.
 func rowDatabases(t *testing.T, conn *pgx.Conn, prefix string) []string {
 	t.Helper()
 	names, err := databasesUnder(conn, prefix)
@@ -104,9 +81,6 @@ func rowDatabases(t *testing.T, conn *pgx.Conn, prefix string) []string {
 	return names
 }
 
-// dropDatabases drops each of names that exists, on conn, ending any session still on it, as a
-// sweep does: a row drops what it made whatever state it failed in. A drop that fails fails t and
-// leaves the rest to be tried.
 func dropDatabases(t *testing.T, conn *pgx.Conn, names ...string) {
 	t.Helper()
 	for _, name := range names {
@@ -116,7 +90,6 @@ func dropDatabases(t *testing.T, conn *pgx.Conn, names ...string) {
 	}
 }
 
-// databaseExists reports whether a database named name is on conn's server.
 func databaseExists(t *testing.T, conn *pgx.Conn, name string) bool {
 	t.Helper()
 	var found bool
@@ -126,7 +99,6 @@ func databaseExists(t *testing.T, conn *pgx.Conn, name string) bool {
 	return found
 }
 
-// currentLogin is conn's login, current_user, whose key names its templates (loginKey).
 func currentLogin(t *testing.T, conn *pgx.Conn) string {
 	t.Helper()
 	var login string
@@ -136,8 +108,6 @@ func currentLogin(t *testing.T, conn *pgx.Conn) string {
 	return login
 }
 
-// rowTemplateConn opens a template connection on server (openTemplateConn), its connect bounded by
-// t's connect end, and closes it when t ends: one process's, to Postgres.
 func rowTemplateConn(t *testing.T, server url.URL) *templateConn {
 	t.Helper()
 	end, bounded := testdb.ConnectEnd(t)
@@ -149,16 +119,12 @@ func rowTemplateConn(t *testing.T, server url.URL) *templateConn {
 	return c
 }
 
-// closeTemplateConn closes c, and with it every hold it took, once no call of serverTemplate has
-// c's mutex.
 func closeTemplateConn(c *templateConn) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	_ = c.conn.Close(context.Background())
 }
 
-// awaitBackendEnd waits, reading conn, until Postgres lists neither the backend pid, which what
-// names, nor a lock of it.
 func awaitBackendEnd(t *testing.T, conn *pgx.Conn, pid int, what string) {
 	t.Helper()
 	testwait.Until(t, "the backend "+fmt.Sprint(pid)+" of "+what+" to end and let its locks go", func() (string, bool) {
@@ -171,8 +137,6 @@ func awaitBackendEnd(t *testing.T, conn *pgx.Conn, pid int, what string) {
 	})
 }
 
-// askRowTemplate has c find or make s's template of digest, as serverTemplate does for a process,
-// with the rows' fake migrate and t's connect end, and fails t where it errs.
 func askRowTemplate(t *testing.T, c *templateConn, s scheme, digest string) (name string, made bool, swept []string) {
 	t.Helper()
 	end, bounded := testdb.ConnectEnd(t)
@@ -183,9 +147,6 @@ func askRowTemplate(t *testing.T, c *templateConn, s scheme, digest string) (nam
 	return name, made, swept
 }
 
-// buildLockState is how one backend stands on a scheme's build lock, as pg_locks lists its one
-// request for it: granted the lock, or queued behind it, and whether the request is in the
-// server's postgres database. Neither is true where the backend asked for none.
 type buildLockState struct {
 	granted, queued, inPostgres bool
 }
@@ -200,10 +161,6 @@ func (b buildLockState) String() string {
 	return "no request"
 }
 
-// buildLockOf reads, on conn, how the backend pid stands on s's build lock. Postgres lists
-// pg_advisory_lock(hashtext(<class>), 0) as an advisory lock of classid hashtext(<class>), objid 0
-// and objsubid 2, the two-key form. It reads the backend's own request, never the wait event
-// (docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md, "A test reads a lock wait from pg_locks").
 func buildLockOf(t *testing.T, conn *pgx.Conn, s scheme, pid int) buildLockState {
 	t.Helper()
 	var granted, inPostgres bool

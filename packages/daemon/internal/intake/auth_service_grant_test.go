@@ -27,14 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// daemonGrantAccount is the ServiceAccount whose projected token the daemon presents to the hub's
-// auth service in TestTheConsumersRunUnderTheAuthServicesDaemonGrant, listed under a daemon/-/*
-// entry, which the service answers with natsgrant.Daemon() whole.
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
-// readDaemonGrantToken is the hub's verifier of the daemon's token in the broker's place
-// (testnatscallout.Verifier): the account, issue and expiry the unsigned token names, read
-// unverified, as natscred's rig reads a platform token (natscred/rig_test.go, readPlatformToken).
 func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -54,9 +48,6 @@ func readDaemonGrantToken(_ context.Context, raw string) (string, bool, time.Tim
 	return claims.Sub, false, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
 }
 
-// daemonGrantTokenFile is a file of its own under t's temporary directory holding a token of
-// daemonGrantAccount's that lives an hour, written as the kubelet writes a projected token: whole,
-// to a file beside it, renamed into place.
 func daemonGrantTokenFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -70,10 +61,6 @@ func daemonGrantTokenFile(t *testing.T) string {
 	return path
 }
 
-// daemonGrantRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
-// names a permission the server refused the daemon's connection, the subject among them, joined,
-// but the lines naming the delete of one of project's earlier consumers (consumerDeleteSubject),
-// which natsgrant.Daemon() does not hold.
 func daemonGrantRefusals(logs *logtest.Buffer, hub *testnatscallout.Hub, project string) string {
 	earlierDelete := func(line string) bool {
 		return slices.ContainsFunc(previousConsumerNames(project), func(name string) bool {
@@ -94,28 +81,6 @@ func daemonGrantRefusals(logs *logtest.Buffer, hub *testnatscallout.Hub, project
 	return strings.Join(lines, "\n")
 }
 
-// The daemon's intake consumers, its publishes and its probes all run under the grant the real NATS
-// auth service answers a daemon/-/* entry with (natsgrant.Daemon()), on a connection
-// natsauth.ConnectService makes with the daemon's service token. On the hub, with LogEvents
-// capturing the connection's refusals:
-//
-//   - OpenConsumers creates the three durables, and a second OpenConsumers on a new connection
-//     reopens them (a restarted daemon).
-//   - The admin publishes the Dispatch fixture testdata/dispatch/issue-updated.json, the GitHub
-//     fixture testdata/github/pr-opened.json and a listener wake envelope built here (no wake
-//     fixture is in testdata/), and Lag reads each consumer's one waiting event with its time.
-//   - DispatchTarget, DispatchPosition and ReconcilePosition answer before the consumers run, and
-//     again once they have, when the Dispatch consumer's idle is confirmed by a read of the stream's
-//     store.
-//   - Run, with a handler that fails its first call, naks that fact and then applies and
-//     acknowledges each, and each consumer's ack floor moves to its event.
-//
-// Nothing is refused but each start's delete of the consumer its earlier releases made, which the
-// grant does not hold: no other "NATS refused the daemon a permission" line in the daemon's log, no
-// other "Publish Violation" or "Subscription Violation" in the hub's, and no read of the stream's
-// store that went unanswered. A call the grant lacks fails the test naming the refused subject,
-// from both logs.
-//
 //nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	ctx := context.Background()

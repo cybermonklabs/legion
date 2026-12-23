@@ -29,59 +29,32 @@ import (
 )
 
 type rig struct {
-	fake   *fakeBroker
-	srv    *Server
-	sock   string
-	cancel context.CancelFunc
-	// clock is the fake the server's own timers run on, for a rig built by newRigOn, and nil
-	// for one whose server keeps the wall clock. The Broker runs on a fake of its own apart from
-	// this one (newLoggedRig), which rig.login moves to the login's first poll.
-	clock *clocktest.Fake
-	// served is closed once Serve has returned, so a test that stops the helper (cancel) can
-	// order what Serve does before it returns against what the test reads.
-	served <-chan struct{}
-	// serving is the id of the goroutine Serve runs on (goroutinetest.ID), set before Serve
-	// starts, so a row that must know what a stopping Serve waits on reads that goroutine's state.
-	serving atomic.Uint64
-	// callerPID is the pid PeerOf presents for the next connection; 0 means the real peer.
-	// Atomic: the server goroutine reads it while the test goroutine writes it.
+	fake      *fakeBroker
+	srv       *Server
+	sock      string
+	cancel    context.CancelFunc
+	clock     *clocktest.Fake
+	served    <-chan struct{}
+	serving   atomic.Uint64
 	callerPID atomic.Int64
-	// parentOf, when set, is the parent lookup the registry's ancestry walks use; unset, /proc.
-	parentOf atomic.Pointer[func(int) (int, error)]
+	parentOf  atomic.Pointer[func(int) (int, error)]
 }
 
-// shortTempDir is a directory of the test's own, removed when the test ends, with room under it
-// for the longest path these tests put there: the helper.sock their rigs bind (newLoggedRig,
-// contract_test.go). TMPDIR places it, and the helper falls back to /tmp for that length alone,
-// where t.TempDir()'s path carries the whole of the test's name and passes the limit
-// testtmp.Dir holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, "helper.sock")
 }
 
-// newRig builds and serves a rig whose Broker holds no machine credential yet: the caller must
-// log it in (see rig.login) before any Enroll — machine session or box — can succeed, since Task
-// 1's Broker fails closed until a human has run `agent-secrets machine login`. startRig below
-// is newRig plus that login, for every test that doesn't care about the pre-login state itself.
 func newRig(t *testing.T, statePath string) *rig {
 	t.Helper()
 	return newLoggedRig(t, statePath, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 }
 
-// newRigOn is newRig with the server's own timers — a register's wait, the enroll retry's
-// ladder, the first confirming renew's bound, the renew cadence — on a fake of the row's own,
-// so a row fires them rather than waiting them out, and a wait the helper takes that the row
-// never fires is a wait that never ends. The Broker runs on a fake of its own apart from the
-// server's (newLoggedRig), which rig.login moves to the login's first poll, so a row's moves of
-// the server's fake never fire a wait of the Broker's; the records it signs keep the wall clock's
-// moments, since the fake broker verifies them against its own.
 func newRigOn(t *testing.T, statePath string) *rig {
 	t.Helper()
 	return newLoggedRigOn(t, statePath, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 }
 
-// newLoggedRigOn is newRigOn with log as the helper's logger, as newLoggedRig is newRig with it.
 func newLoggedRigOn(t *testing.T, statePath string, log *slog.Logger) *rig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
@@ -90,11 +63,6 @@ func newLoggedRigOn(t *testing.T, statePath string, log *slog.Logger) *rig {
 	return r
 }
 
-// newLoggedRig is newRig with log as both the Server's and the Broker's logger, as
-// cmd/cipher-helper wires them, so a test can read every line the helper writes. The Broker runs
-// on a fake of its own (Broker.Clock), which rig.login moves to the login's first poll. Each tune
-// runs on the Server before it recovers or serves (serveBroker), so a field it sets is set before
-// any goroutine of the server reads it.
 func newLoggedRig(t *testing.T, statePath string, log *slog.Logger, tune ...func(*Server)) *rig {
 	t.Helper()
 	f := newFakeBroker(t)
@@ -160,20 +128,12 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	return r
 }
 
-// exchangeUntilGiveUp gives a wall-clock rig the shared test give-up span for each exchange.
-// Counted from each handler's start, it ends after the rig's client calls, so a client held
-// between connect and write does not lose its call. A fake-clock rig keeps the five-second
-// default, whose deadlines only a move of the fake can end (registerWaits).
 func exchangeUntilGiveUp(t *testing.T, srv *Server) {
 	if srv.Clock == nil {
 		srv.ExchangeBound = testwait.UntilGiveUp(t)
 	}
 }
 
-// startRig is newRig plus an immediate machine login, so the returned rig's Broker already
-// holds a credential and ordinary session enrollment (Enroll) can succeed. Tests exercising the
-// pre-login state itself (TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue,
-// TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot) call newRig directly instead.
 func startRig(t *testing.T, statePath string) *rig {
 	t.Helper()
 	r := newRig(t, statePath)
@@ -181,11 +141,6 @@ func startRig(t *testing.T, statePath string) *rig {
 	return r
 }
 
-// login logs r's Broker in against its own fake, moves the Broker's fake clock to the login's
-// first poll once the login has armed it (fireFirstPoll), and waits for the login to read "issued".
-// Broker.installCredential publishes the credential, issued state and new wake channel together.
-// Once LoginStatus reads "issued", CredentialInstalled returns a channel the same install does
-// not close.
 func (r *rig) login(t *testing.T) {
 	t.Helper()
 	if _, err := r.srv.Broker.Login(context.Background(), r.srv.Hostname); err != nil {
@@ -195,30 +150,16 @@ func (r *rig) login(t *testing.T) {
 	waitFor(t, func() bool { return r.srv.Broker.LoginStatus().State == "issued" })
 }
 
-// call sends req on the rig's socket and returns the helper's answer, failing t on a transport
-// error. The call runs on a goroutine of its own (sendCall) and the test waits for its answer
-// through testwait.Receive, so an op the helper never answers fails its row naming the op, at
-// testwait's margin before the test binary's deadline, and the package's later tests still run;
-// a wait_seconds the helper honours, never a span of the test's own, bounds an answer it gives.
 func (r *rig) call(t *testing.T, req Request) Response {
 	t.Helper()
 	return replyOf(t, sendCall(t, r.sock, req), "the helper's answer to "+strconv.Quote(req.Op))
 }
 
-// callAnswer is a helper call's reply, or the error that ended the call.
 type callAnswer struct {
 	resp Response
 	err  error
 }
 
-// sendCall sends req to the helper at sock on a goroutine of its own and returns the channel its
-// one answer comes on. The channel holds that answer until it is received (a buffer of one), so a
-// row that waits for something else reads whether the answer has come from the channel's length
-// and leaves the answer for replyOf. The call's own deadline is the moment the shared wait gives
-// up (testwait.GiveUpAt, read here on the test's goroutine), and under -timeout 0, where no wait
-// has an end, it has none, so no span of the test's ends it; its caller waits for the answer with
-// testwait.Receive, which gives up at that same moment, naming what it waited for. A call the
-// helper never answers ends there on that goroutine.
 func sendCall(t *testing.T, sock string, req Request) <-chan callAnswer {
 	t.Helper()
 	deadline := time.Duration(math.MaxInt64)
@@ -233,8 +174,6 @@ func sendCall(t *testing.T, sock string, req Request) <-chan callAnswer {
 	return answers
 }
 
-// replyOf waits for the answer on replies (sendCall), and fails the row when the call ended in
-// an error.
 func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 	t.Helper()
 	reply := testwait.Receive(t, what, replies)
@@ -254,10 +193,6 @@ func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool 
 	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
 }
 
-// goroutineState is the trace of the goroutine whose id is id (goroutinetest.ID), read from one
-// dump of every goroutine, and the state its header names ("chan receive", "sync.Mutex.Lock", …)
-// without how long it has been in it; both are empty once that goroutine has returned. A row reads
-// it to know that a goroutine waits where nothing but the row's own next action can wake it.
 func goroutineState(id uint64) (trace, state string) {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range goroutinetest.Traces() {
@@ -270,9 +205,6 @@ func goroutineState(id uint64) (trace, state string) {
 	return "", ""
 }
 
-// TestDrainRefusesARegisterThatArrivesAfterIt: a drain that finds no sessions leaves a helper
-// that refuses every later register and enroll-session-key, so none can lose its grants to the
-// restart drain licensed.
 func TestDrainRefusesARegisterThatArrivesAfterIt(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -291,8 +223,6 @@ func TestDrainRefusesARegisterThatArrivesAfterIt(t *testing.T) {
 	}
 }
 
-// TestUndrainTakesSessionsAgain: undrain, install's undo of a drain whose restart failed, leaves
-// a helper that registers sessions again.
 func TestUndrainTakesSessionsAgain(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -310,17 +240,6 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 	}
 }
 
-// TestADrainNoRestartFollowsEndsAtItsBound: a drain no restart follows — the install that sent it
-// died, or its restart reached another process — ends by itself once its bound passes, and the
-// helper logs that it did and takes registrations again. No clock decides the row. First,
-// with the product's own timer, which runs on the server's clock, a fake the row moves: a drain
-// of a 1 s bound arms that timer for
-// exactly its bound, still holds a moment short of it, and ends by itself and logs so when the
-// fake reaches it. A drain that ended early would let a session register in the gap before the
-// install restarts the helper, and that session would lose its grants. Then the test holds the
-// drain's timer itself (setDrainTimer), so both limits are the product's own: the drain arms one
-// timer, of exactly its bound, and holds until that timer fires (the lower limit), and ends the
-// moment it fires (the upper limit).
 func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Buffer{}
@@ -375,8 +294,6 @@ func TestADrainNoRestartFollowsEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// TestDrainWithSessionsSetsNothing: a drain that finds sessions answers them and leaves the
-// helper taking registrations.
 func TestDrainWithSessionsSetsNothing(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -455,13 +372,6 @@ func TestSignOnlyForDescendantsOfARoot(t *testing.T) {
 	}
 }
 
-// TestSignRequestBuildsAValidRequestObject covers signRequest's direct output: the compact JWS
-// it returns must verify with Plan A's own request-object verifier (record.VerifyRequestObject),
-// carry the calling session's own key as iss (never some other value), embed exactly the
-// requested agent_secret details and reason, and — since RequestTyp is disjoint from proof's own
-// typ header — must NOT verify as a per-call proof (record_test.go's
-// TestVerifyRequestObjectAcceptsItsOwnSignAndRefusesTheProofTyp proves the converse: a proof
-// refused as a request object).
 func TestSignRequestBuildsAValidRequestObject(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -490,10 +400,6 @@ func TestSignRequestBuildsAValidRequestObject(t *testing.T) {
 	}
 }
 
-// TestSignRequestOnlyForDescendantsOfARoot mirrors TestSignOnlyForDescendantsOfARoot: sign-request
-// uses the exact same descendancy gate as sign (both now go through resolveDescendant), so a peer
-// outside the session's process tree and a peer with no registered session at all must both be
-// refused, never handed a signed request object.
 func TestSignRequestOnlyForDescendantsOfARoot(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -595,12 +501,6 @@ func TestEnrollRetriesUntilTheBrokerAnswers(t *testing.T) {
 		"two 503s then a 201 must end enrolled (1 s + 2 s backoff)")
 }
 
-// TestRenewRunsAndARefusedRenewReenrolls: the helper renews a session's enrollment at a third
-// of the lease the broker gave it, and a renew the broker refuses as not live has the helper
-// enroll again, under a new enrollment for the same runtime id. The server's timers and the
-// fake's leases run on the rig's one clock, which only the row moves: each renew comes when the
-// row fires it, and no lease can end under the row, however slow the host is. The only refusal
-// is the one the row makes, by having the fake forget the enrollment.
 func TestRenewRunsAndARefusedRenewReenrolls(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
@@ -694,19 +594,6 @@ func TestRecoverRepinsLiveSessionsWithFreshKeys(t *testing.T) {
 	srv2.Broker.Close()
 }
 
-// TestRecoverRevokesThePriorEnrollmentBeforeReenrolling is the regression for the Important
-// finding on Recover's ordering (a review's second pass over the helper): against the
-// real broker, Recover's old enrollment id must be gone before the re-pinned session's first
-// enroll call, because the real broker's idempotent-enroll conflict is keyed on
-// (launcher_credential_id, runtime_id), not thumbprint — a fresh key for a runtime that still
-// has a live row is refused outright (fakeBroker's runtimeIDToID models exactly that; byTP
-// alone, keyed on the recovered session's brand-new thumbprint, cannot). fakeBroker's
-// revokeFirstGate holds the old row "live" while the revoke waits, so a concurrent (buggy)
-// enroll would hit that conflict if one were ever attempted; the fixed enrollLoop revokes
-// synchronously before its first Broker.EnrollIdentity call, so no enroll is ever attempted
-// while the gate holds and conflicts stays zero. The row reads that from the enrollLoop's own
-// state: once the goroutine Recover started it on (adopt) is inside the held revoke, read from
-// the goroutine dump, it can send no enroll until the row lets the revoke go.
 func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -770,9 +657,6 @@ func TestRecoverRevokesThePriorEnrollmentBeforeReenrolling(t *testing.T) {
 	srv2.Broker.Close()
 }
 
-// awaitSaved waits until the state file at state holds pid's record with enrollment id. A
-// register's WaitSeconds waits only on the session's ready, which enrollLoop's setEnrolled closes
-// BEFORE its s.save(), so a register returning does not mean the enrolled record is on disk.
 func awaitSaved(t *testing.T, state string, pid int, id string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the record of pid %d enrolled as %s to be saved to %s", pid, id, state), func() ([]Record, bool) {
@@ -784,20 +668,6 @@ func awaitSaved(t *testing.T, state string, pid int, id string) {
 	})
 }
 
-// TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff is the regression for
-// this: enrollLoop's revoke-before-enroll guard calls revokeLapsed synchronously, and
-// revokeLapsed retries indefinitely with backoff — so if the re-pinned session ends
-// (Registry.Remove, exactly what retire/unregister would do) while that revoke is genuinely stuck
-// retrying against a failing broker, the prior id would be abandoned: Registry.Remove is the
-// registry step alone and revokes nothing, and once it drops the record a later restart's Recover
-// has no way to find the prior id either. revokeLapsed therefore hands the id to the same
-// bounded, independent s.revoke used elsewhere whenever it gives up because the session ended
-// rather than because ctx was canceled. fakeBroker's revokeFailFirst answers every revoke with a
-// 503 (an unreachable broker, not merely a slow one) until the session has ended and its own
-// retry loop has handed the id on, so revokeLapsed is genuinely retrying when the session ends,
-// however long the test takes to get there: no assertion here has to land inside a real backoff
-// window, and every wait ends on its fact. Only then is the fault cleared, so only the handed-off
-// revoke can land the prior id (endSessionThenReleaseRevokes).
 func TestRecoverFallsBackToIndependentRevokeIfTheRepinnedSessionEndsMidBackoff(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -873,22 +743,6 @@ func TestRecoverDropsDeadRecords(t *testing.T) {
 	}
 }
 
-// TestRenewRefusedRevokesTheLapsedEnrollmentBeforeReenrolling is the regression for the review's
-// finding C2: the real broker's idempotent-enroll endpoint can answer a renew-refused ("your
-// lease lapsed") enrollment id with itself forever, since a repeat enroll for the same
-// thumbprint matches on the still-live row rather than minting a fresh one. The fake here models
-// that faithfully — it keeps the enrollment row and its stale lease past expiry instead of
-// deleting anything, refuses renew only because the lease has passed, and repeats the SAME id
-// and SAME stale lease on the next enroll — so a fixed renewLoop must revoke the lapsed id
-// before enrolling again, and this proves it does: within a bounded time the session ends up
-// enrolled under a genuinely NEW id, having explicitly revoked the old one, never spinning.
-//
-// The lapse is the fake's genuine expiry path, with nothing timed against it: the fake's leases
-// and the server's renew cadence run on the rig's one clock, which only the row moves. The row
-// moves it to the end of the enrollment's stored lease, which fires the session's first renew, a
-// third of the way in, and the fake holds that renew at its renew gate until the clock stands at
-// the lease's end, so the renew is refused because the lease has passed however slow the host is.
-// The fresh enrollment's lease runs from there, and the row moves the clock no further.
 func TestRenewRefusedRevokesTheLapsedEnrollmentBeforeReenrolling(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
@@ -923,13 +777,6 @@ func TestRenewRefusedRevokesTheLapsedEnrollmentBeforeReenrolling(t *testing.T) {
 	}
 }
 
-// TestRegisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk is the regression for the
-// review's finding I1 on register's "existing session" path: Registry.Root's ancestry walk
-// resolves pid to a session while the peer's pidfd stays open, but the pid number itself can be
-// reused by the kernel meanwhile (Peer's doc comment), so the walk's result must be trusted only
-// once peer.PID() is re-read and still names pid. Calling register() directly with a peer pinned
-// to a DIFFERENT live process than the pid argument reproduces exactly that mismatch without
-// needing to win a real kernel race.
 func TestRegisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -948,9 +795,6 @@ func TestRegisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) 
 	}
 }
 
-// TestRegisterRejectsAPeerWhosePIDChangedBeforeAdopting covers the same finding on the "new
-// session" path: a pid the ancestry walk finds unclaimed must not be adopted for a peer that no
-// longer names it, and the registry must not keep a half-adopted entry for the pid either.
 func TestRegisterRejectsAPeerWhosePIDChangedBeforeAdopting(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -969,11 +813,6 @@ func TestRegisterRejectsAPeerWhosePIDChangedBeforeAdopting(t *testing.T) {
 	}
 }
 
-// TestSignRejectsAPeerWhosePIDChangedDuringTheAncestryWalk is the regression for finding 1 (HIGH,
-// a review of the helper): sign() must keep the connecting peer's pidfd open through
-// Registry.Root's ancestry walk and re-verify peer.PID() against pid before trusting a resolved
-// session, exactly like register's "existing session" path — otherwise a pid the kernel reuses
-// mid-walk could get a signed proof for another session's enrollment (full impersonation).
 func TestSignRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -992,9 +831,6 @@ func TestSignRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) {
 	}
 }
 
-// TestUnregisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk is the same regression for
-// unregister(): a peer that no longer names the resolved pid must not be trusted to force-revoke
-// that session's enrollment (denial of service).
 func TestUnregisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1016,14 +852,6 @@ func TestUnregisterRejectsAPeerWhosePIDChangedDuringTheAncestryWalk(t *testing.T
 	}
 }
 
-// TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue drives the socket
-// protocol end to end for the pass-through ops: enroll-session-key before any machine login names
-// the login command (the same fail-closed error Broker.EnrollSessionKey's launcherProof call
-// produces); login returns a human-facing code and a repeat while pending returns the SAME code;
-// once the fake issues it, login-status reports "issued" and enroll-session-key succeeds;
-// unenroll-session-key is idempotent (a second call for the same id is still OK, matching
-// Broker.Revoke's 204/404-both-succeed contract). newRig, not startRig: this test needs the
-// rig's OWN pre-login window, which startRig's automatic login would already have closed.
 func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "")
@@ -1059,12 +887,6 @@ func TestLoginOverTheSocketReturnsTheCodeAndEnrollSessionKeyWorksAfterIssue(t *t
 	}
 }
 
-// TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot pins the stated boundary:
-// enroll-session-key is a pass-through broker call available to ANY peer, while sign still
-// requires the caller to be a descendant of a registered session root. A peer that is refused sign
-// as NOT_A_SESSION must still be able to log in and enroll-session-key, proving the delta did not
-// widen sign's own check. newRig, not startRig: register (WaitSeconds omitted) only needs the child
-// to be a registered session for the descendancy check below, never for it to finish enrolling.
 func TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "")
@@ -1091,12 +913,6 @@ func TestSignStillRequiresDescendancyButEnrollSessionKeyDoesNot(t *testing.T) {
 	}
 }
 
-// TestRegisterPinsTheNamedAncestor: a register that names its session launcher as its root makes
-// THAT process the session root, not the caller. The caller here is a child of a launcher, which
-// it names; the session's pid is the launcher's, every later request from the caller resolves to
-// it, and the proof it signs is the session's — so a build that pinned the caller instead (the
-// behaviour before this change) refuses the register outright, since the caller's pid is not the
-// root it asked for.
 func TestRegisterPinsTheNamedAncestor(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1120,12 +936,6 @@ func TestRegisterPinsTheNamedAncestor(t *testing.T) {
 	}
 }
 
-// TestRegisterRefusesARootThatIsNotAnAncestor: the root a register names must be a strict
-// ancestor of the caller, and a session launcher. A sibling, the caller itself, pid 1, a pid that
-// is not there and an ancestor that is no launcher (this test process, above the caller, as a
-// tmux server or a login shell is) are each BAD_REQUEST with no session registered — otherwise
-// any process could make a stranger's process, or the whole login's process tree and every
-// session started in it later, one session of its own.
 func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1154,12 +964,6 @@ func TestRegisterRefusesARootThatIsNotAnAncestor(t *testing.T) {
 	}
 }
 
-// TestRegisterRefusesARootAboveLiveSessions: a launcher with two live sessions below it cannot
-// be named as a root by a third process under it, which is in neither session. Admitted, it
-// would hold both sessions' processes in its own tree, and before the registry's lookup found
-// the nearest root (it took the lowest pid, which an ancestor usually has) their sign calls and
-// requests became the new session's. The register is BAD_REQUEST, and each session keeps its
-// root, its runtime id and its own enrollment for its own processes' signs.
 func TestRegisterRefusesARootAboveLiveSessions(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1194,10 +998,6 @@ func TestRegisterRefusesARootAboveLiveSessions(t *testing.T) {
 	}
 }
 
-// TestRegisterAttachedWithNoRootOutsideASessionIsRefused: a register run without --exec that
-// found no launcher above it (attach, no root_pid), from a process in no session, is refused
-// NOT_A_SESSION, naming the relaunch under `register --exec`, and registers nothing: the
-// caller's own process ends with the command, so a session rooted at it would be nobody's.
 func TestRegisterAttachedWithNoRootOutsideASessionIsRefused(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1213,10 +1013,6 @@ func TestRegisterAttachedWithNoRootOutsideASessionIsRefused(t *testing.T) {
 	}
 }
 
-// TestRegisterAttachedWithNoRootInsideASessionNamesIt: a process inside a session that
-// `register --exec` started for a command that is no launcher (`--exec -- claude`) has no `omp`
-// above it, so its register --session-id names no root; the helper answers from the session the
-// caller is in, names it, and gives that session's root as the answer's root_pid.
 func TestRegisterAttachedWithNoRootInsideASessionNamesIt(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -1232,8 +1028,6 @@ func TestRegisterAttachedWithNoRootInsideASessionNamesIt(t *testing.T) {
 	}
 }
 
-// TestRegisterWithoutARootKeepsTheCallersPid: a register that names no root — `--exec`, and
-// every client from before this field — pins the caller exactly as it always did.
 func TestRegisterWithoutARootKeepsTheCallersPid(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")

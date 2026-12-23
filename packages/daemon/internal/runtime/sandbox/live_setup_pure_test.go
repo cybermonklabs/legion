@@ -1,6 +1,5 @@
-// The Stage 4a setup checks' pure logic: the deployment setup argv and its non-secret marker.
-// The live checks use these through the real Kubernetes launcher path; these tests keep parsing
-// failures visible to ordinary go test without requiring a cluster.
+//go:build e2e
+
 package sandbox
 
 import (
@@ -12,46 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// liveSetupScript records, without any helper text, which credential helpers git runs for
-// https://github.com from the setup's own directory, and whether `git ls-remote` of $1, run from a
-// fresh empty directory outside the issue clone, succeeds with the role's helper and is refused
-// without it.
-//
-// Every git it runs starts under `env -i` with this allowlist alone, so nothing else of the role's
-// environment (GIT_CONFIG, GIT_DIR, GIT_COMMON_DIR, GIT_CONFIG_PARAMETERS, an askpass, a token, a
-// proxy) steers what git reads or how it authenticates:
-//   - PATH, the role's (mainEnvironment): finds git, timeout, and the `legion` that the helper
-//     `!legion git-credential` runs;
-//   - LEGION_GH_OWNERS_DIR (ghAgentEnv), the one variable `legion git-credential` reads
-//     (runGitCredential, cmd/legion/gitcredential.go);
-//   - GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> below it, the role's
-//     command-scope entries (GitConfigEnv);
-//   - HOME at an empty temporary directory, GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1,
-//     so git reads no global, XDG or system configuration;
-//   - GIT_TERMINAL_PROMPT=0, so a missing credential fails rather than prompts;
-//   - LC_ALL=C, so git words that failure as liveSetupControlClass reads it;
-//   - for the two ls-remote calls alone, GIT_CEILING_DIRECTORIES at the parent of the fresh
-//     directory (mktemp -d) they run in, so git looks for no repository above it: a .git there (an
-//     operator's volume at /tmp, or one an earlier generation's agent wrote) could carry a
-//     url.insteadOf or http.extraHeader that answers the first call and refuses the second. The
-//     `git config` call runs in the setup's directory, the issue clone, whose local scope it reads.
-//
-// git builds one helper list for a request from credential.helper and every credential.<url>.helper
-// whose URL matches it, in its read order (system, global, local, worktree, command), and an empty
-// value under any of those keys empties the list (gitcredentials(7)). The script reads that list
-// with `git config -z`, so a newline in a value cannot forge a
-// record. An empty credential.helper or credential.https://github.com.helper resets the count. A
-// record under any other helper key, empty or not, and a helper key with no value at all, may
-// change what git runs for github.com, so each counts as one entry. helper_effective is the number
-// of entries after the last reset, and the list is `expected` when it is exactly one entry,
-// `!legion git-credential` under one of those two keys at command scope, where GitConfigEnv
-// puts it. The negative control runs the same ls-remote with every command-scope helper value
-// emptied, GitConfigEnv's GIT_CONFIG_VALUE_1 among them. A key is lowercased under LC_ALL=C to be
-// read as a helper key, since in a single-byte Turkish locale tr lowercases I to dotless ı, and
-// CREDENTIAL.HELPER would then keep its value. liveSetupControlClass reads how
-// it ended: legion-smoke is private, so it must be refused for want of a credential, and git=ok is
-// then the helper's doing. A control that failed for any other reason (no network, a GitHub
-// error, a timeout) proves nothing, and its record says so.
 const liveSetupScript = `set -eu
 cwd=$(pwd -P)
 uid=$(id -u)
@@ -146,31 +105,6 @@ away_bytes=$(printf %s "$away" | wc -c | tr -d ' ')
 printf 'setup:%s:%s/%s cwd=%s:%s uid=%s ppid=%s git_from=%s:%s helper=%s helper_count=%s helper_effective=%s helper_lines=%s git=%s git_without_helper=%s git_without_helper_error=%s\n' "$LEGION_ROLE" "$POD_UID" "$LEGION_GENERATION" "$cwd_bytes" "$cwd" "$uid" "$PPID" "$away_bytes" "$away" "$helper_class" "$helper_count" "$helper_effective" "$helper_lines" "$git" "$git_without_helper" "$git_without_helper_error" >>"$LEGION_E2E_MARKER"
 `
 
-// liveSetupControlClass reads how the negative control's ls-remote ended, from its exit status
-// ($status) and what it wrote to stderr ($control), into git_without_helper and
-// git_without_helper_error. `ok` is a success. `refused` is git stopping for want of a credential:
-// with no helper and GIT_TERMINAL_PROMPT=0, git 2.43 answers a 401 with `fatal: could not read
-// Username for '<url>': terminal prompts disabled`, or `Password` when it already has a username,
-// and with nothing else on stderr. That one line must be the whole of stderr: a remote's ERR packet
-// reaches stderr as `fatal: remote error: <message>`, with the message's own newlines printed
-// unprefixed, so a remote can make any later line read as the refusal, the last one included, but
-// never the first (TestGitRefusalReadsAsRefused holds the local git to all of this). GitHub
-// answers 401 for a repository it hides as well as for a private one, but the ls-remote before the
-// control read this one with the role's helper. Anything else is `failed`: git_without_helper_error
-// is then its exit status and first stderr line, with control characters removed, a GitHub token
-// and a URL's user info each replaced by `***`, and each dotted run of base64url characters that
-// holds a JWT replaced by `***` whole. A JWT is found by its header, as setupMarkerLeak finds one:
-// in a run's part that is followed by another part and a dot, a suffix that base64url-decodes to a
-// JSON object naming its alg (RFC 7515 4.1.1). The shell reads that object by its text, a `{` and
-// later `"alg"` and a colon, so it redacts every header setupMarkerLeak finds but one that spells
-// its key with a JSON escape (`"\u0061lg"`), which setupMarkerLeak then reports, and may redact
-// more. Each suffix is decoded from one of four alignments, since one decode from offset k reads
-// every suffix at k+4n: so a header written with whitespace, `{ "alg"` (eyAi), is found as compact
-// JSON's eyJ is, and so is one behind other base64url characters. base64 is coreutils', as timeout
-// and mktemp are. Every command here that matches text (grep, sed, tr) runs with LC_ALL=C, so the
-// role's locale changes no outcome: in a UTF-8 locale GNU grep's [A-Za-z] takes é into a candidate
-// run, whose decode then fails at every offset, and GNU sed's [:space:] holds an em space, which
-// stops the user-info match short of its `@` (TestLiveSetupControlErrorIsRedactedInEveryLocale).
 const liveSetupControlClass = `git_without_helper_error=
 nl='
 '
@@ -224,17 +158,10 @@ type setupMarker struct {
 	gitWithoutHelper, gitWithoutHelperError                                                            string
 }
 
-// liveSetup is the argv each Stage 4a role's start wrapper runs before its stub agent. The
-// repository travels as the shell's positional argument, never interpolated into its script.
 func liveSetup(repo ghrepo.Repository) []string {
 	return []string{"/bin/sh", "-c", liveSetupScript, "stage4a-setup", "https://github.com/" + repo.String()}
 }
 
-// parseSetupMarker parses the one setup line a role appends to the marker the stub agent later
-// appends its role:incarnation line to. It holds no credential or helper text. Its one piece of
-// command output, a failed control's first stderr line, is redacted (liveSetupControlClass) and
-// is its last field, git_without_helper_error, which runs to the end of the line. Every other
-// field is one the setup script writes, once; any other is refused.
 func parseSetupMarker(line string) (setupMarker, error) {
 	record, fields, err := setupMarkerFields(line)
 	if err != nil {
@@ -338,18 +265,8 @@ func parseSetupMarker(line string) (setupMarker, error) {
 	return marker, nil
 }
 
-// setupMarkerPathFields are the fields whose value is a path, which the setup script writes as the
-// path's length in bytes, a ':', and the path itself: a path may hold a space, and text after the
-// space that looks like a field of its own.
 var setupMarkerPathFields = map[string]bool{"cwd": true, "git_from": true}
 
-// setupMarkerFields splits a setup marker into its record, which ends at the first space,
-// and its name=value fields, one space apart. A path field's value is read by its length
-// (setupMarkerPathFields), so it holds any byte and ends exactly where the script said. Only after
-// those framed paths are consumed does git_without_helper_error take the line's whole remainder;
-// every other value ends at the next space. A field after a path, known or not, is a field of its
-// own, which parseSetupMarker refuses when it does not know the name, and a path field the script
-// did not write by its length is refused here.
 func setupMarkerFields(line string) (record string, fields [][2]string, err error) {
 	record, rest, found := strings.Cut(line, " ")
 	if !found {
@@ -394,11 +311,6 @@ func setupHelperProblem(marker setupMarker) error {
 	return fmt.Errorf("setup helper classification %q with count %s, effective %s and lines %s, want expected", marker.helper, marker.helperCount, marker.helperEffective, marker.helperLines)
 }
 
-// setupGitProblem is nil when the ls-remote from the record's own directory (git_from, the fresh
-// directory the script made outside the issue clone) succeeded with the role's helper and the same
-// ls-remote without it was refused for want of a credential: then the private repository was read
-// through that helper. A control that failed for another reason names that reason, so an outage
-// reads as an outage.
 func setupGitProblem(marker setupMarker) error {
 	inClone := marker.gitFrom == marker.cwd || strings.HasPrefix(marker.gitFrom, strings.TrimSuffix(marker.cwd, "/")+"/")
 	switch {

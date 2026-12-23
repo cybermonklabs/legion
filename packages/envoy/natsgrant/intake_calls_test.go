@@ -29,8 +29,6 @@ func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
 	}
 }
 
-// intakeTestServer provisions the receiver's stores and both route durables beside a user
-// holding exactly the receiver's rendered grant.
 func intakeTestServer(t *testing.T) (*testnats.Granted, nats.JetStreamContext, string) {
 	t.Helper()
 	seed, public := testnkeys.User(t)
@@ -60,8 +58,6 @@ func intakeSeedConnection(t *testing.T, uri, seed string, opts ...nats.Option) (
 	return conn, errs
 }
 
-// intakeStartReads makes the receiver's start check: STREAM.INFO of its stores and
-// CONSUMER.INFO of both provisioned durables.
 func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	for _, stream := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket} {
@@ -74,8 +70,6 @@ func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// The receiver's start checks, delivery publications and body puts and deletes succeed under
-// its rendered grant, without creating another consumer.
 // If this test fails because it is brittle, delete it.
 func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	t.Parallel()
@@ -142,8 +136,6 @@ func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subj
 	}
 }
 
-// The receiver cannot create or update a stream, copy another stream through a source, mirror
-// or republish, create a consumer, or directly read a private KV bucket.
 func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	server, admin, seed := intakeTestServer(t)

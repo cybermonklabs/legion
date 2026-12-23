@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The settings overlays of the tests below, as a deployment mounts them: each a file under
-// /etc/legion-operator, mounted by subPath from a ConfigMap volume of its own whose items list the
-// key the mount reaches (mountOverlay), so a kept pod's template shows that the pod holds it.
-// imageOverlay is a file no mount holds, in a pod or in a configuration: a file of the image.
 const (
 	sharedOverlay   = "/etc/legion-operator/overlay.yml"
 	projectOverlay  = "/etc/legion-operator/project.yml"
@@ -31,22 +27,14 @@ const (
 	imageOverlay    = "/opt/legion-test/image.yml"
 )
 
-// The reason a role started in a kept pod with a record is not told an entry the configuration
-// names and the record does not.
 const notRecordedReason = "not in the pod's record"
 
-// leavesOutMessage is the line a launch that keeps a pod writes once it has sent its role's start,
-// where it leaves out an entry a launch building the pod now would tell that role (relaunch).
 const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced"
 
-// leftOutLines are the lines of logs a launch that kept its pod wrote for the entries it left out
-// (leavesOutMessage).
 func leftOutLines(logs *logtest.Buffer) []string {
 	return linesHolding(logs.String(), leavesOutMessage)
 }
 
-// operatorTells sets the operator's own PI_CONFIG_FILES (runtime.kubernetes.pod env) to entries,
-// in order.
 func operatorTells(o *Options, entries ...string) {
 	if o.Pod.Env == nil {
 		o.Pod.Env = map[string]string{}
@@ -54,9 +42,6 @@ func operatorTells(o *Options, entries ...string) {
 	o.Pod.Env["PI_CONFIG_FILES"] = strings.Join(entries, ":")
 }
 
-// mountOverlay adds to the operator's pod the settings overlay file as a deployment mounts one: a
-// mount at file, by subPath, of a ConfigMap volume of its own named volume, whose items list the
-// key at subPath and each key of more at its own name.
 func mountOverlay(o *Options, volume, file, subPath string, more ...string) {
 	items := []corev1.KeyToPath{item(path.Base(subPath), subPath)}
 	for _, key := range more {
@@ -66,8 +51,6 @@ func mountOverlay(o *Options, volume, file, subPath string, more ...string) {
 	o.Pod.VolumeMounts = append(o.Pod.VolumeMounts, fileMount(volume, file, subPath))
 }
 
-// alphaArms are the two arms of the one experiment these tests declare: `on`, which names
-// armOverlay under the key an operator wrote it, and `off`, the control, which names nothing.
 func alphaArms() []runtime.Variant {
 	return []runtime.Variant{
 		{Experiment: "alpha", Name: "on", ConfigFiles: []string{armOverlay}, ConfigFilesField: "projects.LEGION.experiments.alpha.variants.on.config_files"},
@@ -75,8 +58,6 @@ func alphaArms() []runtime.Variant {
 	}
 }
 
-// drawnIntoAlpha is the tester's launch for a tree drawn into alpha's `on` arm, as the draw hands
-// the arm to a launch: the declared arm itself, its names, its files and the key they stand under.
 func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := workerSpec(t)
@@ -84,8 +65,6 @@ func drawnIntoAlpha(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
-// toldKeptTester resumes the tester at generation 2 under r, fails the test unless that launch
-// kept loc's pod, and answers the PI_CONFIG_FILES its start command carries.
 func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) string {
 	t.Helper()
 	kept := resumeTester(t, g, r, loc)
@@ -95,9 +74,6 @@ func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) strin
 	return startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"]
 }
 
-// keptOf is what r reads of loc's stored Sandbox for a launch of spec that keeps its pod (keptBy).
-// The rig hands a test no launch of its own, so a test reads the pod as its launch did, beside the
-// start command that launch sent.
 func keptOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, spec runtime.SpawnSpec) keptPod {
 	t.Helper()
 	s := g.sandbox(loc.Sandbox.Name)
@@ -111,10 +87,6 @@ func keptOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, spec runtime.
 	return kept
 }
 
-// holdOverlayRecord sets the settings overlays record of the stored Sandbox's pod template to
-// record, as the daemon that built its pod wrote it, or drops it where record is empty, leaving
-// the template of a pod made before the record existed, and waits for the store the runtime reads
-// to hold it.
 func holdOverlayRecord(t *testing.T, g *rig, r *Runtime, name, record string) {
 	t.Helper()
 	s := g.sandbox(name)
@@ -144,9 +116,6 @@ func holdOverlayRecord(t *testing.T, g *rig, r *Runtime, name, record string) {
 	})
 }
 
-// storedOverlayRecord is the settings overlays record a stored pod template carries, decoded as
-// any reader of the annotation decodes it and not through the daemon's own type: each list is a
-// pointer, so a list written as null, or not written, reads apart from one written empty.
 type storedOverlayRecord struct {
 	Roles map[string]struct {
 		Operator *[]string `json:"operator"`
@@ -155,8 +124,6 @@ type storedOverlayRecord struct {
 	Arms *[]string `json:"arms"`
 }
 
-// overlayRecordOf decodes the settings overlays record of the stored Sandbox's pod template, and
-// fails the test where the template carries none.
 func overlayRecordOf(t *testing.T, g *rig, name string) storedOverlayRecord {
 	t.Helper()
 	s := g.sandbox(name)
@@ -175,18 +142,6 @@ func overlayRecordOf(t *testing.T, g *rig, name string) storedOverlayRecord {
 	return record
 }
 
-// A role started in a kept pod is told no operator's entry that the configuration gained after
-// the pod was made. The pod was built under the shared overlay and the tester's own; the restarted
-// daemon's configuration adds the project's overlay, with the volume and the mount that hold it,
-// which the kept pod lacks, and Oh My Pi refuses to start on an entry whose file is not there. So
-// the tester's next generation, started in that pod, is told the two entries the pod was made for.
-//
-// Two subtests hold the same of an added entry the kept pod can be shown to hold, a second item
-// of a directory mount its template already lists, and of an added file of the image, which no
-// mount holds: a pod with a record keeps the settings it was made with, so neither is told, and
-// the launch names each as left out because the pod's record does not hold it, in its one log
-// line too. A third holds the other way a pod lacks an entry: one its record holds and its own
-// template shows is not there.
 func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 	t.Parallel()
 	built := func(o *Options) {
@@ -222,9 +177,7 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, added string
-		// shown is what the kept pod's template shows of the added entry, which the case rests
-		// on: a file the pod holds, or a file no mount of the pod or of the configuration holds.
-		shown overlayAnswer
+		shown       overlayAnswer
 	}{
 		{"added-entry-the-pod-holds", heldEntry, overlayAnswer{hold: overlayHeld, volume: "dir"}},
 		{"added-image-entry", imageOverlay, overlayAnswer{hold: overlayImageFile}},
@@ -261,9 +214,6 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 		})
 	}
 
-	// A recorded entry that the kept pod's own template shows it does not hold, an item its
-	// directory's volume never listed, is left out with the held test's reason, under the key that
-	// names it now, or as `recorded` where the configuration has dropped it since.
 	t.Run("recorded-entry-the-pod-lacks", func(t *testing.T) {
 		const lackedEntry = dirMountPath + "/z.yml"
 		before := configuredRuntime(t, directory(builtEntry, lackedEntry))
@@ -291,16 +241,6 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 	})
 }
 
-// A role started in a kept pod is told the entries the pod was made for, in the order it was made
-// with, whatever the configuration says since. The pod was built under the shared overlay, the
-// project's and the tester's own; the restarted daemon's configuration renames the shared overlay,
-// moving its mount with it, and names the project's first. The kept pod holds the old file and not
-// the new one, so the tester's next generation is told the three it was made for, in their first
-// order: the configuration's value would start it on a file its pod lacks.
-//
-// The record is the pod's, for each role of it: the reviewer, which the restarted daemon starts
-// in that pod for the first time, is told the entries the pod's build recorded for the reviewer,
-// its own overlay under the name it had then.
 func TestAKeptPodsRoleIsToldTheEntriesItWasMadeFor(t *testing.T) {
 	t.Parallel()
 	const (
@@ -345,13 +285,6 @@ func TestAKeptPodsRoleIsToldTheEntriesItWasMadeFor(t *testing.T) {
 	})
 }
 
-// A role started in a kept pod keeps every overlay the pod holds when the volume that holds it
-// changed in the configuration. The pod was built under the shared overlay, the project's, the
-// tester's own and the overlay of the arm its tree was drawn into. The restarted daemon's
-// configuration adds an item to each of the four volumes, and reaches the shared overlay by
-// another subPath of its volume. The kept pod's own template still mounts each file from an item
-// its own volume lists, so the pod holds all four, and the tester's next generation is told all
-// four and runs in its arm, which its spend attributes name.
 func TestAKeptPodsRoleKeepsAnOverlayWhoseVolumeChanged(t *testing.T) {
 	t.Parallel()
 	configured := func(sharedSubPath string, more ...string) func(*Options) {
@@ -389,18 +322,6 @@ func TestAKeptPodsRoleKeepsAnOverlayWhoseVolumeChanged(t *testing.T) {
 	}
 }
 
-// A pod made before the record existed carries none. A launch keeps it as it keeps every pod
-// whose drift drains, and tells its role the configuration's entries that the pod can be shown to
-// hold, in the configuration's order. The pod was built under the shared overlay and the tester's
-// own; the restarted daemon's configuration names the shared overlay, a file of the image and the
-// project's overlay, mounts the project's, and changes the items of the shared overlay's volume.
-// The tester is told the shared overlay, which its template still mounts from an item it lists,
-// the image's file, which no mount holds and is told as written, and its own; it is not told the
-// project's, whose mount the pod lacks. Nothing of this breaks the pod: its drift only drains.
-//
-// The two subtests hold what a record the daemon cannot use is read as: one that does not
-// decode, and one with no key for the launching role, are each read as no record, with one line
-// in the log, and the pod's template stays readable.
 func TestAPodWithNoRecordIsKeptAndToldTheEntriesItHolds(t *testing.T) {
 	t.Parallel()
 	configured := func(operator []string, more ...string) func(*Options) {
@@ -475,14 +396,6 @@ func TestAPodWithNoRecordIsKeptAndToldTheEntriesItHolds(t *testing.T) {
 	}
 }
 
-// A launch that builds its pod tells its role every entry, as it always did: the operator's, then
-// the role's own, then the files of the arm its tree was drawn into. It records on the pod's
-// stored template what the pod's launches are told for each role of the pod: under each of the
-// six workflow roles the operator's entries and that role's own, a role with none recording an
-// empty list and never no list, and once for the pod the files of every arm the project declares,
-// which stand under no role. The controller's pod records the same under its one role. A launch
-// spec that names PI_CONFIG_FILES itself is refused before any Sandbox is touched: the value is
-// the runtime's to compose (composed), and a spec's own would be a second pair of that name.
 func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 	t.Parallel()
 	configured := func(o *Options) {
@@ -560,8 +473,6 @@ func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 		g := newRig(t, nil, withOptions(configured))
 		spec := drawnIntoAlpha(t)
 		spec.Env["PI_CONFIG_FILES"] = imageOverlay
-		// The claim's launcher is wanted, as g.spawn has it, so a launch the runtime does not refuse
-		// starts its role rather than waiting out its launcher's bound.
 		g.launcher(spec.Claim)
 		const refusal = "Env sets PI_CONFIG_FILES"
 		if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), refusal) {
@@ -573,20 +484,6 @@ func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 	})
 }
 
-// A launch that keeps a pod and leaves out an entry its role would be told in a pod built now
-// says so in one line once its start is sent: the issue, the role, the generation, the pod and
-// every entry it left out, whatever its source, with the arms it does not carry and how it read
-// the pod's record. The pod was built under the shared overlay, the tester's own and alpha's
-// files, alpha the one experiment the project declared then, each file mounted by subPath from a
-// volume whose items list it. The restarted daemon's configuration adds the project's overlay with
-// its volume and mount, moves the tester's own overlay to another file and mount, and declares beta
-// too, whose file it mounts and the pod does not; the tester's next generation is drawn into alpha
-// and beta. So that launch leaves out an operator's entry, a role's own and an arm's file, and its
-// one line names all three. A launch under the configuration the pod was built with leaves nothing
-// out and writes no such line.
-//
-// beta is declared after the build: the pod's record holds the files of every arm declared when
-// the pod was made, and an arm's file the record holds is told whether or not the pod mounts it.
 func TestALaunchLogsEachEntryItLeavesOutOnce(t *testing.T) {
 	t.Parallel()
 	const renamedTester = "/etc/legion-operator/role-tester-v2.yml"

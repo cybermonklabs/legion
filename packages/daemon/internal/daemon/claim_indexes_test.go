@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's builder of the indexes of claims (buildClaimIndexes) calls its build until an
-// attempt succeeds, with the pause it is given after each failed attempt, by the attempt's number:
-// a build that fails twice and then passes is called three times, each call at least its pause
-// after the one before, and each failure logs a WARN line with its error and the time of the next
-// attempt, and the success an INFO line with its duration. The daemon's stop ends it, whether it
-// waits out a pause after a build that never passes or waits for a build that runs, and a stop
-// during a build logs no attempt to try again. A build that finds an index's name held by another
-// relation (store.ErrClaimIndexNameTaken) is logged at ERROR and not tried again. The default
-// pauses (claimIndexPause) double from a minute up to an hour, and stay there.
 func TestTheClaimIndexBuildIsTriedAgainUntilItIsValid(t *testing.T) {
 	t.Parallel()
 	t.Run("a build that fails twice and then passes", func(t *testing.T) {
@@ -69,10 +60,8 @@ func TestTheClaimIndexBuildIsTriedAgainUntilItIsValid(t *testing.T) {
 	t.Run("the daemon's stop", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name  string
-			build func(context.Context) error
-			// retries is the retry lines the builder logs before the stop: the stop comes once
-			// they are logged.
+			name    string
+			build   func(context.Context) error
 			retries int
 		}{
 			{"in a pause after a build that never passes", func(context.Context) error { return errors.New("the server went away") }, 1},

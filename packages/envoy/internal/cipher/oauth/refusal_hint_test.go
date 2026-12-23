@@ -24,6 +24,8 @@ import (
 //
 // The named revert: drop the hint note from Provider.writeError, and neither line names a hint.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -41,7 +43,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		form url.Values
-		// says is a word the hint holds.
 		says string
 	}{
 		{"a trade the library cannot parse", unparsed, "subject_token_type"},
@@ -67,8 +68,6 @@ func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	}
 }
 
-// postWithProof posts form to target with a DPoP proof of key for it, and answers the status, the
-// answer id and the decoded JSON body.
 func postWithProof(t *testing.T, target string, form url.Values, key *ecdsa.PrivateKey) (int, string, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
@@ -89,7 +88,6 @@ func postWithProof(t *testing.T, target string, form url.Values, key *ecdsa.Priv
 	return resp.StatusCode, resp.Header.Get(answer.Header), body
 }
 
-// refusalLineOf is the one refusal line capture holds for the answer id, each attribute by its key.
 func refusalLineOf(t *testing.T, capture *logtest.Recorder, id string) map[string]any {
 	t.Helper()
 	var found []map[string]any

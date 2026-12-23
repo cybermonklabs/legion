@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedHistory writes the fixture's history of other issues and trees beside the rig's own claims
-// (pgplan.HistoryFixture): 10,000 retired claims of project legion and 1,000 of project other,
-// and with poisoned, 500 of the retired ones carrying a locator scanClaim refuses, so a read that
-// returned one of them to Go fails naming its token (pgplan.PoisonClaims).
 func seedHistory(t *testing.T, pool *store.Pool, poisoned bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,8 +36,6 @@ func seedHistory(t *testing.T, pool *store.Pool, poisoned bool) {
 	}
 }
 
-// holdRows is each hold row of issue, oldest first, as `<reason>` for a running streak and
-// `<reason>:ended` for an ended one.
 func holdRows(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select reason, ended from pod_holds where issue = $1 order by id`, issue)
@@ -67,8 +61,6 @@ func holdRows(t *testing.T, pool *store.Pool, issue string) []string {
 	return holds
 }
 
-// openStreak leaves issue a running hold streak, five minutes old, of a reason no pass below
-// reads, so a pass that ends the pod's streaks ends it.
 func openStreak(t *testing.T, st *store.Store, issue string) {
 	t.Helper()
 	if err := st.RecordPodHold(context.Background(), store.PodHold{Project: "legion", Issue: issue,
@@ -77,9 +69,6 @@ func openStreak(t *testing.T, st *store.Store, issue string) {
 	}
 }
 
-// endsUnderTheFactLock runs pass while a transaction of the test's own holds the lock every fact
-// applies under (holdFactLock), and fails t unless pass ends with the lock still held: a pass that
-// took the lock would wait for that transaction for ever.
 func endsUnderTheFactLock(t *testing.T, pool *store.Pool, pass func()) {
 	t.Helper()
 	fact := holdFactLock(t, pool)
@@ -100,25 +89,17 @@ func endsUnderTheFactLock(t *testing.T, pool *store.Pool, pass func()) {
 	}
 }
 
-// debugLogged gives w a logger that keeps every line, Debug ones too, and answers what it kept.
 func debugLogged(w *workflowRuntime) *logtest.Buffer {
 	logs := &logtest.Buffer{}
 	w.log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logs
 }
 
-// The idle tick's three rules — the idle release, the release of a pod no claim owns and the close
-// of a left pod — decide a pod whose decision writes no rows on a read-only snapshot alone, so the
-// tick ends while another transaction holds the fact lock, on the fixture's history of other
-// issues and trees, poisoned; and what each pass records of the pod it kept is what main records:
-// a quiet pod under a recordable hold gets its hold row, and a pod that is not quiet has its
-// running streak ended.
 func TestAnIdleTickThatWritesNoRowTakesNoFactLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		rig  func(t *testing.T) *idleRig
-		// streak is whether the pod has a running hold streak before the tick.
+		name   string
+		rig    func(t *testing.T) *idleRig
 		streak bool
 		want   []string
 	}{
@@ -172,8 +153,6 @@ func TestAnIdleTickThatWritesNoRowTakesNoFactLock(t *testing.T) {
 	}
 }
 
-// putUnownedChild records a child of the rig's root in the workflow at implementing whose one
-// claim, its implementer's, failed with no process, so the pod of the child is one no claim owns.
 func putUnownedChild(t *testing.T, rig *idleRig, key string) {
 	t.Helper()
 	parent := rig.issue.Key
@@ -191,14 +170,6 @@ func putUnownedChild(t *testing.T, rig *idleRig, key string) {
 	}
 }
 
-// The release of a pod no claim owns passes over a candidate whose Sandbox the runtime no longer
-// holds with no idle view and no claims read: it reads whether a hold streak of the pod runs
-// (store.OpenPodHold, one read-only transaction) and ends one that does (one write transaction
-// that takes no advisory lock), so the pass ends while another transaction holds the fact lock.
-// Two such candidates, the root with a streak and its child with none, beside the fixture's
-// history, poisoned: the statements the store sends after the candidate answer read no claims,
-// begin two read-only transactions and one write transaction, and take no lock; each candidate is
-// held as unowned_sandbox_gone, and the root's streak ends as on main.
 func TestAnUnownedPodWhoseSandboxIsGoneReadsNoClaimAndTakesNoFactLock(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -253,8 +224,6 @@ func TestAnUnownedPodWhoseSandboxIsGoneReadsNoClaimAndTakesNoFactLock(t *testing
 	}
 }
 
-// sandboxGoneFor is the rig's runtime answering the Sandbox of the issues in gone absent and every
-// other issue's as the runtime does.
 type sandboxGoneFor struct {
 	issuePods
 	gone map[string]bool
@@ -267,13 +236,6 @@ func (s *sandboxGoneFor) IssueSandbox(issue string) (string, bool) {
 	return s.issuePods.IssueSandbox(issue)
 }
 
-// The close of a left pod passes over a candidate whose Sandbox the runtime no longer holds before
-// it reads anything of it: over the traced store, a parked child whose Sandbox is gone, beside a
-// parked child whose Sandbox stands and the fixture's history, poisoned, while another transaction
-// holds the fact lock, the pass ends; no statement after the candidate answer reads or names the
-// gone child (no view, no claims read), one read-only transaction is begun (the standing child's
-// snapshot) and none other, no hold of the gone child is written and no line names it, as on main;
-// the standing child is still decided, its view read by its own key.
 func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -290,7 +252,6 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 		SessionFile: "/tmp/standing.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("seed the standing child's planner: %v", err)
 	}
-	// The standing child wrote a minute ago, so its decision keeps it and writes nothing.
 	if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '1 minute' where issue = $1`, standing); err != nil {
 		t.Fatal(err)
 	}
@@ -341,14 +302,10 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 	}
 }
 
-// commitBeside is a change the test commits on another connection while the tick waits for the fact
-// lock, between the tick's first decision and its second.
 type commitBeside func(t *testing.T, rig *idleRig)
 
-// pauseLegion opens a pause of the project.
 func pauseLegion(t *testing.T, rig *idleRig) { openLegionPause(t, rig.pool, time.Now().UTC()) }
 
-// turnStarts starts a turn of the rig's role: its claim working, written now.
 func turnStarts(t *testing.T, rig *idleRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `update claims set state = 'working', last_turn_start = now(), updated_at = now() where token = $1`,
@@ -357,9 +314,6 @@ func turnStarts(t *testing.T, rig *idleRig) {
 	}
 }
 
-// waitedRelease runs the idle release of the rig's quiet pod, whose first decision releases it,
-// while another transaction holds the fact lock: once the release waits on that lock, beside
-// commits its change, and the lock goes. It answers what the release queued.
 func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside) []string {
 	t.Helper()
 	return rig.queuedBy(t, func() {
@@ -380,9 +334,6 @@ func waitedRelease(t *testing.T, rig *idleRig, pass func(), beside commitBeside)
 	})
 }
 
-// The idle release decides again under the fact lock and writes what that second decision gives:
-// a quiet pod whose first decision releases it, while the release waits for the lock, has a turn
-// started (the second decision writes nothing); with no change it queues the release's rows.
 func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -404,13 +355,6 @@ func TestAnIdleTickWritesTheDecisionItReadsAfterTheLock(t *testing.T) {
 	}
 }
 
-// Each rule reports the decision that counts, the second, not the first: for each of the three, a
-// first decision that writes rows and a second, under the fact lock, that writes none. The idle
-// release has a pause committed beside it, and records the pause's hold and logs no release; the
-// release of a pod no claim owns has a write of the pod's claim beside it, so the pod is no longer
-// quiet, and ends the pod's running streak, counts the pod held and logs no release; the close of
-// a left pod finds the Sandbox gone at its second read, and records no hold, keeps the streak the
-// close would have ended, and logs no close.
 func TestEachIdleRuleReportsOnlyItsLastDecision(t *testing.T) {
 	t.Parallel()
 	t.Run("the idle release", func(t *testing.T) {

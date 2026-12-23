@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// recordedIssueRuntime is a workflow runtime over one recorded issue, LEGION-301 on acme/widgets,
-// whose repository state holds a read of acme/widgets and of zeta/tools at main, as earlier
-// preparations would have kept them (repositories.fill), and whose GitHub is github and whose
-// installations are installs. Its Dispatch counts the reads a preparation makes of the issue's
-// row (IssueRow), which for a recorded issue is none.
 func recordedIssueRuntime(t *testing.T, github string, installs *installations) (*workflowRuntime, *detailDispatch) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -34,8 +29,6 @@ func recordedIssueRuntime(t *testing.T, github string, installs *installations) 
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github, defaultBranchTTL, time.Now)}, client
 }
 
-// refusingGitHub fails the test on every request: what a preparation that must read GitHub nothing
-// is run against, since the read itself, and not what it answers, is what these cases are about.
 func refusingGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -44,14 +37,6 @@ func refusingGitHub(t *testing.T) string {
 	}})
 }
 
-// A recorded issue's event is prepared from its record while Dispatch resolves the issue where the
-// record already holds it, and reads nothing at all: an event naming that repository, in any
-// spelling, is applied as it is, and a retained event, which names no repository
-// (ResolvedRepoMissing), takes the record's. Each carries the repository the record holds, which
-// its correction is applied against (intake.DispatchIssue.PreparedAgainst). Neither GitHub nor
-// Dispatch is read for any of them: a recorded issue's repository never comes from its issue
-// detail, and a resolution that is the record's own repository is no change for a correction to
-// read GitHub for.
 func TestARecordedIssuesEventIsPreparedFromItsRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,14 +81,6 @@ func TestARecordedIssuesEventIsPreparedFromItsRecord(t *testing.T) {
 	}
 }
 
-// An event that resolves a recorded issue to another repository carries the read its correction
-// is written from (intake.DispatchIssue.RepositoryRead): both role Apps' installations on it and
-// GitHub's name and default branch of it, read at this preparation. The record follows the
-// repository Dispatch resolves the issue to (workflow.Engine.ApplyRepositoryChange), and the
-// engine resolves it inside the fact's own transaction, which performs no I/O, so the read is
-// made here. The repository state kept a read of zeta/tools at main, and GitHub answers trunk
-// now: the event carries trunk, never the kept read (dispatch://INFRA-3136's rule that a
-// correction never writes from a kept read). Dispatch is still not read.
 func TestARecordedIssuesEventOnAnotherRepositoryCarriesGitHubsReadOfIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,11 +109,6 @@ func TestARecordedIssuesEventOnAnotherRepositoryCarriesGitHubsReadOfIt(t *testin
 	}
 }
 
-// A recorded issue's event onto a repository a role App is not installed on carries GitHub's
-// refusal and its kind, which the change waits on the record with; one onto a repository GitHub
-// cannot read carries neither, so its correction writes nothing and says nothing, and the
-// preparation asks for a follow of the issue (requestFollowOf), which reads it again until GitHub
-// answers. Neither fails the fact: the event is applied.
 func TestARecordedIssuesEventCarriesWhatGitHubAnsweredForItsNewRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

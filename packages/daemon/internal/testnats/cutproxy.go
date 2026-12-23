@@ -9,18 +9,13 @@ import (
 	"github.com/sjawhar/envoy/testport"
 )
 
-// CutProxy forwards every connection to its address (Addr) on to an upstream NATS server. Drop
-// closes the connections forwarded so far and forwards new ones; Cut also refuses new ones, closing
-// each connection it accepts at once, so a client stays disconnected until Restore.
 type CutProxy struct {
-	// Addr is the proxy's host:port on loopback.
 	Addr    string
 	mu      sync.Mutex
 	conns   []net.Conn
 	refused bool
 }
 
-// NewCutProxy is a proxy to upstream (host:port), closed with t.
 func NewCutProxy(t testing.TB, upstream string) *CutProxy {
 	t.Helper()
 	ln, err := testport.ListenLoopback()
@@ -60,7 +55,6 @@ func NewCutProxy(t testing.TB, upstream string) *CutProxy {
 	return p
 }
 
-// Drop closes every connection forwarded so far, and keeps forwarding new ones.
 func (p *CutProxy) Drop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -70,7 +64,6 @@ func (p *CutProxy) Drop() {
 	p.conns = nil
 }
 
-// Cut drops every connection and refuses new ones until Restore.
 func (p *CutProxy) Cut() {
 	p.mu.Lock()
 	p.refused = true
@@ -78,7 +71,6 @@ func (p *CutProxy) Cut() {
 	p.Drop()
 }
 
-// Restore forwards new connections again.
 func (p *CutProxy) Restore() {
 	p.mu.Lock()
 	defer p.mu.Unlock()

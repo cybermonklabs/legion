@@ -32,9 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownWork is the key the merge-state reads hold the pull request of key's own work under: seedOnMain
-// and seedCapture give CAPTURE-<n> the pull request #85+n of acme/widgets, and this is that pull
-// request's key (pullRead).
 func ownWork(key string) pullRead {
 	number, seeded := map[string]int{"CAPTURE-1": 86, "CAPTURE-2": 87, "CAPTURE-3": 88, "CAPTURE-4": 89}[key]
 	if !seeded {
@@ -43,8 +40,6 @@ func ownWork(key string) pullRead {
 	return pullReadOf("acme/widgets", number)
 }
 
-// batchRequest is the GraphQL query a read of a base's batch sends (chunkQuery), as the stand-ins
-// read it.
 type batchRequest struct {
 	Query     string `json:"query"`
 	Variables struct {
@@ -55,12 +50,8 @@ type batchRequest struct {
 	} `json:"variables"`
 }
 
-// askedAlias is one pull request a batch query asks for: its alias and its number.
 var askedAlias = regexp.MustCompile(`(\w+): pullRequest\(number: (\d+)\)`)
 
-// readBatchRequest decodes r as a read of acme/widgets's pull requests by number, failing the test
-// (from the stand-in's own goroutine, so with Errorf) for any other request to the GraphQL
-// endpoint, and answers the numbers it asks for, in order.
 func readBatchRequest(t *testing.T, r *http.Request) []int {
 	t.Helper()
 	return readMergeQuery(t, r, nil)
@@ -93,20 +84,12 @@ func readMergeQuery(t *testing.T, r *http.Request, headPage func(batchRequest)) 
 	return numbers
 }
 
-// batchNode is one pull request as the by-number query answers it: open on main at answeredBase
-// and at head, with GitHub's `mergeable` and `mergeStateStatus` in GraphQL's capitals, no review
-// request open, and the head's rollup SUCCESS, as GitHub answers a pull request whose checks are
-// done and that asks nobody for a review. A test that needs another count or rollup sets it on
-// the node.
 func batchNode(number int, head, mergeable, state string) map[string]any {
 	return map[string]any{"number": number, "state": "OPEN", "headRefOid": head, "headRefName": fmt.Sprintf("legion/CAPTURE-%d", number-85),
 		"baseRefName": "main", "baseRefOid": answeredBase, "mergeable": mergeable, "mergeStateStatus": state,
 		"reviewRequests": map[string]any{"totalCount": 0}, "commits": rollupOf(head, "SUCCESS")}
 }
 
-// rollupOf is the `commits(last: 1)` of a pull request whose head commit is head and whose
-// `statusCheckRollup` state is state, or null when state is "", with the counts GitHub gives such
-// a rollup: one check run in state, IN_PROGRESS for a PENDING rollup, and no commit status.
 func rollupOf(head, state string) map[string]any {
 	if state == "" {
 		return rollupCounted(head, "", nil, nil)
@@ -118,9 +101,6 @@ func rollupOf(head, state string) map[string]any {
 	return rollupCounted(head, state, map[string]int{run: 1}, nil)
 }
 
-// rollupCounted is the `commits(last: 1)` of a pull request whose head commit is head, whose
-// rollup state is state, null when state is "", and whose check runs and commit statuses GitHub
-// counts by state as runs and statuses say, every other state counted 0, as GitHub lists each.
 func rollupCounted(head, state string, runs, statuses map[string]int) map[string]any {
 	var rollup any
 	if state != "" {
@@ -139,9 +119,6 @@ func rollupCounted(head, state string, runs, statuses map[string]int) map[string
 	return map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": head, "statusCheckRollup": rollup}}}}
 }
 
-// batchAnswer is the by-number query's answer to asked: each of nodes under its alias, and for
-// each number asked that nodes holds none of, null and a NOT_FOUND error naming its alias, as
-// GitHub answers a pull request it cannot resolve.
 func batchAnswer(t *testing.T, asked []int, nodes ...map[string]any) string {
 	t.Helper()
 	repository := map[string]any{}
@@ -170,11 +147,6 @@ func batchAnswer(t *testing.T, asked []int, nodes ...map[string]any) string {
 	return string(body)
 }
 
-// graphQLAnswerOf is rest, an answer to GET /pulls/86, as the by-number query answers the same
-// pull request when asked: GitHub's `mergeable` null, true and false are UNKNOWN, MERGEABLE and
-// CONFLICTING, its `mergeStateStatus` is the `mergeable_state` in capitals, and its base, base
-// commit and head are the REST answer's. An answer that is no 2xx is the query's own status and
-// body.
 func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	t.Helper()
 	if rest.status >= http.StatusMultipleChoices {
@@ -211,10 +183,6 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	return http.StatusOK, batchAnswer(t, asked, node)
 }
 
-// batchRig is a readRuntime whose GraphQL stand-in answers each query as answer says, given its
-// count among the queries, the numbers it asks for and the answer's headers to set, and counts both the queries and the
-// REST reads of a pull request, which a batch makes none of; and the log the runtime writes. Its
-// waits are cut to readRigWait and its reader runs until the test ends.
 type batchRig struct {
 	w       *workflowRuntime
 	logs    *logtest.Buffer
@@ -252,28 +220,22 @@ func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked 
 	return rig
 }
 
-// askedOf is every query's numbers, in the order the queries came.
 func (rig *batchRig) askedOf() [][]int {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
 	return slices.Clone(rig.asked)
 }
 
-// ended is whether no batch ladder runs and none waits to.
 func (rig *batchRig) ended() bool {
 	running, waiting := ladders(rig.w)
 	return running == 0 && waiting == 0
 }
 
-// seedOnMain records issue key of CAPTURE in at, with status, and its pull request number open on
-// base main at head head-<number>, GitHub's last read finding it MERGEABLE and clean; the issue's
-// implementer, and in reviewing a reviewer that has decided nothing.
 func seedOnMain(t *testing.T, pool *store.Pool, key string, number int, at phase.Phase, status, rank string) {
 	t.Helper()
 	seedOnBase(t, pool, key, number, "main", at, status, rank)
 }
 
-// seedOnBase is seedOnMain with the pull request open on base.
 func seedOnBase(t *testing.T, pool *store.Pool, key string, number int, base string, at phase.Phase, status, rank string) {
 	t.Helper()
 	records := record.NewStore()
@@ -302,7 +264,6 @@ func seedOnBase(t *testing.T, pool *store.Pool, key string, number int, base str
 	}
 }
 
-// recordedPull is the pull request issue's record holds.
 func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequest {
 	t.Helper()
 	recorded, err := issueRecord(context.Background(), pool, record.NewStore(), issue, "")
@@ -313,19 +274,11 @@ func recordedPull(t *testing.T, pool *store.Pool, issue string) *record.PullRequ
 	return pr
 }
 
-// pushOntoMain applies another pull request's merge onto main of acme/widgets, as Envoy relays the
-// push (intake's decodePush reads it as an intake.BasePush), through w's engine.
 func pushOntoMain(t *testing.T, pool *store.Pool, w *workflowRuntime, after string) {
 	t.Helper()
 	applyFact(t, pool, "github", "push-onto-main-"+after, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: after}, w.handlers...)
 }
 
-// A push to a base owes a read of the merge state of every open pull request on it whose issue
-// is still in the workflow. The daemon reads them in GraphQL
-// queries that ask for those pull requests alone, by number, baseReadChunk to a query (two here):
-// no listing of the base's open pull requests, which on a busy repository GitHub cannot answer
-// within its 10 s, and no GET /pulls/{number} of each. Each owed pull request's answer is applied
-// as that GET's would be. A backlog issue's pull request on the same base is not read.
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -370,12 +323,6 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	}
 }
 
-// The batch of a base follows GitHub's `unknown` as one pull request's ladder does: it reads again,
-// mergeStateLadderWait apart, up to mergeStateLadderReads reads in
-// its climb, asking only for the owed pull requests GitHub has not answered yet, and then each on
-// its own ladder, after a wait that doubles, each answer logged with its wait. A pull request
-// GitHub answers a state for leaves the batch, and the batch ends once nothing is owed: GitHub is
-// read no more after that.
 func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -425,18 +372,11 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 	}
 }
 
-// Each chunk's answers are applied as the chunk is answered, stamped with that moment: a later
-// chunk can take long, and meanwhile a newer read of a pull request of an earlier chunk can reach
-// the record - a climb of its own, or GitHub's own event. The workflow drops a read older than the
-// one the record holds, so the earlier chunk's answer changes nothing of the newer one: here it
-// would have released a CONFLICTING first read and with it the second read needed to confirm it.
 func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
 	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
-	// second is the stand-in's word that the batch asked for its second chunk, which it does only
-	// once it has applied the first.
 	second := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var once sync.Once
@@ -458,8 +398,6 @@ func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the batch asked for no second chunk")
 	}
-	// While the second chunk is held, a read of 86 made after the first chunk was answered finds
-	// it CONFLICTING, and the record takes it as its first conflicting read.
 	applyFact(t, pool, "github", "newer-read-of-86", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main",
 		HeadSHA: "head-86", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now().UTC(),
 		Rules: &record.BaseRules{Required: []string{"lint"}}}, rig.w.handlers...)
@@ -474,10 +412,6 @@ func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	}
 }
 
-// A base's batch read carries the base commit GitHub's answer names, as the read of one pull
-// request does (TestAPullRequestReadCarriesTheBaseCommitGitHubNames): each pull request's
-// `baseRefOid` is applied on its mergeability fact beside its base branch, a clean answer's and a
-// conflicting one's alike.
 func TestABaseBatchReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -506,9 +440,6 @@ func TestABaseBatchReadCarriesTheBaseCommitGitHubNames(t *testing.T) {
 	}
 }
 
-// A chunk that fails costs the chunks answered before it nothing: their answers were applied when
-// they came, so the pull requests GitHub answered a state for have left the batch and are not
-// asked for again, and only the failed chunk's pull requests are read again.
 func TestAFailedChunkKeepsTheChunksReadBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -532,9 +463,6 @@ func TestAFailedChunkKeepsTheChunksReadBeforeIt(t *testing.T) {
 	}
 }
 
-// A query of several pull requests that runs out of GitHub's time - GitHub answers it 502, saying
-// it could not respond in time - is asked again at once one pull request at a time, so a slow pull
-// request holds up no other and each is answered by the same read.
 func TestAChunkGitHubCannotAnswerWholeIsAskedAgainOnePullRequestAtATime(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -557,10 +485,6 @@ func TestAChunkGitHubCannotAnswerWholeIsAskedAgainOnePullRequestAtATime(t *testi
 	}
 }
 
-// A batch read that fails - here GitHub answers a chunk with GraphQL errors and no data - leaves
-// every owed pull request owed, a push that asked for them again while that read ran among them,
-// and the ladder reads them again at its next step, as it reads a head GitHub answered `unknown`
-// for.
 func TestAFailedBatchReadKeepsItsRequestsAndReadsThemAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -590,7 +514,6 @@ func TestAFailedBatchReadKeepsItsRequestsAndReadsThemAgain(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the batch read no second chunk")
 	}
-	// Another push onto main asks for both reads again while the failing read runs.
 	pushOntoMain(t, pool, rig.w, "main-3")
 	releaseFailure()
 	testwait.Eventually(t, "the reads after the failure to answer both and the batch to end", func() bool {
@@ -602,9 +525,6 @@ func TestAFailedBatchReadKeepsItsRequestsAndReadsThemAgain(t *testing.T) {
 	}
 }
 
-// GitHub answers each pull request a query asks for by number on its own: one it cannot answer is
-// null in the data, with an error naming its alias, and the others are answered beside it. Those
-// are applied, and only the one GitHub left out is read again.
 func TestAPullRequestGitHubLeavesOutOfAnAnswerKeepsTheOthersAnswered(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -632,8 +552,6 @@ func TestAPullRequestGitHubLeavesOutOfAnAnswerKeepsTheOthersAnswered(t *testing.
 	}
 }
 
-// A read GitHub's rate limit refuses is read again no sooner than GitHub asks: a secondary limit's
-// Retry-After here, one second, where the ladder would read again a hundredth of a second on.
 func TestARateLimitedBatchReadWaitsWhatGitHubAsks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -749,14 +667,6 @@ func TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed(t *testing.T
 	}
 }
 
-// A pull request owed one read (baseOwed.once, a base push's for an issue in merging, or a failed
-// start read's) leaves the batch after a read of it, whatever GitHub answered, but a query that
-// read nothing of it - one that fails, a 502 here, or one GitHub's rate limit refuses - made no read
-// of it, so it keeps its one read until a query answers (missed, readStopped): the next query
-// answers `unknown`, which ends it, and no query after that is made. The negative control is
-// missed dropping a one-read place on every read that answered nothing: the
-// record then stands at the state it held, GitHub is queried once, and no read of the head was
-// made.
 func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -792,8 +702,6 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 	}
 }
 
-// A failed record read cannot spend a merging issue's one GitHub read.
-// The negative control drops the one-read place on a record error, so the second turn never queries GitHub.
 func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
@@ -822,10 +730,6 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	}
 }
 
-// A pull request can move to another base with its head unchanged, which the record learns of from
-// no event it reads. The query asks GitHub for each pull request's base by number, so the answer
-// names the base GitHub holds it on: the record takes it, and GitHub's `unknown` there is followed
-// by the batch of that base, with no REST read, until GitHub answers a state.
 func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -857,9 +761,6 @@ func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 	}
 }
 
-// An answer older than the recorded head cannot follow it, so it cannot record its base either.
-// Its reads go by GitHub's base alone, so it moves to that base once and stays: the record's
-// base never sends it back.
 func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -891,12 +792,6 @@ func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 	}
 }
 
-// A head handed over to a batch that already follows another pull request starts its own ladder:
-// its first read comes two of the ladder's waits after the handover, and each next one twice as
-// long after, whatever the other's ladder stands at, and the other's ladder goes on as it was. The
-// two are read apart while their reads fall due apart. The test holds the ladders' clock and moves
-// it to each read's deadline in turn, so only the pull requests due at that moment are read,
-// however long the machine takes to reach it.
 func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	t.Parallel()
 	const unit = 25 * time.Millisecond
@@ -929,8 +824,6 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	}
 
 	rig.w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "head-86"}}, false)
-	// 86's first read is due two waits after handover, then four and eight after the previous
-	// read. Its fourth is due sixteen waits after its third.
 	for _, due := range []int{2, 6, 14} {
 		moveLadderTo(t, ladder, fmt.Sprintf("86's read due %d of the ladder's waits after its handover", due), after(due))
 	}
@@ -938,8 +831,6 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	if follows := followsOf("CAPTURE-1"); len(follows) != 3 {
 		t.Fatalf("86's reads after its handover logged %v before its fourth one's wait, want three", follows)
 	}
-	// 87 is handed over at 86's third read. Its own first two reads are due two and four waits
-	// on, both before 86's fourth.
 	rig.w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-2"), head: "head-87"}}, false)
 	for _, due := range []int{16, 20, 30} {
 		moveLadderTo(t, ladder, fmt.Sprintf("the read due %d of the ladder's waits after 86's handover", due), after(due))
@@ -964,10 +855,6 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	}
 }
 
-// A batch's wake only has its follow's wait look again whether a climb was asked, nothing is owed,
-// or a read falls due sooner: a wake whose request a ladder already took up leaves the wait
-// waiting for the read it waited for, a climb asked ends it at once, and the ladder goes on while
-// anything is owed, with no request standing, ending only once nothing is.
 func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 	t.Parallel()
 	w := readRuntime(nil, "", quietLogger())
@@ -1026,22 +913,11 @@ func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 	}
 }
 
-// A move of a pull request to the batch of the base it is on now (moveBase) is decided on a read
-// of its old base's batch, and a newer head can reach the new base's batch in the meantime: a
-// climb of the pull request's own, which took it and handed the head it still read `unknown` over
-// (followOnBase). The move checks that the old batch still holds the pull request under the read's
-// request, and moves it, in one step, so the newer head stands whichever lands first: a move after
-// the newer handover does nothing, and a newer handover after the move replaces the moved head.
-// Many moves and handovers raced on two goroutines hold that in every interleaving the scheduler
-// gives them, the one where the handover lands between the old batch's check and the move among
-// them, which lost the newer head before the two were made one step.
 func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 	t.Parallel()
 	w := readRuntime(nil, "", quietLogger())
 	repo := ghrepo.MustParse("acme/widgets")
 	from, to := baseReadKey(repo, "main"), baseReadKey(repo, "release")
-	// owedOnMain puts CAPTURE-1 in main's batch alone, following old, and answers its place there
-	// as a read of that batch takes it up.
 	owedOnMain := func() baseOwed {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
@@ -1103,17 +979,13 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 	}
 }
 
-// timedOutAnswer is GitHub's answer to a query that ran out of its time, which it sends with 502.
 const timedOutAnswer = `{"message":"We couldn't respond to your request in time. Sorry about that. Please try resubmitting your request and contact us if the problem persists."}`
 
-// queryAt is one query a stand-in served: the pull requests it asked for, and when the stand-in
-// began and ended its answer.
 type queryAt struct {
 	asked      []int
 	start, end time.Time
 }
 
-// queryLog keeps the queries a stand-in served, safely for its goroutines.
 type queryLog struct {
 	mu      sync.Mutex
 	queries []queryAt
@@ -1131,7 +1003,6 @@ func (l *queryLog) all() []queryAt {
 	return slices.Clone(l.queries)
 }
 
-// eachAsked is the batch answer that answers each pull request asked as node says.
 func eachAsked(t *testing.T, asked []int, node func(number int) map[string]any) string {
 	t.Helper()
 	nodes := make([]map[string]any, 0, len(asked))
@@ -1141,9 +1012,6 @@ func eachAsked(t *testing.T, asked []int, node func(number int) map[string]any) 
 	return batchAnswer(t, asked, nodes...)
 }
 
-// A query GitHub fails at once with a 5xx did not run out of GitHub's time, so asking for its pull
-// requests one at a time would only multiply the failed requests: it is a read of the chunk that
-// answered nothing, and the chunk's pull requests are read again together on their climb.
 func TestAFastServerErrorIsAFailedReadOfItsChunk(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1166,12 +1034,6 @@ func TestAFastServerErrorIsAFailedReadOfItsChunk(t *testing.T) {
 	}
 }
 
-// A token the implement App could not mint for a query stops the read where it stands, as a rate
-// limit does (readStopped): the read sends no query after it, and every pull request it owed goes
-// on along its climb, with no query of its own for any of them. The failure is logged as the
-// mint's, once, and the climb's next read asks for each again. Read as any other failed query, the
-// failed mint would have sent the next chunk's query in the same read, and asked for the first
-// chunk's pull request alone from then on.
 func TestAFailedMintStopsTheRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1198,9 +1060,6 @@ func TestAFailedMintStopsTheRead(t *testing.T) {
 	}
 }
 
-// A pull request whose query of its own ran out of GitHub's time, after its chunk's did, is asked
-// for alone on the reads after, until GitHub answers it, so it costs the pull requests beside it no
-// second timeout; the others are asked for together again.
 func TestAPullRequestThatFailedAloneIsAskedForAloneUntilGitHubAnswersIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1249,11 +1108,6 @@ func TestAPullRequestThatFailedAloneIsAskedForAloneUntilGitHubAnswersIt(t *testi
 	}
 }
 
-// GitHub may answer a query 200 for its secondary limit, with errors of no type or another than
-// GraphQL's own: its Retry-After, or the secondary limit's message, make it a limit all the same.
-// The installation's queries are held before anything else is asked - no query of one pull
-// request alone, no later chunk - and the chunk is read again whole once the hold has passed; a
-// message alone holds them a minute.
 func TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []struct {
@@ -1309,8 +1163,6 @@ func TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit(t *testing.T) {
 	})
 }
 
-// GitHub limits the installation, not the base: a limit one base's query meets holds the queries
-// of every base of the installation's repositories, so the other base asks nothing until it ends.
 func TestTwoBasesOfOneInstallationShareItsHold(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1346,9 +1198,6 @@ func TestTwoBasesOfOneInstallationShareItsHold(t *testing.T) {
 	}
 }
 
-// The installation's queries are paced: after each, the next waits as long as it took, so the
-// batches spend at most half of any stretch in GitHub's GraphQL work, inside GitHub's limit on a
-// query's processing time, however many pull requests a climb reads.
 func TestTheInstallationsQueriesArePaced(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1380,10 +1229,6 @@ func TestTheInstallationsQueriesArePaced(t *testing.T) {
 	}
 }
 
-// A pull request on its own ladder is read once it is due and never before, whatever other pull
-// request of its base falls due near it: here two handed over a ladder's wait apart, each read
-// first two of the ladder's waits after its handover and then each read at least its logged wait
-// after the read before.
 func TestAFollowerIsReadNoSoonerThanItIsDue(t *testing.T) {
 	t.Parallel()
 	const unit = 50 * time.Millisecond
@@ -1431,9 +1276,6 @@ func TestAFollowerIsReadNoSoonerThanItIsDue(t *testing.T) {
 	}
 }
 
-// A climb reads the pull requests in it and those already due, and leaves the ladders of the
-// others as they are: a push that asks for one pull request's read neither reads early, nor starts
-// over, the ladder of another its base already follows.
 func TestAClimbLeavesTheOtherFollowersOnTheirLadders(t *testing.T) {
 	t.Parallel()
 	const unit = 50 * time.Millisecond

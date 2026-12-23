@@ -6,22 +6,14 @@ import (
 	"strings"
 )
 
-// The order model's search (TestTheMentionCopyOrderModel, mention_order_model_test.go holds the
-// model itself): the depth-first walk of every state a scenario reaches, the counterexample it
-// names and carries on to s1 taking the event the copy passed, and the fair runs of the liveness
-// check.
-
 type moCounterexample struct {
 	scenario moScenario
 	trace    []moStep
-	// after is the outbox carrying on from the copy, every send succeeding and no write made,
-	// until s1 takes an event the copy passed.
+
 	after    []moStep
 	inWindow bool
 }
 
-// took is the events s1 took along the run, each once, in the order it first took them: a session
-// drops a second copy of an event by its event id.
 func (c moCounterexample) took() []int {
 	var took []int
 	seen := map[int]bool{}
@@ -62,7 +54,6 @@ type moResult struct {
 	maxSteps                     int
 }
 
-// explore walks every state the scenario reaches, depth first.
 func (m *moModel) explore() moResult {
 	var result moResult
 	start := m.start()
@@ -82,7 +73,6 @@ func (m *moModel) explore() moResult {
 				result.inWindow++
 			}
 			if result.first == nil {
-				// counterexample reads path before the next visit.
 				result.first = m.counterexample(path)
 			}
 			return
@@ -118,8 +108,6 @@ func (m *moModel) explore() moResult {
 	return result
 }
 
-// counterexample names each step of path, a run that ends in a copy passing an earlier event, and
-// carries it on to s1 taking that event.
 func (m *moModel) counterexample(path []moState) *moCounterexample {
 	verbose := *m
 	verbose.verbose = true
@@ -161,7 +149,6 @@ func (m *moModel) counterexample(path []moState) *moCounterexample {
 	return c
 }
 
-// fairStep is one step of a fair run: the deterministic schedule the liveness check follows.
 func (m *moModel) fairStep(s moState, viaFallback bool) (moState, string, bool) {
 	if viaFallback {
 		if _, next, ok := m.expire(s); ok {
@@ -180,7 +167,6 @@ func (m *moModel) fairStep(s moState, viaFallback bool) (moState, string, bool) 
 		return next, "", true
 	}
 	if s.hold != 0 {
-		// The deploy ends, or the hold settles: process A, of this build, holds it.
 		next := s
 		next.hold = 0
 		return next, "", true
@@ -195,8 +181,6 @@ func (m *moModel) fairStep(s moState, viaFallback bool) (moState, string, bool) 
 	return s, "no step is left and the copy has not gone", false
 }
 
-// successfulBatch uses the same plan and outcome code as the search, with no
-// chain failing a send.
 func (m *moModel) successfulBatch(s moState, p int) (moStep, moState) {
 	events := m.batchEvents(&s)
 	chains := planChains(events)
@@ -207,11 +191,7 @@ func (m *moModel) successfulBatch(s moState, p int) (moStep, moState) {
 	return m.applyBatch(s, p, events, chains, choice, s.fails)
 }
 
-// fair runs the fair schedule from s and answers how many steps the copy took to go, or -1 and
-// why when it never goes. A state marked visiting on this schedule detects a cycle.
 func (m *moModel) fair(s moState, viaFallback bool, memo map[moState]int) (int, string) {
-	// The fair schedule never moves the hold to a different process by
-	// choice or spends a failure. Both counters would stay constant.
 	s.moves, s.fails = 0, 0
 	const visiting = -2
 	if v, ok := memo[s]; ok {

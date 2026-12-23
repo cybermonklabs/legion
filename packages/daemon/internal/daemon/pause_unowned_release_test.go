@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Once a project's pause has ended, the unowned release takes a pod the pause's hold still stands
-// on where nothing uses it any more (store's unusedPausePod), with no role started first. The
-// pod's launcher reads every head of the disk (record.IssueWorkspaceCheck.AllHeads): a clean read
-// lets the release delete a pod-owned disk and ends the hold as deleted, and a read that finds work
-// or fails keeps the pod under the unowned_ hold of what it found, with no notice that would wake
-// the architect the pause stopped. A Sandbox that keeps its volume is released with no read: it is
-// suspended, and its volume stays.
 func TestTheUnownedSweepReleasesAnUnusedPodAfterItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -141,9 +134,6 @@ func pausedUnusedPod(t *testing.T, rig *idleRig) {
 	}
 }
 
-// An update round recorded on a claim of the pod keeps a pod a pause's hold stands on, though the
-// store reads it as unused: the round's own read decides the pod (workflow.UnownedPodRelease), so
-// the release marks nothing and records the pause's hold.
 func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -163,9 +153,6 @@ func TestThePostPauseSweepKeepsAPodStillNeededByAClaim(t *testing.T) {
 	}
 }
 
-// After resume, openPodUpdateUnderLimits admits the controller's request over an
-// unused pause-held pod. This writes the state its machine can record while the
-// unowned release's workspace read is in flight; the teardown must then cancel.
 func TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -209,8 +196,6 @@ func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	}
 }
 
-// pausedOwedLackedPod puts the rig's issue in the state left by a resume whose pause owed a launch
-// only to role, a role the issue's live pod was built without, and runs the resume's endLiveHolds.
 func pausedOwedLackedPod(t *testing.T, rig *idleRig, role claim.Role) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -234,10 +219,6 @@ func pausedOwedLackedPod(t *testing.T, rig *idleRig, role claim.Role) (int64, ti
 	return pause, ended
 }
 
-// After a resume where a pause's hold owes a launch only to roles the pod was built without, the
-// hold stays standing so the unowned release reads every head of the disk (AllHeads true), while
-// the unowned release, the update round and the start's fence all read the standing hold as unused
-// from the latest pause's end. An owed launch to a role the pod has keeps all three reading it used.
 func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

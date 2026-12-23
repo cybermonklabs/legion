@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// One import pass imports every enabled source, two of one project included, and a source whose
-// import fails - here the second of CORE's, before OPS's - records its failure and leaves the
-// sources after it to import.
 func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -67,24 +64,12 @@ func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
 	}
 }
 
-// writeStatement is a statement that writes rows.
 var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete)\b`)
 
-// transactionStatement frames a transaction instead of writing anything itself. Every write the
-// importer makes runs in a transaction of its own (Importer.inTransaction), so the freshness stamp
-// carries one begin and one commit; what a frame carries is recorded too, so a write other than the
-// stamp is still caught, and counting the frames still catches a second transaction (a row lock,
-// say) the unchanged-head pass has no business opening.
 var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\b`)
 
-// touchStatement is the unchanged-head short-circuit's one write (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
-// The import timer stays, because it repairs a push that never arrived, and most of its passes
-// find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
-// appends no event, and writes each source's freshness stamp once (touch) and nothing else - here
-// over three sources of two projects, read through a pool of its own whose every statement is
-// recorded.
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -145,8 +130,6 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	}
 }
 
-// pushImport hands importer a push of CORE's source's branch, as the delivery intake does, and
-// returns once the import it started has answered.
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
 	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
@@ -155,8 +138,6 @@ func pushImport(t *testing.T, importer *Importer) {
 	waitForPushWorkers(t, importer)
 }
 
-// ageSync moves every source's last sync, and the success recorded with it, back by age, a
-// PostgreSQL interval: each source then reads as synced that long ago.
 func ageSync(t *testing.T, database *store.Store, age string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -167,9 +148,6 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 	}
 }
 
-// holdPushIntake writes the delivery intake's hold (delivery.PushIntakeHold) as the process that
-// delivers from the intake's durable keeps it, live for a minute, or, where lapsed, as a stopped or
-// dead holder leaves it, lapsed a second ago.
 func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	t.Helper()
 	expires := "now() + interval '1 minute'"
@@ -183,23 +161,11 @@ func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	}
 }
 
-// A pass sends GitHub nothing for a source whose last sync succeeded 10 minutes ago, whatever
-// started it - the pass itself, a Refresh that found the head unchanged, or a push - while a
-// process's delivery intake holds its durable, since a push of the branch would have imported it
-// since. It reads as before a source synced 61 minutes ago, one whose latest import failed, one a
-// person saved again since its sync, and one never synced, and a source synced 10 minutes ago
-// where no intake holds its durable live, which no push then reaches: none ever took the hold, or
-// its holder stopped and the hold lapsed. Each row has a database and a fake GitHub of its own,
-// and counts the pass's requests at the fake's installation and head lookups, the two a sync sends
-// first.
 func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// intake is the delivery intake's hold the row leaves: held live where empty, "lapsed", or
-		// "none" where no process ever took it.
-		intake string
-		// arrange leaves CORE's source as the row names it.
+		name    string
+		intake  string
 		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
 		read    bool
 	}{{
@@ -236,7 +202,6 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 		name: "a source whose latest import failed",
 		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
 			syncAll(context.Background(), importer)
-			// No request to the fake is in flight once the pass has returned.
 			fake.branchMissing = true
 			pushImport(t, importer)
 		},
@@ -344,14 +309,11 @@ func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) 
 	}
 }
 
-// readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
-// passes recorded them, so a test reads what a pass gave GET /healthz to answer.
 type readRecorder struct {
 	mu       sync.Mutex
 	recorded []recordedRead
 }
 
-// recordedRead is one attempt a readRecorder was handed.
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
@@ -365,7 +327,6 @@ func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeede
 	return nil
 }
 
-// take answers the attempts recorded since the last take, and forgets them.
 func (r *readRecorder) take() []recordedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -374,10 +335,6 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// leasedImports answers the pass the import's loop runs under its lease (syncAllLeased) over
-// importer, each call due one SyncInterval after the one before so the lease's record of the last
-// period served never skips it, and the recorder importer records each pass's attempt at reading
-// GitHub into.
 func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pass func(), reads *readRecorder) {
 	t.Helper()
 	leases := architectureLeases(t, database)
@@ -390,14 +347,9 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	}, reads
 }
 
-// Each leased import pass records its attempt at reading GitHub, which GET /healthz answers: a
-// pass whose first request GitHub answered 503 records failed, with that answer as its cause; the
-// next pass, which GitHub answered, records succeeded; and a pass with no enabled source, which
-// asks GitHub nothing, records nothing at all.
 func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The first request of a sync looks the installation of the source's repository up.
 	fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusServiceUnavailable}
 	importer, database := newImporterFixture(t, fake)
 	pass, reads := leasedImports(t, importer, database)
@@ -433,32 +385,17 @@ func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	}
 }
 
-// A leased import pass records failed when a source's sync gives up a read of GitHub on an answer
-// the client leaves to its caller and notes nothing of -- a 404 on the installation lookup, a
-// missing Contents permission, a 422 for the branch's head, the directory or a file -- so in each
-// failed row only the sync's own note can make the record say so, and its cause names what
-// failed. A directory GitHub answers 404 for is an empty model (Dir), and notes that do not parse,
-// a note over notes.MaxFileSize and a listing over notes.MaxFiles, which DirFiles refuses by the
-// listing before any blob read, are the source's content, which last_error records: none is a
-// read of GitHub that failed, and each records succeeded, the pass having sent the installation,
-// token, head and directory reads.
 func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// arrange sets GitHub's answers before the pass.
-		arrange   func(fake *fakeSource)
-		succeeded bool
-		// causeHas is what the cause of a failed attempt must name.
-		causeHas []string
-		// lastError is whether the sync records a failure on the source row: every row but the
-		// empty directory's, since notes that do not parse fail the sync without failing a read.
-		lastError bool
-		// lastErrorHas is what a recorded last_error must name, where the row names one.
+		name         string
+		arrange      func(fake *fakeSource)
+		succeeded    bool
+		causeHas     []string
+		lastError    bool
 		lastErrorHas string
 	}{{
-		name: "a source whose repository the App is not installed on",
-		// GitHub answers the installation lookup of a repository the App is not installed on 404.
+		name:      "a source whose repository the App is not installed on",
 		arrange:   func(fake *fakeSource) { fake.installationStatus = http.StatusNotFound },
 		causeHas:  []string{"not installed", archRepo},
 		lastError: true,
@@ -468,8 +405,7 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		causeHas:  []string{"lacks Contents: read", archRepo},
 		lastError: true,
 	}, {
-		name: "a source whose branch GitHub does not have",
-		// GitHub answers the head of a branch it does not have 422 (writeNoCommit).
+		name:      "a source whose branch GitHub does not have",
 		arrange:   func(fake *fakeSource) { fake.branchMissing = true },
 		causeHas:  []string{"branch does not exist", archRepo},
 		lastError: true,

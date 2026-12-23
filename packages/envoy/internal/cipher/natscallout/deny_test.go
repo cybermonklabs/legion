@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
-// A deny list narrows a direction and never opens one: a grant whose publish allow list is empty
-// is refused even with a publish deny entry beside it, since the user it would encode may publish
-// to every subject the deny does not name.
 func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -37,10 +34,6 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	require.Empty(t, response.Jwt)
 }
 
-// A grant's deny entries reach the user the service admits, and the server applies them: a
-// connection allowed every notification topic but denied Dispatch's lane is refused a publish there
-// in nats-server's own words, and still publishes elsewhere. The control is the same grant without
-// the deny, whose publish on Dispatch's lane is served, so the refusal is the deny's.
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -18,6 +18,7 @@ import (
 //
 // The fault: logging only hold.DeadlinePassed and hold.Uncheckable; the broker-refused carried
 // call passes with no line, and the test fails naming the missing record.
+// If this test fails because it is brittle, delete it.
 func TestCarryHoldLogsEveryKindThatDecidesNothing(t *testing.T) {
 	const operator = "ada@example.com"
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{operator: projectaccess.MemberFull})

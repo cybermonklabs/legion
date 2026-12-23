@@ -27,12 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The steps of c-no-setting, one per paragraph of the check. Each reads the slot grant, the
-// decision, the verdict or the answer it names from the running daemons and Dispatch processes;
-// the builds and the fleet they run are delivery_rank_fleet_live_test.go's.
-
-// rankRoots is the line most c-no-setting steps hold in project A: its one slot held, and new
-// roots N1 (P1, place 20) and N2 (P3, place 10) waiting, N2 placed above N1.
 type rankRoots struct {
 	holder, n1, n2 scratchIssue
 }
@@ -48,8 +42,6 @@ func (r *rankProject) newRoots() rankRoots {
 	return rankRoots{holder, n1, n2}
 }
 
-// priorityLine waits for the daemon's current decision under priority first ordering its line as
-// order.
 func (r *rankProject) priorityLine(order ...scratchIssue) api.State {
 	r.t.Helper()
 	keys := issueKeys(order)
@@ -59,7 +51,6 @@ func (r *rankProject) priorityLine(order ...scratchIssue) api.State {
 	})
 }
 
-// stillHeld holds that state's one slot is holder's: no slot has freed.
 func (p *deliveryRankProof) stillHeld(state api.State, holder scratchIssue) {
 	p.t.Helper()
 	if got := holders(state); !slices.Equal(got, []string{holder.Key}) {
@@ -67,8 +58,6 @@ func (p *deliveryRankProof) stillHeld(state api.State, holder scratchIssue) {
 	}
 }
 
-// readAgain holds that state's decision was read after the answer read at before: the daemon read
-// again after it discarded that answer.
 func (p *deliveryRankProof) readAgain(state api.State, before time.Time) {
 	p.t.Helper()
 	if at := state.Admission.Rank.ReadAt; at == nil || !at.After(before) {
@@ -77,15 +66,6 @@ func (p *deliveryRankProof) readAgain(state api.State, before time.Time) {
 	p.note("the daemon read again: its decision was read at %s, after the discarded answer's %s", state.Admission.Rank.ReadAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 }
 
-// noSettingReader is c-no-setting's "Reader": a daemon of the reader release's merge runs A
-// against the branch's Dispatch, after the cutover, with A's row of project_rank_orders set to
-// priority_first by SQL, which no code of this change reads. Dispatch's decision for A names
-// board_rank_alone and one band all, that daemon's `legion state` shows N2 first and says board
-// rank alone, and N2 takes the slot that frees. The step starts on the branch's unstamped build,
-// which the startup announcer never names, gives A its Legion setting, and then serves the stamped
-// build, whose first look makes the cutover with A's event; once it is made the unstamped build
-// serves again, so no later agreement of the fleet makes the cutover again over the row the step
-// writes.
 func (p *deliveryRankProof) noSettingReader() {
 	board := p.stampedBoard(p.unstampedBranch(), rankSigningKey)
 	a := board.project("A", 1)
@@ -124,8 +104,6 @@ func (p *deliveryRankProof) noSettingReader() {
 	p.note("Dispatch's decision for %s read at %s names rank_order %s and one band %q starting %v", a.cfg.Project, decision.ReadAt.Format(time.RFC3339Nano), decision.setting(), decision.Bands[0].Band, decision.Bands[0].Starting)
 }
 
-// rankMemberWalk reports the path of the first member named name anywhere in the JSON raw, "" for
-// none.
 func rankMemberWalk(raw []byte, name string) string {
 	var value any
 	if json.Unmarshal(raw, &value) != nil {
@@ -155,7 +133,6 @@ func rankMemberWalk(raw []byte, name string) string {
 	return walk(value, "")
 }
 
-// noRankOrder holds that what names no member rank_order.
 func (p *deliveryRankProof) noRankOrder(what string, raw []byte) {
 	p.t.Helper()
 	if path := rankMemberWalk(raw, "rank_order"); path != "" {
@@ -164,7 +141,6 @@ func (p *deliveryRankProof) noRankOrder(what string, raw []byte) {
 	p.note("%s carries no rank_order", what)
 }
 
-// rankLogEvent is an event of GET /api/v1/events/log.
 type rankLogEvent struct {
 	ID        int64           `json:"id"`
 	Type      string          `json:"type"`
@@ -173,11 +149,6 @@ type rankLogEvent struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// noSettingProject is c-no-setting's "Project": project reads, as-of project reads and the
-// project.updated event carry no rank_order, and a project PATCH or PUT that names rank_order
-// changes nothing. The as-of read of a project is the event log at a cut, which holds the
-// project's project.created and project.updated as they stood then: GET /api/v1/projects and the
-// /api/v2 reads keep no history (asOfNoHistory).
 func (p *deliveryRankProof) noSettingProject() {
 	board := p.board()
 	a := board.project("A", 1)
@@ -237,7 +208,6 @@ func (p *deliveryRankProof) noSettingProject() {
 	p.noRankOrder("the project.updated envelope "+envelope.EventID+" on "+subject, []byte(envelope.Payload))
 }
 
-// projectEvents is project's events in GET /api/v1/events/log, at the cut at where it is not "".
 func (p *deliveryRankProof) projectEvents(base, project, at string) []rankLogEvent {
 	p.t.Helper()
 	path := "/api/v1/events/log?limit=1000"
@@ -264,11 +234,6 @@ func (p *deliveryRankProof) projectEvents(base, project, at string) []rankLogEve
 	return events
 }
 
-// noSettingUpgrade is c-no-setting's "Upgrade": a daemon of the reader release's merge runs A
-// against the earlier release, which ranks A by priority first, N1 first in the P1 band. Dispatch
-// is replaced by the branch's build on the same database, and no input of A's line changes:
-// Dispatch records one project.updated for A, and before any slot frees `legion state` shows N2
-// first and says board rank alone. Then N2 takes the slot that frees.
 func (p *deliveryRankProof) noSettingUpgrade() {
 	board := p.earlierBoard()
 	a := board.project("A", 1)
@@ -290,8 +255,6 @@ func (p *deliveryRankProof) noSettingUpgrade() {
 	a.takesSlot(roots.n2, []scratchIssue{roots.n1})
 }
 
-// earlierReadsNoOneBoardOrder holds that the project reads of the process at base carry no
-// one_board_order.
 func (p *deliveryRankProof) earlierReadsNoOneBoardOrder(base, project string) {
 	p.t.Helper()
 	for _, path := range []string{"/api/v1/projects", "/api/v2/projects"} {
@@ -307,11 +270,6 @@ func (p *deliveryRankProof) earlierReadsNoOneBoardOrder(base, project string) {
 	}
 }
 
-// noSettingRolling is c-no-setting's "Rolling": as the upgrade, but a process of the branch serves
-// beside the earlier process. While both serve no cutover is made and the earlier process's project
-// reads carry no one_board_order. Once the earlier process stops, the fleet agrees on the branch,
-// the cutover stores one_board_order and records A's event, and with no change of A's line `legion
-// state` shows N2 first and says board rank alone before any slot frees; then N2 takes the slot.
 func (p *deliveryRankProof) noSettingRolling() {
 	board := p.earlierBoard()
 	a := board.project("A", 1)
@@ -325,7 +283,6 @@ func (p *deliveryRankProof) noSettingRolling() {
 	p.cliLineOf(earlier.legion, a, record.PriorityFirst, roots.n1, roots.n2)
 	branch := board.beside(p.branchStamped())
 	a.baseURL = branch.base
-	// The announcer looks every 5 s (startup.Interval): two looks and more of the branch's process.
 	board.noCutover(12*time.Second, board.server.base, a)
 	p.earlierReadsNoOneBoardOrder(board.server.base, a.cfg.Project)
 	proxy.route(p.t, branch.base)
@@ -341,13 +298,6 @@ func (p *deliveryRankProof) noSettingRolling() {
 	a.takesSlot(roots.n2, []scratchIssue{roots.n1})
 }
 
-// noSettingNoLegionSetting is c-no-setting's "No Legion setting": as the upgrade, for project U,
-// whose daemon is of the reader release's merge and which has no Legion setting in Dispatch (no
-// row of legion_settings). After the cutover, Dispatch has recorded one project.updated for U, and
-// with no change of U's line `legion state` of U's daemon shows N2 first and says board rank alone
-// before any slot frees. Then N2 takes the slot that frees. The step reads U's line before it
-// counts U's event, so a cutover that records the event only for a project with a Legion setting
-// fails the step on U's daemon keeping its priority bands.
 func (p *deliveryRankProof) noSettingNoLegionSetting() {
 	board := p.earlierBoard()
 	u := board.project("U", 1)
@@ -376,8 +326,6 @@ func (p *deliveryRankProof) noSettingNoLegionSetting() {
 	u.takesSlot(roots.n2, []scratchIssue{roots.n1})
 }
 
-// heldAnswer waits for the answer held hold took and holds that it is a decision of the earlier
-// process under priority first ordering order.
 func (p *deliveryRankProof) heldAnswer(hold *rankGate, order ...scratchIssue) rankDecisionWire {
 	p.t.Helper()
 	var held rankExchange
@@ -394,12 +342,6 @@ func (p *deliveryRankProof) heldAnswer(hold *rankGate, order ...scratchIssue) ra
 	return decision
 }
 
-// noSettingEarlyRead is c-no-setting's "Cutover, early read": the proof's proxy holds an answer of
-// the earlier process whose snapshot is from before the cutover until the cutover has committed
-// and the daemon has applied A's event; the daemon discards it, reads again, and `legion state`
-// shows N2 first and says board rank alone. The branch's build replaces the earlier process on its
-// port once that answer is held, so the cutover comes at the branch process's first look and the
-// daemon's request, whose own bound is 10 s, still waits when the proof lets the answer go.
 func (p *deliveryRankProof) noSettingEarlyRead() {
 	board := p.earlierBoard()
 	a := board.project("A", 1)
@@ -430,9 +372,6 @@ func (p *deliveryRankProof) noSettingEarlyRead() {
 	p.cliLineOf(earlier.legion, a, record.BoardRankAlone, roots.n2, roots.n1)
 }
 
-// lockedRead waits until a session of the step's database waits on a table lock, pg_locks holding
-// its ungranted request of locktype relation, in a statement that reads project_rank_orders: the
-// earlier process's rank read behind the cutover's lock of that table.
 func (b *rankBoardRig) lockedRead() {
 	b.t.Helper()
 	var query string
@@ -447,13 +386,6 @@ func (b *rankBoardRig) lockedRead() {
 	b.note("a session waits on the cutover's lock in: %s", strings.Join(strings.Fields(query), " "))
 }
 
-// noSettingCommitRead is c-no-setting's "Cutover, read during the commit": a test hook of the
-// branch's build holds the cutover after it recorded A's event and before its transaction commits
-// (branchHooked). While it holds, the daemon's rank read reaches the earlier process, whose read
-// waits on the cutover's lock of project_rank_orders. The hook lets the cutover commit, and the
-// daemon applies A's event: the answer of the read during the hold carries a sequence of A below
-// the event's, so the daemon discards it, reads again, and `legion state` shows N2 first and says
-// board rank alone before any slot frees.
 func (p *deliveryRankProof) noSettingCommitRead() {
 	board := p.earlierBoard()
 	a := board.project("A", 1)
@@ -500,8 +432,6 @@ func (p *deliveryRankProof) noSettingCommitRead() {
 	p.cliLineOf(earlier.legion, a, record.BoardRankAlone, roots.n2, roots.n1)
 }
 
-// noRejoin holds that the process of commit, which the step stopped, left no row of the registry:
-// it never counted as live again after the proof pruned its row.
 func (b *rankBoardRig) noRejoin(server *scratchDispatch, commit string) {
 	b.t.Helper()
 	var rows int
@@ -514,16 +444,6 @@ func (b *rankBoardRig) noRejoin(server *scratchDispatch, commit string) {
 	b.note("the earlier process stopped without rejoining the registry")
 }
 
-// noSettingLapse is c-no-setting's "Lapse": P and Q rank by priority first under the earlier
-// release, and Q's daemon is the reader release's. D2 of P (place 15) is blocked by B2 of Q (place
-// 90), and X2 of Q has place 50; Q has no free slot. A branch process serves beside the earlier
-// one, whose heartbeat then fails for good while its rank route still answers, and the proof
-// prunes its row (lapse). The fleet agrees on the branch, and the cutover is made. Q's daemon's
-// first rank read after the cutover reaches the earlier process, which answers no decision. One
-// slot of Q frees, and Q's daemon's next rank read reaches the earlier process: it answers no
-// decision, and Q's daemon starts nothing. The earlier process stops without rejoining, Q's
-// daemon reads again from the branch, and B2 takes Q's slot ahead of X2. No answer of the earlier
-// process after the cutover is a decision, so no slot of Q goes by its comparison.
 func (p *deliveryRankProof) noSettingLapse() {
 	board := p.earlierBoard()
 	pp, q := board.project("P", 1), board.project("Q", 1)
@@ -558,8 +478,6 @@ func (p *deliveryRankProof) noSettingLapse() {
 	})
 	freed := time.Now()
 	q.free(holder, "backlog")
-	// The holder leaves its slot once the daemon applies its move; until then the line has no free
-	// slot to start from, and a read of the state would show the holder, not a start.
 	q.wait("Q's holder to leave its slot", func(s api.State) bool { return !slices.Contains(holders(s), holder.Key) })
 	next := p.answered(proxy, board.server.base, freed)
 	if next.status == http.StatusOK {
@@ -579,12 +497,6 @@ func (p *deliveryRankProof) noSettingLapse() {
 	p.note("every answer of the earlier process after the cutover was no decision")
 }
 
-// noSettingNewProjectEarlier is c-no-setting's "New project": after the cutover, the earlier
-// process creates project R through its own project route, and a daemon of the reader release
-// for R asks it for R's decision. It answers no decision, and R's daemon starts nothing until a
-// process of this change answers. The earlier process serves beside the branch's from the
-// cutover on, so the fleet disagrees and no later look of the announcer writes R's row: R's row
-// is what the earlier release's create and the column's default made it.
 func (p *deliveryRankProof) noSettingNewProjectEarlier() {
 	board := p.stampedBoard(p.unstampedBranch(), rankSigningKey)
 	a := board.project("A", 1)
@@ -616,10 +528,6 @@ func (p *deliveryRankProof) noSettingNewProjectEarlier() {
 	r.takesSlotWithin(75*time.Second, n, nil)
 }
 
-// noSettingNewProjectOfThisChange is c-no-setting's "New project of this change": after the
-// cutover, the branch's process creates project T through its project route. T's row of
-// project_rank_orders holds one_board_order, and the earlier process answers no decision for T.
-// The earlier process serves beside the branch's from the cutover on, as in the step before.
 func (p *deliveryRankProof) noSettingNewProjectOfThisChange() {
 	board := p.stampedBoard(p.unstampedBranch(), rankSigningKey)
 	a := board.project("A", 1)
@@ -641,10 +549,6 @@ func (p *deliveryRankProof) noSettingNewProjectOfThisChange() {
 	board.note("T's row of project_rank_orders holds one_board_order")
 }
 
-// noSettingOldProject is c-no-setting's "Old project": project S has no row of project_rank_orders
-// before the cutover, as a project created before the release that stores the setting in a table
-// has none, which the step makes by deleting the row the earlier release's create inserted. After
-// the cutover, S's row holds one_board_order, and the earlier process answers no decision for S.
 func (p *deliveryRankProof) noSettingOldProject() {
 	board := p.earlierBoard()
 	s := board.project("S", 1)
@@ -672,12 +576,8 @@ func (p *deliveryRankProof) noSettingOldProject() {
 	board.note("S's row of project_rank_orders holds one_board_order")
 }
 
-// rankLeaseNamespace is the first key of every lease of Dispatch (duty's leaseNamespace, "LOOP").
 const rankLeaseNamespace = 0x4C4F4F50
 
-// holdWindowLease takes the merge window's lease, duty's session-level two-key advisory lock, on a
-// connection of the proof's own, as another process's long pass holds it, and answers its
-// release: no process's window pass runs meanwhile.
 func (b *rankBoardRig) holdWindowLease() func() {
 	b.t.Helper()
 	conn, err := pgx.Connect(b.t.Context(), b.server.database)
@@ -701,8 +601,6 @@ func (b *rankBoardRig) holdWindowLease() func() {
 	return release
 }
 
-// windowLeaseFree waits until the proof can take the merge window's lease on a connection of its
-// own, which it can only while no process holds it, and gives it back at once.
 func (b *rankBoardRig) windowLeaseFree(what string) {
 	b.t.Helper()
 	conn, err := pgx.Connect(b.t.Context(), b.server.database)
@@ -736,18 +634,8 @@ func (b *rankBoardRig) windowLeaseFree(what string) {
 	b.note("%s: the proof took the merge-window lease and gave it back", what)
 }
 
-// rankStandDown is the line the earlier release's evaluator logs when a pass stands down on a
-// setting it cannot read (mergewindow's settingsReadable).
 const rankStandDown = "the pass stands down"
 
-// noSettingWindowStandDown is c-no-setting's "Window": after the cutover, the pruned earlier
-// process takes the merge-window lease. Ready pull requests of W5 of P (P1, place 60) and W6 of Q
-// (P3, place 40) conflict. The earlier process's pass posts no verdict and gives the lease back.
-// The branch process's pass then holds W5, names W6, and posts no success for W5 at any point
-// after the cutover. The proof holds the lease until the cutover, so the earlier process's first
-// pass is after it. Once that pass has stood down and the lease is free, the roll ends: the
-// earlier process stops, and the branch process's window turns on and judges once its own
-// complete read has recorded the review rules of the base (rollTo).
 func (p *deliveryRankProof) noSettingWindowStandDown() {
 	binary, env := p.earlierServer()
 	board, win := p.windowBoardOf(binary, env)
@@ -782,20 +670,10 @@ func (p *deliveryRankProof) noSettingWindowStandDown() {
 	board.note("no run at W5's head is a success")
 }
 
-// rankPrepared is a verdict of the held pass of the earlier release, as its hook wrote it.
 type rankPrepared struct {
 	Head, Conclusion, Title string
 }
 
-// noSettingWindowInFlight is c-no-setting's "Window in flight": a test hook of the earlier release
-// (earlierHeld) holds a pass of the earlier process after it read the settings and judged, before
-// it posts. That pass has prepared runs for two heads, X (P1, place 40) and Y (P3, place 30) of A,
-// at each of which the earlier rule (priority first) and R1 (board order) differ. The cutover
-// commits while the pass is held, and then the hook lets it go: it posts no more runs than it
-// prepared, and its next pass, which the cutover's project.updated of A wakes, posts nothing. Then
-// the roll ends: the earlier process stops, and the branch process's window turns on. Once its own
-// complete read has recorded the review rules of the base (rollTo), it posts the verdict of R1 over
-// both heads within rankWindowWait, and no run it posts at X's head is a success.
 func (p *deliveryRankProof) noSettingWindowInFlight() {
 	hold := p.t.TempDir()
 	board, win := p.windowBoardOf(p.earlierHeld(), []string{rankSigningKey})
@@ -806,8 +684,6 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	board.order(y, x)
 	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main", nil)
 	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main", nil)
-	// The hook lets its pass go after three minutes whether or not the proof released it, and the
-	// branch's first build can take longer, so the build comes before the hold.
 	branchBinary := p.branchStamped()
 	win.on("DELIVERY_RANK_WINDOW_HOLD=" + hold)
 	var prepared []rankPrepared
@@ -859,8 +735,6 @@ func (p *deliveryRankProof) noSettingWindowInFlight() {
 	board.note("no run the branch's window posted at X's head is a success")
 }
 
-// projectsSchema is the catalog of projects: its columns with their types, nullability and
-// defaults, its constraints, indexes and triggers.
 func (b *rankBoardRig) projectsSchema() string {
 	b.t.Helper()
 	var schema string
@@ -878,8 +752,6 @@ func (b *rankBoardRig) projectsSchema() string {
 	return schema
 }
 
-// rankTwoBuildsTest is the repository's two-build test of the cutover, and the next three are its
-// migration controls (cmd/dispatch/twobuild_delivery_rank_migrations_test.go).
 const (
 	rankTwoBuildsTest                = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
 	rankMigrationRunnerControlTest   = "TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"
@@ -887,18 +759,6 @@ const (
 	rankZeroRowForeignKeyWriteTest   = "TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite"
 )
 
-// noSettingTwoBuilds is c-no-setting's "Two builds". The release before this change and the
-// release of this change serve one database side by side through the repository's two-build test
-// (cmd/dispatch/twobuild_delivery_rank_cutover_test.go), whose previous build is the earlier
-// release (DISPATCH_PREVIOUS_BUILD): before the cutover the earlier release's project reads and
-// rank route keep working, after it its project reads still work and its rank route answers no
-// decision, and after the rollback script it serves alone and answers board_rank_alone. Then the
-// step's own database, migrated by the earlier release: the cutover changes no schema of projects,
-// and after the rollback the earlier release's rank route answers board_rank_alone for A and
-// `legion state` of A, whose daemon of the reader release did not restart, says board rank alone.
-// The two-build test also applies the actual pending migrations while another session holds
-// projects EXCLUSIVE, reads their forward files for data-dependent locks, and runs the three
-// controls that distinguish those checks.
 func (p *deliveryRankProof) noSettingTwoBuilds() {
 	t := p.t
 	dir := p.earlierBuild()
@@ -912,7 +772,6 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	pattern := "^(" + strings.Join(tests, "|") + ")$"
 	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
 	test.Dir = filepath.Join(p.root, "packages/envoy")
-	// The test database's DSN goes in the environment alone, so a failure line names no credential.
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
 	raw, err := testgo.Output(test)
 	out := string(raw)

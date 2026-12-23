@@ -220,9 +220,9 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 // a template to its state, or the server of a test that reads no memory
 // (TestVersionsPastTheDecodeCapRebuildTheDocument). A measured window refuses such a server
 // (refuseWriter).
-func (h *memoryHarness) startWriter(t *testing.T) *memoryServer {
+func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
-	server := h.launch(t, "GOGC=100")
+	server := h.launch(t, append([]string{"GOGC=100"}, env...)...)
 	server.writer = true
 	if err := server.awaitReady(t); err != nil {
 		t.Fatal(err)

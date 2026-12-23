@@ -1,11 +1,3 @@
-// check_states_route_test.go holds the settler's states to the results route's subjects
-// (GET /api/v1/issues/{key}/results, pass_stands.subjects): at each open head, in each case where
-// the two rules agree, the state, the reason, the roles and the CI case the settler publishes are
-// the route's subject there, and where they differ, each says what it says. The route reads
-// GitHub; the settler never does. So the route runs on a server of its own on the rig's database,
-// whose GitHub stand-in (routeGitHub) answers what the listener's record of each head holds, while
-// the settler's stand-in answers every request 500 and logs it (gitHubTrap). The rig is
-// check_states_test.go's.
 package api
 
 import (
@@ -28,25 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// routeGitHub is the GitHub the results route of these tests reads: it holds every repository
-// and every commit, answers no pull request for a commit, says every comparison diverged, answers
-// a pull request's state from the rig's stored row, and lists at each commit of each repository
-// the check runs the test gave it, a commit it holds none of being one GitHub knows no runs of.
 type routeGitHub struct {
 	mu       sync.Mutex
 	runs     map[string][]map[string]any
 	database *store.Store
 }
 
-// set makes the check runs of sha in repo exactly runs.
 func (g *routeGitHub) set(repo, sha string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[strings.ToLower(repo)+"@"+sha] = runs
 }
 
-// newRouteServer is a server of the results route on the rig's database, whose GitHub is a
-// routeGitHub.
 func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitHub) {
 	t.Helper()
 	github := &routeGitHub{runs: map[string][]map[string]any{}, database: rig.database}
@@ -108,8 +93,6 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitH
 	return handler, github
 }
 
-// routeSubjects is each subject of check in the results route's read of issue, by repository and
-// commit, the issue's own repository named ownRepo.
 func routeSubjects(t *testing.T, handler http.Handler, issue, check, ownRepo string) map[string]stateAt {
 	t.Helper()
 	read := eachHeadRead(t, handler, issue, check, "")
@@ -134,8 +117,6 @@ func routeSubjects(t *testing.T, handler http.Handler, issue, check, ownRepo str
 	return subjects
 }
 
-// stateAt is the state, the reason, the roles and the CI case of one check at one head, as a want
-// of these tests names them.
 type stateAt struct {
 	state, reason, ciCase string
 	roles                 []string
@@ -145,13 +126,10 @@ func (s stateAt) String() string {
 	return fmt.Sprintf("%s/%s ci_case %q roles %v", s.state, s.reason, s.ciCase, s.roles)
 }
 
-// same reports whether a and b are one state, the roles in any order.
 func (s stateAt) same(other stateAt) bool {
 	return s.state == other.state && s.reason == other.reason && s.ciCase == other.ciCase && sameStringSet(s.roles, other.roles)
 }
 
-// wantBoth fails the test unless the results route's subject of check at head of repo and the
-// state the settler published there are both want.
 func wantBoth(t *testing.T, what string, rig *checkStatesRig, route http.Handler, check, repo, head, ownRepo string, want stateAt) {
 	t.Helper()
 	wantBothSubjects(t, what, rig, routeSubjects(t, route, rig.issue, check, ownRepo), check, repo, head, want)
@@ -169,8 +147,6 @@ func wantBothSubjects(t *testing.T, what string, rig *checkStatesRig, subjects m
 	wantPublished(t, what, rig, check, repo, head, want)
 }
 
-// wantPublished fails the test unless the state the settler published of check at head of repo
-// is want.
 func wantPublished(t *testing.T, what string, rig *checkStatesRig, check, repo, head string, want stateAt) {
 	t.Helper()
 	row, held := publishedRow(t, rig.database, rig.issue, repo, head, check)
@@ -187,31 +163,6 @@ var (
 	routeNoResult = stateAt{state: "no", reason: "no_result"}
 )
 
-// TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState: at each open head the state
-// the settler publishes is the results route's subject there, wherever the two rules agree, with
-// the settler's stand-in for GitHub asked nothing and the route reading its own:
-//
-//   - checks no CI job runs, with a pass, a fail and a pass beside a fail;
-//   - a pass in the issue's own repository at a commit a linked pull request of another repository
-//     shares counts at both while the own pull request is open there; once it closes unmerged,
-//     or pushes away from the commit, the linked head reads no for no_result (a former head is no
-//     basis of an open one's result), and a fail left at the commit beside the linked repository's
-//     pass is unknown for pass_and_fail there; once it merges there, its merged head stays a basis
-//     and the linked head keeps yes, with nothing published at the merged head;
-//   - an issue whose parent chain loops resolves to no repository, and a pass at a head of another
-//     repository counts there by its commit alone;
-//   - of two blocks naming one job, the one holding a recorded fail is decided by it and the other
-//     by CI;
-//   - every conclusion the event's cases list, at one repository's head;
-//   - two repositories at one commit, a success in one beside a failure in the other: unknown for
-//     pass_and_fail at both.
-//
-// Where the two differ, each answers its own: a conclusion the event's cases do not list fails at
-// both, the route keeping GitHub's word as its case and the settler naming it failure; and a head
-// whose own run has not concluded beside another repository's result at the commit is
-// TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead's. It fails where no settler stores
-// a state: it compares the states stored, not their events, so a settler that appends no
-// check.state_changed passes it.
 func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing.T) {
 	t.Parallel()
 	const own, linked = "acme/widgets", "acme/gadgets"
@@ -302,7 +253,6 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 			t.Fatalf("the repository of %s resolved through a loop, want the lookup refused", rig.issue)
 		}
 		settleOwed(t, rig)
-		// The route names the repository of no head of an issue that resolves to none (headBasis).
 		wantBoth(t, "a pass at a head of another repository", rig, route, "k1", linked, eachHeadH1, linked, routeYes)
 	})
 
@@ -400,14 +350,6 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	})
 }
 
-// TestASettleMakesNoGitHubRequestWhereTheResultsReadReadsThrough: each path where the results
-// read asks GitHub, settled with the settler's stand-in answering 500 and logging every request
-// (the rig's cleanup fails on any): a result at a commit no stored head names, which the read
-// reads through for its pull requests; a merged pull request, whose merge order the read reads; a
-// linked pull request, whose state the read reads; an issue whose repository's default branch no
-// read stored, with an after_merge check beside; and checks of both kinds, a check CI proves whose
-// runs the read lists at each head. Each publishes from stored data alone. It fails at a settler
-// that appends no check.state_changed.
 func TestASettleMakesNoGitHubRequestWhereTheResultsReadReadsThrough(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI+"\n"+

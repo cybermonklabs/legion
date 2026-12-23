@@ -24,15 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// replayNow is the clock of the replay tests: the give-ups are recorded before it, and every
-// replay and discard happens at it.
 var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
-// replaySpec is consumerSpec at replayNow, for the replay tests that t runs, reading each Dispatch
-// fact back from feed, the fake Dispatch the test stores its events in. Its acknowledgement window
-// is a hang guard, not the subject: it bounds each statement a replay makes, which consumerSpec's
-// 200 ms cuts on a loaded runner and any fixed span lets the machine decide, so it is
-// testwait.Remaining (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func replaySpec(t *testing.T, logs *logtest.Buffer, feed *dispatchFeed) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
@@ -41,8 +34,6 @@ func replaySpec(t *testing.T, logs *logtest.Buffer, feed *dispatchFeed) Consumer
 	return spec
 }
 
-// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, counted as the daemon's own
-// pool is (testpg.ForProject), applying with handlers.
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
 	giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
@@ -52,16 +43,11 @@ func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...H
 	return giveUps
 }
 
-// storedGiveUp records data, the message consumer delivered on subject at stream sequence seq, as
-// the intake records a decoded message it gives up at its bound after deliveries deliveries
-// (NoteFailure, then GiveUpIntakeMessage), with the fact's source and event id, and answers the
-// record.
 func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, deliveries int) record.IntakeFailure {
 	t.Helper()
 	return storedGiveUpOf(t, pool, intakeTestMessage(consumer, subject, data, seq), deliveries)
 }
 
-// storedGiveUpOf is storedGiveUp of message, which the test built.
 func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, deliveries int) record.IntakeFailure {
 	t.Helper()
 	consumer, seq := message.Consumer, message.StreamSeq
@@ -90,9 +76,6 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 	return given
 }
 
-// storedUndecodable records data, the message consumer delivered on subject at stream sequence
-// seq, as given up at its first delivery for not decoding, with decodeError as its error
-// (RecordUndecodable), and answers the record.
 func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, decodeError string) record.IntakeFailure {
 	t.Helper()
 	ctx := context.Background()
@@ -116,8 +99,6 @@ func intakeTestMessage(consumer, subject string, data []byte, seq uint64) record
 		StoredAt: replayNow.Add(-2 * time.Hour), Payload: data}
 }
 
-// replayIssueEnvelope is Dispatch's event id on CAPTURE issue key, under the event id
-// dispatch-<id>, once feed stores it.
 func replayIssueEnvelope(t *testing.T, feed *dispatchFeed, key string, id int64) []byte {
 	t.Helper()
 	return feed.published(t, fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated",`+
@@ -125,14 +106,10 @@ func replayIssueEnvelope(t *testing.T, feed *dispatchFeed, key string, id int64)
 		`"labels":[],"resolved_repo":"sjawhar/legion"}}`, id, key, key))
 }
 
-// replayIssueSubject is the subject of replayIssueEnvelope's event on key.
 func replayIssueSubject(key string) string {
 	return "notifications.dispatch.issue." + key + ".issue.updated"
 }
 
-// replayedRecord is give-up id as the record keeps it after a replay or a discard, read through the
-// record's own read (intakeRecords): its error, its claim, its latest close and its discard are
-// what the tests here read of it.
 func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFailure {
 	t.Helper()
 	for _, f := range intakeRecords(t, pool) {
@@ -144,7 +121,6 @@ func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFai
 	return record.IntakeFailure{}
 }
 
-// processedFacts is how many facts processed_events holds, and how many of source's eventID.
 func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (all, these int) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2) from processed_events`,
@@ -154,8 +130,6 @@ func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (a
 	return all, these
 }
 
-// keysHandler is a handler that keeps the issue key of each Dispatch issue fact it is handed, in
-// order, and fails the keys in fail.
 type keysHandler struct {
 	mu   sync.Mutex
 	keys []string
@@ -179,12 +153,6 @@ func (h *keysHandler) handled() []string {
 	return slices.Clone(h.keys)
 }
 
-// A message given up while its handler failed is applied, once the cause is fixed, by a replay of
-// its record: the stored message runs through the handling a live delivery takes, the
-// preparation of its issue among it, and its fact is applied once, under its own event id. Nothing
-// is published: the stream holds what it held. The record closes as applied by its caller, in the
-// fact's own transaction, on the daemon's guarded pool (store.Pool), which would refuse the close a
-// second connection while the fact's transaction holds one.
 func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -253,10 +221,6 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	}
 }
 
-// A replay of a second record of a fact applied already, the same event given up twice as two
-// stream messages, answers already applied: Dispatch is not read again, no handler runs, and the
-// duplicate line is written, naming the record's consumer, stream sequence and delivery count and
-// the record it replays, so a reader tells the replay from a redelivery.
 func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -304,15 +268,11 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 	if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "subject=") {
 		t.Errorf("the duplicate line is not at info with its subject: %s", line)
 	}
+	if logValue(line, "delivery_seq") != "" {
+		t.Errorf("the duplicate replay names a delivery sequence: %s", line)
+	}
 }
 
-// A message the live handling acknowledges with no transaction closes, replayed, as no fact: a
-// GitHub event of a repository the daemon no longer hears (the replay decodes against the
-// repositories GitHub intake hears now, as a live delivery would), and a message that decodes to no
-// fact at all. No handler runs, nothing is marked processed, and the record closes by its caller. A
-// review of a pull request the daemon does not record is no longer such a message: the replay keeps
-// it, as a live delivery does (kept.go), and closes as applied
-// (TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt).
 func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -320,9 +280,7 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 		consumer string
 		subject  string
 		data     func(t *testing.T, feed *dispatchFeed) []byte
-		// heard is the repositories GitHub intake hears at the replay, the spec's when nil; the
-		// message was given up while sjawhar/legion was heard (storedGiveUp).
-		heard []ghrepo.Repository
+		heard    []ghrepo.Repository
 	}{
 		{name: "a review of another repository's pull request, which decodes to no fact", consumer: githubConsumerName("CAPTURE"),
 			subject: "notifications.github.sjawhar.legion.pr.42.review", data: func(t *testing.T, _ *dispatchFeed) []byte { return capturedGitHubEnvelope(t, "review.json") },
@@ -362,11 +320,6 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 	}
 }
 
-// A replay of a review of a pull request the daemon does not record keeps the review, as a live
-// delivery keeps it (kept.go), at the stream position of the message the record holds: the record
-// closes as applied, the review's fact is marked, no handler runs, and the kept row stands for the
-// path that records the pull request. On main such a replay answered no fact and the review was
-// lost.
 func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -397,16 +350,6 @@ func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
 	}
 }
 
-// A replay of a give-up whose message an earlier stream stored keeps that stream's creation time:
-// the record holds the creation time of the stream its
-// message was stored on, and the review the replay keeps is kept at that time and the message's
-// sequence, so it orders against that stream's own kept facts as their stream order says, and
-// before every message of the stream the consumers opened. A record that holds no such time, as
-// every record written before the column holds none, is kept at the creation time zero, as before.
-//
-// Control: give a replayed message stored before the current stream the creation time zero
-// whatever its record holds, as before, and the review is kept at the zero time, which orders it
-// before every fact the earlier stream kept.
 func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 	t.Parallel()
 	earlier, current := replayNow.Add(-3*time.Hour).Truncate(time.Microsecond), replayNow.Add(-time.Hour).Truncate(time.Microsecond)
@@ -450,9 +393,6 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 	}
 }
 
-// A replay that fails again answers failed with the new error, keeps that error on the record,
-// gives back its claim and leaves the record open, so it is counted among what remains: a handler
-// whose cause is not fixed yet, and a message that still does not decode.
 func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 	t.Parallel()
 	dispatch := dispatchConsumerName("CAPTURE")
@@ -488,10 +428,6 @@ func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 	}
 }
 
-// A bulk replay takes a consumer's open records at or below a stream sequence in stream order,
-// whatever order their ids are in, goes on past one that fails, which stays open, and leaves one
-// above the sequence untouched. It takes at most a hundred a call and says how many open records
-// of its selector are left.
 func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -548,10 +484,6 @@ func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 	})
 }
 
-// A record a replay running now has claimed is refused to a second replay of its id and to a
-// discard of its id, and a bulk discard passes over it; once that replay ends, the record is the
-// first replay's. A claim older than HandlerLimit, a replay that stopped without ending, holds
-// nothing: a replay takes the record again.
 func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -608,8 +540,6 @@ func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 	}
 }
 
-// beginCountingPool counts the transactions it begins, which a refusal made before any statement
-// begins none of.
 type beginCountingPool struct {
 	*pgxpool.Pool
 	begun atomic.Int32
@@ -620,10 +550,6 @@ func (p *beginCountingPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return p.Pool.BeginTx(ctx, options)
 }
 
-// A discard names its reason: none, a blank one and one longer than 2,048 characters are refused
-// before any statement, and the record stays open. One within the bound closes the record as
-// discarded, keeping who discarded it, when and why, applies nothing, keeps the row and answers
-// its id.
 func TestADiscardNeedsAReasonAndClosesTheRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -667,9 +593,6 @@ func TestADiscardNeedsAReasonAndClosesTheRecord(t *testing.T) {
 	}
 }
 
-// A bulk discard closes every open record of one consumer at or below a stream sequence, and
-// answers their ids in stream order. It leaves the consumer's records above the sequence, another
-// consumer's, and a record closed already, whose discard stays the one it had.
 func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -706,10 +629,6 @@ func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T)
 	}
 }
 
-// A discard can be undone: a replay of a discarded record by its id that applies it marks it
-// replayed and keeps the discard's time, caller and reason; one that fails leaves it discarded,
-// keeping the new error, and counts it among no open records; and a bulk replay takes no discarded
-// record.
 func TestADiscardedRecordCanBeReplayedAndKeepsItsDiscard(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -754,8 +673,6 @@ func TestADiscardedRecordCanBeReplayedAndKeepsItsDiscard(t *testing.T) {
 	}
 }
 
-// A replay of a record a replay closed, a discard of it, and a discard of a discarded record are
-// refused, naming how the record closed and when.
 func TestAClosedRecordIsRefusedWithHowAndWhenItClosed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

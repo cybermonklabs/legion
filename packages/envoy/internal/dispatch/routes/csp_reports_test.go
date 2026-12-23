@@ -19,13 +19,8 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// readerMark is a reader's data a CSP report carries where the route must never log it: the
-// userinfo, path, query and fragment of a blocked URL, a page URL's query and fragment, a sample,
-// a source file and the policy.
 const readerMark = "reader-data-7f3a"
 
-// counterSeries is each series of the counter name registry holds, by its labels as the text
-// format writes them: `directive="img-src",format="csp-report"`, say.
 func counterSeries(t *testing.T, registry *metrics.Registry, name string) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -44,17 +39,14 @@ func counterSeries(t *testing.T, registry *metrics.Registry, name string) map[st
 	return counts
 }
 
-// reportSeries is the labels of the report counter's series for directive and format.
 func reportSeries(directive, format string) string {
 	return `directive="` + directive + `",format="` + format + `"`
 }
 
-// refusedSeries is the labels of the refused counter's series for reason.
 func refusedSeries(reason string) string {
 	return `reason="` + reason + `"`
 }
 
-// cspReportLines is the fields of each CSP report line logs holds, in the order logged.
 func cspReportLines(t *testing.T, logs *logtest.Buffer) []string {
 	t.Helper()
 	var lines []string
@@ -67,24 +59,12 @@ func cspReportLines(t *testing.T, logs *logtest.Buffer) []string {
 	return lines
 }
 
-// A browser's CSP report is taken at POST /api/csp-reports with no credential, a session cookie
-// and another site's Origin included, in each form a browser sends - application/csp-report,
-// application/json in the same shape, and a Reporting API list - and each report logs one line
-// naming its directive, its format, the origin of what was blocked and the path of its page, and
-// counts once under its directive and format, an unknown directive under "other"; an entry of a
-// list that is no CSP report is skipped. No line holds a reader's data. A body too large, of
-// another type, or holding no report, and a list of more reports than the burst, is refused, logs
-// no report, counts no report and counts once under its reason. The process takes 100 reports at
-// once, and a body past that is refused whole, 429 with Retry-After, and leaves the room it found.
-// Any other method is the JSON 404 of a path no route serves.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestCSPReportsAreCountedAndLoggedWithoutAReadersData(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	registry := metrics.New()
 	handler, context := newTestRouterWith(t, func(options *AppContextOptions) { options.Metrics = registry })
-	// A held clock refills no room in the report limit, so it takes exactly its burst.
 	held := time.Now()
 	context.now = func() time.Time { return held }
 	post := func(contentType, body string, header http.Header) *httptest.ResponseRecorder {
@@ -109,9 +89,6 @@ func TestCSPReportsAreCountedAndLoggedWithoutAReadersData(t *testing.T) {
 		"Sec-Fetch-Site": {"cross-site"},
 	}
 	mark := strings.NewReplacer("MARK", readerMark)
-	// A blocked address that carries a reader's userinfo, path, query and fragment, built from its
-	// parts: the repository's leak check refuses a pushed line that writes an address with a
-	// userinfo whole, which it reads as a credential.
 	blockedWithUserinfo := (&url.URL{
 		Scheme: "https", User: url.UserPassword("MARK", "MARK"), Host: "Images.Example.com:8443",
 		Path: "/MARK/photo.png", RawQuery: "MARK=MARK", Fragment: "MARK",
@@ -236,15 +213,10 @@ func TestCSPReportsAreCountedAndLoggedWithoutAReadersData(t *testing.T) {
 		refuses(refusal.what, post(refusal.contentType, refusal.body, nil), refusal.status, refusal.code, refusal.reason)
 	}
 
-	// A list refused for its count is read no further than the report past the burst, so a body of
-	// a thousand small reports costs no more decodes than one of 101.
 	if read, err := readReportingAPIReports([]byte(violations(1000))); err != nil || len(read) != cspReportBurst+1 {
 		t.Errorf("readReportingAPIReports of a list of 1000 reports: %d reports, error %v; want %d and none", len(read), err, cspReportBurst+1)
 	}
 
-	// The process takes 100 reports at once from every caller together, and the held clock gives
-	// it no more: a list of all but one of what is left is taken, a list of two is then refused
-	// whole, the one report it leaves room for is still taken, and the next report is refused.
 	fill := cspReportBurst - taken - 1
 	filled := make([]string, fill)
 	for index := range filled {

@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 )
 
-// bootSidecarDialer changes only the TCP destination. The request URL, TLS name and headers
-// continue to name the origin, and a refused connection consumes its turn without a retry.
 type bootSidecarDialer struct {
 	origin      string
 	sidecars    []string

@@ -20,20 +20,10 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
-// privateProjectsTagLines are the two lines core renders after the callout's ping lines with
-// privateProjects: the server tag nats-server copies into each authorization request, which shows
-// that the hub was rendered private.
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
 	`server_tags: ["envoy-private-projects"]` + "\n"
 
-// TestAPrivateHubCarriesTheServerTag: with privateProjects the text ends with the server tag's two
-// lines, after the ping lines (authorization-callout-private.golden), and CalloutLines ends with
-// them, so a hub that rolls its servers on a change of the callout's lines rolls them when the tag
-// comes or goes. Without privateProjects no line holds server_tags, and the text is what it was
-// before the tag existed.
-//
-// Control: make calloutParts leave the two lines out; the golden row fails at the golden's last
-// two lines.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 	t.Parallel()
 	private, err := privateOnly().Render(header)
@@ -63,14 +53,6 @@ func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 	requireSameText(t, strings.TrimSuffix(private, privateProjectsTagLines), withoutTag)
 }
 
-// TestTheServerTagReachesTheAuthorizationRequest: nats-server v2.15.4, started in this process on
-// the rendered text, copies the server tag into the authorization request it sends the auth
-// service (server/auth_callout.go, claim.Server.Tags), so the auth service can read from the
-// request alone whether the hub was rendered private. A stub auth service, the rendered service
-// user, opens each sealed request and refuses the client.
-//
-// Control: the same server rendered without privateProjects; its requests carry no tag, and the
-// row fails if it sees one.
 func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -95,10 +77,6 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	}
 }
 
-// authorizationRequestTags starts nats-server in this process on the rendered text of an
-// authorization whose only user is the auth service's, with privateProjects as private, connects
-// a stub auth service (refuseEachClient) as that user, connects one client with a token, and
-// returns the server tags of the authorization request the server sent the service for it.
 func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	t.Helper()
 	serviceSeed, serviceKey := testnkeys.User(t)
@@ -156,13 +134,6 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	}
 }
 
-// refuseEachClient is the stub auth service: it opens each sealed authorization request, answers
-// it with a refusal signed by issuer and sealed to the server's xkey, and only once the answer is
-// sent hands the request's claims to requests, if it has room. Each failure goes to report, and no
-// claims follow it. So a test that has read the claims has also seen the stub's last report, and
-// the stub cannot report after the test has ended, which panics the test binary ("Log in goroutine
-// after … has completed"): the server's authorization timeout can end Connect before the stub
-// answers, and nats.go's Close does not wait for a running handler.
 func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.AuthorizationRequestClaims, report func(format string, args ...any)) natsgo.MsgHandler {
 	return func(m *natsgo.Msg) {
 		opened, err := curve.Open(m.Data, m.Header.Get("Nats-Server-Xkey"))

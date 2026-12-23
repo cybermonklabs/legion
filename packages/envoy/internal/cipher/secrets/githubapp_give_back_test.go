@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// TestGiveBackRevokesEveryTokenOfAReleasedValue: GiveBack is what the broker calls for a github-app
-// value a release minted and then hands to nobody, because a later name of the grant failed. It
-// sends GitHub the revoke of each installation's token in the value, under a bound of its own that
-// the caller's context does not end, and logs at WARN each revoke GitHub does not confirm with the
-// secret's name and never the token. Nobody waits on a give-back, so each revoke is made once and
-// never again after a failure: a retry would draw on the budget the live mints retry from. A value
-// handed as the installations form that is no such object holds nothing it can name.
 func TestGiveBackRevokesEveryTokenOfAReleasedValue(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -71,11 +64,6 @@ func TestGiveBackRevokesEveryTokenOfAReleasedValue(t *testing.T) {
 	}
 }
 
-// TestGiveBackRevokesTheBareTokenOfAValueTokenProfile: a value-token profile's release is the one
-// account's token itself, not an object of installations, and GiveBack revokes it as that token.
-// It reads the value as the form its caller hands it says (the profile's github.value), never as
-// the value's text looks: the same bare token handed as the installations form names no
-// installation, so nothing is revoked, and handed as the token form it is revoked.
 func TestGiveBackRevokesTheBareTokenOfAValueTokenProfile(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// scripted is a scripted answer of the GitHub stand-in (nextBranchGitHub.answer): the request of
-// method at path is answered status with body, and every other request as the stand-in answers it.
 func scripted(method, path string, status int, body string) func(*http.Request) (int, string, bool) {
 	return func(r *http.Request) (int, string, bool) {
 		if r.Method != method || r.URL.Path != path {
@@ -31,22 +29,18 @@ func scripted(method, path string, status int, body string) func(*http.Request) 
 	}
 }
 
-// script makes answer the stand-in's scripted answer (nextBranchGitHub.answer), under the lock its
-// handler reads it under; nil answers every request as the stand-in does.
 func (g *nextBranchGitHub) script(answer func(*http.Request) (int, string, bool)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.answer = answer
 }
 
-// scriptedAnswers is how many requests the scripted answer answered.
 func (g *nextBranchGitHub) scriptedAnswers() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.answered
 }
 
-// queue writes one branch row of generation 2 into the outbox, due now, and answers its id.
 func (r *nextBranchRig) queue(from *record.BranchFrom) int64 {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, "LEGION-208", record.IssueBranch{Generation: 2, From: from}, time.Now())
@@ -61,8 +55,6 @@ func (r *nextBranchRig) queue(from *record.BranchFrom) int64 {
 	return id
 }
 
-// drain runs branch row id once as a lane runs it: claimed, run, and settled under its lease
-// (runRow), with runner, the rig's own outbox unless a test brings another.
 func (r *nextBranchRig) drain(runner *outbox, id int64) {
 	r.t.Helper()
 	if err := runner.runRow(context.Background(), record.OutboxRow{ID: id, Kind: record.OutboxKindIssueBranch, Issue: "LEGION-208"}); err != nil {
@@ -70,8 +62,6 @@ func (r *nextBranchRig) drain(runner *outbox, id int64) {
 	}
 }
 
-// branchRow is branch row id as the outbox holds it, and whether it holds it: its attempts and the
-// error it last met.
 func (r *nextBranchRig) branchRow(id int64) (attempts int, lastError string, held bool) {
 	r.t.Helper()
 	err := r.pool.QueryRow(context.Background(), `select attempts, coalesce(last_error, '') from outbox where id = $1`, id).Scan(&attempts, &lastError)
@@ -84,7 +74,6 @@ func (r *nextBranchRig) branchRow(id int64) (attempts int, lastError string, hel
 	return attempts, lastError, true
 }
 
-// noticesTo is the kind and the role of every notice the rows queued for LEGION-208.
 func (r *nextBranchRig) noticesTo() [][2]string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select payload->>'kind', coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2 order by id`,
@@ -104,8 +93,6 @@ func (r *nextBranchRig) noticesTo() [][2]string {
 	return notices
 }
 
-// refusedInState is LEGION-208's branchRefused as the state route builds it (projection.Project),
-// read in a snapshot of its own.
 func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 	r.t.Helper()
 	var state api.State
@@ -124,8 +111,6 @@ func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 	return issue.BranchRefused
 }
 
-// branchRefusal is LEGION-208's refusal as the record holds it (record.Store.BranchRefusals), read
-// directly rather than through the state (projection.Project), and nil when the record holds none.
 func (r *nextBranchRig) branchRefusal() *record.BranchRefusal {
 	r.t.Helper()
 	var refusals []record.BranchRefusal
@@ -145,10 +130,6 @@ func (r *nextBranchRig) branchRefusal() *record.BranchRefusal {
 	return nil
 }
 
-// wantRefusedOnce fails the test unless branch row id is gone from the outbox, the issue's
-// architect holds exactly one branch-refused notice, and the record names row id with write and
-// kind and a reason that carries carries. It reads the refusal from the record directly
-// (record.Store.BranchRefusals), so each check costs no projection of the whole state.
 func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind ghbranch.RefusalKind, carries string) {
 	r.t.Helper()
 	if attempts, lastError, held := r.branchRow(id); held {
@@ -166,14 +147,6 @@ func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind
 	}
 }
 
-// A branch row GitHub refuses in a way a retry meets again ends at its first attempt: it is
-// finished, not retried, the owning architect is told once with a branch-refused notice, and the
-// state names the row, what it wrote, the refusal's kind and GitHub's answer. The cases are the
-// refusals the create and the move meet that a retry meets again: an App the GraphQL endpoint
-// forbids, a GitHub with no GraphQL endpoint, a repository read that names no node id, updateRefs
-// refused as forbidden or as not found, a create GitHub forbids or cannot process, a repository
-// with no commit, a base GitHub does not have, a base ref that names no commit, and a move with
-// neither its base nor the default branch on GitHub.
 func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	atMerge := func() map[string]string { return map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead} }
@@ -225,12 +198,6 @@ func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 	}
 }
 
-// A branch row whose failure a retry may pass keeps retrying on its backoff and tells nobody: the
-// row stays queued with the failure as its last error, no notice is queued, and the state names
-// no refusal. The cases are GitHub's trouble (a 502 of the GraphQL endpoint, the secondary limit's
-// 403, a 429), a token GitHub did not take (401), an updateRefs error of no type while the branch
-// still stands at the merged head, a token the daemon could not mint, and a GitHub that answered
-// nothing at all.
 func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 	t.Parallel()
 	atMerge := func() map[string]string { return map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead} }
@@ -282,11 +249,6 @@ func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 	}
 }
 
-// A branch refused for good is told to the issue's architect once for its generation, however
-// many rows of that generation meet the refusal and whichever daemon runs them: a second row is
-// finished refused and tells nobody, and so does a third, run by an outbox built afresh over the
-// same database, as a restarted daemon's is. The state keeps naming the first row. A later row
-// whose write GitHub takes clears the refusal from the state.
 func TestARefusedBranchIsToldOnceAcrossRowsAndRestarts(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)

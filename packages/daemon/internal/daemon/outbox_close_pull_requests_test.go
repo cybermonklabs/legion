@@ -26,31 +26,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// closingGitHub is what a test of a close of pull requests adds to the fake repository, which opens,
-// reads and closes pull requests itself and leaves the comments on one to its caller: it takes each
-// comment and answers its id, lists a pull request's comments as GitHub shows them at the time of
-// the test's clock, and keeps each comment's body and each close, with the bearer token of the
-// request that made it, in the order they came. A test can have it answer the next comment or the
-// next close with a fault of its own (closingFault).
 type closingGitHub struct {
-	mu     sync.Mutex
-	called []string
-	// now is the test's clock, which the fake makes comments and lists them by; nil is time.Now.
-	now func() time.Time
-	// behind is how far GitHub's clock, which stamps a comment's updated_at, is behind now.
-	behind   time.Duration
-	comments map[string][]closingComment
-	ids      int64
-	lists    int
-	// refusedSince is each since a read named that is no RFC 3339 time, which the fake refused.
-	refusedSince []string
-	seen         []string
-	// commentFault and closeFault answer the next comment and the next close, once.
+	mu                       sync.Mutex
+	called                   []string
+	now                      func() time.Time
+	behind                   time.Duration
+	comments                 map[string][]closingComment
+	ids                      int64
+	lists                    int
+	refusedSince             []string
+	seen                     []string
 	commentFault, closeFault *closingFault
 }
 
-// closingComment is a comment the fake took: its id and body, its updated_at as GitHub stamps it,
-// and the moment from which the fake's list shows it.
 type closingComment struct {
 	id      int64
 	body    string
@@ -58,16 +46,12 @@ type closingComment struct {
 	visible time.Time
 }
 
-// closingFault is the fake's answer to a write: status, with nothing made, or, where taken, the
-// write made and its answer lost (githubtest.TookThenLost). A comment made so shows in the list lag
-// after it was made.
 type closingFault struct {
 	status int
 	taken  bool
 	lag    time.Duration
 }
 
-// clock is the fake's time.
 func (g *closingGitHub) clock() time.Time {
 	if g.now == nil {
 		return time.Now()
@@ -75,8 +59,6 @@ func (g *closingGitHub) clock() time.Time {
 	return g.now()
 }
 
-// handle answers r where it is a comment on a pull request of acme/widgets, a read of a pull
-// request's comments, or a close the test faulted, and reports whether it was.
 func (g *closingGitHub) handle(w http.ResponseWriter, r *http.Request) bool {
 	rest, onIssue := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/issues/")
 	number, onComments := strings.CutSuffix(rest, "/comments")
@@ -100,7 +82,6 @@ func (g *closingGitHub) handle(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// comment takes the comment r is on pull request number, as the test's fault for it says.
 func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request, number string) bool {
 	var body struct {
 		Body string `json:"body"`
@@ -142,10 +123,6 @@ func (g *closingGitHub) comment(w http.ResponseWriter, r *http.Request, number s
 	return true
 }
 
-// list answers the comments of pull request number the fake shows at its time, each updated at or
-// after the since r names, on one page. A since that is no RFC 3339 time is refused, as GitHub
-// refuses it, and kept (refusedSinces), so a read that drops or garbles its since fails rather than
-// reading every comment.
 func (g *closingGitHub) list(w http.ResponseWriter, r *http.Request, number string) bool {
 	raw := r.URL.Query().Get("since")
 	since, err := time.Parse(time.RFC3339, raw)
@@ -169,8 +146,6 @@ func (g *closingGitHub) list(w http.ResponseWriter, r *http.Request, number stri
 	return true
 }
 
-// bodies is the body of each comment the fake holds on pull request number, in the order it took
-// them.
 func (g *closingGitHub) bodies(number int) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -181,22 +156,18 @@ func (g *closingGitHub) bodies(number int) []string {
 	return bodies
 }
 
-// listed is how many reads of a pull request's comments the fake answered.
 func (g *closingGitHub) listed() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.lists
 }
 
-// refusedSinces is each since the fake refused, in order.
 func (g *closingGitHub) refusedSinces() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.refusedSince)
 }
 
-// closed keeps the close of a pull request that r is, before the fake answers it, and the method and
-// path of every request (requests).
 func (g *closingGitHub) closed(r *http.Request) {
 	g.mu.Lock()
 	g.seen = append(g.seen, r.Method+" "+r.URL.Path)
@@ -206,7 +177,6 @@ func (g *closingGitHub) closed(r *http.Request) {
 	}
 }
 
-// requests is the method and path of each request the fake received, in order.
 func (g *closingGitHub) requests() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -219,17 +189,12 @@ func (g *closingGitHub) record(call string) {
 	g.called = append(g.called, call)
 }
 
-// calls is each comment and close the fake received, in order.
 func (g *closingGitHub) calls() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.called)
 }
 
-// pullRequestsOnGitHub stands the fake of the rig up with closing's answers beside its own, and
-// opens, as the fake opens pull requests of a branch that holds a commit main lacks, one pull request
-// of each branch of branches, in order, so the first is its #1. It records each as the issue's
-// pull request of its branch, open against main.
 func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGitHub, branches ...string) {
 	t.Helper()
 	api := publicgithubtest.Server(t, publicgithubtest.Spec{Record: closing.closed, Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -254,15 +219,12 @@ func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGit
 	}
 }
 
-// merge applies the merge of pull request number as GitHub sends it (applyFact).
 func (rig *taskBranchRig) merge(t *testing.T, number int) {
 	t.Helper()
 	applyFact(t, rig.pool, "test", fmt.Sprintf("merged-%d", number),
 		intake.PullRequestMerged{Repo: "acme/widgets", Number: number, MergeSHA: fmt.Sprintf("merge-%d", number)}, rig.runner.handlers...)
 }
 
-// queuedPayloadsOf is the payload of each row of kind the outbox holds, in the order they were queued,
-// each decoded as a T.
 func queuedPayloadsOf[T any](t *testing.T, rig *taskBranchRig, kind record.OutboxKind) []T {
 	t.Helper()
 	rows, err := rig.pool.Query(context.Background(), `select payload from outbox where kind = $1 order by id`, string(kind))
@@ -282,7 +244,6 @@ func queuedPayloadsOf[T any](t *testing.T, rig *taskBranchRig, kind record.Outbo
 	return decoded
 }
 
-// pullRequestStates is the state the fake holds each pull request in, by number.
 func (rig *taskBranchRig) pullRequestStates() map[int]string {
 	states := map[int]string{}
 	for _, pull := range rig.github.PullRequests() {
@@ -291,19 +252,6 @@ func (rig *taskBranchRig) pullRequestStates() map[int]string {
 	return states
 }
 
-// The merge of the pull request of the task that merges closes each other open pull request of the
-// issue's tasks, as the implement App, each with the comment `Merged in #<n>.`: b needs a, c and d,
-// so b is the task that merges. a's pull request #1 is on the issue's branch, b's #2, c's #3 and
-// d's #4 on their own, and #5 is on a branch no task of the issue holds, which Legion did not open.
-// #4 merges first, which queues no close: d is no task that merges. Then #2 merges: the merge
-// queues one row that closes #1 and #3, which comments `Merged in #2.` on each and then closes it,
-// and leaves #2, the merged #4 and #5 alone. The row run again finds both closed and does nothing
-// more.
-//
-// The fault it catches is the pull requests of the other tasks left open after the issue merged,
-// which GitHub leaves open (its control: the merge without the row, which leaves #1 and #3 open),
-// and the implement App's close of a pull request it did not open (its control: the row that reads
-// each open pull request of the issue, whatever its branch, which closes #5).
 func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a", "c", "d"}}, plannedTask{id: "c"}, plannedTask{id: "d"})
@@ -347,9 +295,6 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	}
 }
 
-// The merge of an issue of one task finds no other pull request of its tasks, so it queues no close:
-// task a's pull request #1 merges, and the issue's other open pull request, #2 on a branch no task
-// holds, is no task's.
 func TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"})

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// usageSpy keeps each usage Request.OnUsage is told.
 type usageSpy struct {
 	mu    sync.Mutex
 	calls []agentloop.Usage
@@ -37,7 +36,6 @@ func (s *usageSpy) told() []agentloop.Usage {
 	return append([]agentloop.Usage(nil), s.calls...)
 }
 
-// reportedUsage is the usage a provider reports for a model call of prompt and completion tokens.
 func reportedUsage(prompt, completion int) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 }
@@ -47,12 +45,6 @@ var (
 	errStoreRefused   = errors.New("the store refused the read")
 )
 
-// TestTheRunTellsItsUsageOnceWhateverItEndsBy: Request.OnUsage is told exactly once a run, on every
-// way a run ends - an answer, a fault, a failed frame write, a failed OnOutcome, a panic in the
-// writer, a cancel or the window's end - with the sum of the usage the provider reported for each
-// model call that ended, and the run's steps line spends the same tokens, so no path counts a
-// call twice or tells the caller twice.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 	never := make(chan struct{})
@@ -74,24 +66,20 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 		byDeadline
 	)
 	for _, c := range []struct {
-		name    string
-		replies []goingtest.Reply
-		reads   func() *reads
-		words   string
-		setup   func(r *going.Request, s *answerStream)
-		ending  ending
-		panicky bool
-		wantErr error
-		// wantIn and wantOut are the input and output tokens OnUsage is told, and wantCode the
-		// error frame's code where the run ends on one.
+		name            string
+		replies         []goingtest.Reply
+		reads           func() *reads
+		words           string
+		setup           func(r *going.Request, s *answerStream)
+		ending          ending
+		panicky         bool
+		wantErr         error
 		wantIn, wantOut int
 		wantCode        string
-		// calls is the HTTP calls the model serves, and noOutcome a path that tells OnOutcome
-		// nothing.
-		calls     int
-		noOutcome bool
-		pace      *modelpace.Caller
-		virtual   bool
+		calls           int
+		noOutcome       bool
+		pace            *modelpace.Caller
+		virtual         bool
 	}{
 		{name: "answered, one call", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 1},
 		{name: "check refused, asked again", replies: progress, words: "how many DEMO issues are in progress", wantIn: 3000, wantOut: 300, calls: 2},
@@ -221,9 +209,6 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 	}
 }
 
-// stillPacer is a pacer whose clock stands still and which never waits, so a Reserve it cannot
-// serve at once is refused at once: what its share holds can be read by the largest charge it
-// serves (heldBy).
 func stillPacer(perMinute int) *modelpace.Caller {
 	frozen := time.Now()
 	return modelpace.New(modelpace.Config{
@@ -232,8 +217,6 @@ func stillPacer(perMinute int) *modelpace.Caller {
 	}).Join(modelpace.Share{TokensPerMinute: perMinute})
 }
 
-// heldBy is the most tokens pace serves at once: what its share holds. Each reservation it makes
-// to measure that is settled to nothing, which gives its whole charge back.
 func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 	t.Helper()
 	lo, hi := 0, perMinute
@@ -250,14 +233,6 @@ func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 	return lo
 }
 
-// TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast: through the real agentloop, a model
-// call whose first HTTP attempt the service answers 429 is made again; the pacer charged both
-// attempts the same estimate (the steps line's drew is twice it), and once the call ends the share
-// holds its whole less the first attempt's charge, which it keeps, less the 1,240 tokens the
-// provider reported, to which the last attempt's reservation settles. Settling both attempts, or
-// neither, leaves a different count. Settling the first in place of the last leaves the same one,
-// since both were charged alike: TestEachCallSettlesItsOwnLastReservation tells those apart.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) {
 	var logged logtest.Buffer
@@ -293,9 +268,6 @@ func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) 
 	}
 }
 
-// TestEachCallSettlesItsOwnLastReservation gives the structured and prose attempts different
-// prompt sizes. The structured call is retried; the prose call either reports usage or stays out.
-//
 //nolint:paralleltest // it swaps the default logger.
 func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
 	for _, secondOut := range []bool{false, true} {

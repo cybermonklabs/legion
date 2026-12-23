@@ -25,14 +25,8 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// renewStart is where the fake clock of each renewLoop test stands until the test moves it.
 var renewStart = time.Date(2026, time.December, 3, 9, 0, 0, 0, time.UTC)
 
-// awaitRenewWait waits until renewLoop, running on a goroutine of its own on fake, has armed its
-// one wait, for at; only then does the test move the fake. It fails the test at once, naming the
-// exit code, when the loop has returned instead (a refusal it should have retried was treated as
-// terminal), and when it has armed another wait than the one for at. A loop that does neither
-// fails where the waits of these tests give up (testwait.Until), naming the wait it expected.
 func awaitRenewWait(t *testing.T, fake *clocktest.Fake, result <-chan int, what string, at time.Time) {
 	t.Helper()
 	deadline := at.Format(time.RFC3339Nano)
@@ -50,13 +44,9 @@ func awaitRenewWait(t *testing.T, fake *clocktest.Fake, result <-chan int, what 
 	})
 }
 
-// noWaitClock is a clock renewLoop must never wait on: each of its ways to wait fails the test at
-// once, which ends the test there, since the loop runs on the test's own goroutine, rather than
-// leave the loop waiting on a timer nothing moves. Its Now is the fake's, which nothing moves.
 type noWaitClock struct {
 	*clocktest.Fake
-	t *testing.T
-	// want is what the loop should have done instead, for the failure's text.
+	t    *testing.T
 	want string
 }
 
@@ -73,7 +63,6 @@ func renewalSession(t *testing.T, broker string) (*client, Signer, string, strin
 	return newClient(base), signer, enrollmentID, dir
 }
 
-// waited fails the test: the loop called how.
 func (c noWaitClock) waited(how string) {
 	c.t.Helper()
 	c.t.Fatalf("renew loop called %s on its clock; %s", how, c.want)
@@ -327,10 +316,6 @@ func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
 	}
 }
 
-// TestRenewRefusesAnUnreadableOrBlankPodTokenFile: a configured token file must be nonblank before
-// cmdRenew sends anything. A blank projected file is never silently turned into the legacy
-// bodyless renewal, at startup or after a successful renewal, and the refusal is an ERROR naming
-// the enrollment, since the broker hears nothing and the lease lapses.
 func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.cmdRenew's signal.NotifyContext).
 	var requests int
@@ -432,13 +417,8 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 	}
 }
 
-// TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff: AGENT_SECRETS_RENEW_TEST_SECOND is a
-// test's time unit for renew's loop. This package's tests are an ordinary build, which refuses it
-// as a usage error before it sends the broker anything, and never prints its value. renewLoop on a
-// scaled model waits that model's backoffs, and a third of the lease read on its own clock. The
-// settings file refuses the setting naming it, while a key the file does not take stays unnamed.
 func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv, main.renewalSession, main.writeClientConfig); it sets the package variable clientConfig (main.loadClientConfig).
+
 	const marker = "secret-marker"
 	t.Run("the ordinary build refuses it before it sends anything", func(t *testing.T) {
 		var requests atomic.Int64

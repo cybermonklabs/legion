@@ -35,7 +35,6 @@ go_test(
         "silentcut_test.go",
         "unreachable_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":natsauth"],
     # It inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests
     # read LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand.

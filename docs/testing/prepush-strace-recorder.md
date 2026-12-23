@@ -64,7 +64,5 @@ Only main's [`ci-caches.yaml`](../../.github/workflows/ci-caches.yaml) fill save
 A runner image rollout changes the platform identity, so each new image builds from source until main fills its key.
 Launchpad is the single archive source, following the verified Ubuntu-download pattern of `install-zsh` rather than a CI-tool release-asset row.
 
-Each `test-x86_64` leg of `.github/workflows/ci.yaml` installs the recorder before `setup-bazel` and puts its `bin` directory first on `PATH`.
-The runtime-input census therefore hashes the same fixed binary and its resolved libraries into `LEGION_RUNNER_TOOLS` that `LEGION_PREPUSH_STRACE` names.
-The `test-arm64` and `test-browser` legs do not install it.
-See [the daemon CI notes](../../.github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup) and [the cache notes](../../.github/ci-notes/ci-caches.md#the-prepush-strace-recorder).
+Bazel tests declare the recorder as `prepush_strace` and get its path through `LEGION_PREPUSH_STRACE`.
+Its pinned bytes do not change a test's key when that test does not declare it.

@@ -1,7 +1,6 @@
 package testnats
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -10,53 +9,21 @@ import (
 	"testing"
 )
 
-// MachinePlaceholder stands for the machine id in the grant fixture: the fixture holds the grant
-// envoy-infra renders for the machine id MachinePlaceholder, and ListenerGrant puts a machine id
-// in its place. It holds only letters and '_', which both spellings a grant writes a
-// machine id in leave as they are: the listener's names (bus.ListenerDurable, bus.ListenerQueue)
-// and the keys of the listener state bucket (bus.ListenerLeaseKey and the key families beside it),
-// which write '@' as "/40". So every subject of the fixture that names the machine holds it as it is,
-// and no other subject holds it. The machine id goes in as it is too, so a test passes an id both
-// spellings leave unchanged, as "box-a" is.
 const MachinePlaceholder = "__MACHINE_ID__"
 
-// The grant fixture, in testdata/: the grant envoy-infra's core.ListenerPermissions renders for
-// MachinePlaceholder, so a test here can run a process under exactly the grant a deployment gives
-// it. This package cannot import natsgrant, which builds that grant: natsgrant imports
-// internal/bus, whose own in-package tests import this package. This module cannot import
-// envoy-infra, so the infra module's TestTheTestGrantFixturesAreTheRenderedGrants
-// (packages/envoy/infra/core) renders the grant and fails unless the fixture holds the same bytes
-// (EncodeGrant). After a change to the grant, rewrite the fixture from packages/envoy/infra with
-//
-//	go test ./core -run TestTheTestGrantFixturesAreTheRenderedGrants -update
 const ListenerGrantFixture = "listener-permissions.json"
 
 //go:embed testdata/listener-permissions.json
 var listenerGrantFixture []byte
 
-// Grant is one NATS user's permissions as a grant fixture holds them, in the shape of a
-// nats-server user's permissions object.
 type Grant struct {
 	Publish   GrantRules `json:"publish"`
 	Subscribe GrantRules `json:"subscribe"`
 }
 
-// GrantRules are one direction's subjects. A subscribe entry may be "<subject> <queue>", which
-// scopes it to that queue group.
 type GrantRules struct {
 	Allow []string `json:"allow"`
 	Deny  []string `json:"deny,omitempty"`
-}
-
-func EncodeGrant(grant Grant) ([]byte, error) {
-	var out bytes.Buffer
-	encoder := json.NewEncoder(&out)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(grant); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
 }
 
 func ListenerGrant(t testing.TB, machineID string) Grant {
@@ -90,9 +57,6 @@ type GrantedUser struct {
 
 const grantedAdmin = "admin"
 
-// Granted is a NATS test server StartGranted runs. Its URL names no user: a granted user dials it
-// with its seed. AdminURL is the same server as its admin, a user holding every permission, which
-// the test's own clients use (a publisher, a reader of what a process wrote).
 type Granted struct {
 	*Server
 	AdminURL string
@@ -109,10 +73,6 @@ func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	return &Granted{Server: server, AdminURL: admin.String()}
 }
 
-// Regrant makes users the server's users, each holding exactly its grant, beside the admin, and
-// has the server reload its configuration, as an operator who changes a user's grant does: the
-// server keeps its connections and applies each new grant to them (Server.Reload). It fails the
-// test, with the server's reason, when the server refused the configuration.
 func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 	t.Helper()
 	if err := g.Reload(t, grantedConfig(users)); err != nil {

@@ -26,6 +26,11 @@ go_library(
     ],
 )
 
+exports_files(
+    ["composed_previous_reader_test.go.in"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 go_test(
     name = "dispatch_test",
     srcs = [
@@ -37,7 +42,6 @@ go_test(
         "client_results_test.go",
         "client_step_test.go",
         "client_test.go",
-        "composed_previous_reader_test.go",
         "credential_tail_test.go",
         "forward_merges_test.go",
         "hash_gate_test.go",
@@ -63,7 +67,6 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":dispatch"],
     services = ["postgres"],
     tags = [

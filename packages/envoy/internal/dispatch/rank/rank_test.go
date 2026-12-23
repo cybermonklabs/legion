@@ -60,10 +60,6 @@ func TestBetweenRepeatedMidpointsStayOrderedBoundedAndAvoidSmallestTrailingDigit
 		if !(previous < got && got < upper) {
 			t.Fatalf("midpoint %d = %q, want strictly between %q and %q", index, got, previous, upper)
 		}
-		// With adjacent bounds "U"/"V" this always takes the no-midpoint branch
-		// (prev[:common+1] + after(prev[common+1:])); the sequence is UU, UV, …,
-		// Uz, UzU, …, so len(got) = 2 + index/32 (integer division), the exact
-		// bound after's growth rate gives.
 		if maxLen := 2 + index/32; len(got) > maxLen {
 			t.Fatalf("midpoint %d = %q has length %d, want at most %d", index, got, len(got), maxLen)
 		}
@@ -75,12 +71,6 @@ func TestBetweenRepeatedMidpointsStayOrderedBoundedAndAvoidSmallestTrailingDigit
 }
 
 func TestBetweenTenThousandSuccessiveAppendsStayOrderedAndBounded(t *testing.T) {
-	// after grows a key by one digit only once every 32 appends (see after's
-	// doc comment): a fresh digit runs "U" through "z" (32 values) before it
-	// saturates and the next append rolls over into a new digit. So after n
-	// appends, no key can exceed 1 + n/32 characters (the leading "+1" is the
-	// first key itself, produced before any append) — the exact bound the
-	// growth rate gives.
 	const appends = 10_000
 	const maxLen = 1 + appends/32
 
@@ -104,16 +94,11 @@ func TestBetweenAppendAfterLongKeyReturnsShortKey(t *testing.T) {
 		want string
 	}{
 		{
-			// after increments the first digit ("U", index 30) and drops
-			// everything after it, however long the tail is.
 			name: "run of the fallback digit",
 			prev: strings.Repeat("U", 794),
 			want: "V",
 		},
 		{
-			// The leading "z" digits are already at the alphabet's maximum, so
-			// after skips them, increments the first digit below it ("U"), and
-			// drops everything after that digit, including the trailing "z"s.
 			name: "leading run of the alphabet's largest digit",
 			prev: "zzzzUzzzz",
 			want: "zzzzV",

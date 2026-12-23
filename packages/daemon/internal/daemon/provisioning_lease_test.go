@@ -24,18 +24,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// provisioningTokenRequest is one installation token request a provisioning mint made: the
-// installation it was addressed to, and the permissions its body named. Every mint of this
-// daemon names permissions, so they are never nil in a request a provisioning mint made.
 type provisioningTokenRequest struct {
 	installation string
 	permissions  map[string]string
 }
 
-// provisioningInstallation is one owner's installation on the stand-in: the id installation
-// discovery gives for owner, what owner's account has granted the App (granted, which the
-// permissions read answers and every mint cuts its request down to), and how that installation's
-// token exchange answers a request, given the permissions its body named.
 type provisioningInstallation struct {
 	id      string
 	owner   string
@@ -43,13 +36,6 @@ type provisioningInstallation struct {
 	answer  func(w http.ResponseWriter, permissions map[string]string)
 }
 
-// provisioningGitHub is a GitHub stand-in over the App endpoints a provisioning mint calls —
-// installation discovery, the token exchange and the App's identity — with an installation of its
-// own per owner, and a record of every token request's body, so a test reads what each mint asked
-// for and not only what it got back. It is appmint_test.go's gitHubStandIn with that record
-// added, and the two answer a token request through the same pair of helpers (exchangeBody and
-// mintedToken); the boot tests' mints depend on gitHubStandIn's own answers, which stay as they
-// are.
 type provisioningGitHub struct {
 	tokens *appauth.Manager
 
@@ -57,8 +43,6 @@ type provisioningGitHub struct {
 	requests []provisioningTokenRequest
 }
 
-// requestsTo is the token requests the stand-in recorded for one installation, in the order they
-// arrived.
 func (g *provisioningGitHub) requestsTo(installation string) []provisioningTokenRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -71,8 +55,6 @@ func (g *provisioningGitHub) requestsTo(installation string) []provisioningToken
 	return requests
 }
 
-// provisioningStandIn serves installations and returns the stand-in, whose tokens is a real App
-// token manager pointed at it, the implement App id 1 and the review App id 2.
 func provisioningStandIn(t *testing.T, installations ...provisioningInstallation) *provisioningGitHub {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -106,8 +88,6 @@ func provisioningStandIn(t *testing.T, installations ...provisioningInstallation
 			github.requests = append(github.requests, provisioningTokenRequest{installation: id, permissions: permissions})
 			github.mu.Unlock()
 			installation.answer(w, permissions)
-		// The permissions read every mint makes before its exchange: what the owner's account
-		// has granted the App, which the request is cut down to (appauth's exchangeGranted).
 		case strings.HasPrefix(r.URL.Path, "/app/installations/"):
 			id := strings.TrimPrefix(r.URL.Path, "/app/installations/")
 			installation, known := byID[id]
@@ -136,9 +116,6 @@ func provisioningStandIn(t *testing.T, installations ...provisioningInstallation
 	return github
 }
 
-// exchangeBody is the permissions a token request's body named, nil where the body named none.
-// Every stand-in GitHub of this package answers from it, as GitHub answers a token request from
-// the body it was sent (mintedToken).
 func exchangeBody(t *testing.T, r *http.Request) map[string]string {
 	t.Helper()
 	body, err := io.ReadAll(r.Body)
@@ -168,42 +145,17 @@ func exchangeBody(t *testing.T, r *http.Request) map[string]string {
 	return permissions
 }
 
-// mintedToken answers an installation-wide token request with its requested permissions, as
-// GitHub's answer does. The stand-in's installation is installed on all its owner's repositories.
 func mintedToken(w http.ResponseWriter, token string, permissions map[string]string) {
-	// A map of strings always marshals, and json.Marshal sorts its keys.
 	held, _ := json.Marshal(permissions)
 	fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"repository_selection":"all","permissions":%s}`,
 		token, time.Now().Add(time.Hour).Format(time.RFC3339), held)
 }
 
-// provisioningRefusal is GitHub's 422 to a token request for a permission the installation is
-// not granted, which it answers by minting nothing rather than by leaving that permission out.
-// It carries no rate-limit signal, so appauth reads it as the narrowing refused
-// (ErrNarrowingRefused) rather than as GitHub's trouble.
 func provisioningRefusal(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusUnprocessableEntity)
 	fmt.Fprint(w, `{"message":"Validation Failed","errors":[{"resource":"Permission","code":"invalid"}]}`)
 }
 
-// The Sandbox runtime's provisioning token is a reading lease: implementTokens mints the
-// implement App's installation token on the owner of the repository the pod clones, narrowed to
-// the read lease's set cut to what the installation is granted — here contents, pull requests,
-// Actions, metadata, checks and commit statuses — each at read: reads alone, which is all a
-// clone, a fetch and a repository cache need (INFRA-1254, INFRA-513).
-// Four installations, one per case, so no case's mints or cached leases reach another's:
-//
-//   - one granted writeSet, an installation grant wider than the implement App's write set in
-//     statuses, less issues, security events and attestations: the one request names the reading
-//     set cut to that grant (readingSet) and no repository, and that token is served;
-//   - one not granted Actions: the mint asks for what the installation is granted of the reading
-//     set, so the one request leaves actions out and the adapter is served that token, with no
-//     second call;
-//   - one that refuses the reading request: the refusal is returned as it came and nothing else
-//     is minted: the App's own write token would be a wider credential, handed to the process
-//     that provisions a pod, so a refused reading lease fails the mint rather than hand it out;
-//   - one in GitHub's trouble (a 500): the error is returned as it came, with no second mint and
-//     nothing logged.
 func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 	t.Parallel()
 	const (
@@ -221,20 +173,14 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 	narrowRepo := ghrepo.MustParse(narrowOwner + "/legion")
 	refusedRepo := ghrepo.MustParse(refusedOwner + "/legion")
 	flakyRepo := ghrepo.MustParse(flakyOwner + "/legion")
-	// readingSet is the read lease's set cut to writeSet, which holds no issues and no
-	// attestations; withoutActions is the same cut to withoutActionsGranted.
 	readingSet := map[string]string{"contents": "read", "pull_requests": "read", "actions": "read",
 		"metadata": "read", "checks": "read", "statuses": "read"}
 	withoutActions := map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read",
 		"checks": "read", "statuses": "read"}
-	// writeSet is an installation grant wider than the implement App's write set in statuses,
-	// less issues, security events and attestations.
 	writeSet := map[string]string{"actions": "write", "checks": "read", "contents": "write",
 		"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 	withoutActionsGranted := map[string]string{"checks": "read", "contents": "write",
 		"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
-	// allRead is whether every permission a request named is a read, which is the reading
-	// request and never the write token's.
 	allRead := func(permissions map[string]string) bool {
 		for _, access := range permissions {
 			if access != "read" {
@@ -249,8 +195,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 			answer: func(w http.ResponseWriter, permissions map[string]string) {
 				mintedToken(w, "reading-lease", permissions)
 			}},
-		// An installation whose account has not granted the App Actions: the permissions read
-		// says so, and the mint leaves actions out of its request rather than be refused with it.
 		provisioningInstallation{id: narrowInstallation, owner: narrowOwner, granted: withoutActionsGranted,
 			answer: func(w http.ResponseWriter, permissions map[string]string) {
 				if permissions["actions"] != "" {
@@ -259,9 +203,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 				}
 				mintedToken(w, "narrowed-lease", permissions)
 			}},
-		// An installation that refuses the narrowed read — a grant that changed between the
-		// permissions read and the exchange reaches the adapter as a 422 — and would mint the
-		// App's own write token if asked, which the adapter never does.
 		provisioningInstallation{id: refusedInstallation, owner: refusedOwner, granted: writeSet,
 			answer: func(w http.ResponseWriter, permissions map[string]string) {
 				if allRead(permissions) {
@@ -276,13 +217,9 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 				fmt.Fprint(w, `{"message":"Server Error"}`)
 			}},
 	)
-	// The adapter as sandboxRuntime builds it, with the identity serving map of a deployment that
-	// configures no rename.
 	adapter := newImplementTokens(github.tokens, func(repo ghrepo.Repository) ghrepo.Repository { return repo })
 	ctx := context.Background()
 
-	// The request carries the reading permissions and no repository, and that token is what a pod
-	// clones with.
 	token, err := adapter.Token(ctx, readingRepo)
 	if err != nil || token != "reading-lease" {
 		t.Fatalf("the token for %s = %q, %v; want the reading lease", readingRepo, token, err)
@@ -295,8 +232,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 		t.Fatalf("the token request asked for %v, want %v", requests[0].permissions, readingSet)
 	}
 
-	// An installation not granted actions: the mint asks for what it is granted of the reading
-	// set, so the one request leaves actions out and the adapter is served that token.
 	token, err = adapter.Token(ctx, narrowRepo)
 	if err != nil || token != "narrowed-lease" {
 		t.Fatalf("the token for %s = %q, %v; want the lease narrowed past actions", narrowRepo, token, err)
@@ -309,8 +244,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 		t.Fatalf("the token request asked for %v, want %v: the reading set without actions", requests[0].permissions, withoutActions)
 	}
 
-	// An installation that refuses the reading request: the refusal is the adapter's answer, and
-	// the one request is all GitHub is asked.
 	token, err = adapter.Token(ctx, refusedRepo)
 	if !appauth.NarrowingRefused(err) || token != "" {
 		t.Fatalf("the token for %s = %q, %v; want the refusal returned and no token", refusedRepo, token, err)
@@ -323,7 +256,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 		t.Fatalf("the token request asked for %v, want the reading set %v", requests[0].permissions, readingSet)
 	}
 
-	// GitHub's trouble is returned as it came, and no second mint is made.
 	token, err = adapter.Token(ctx, flakyRepo)
 	var transient *appauth.TransientError
 	if !errors.As(err, &transient) || token != "" {
@@ -343,7 +275,6 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 	}
 }
 
-// Provisioning two repositories on the same owner reuses one installation-wide reading lease.
 func TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories(t *testing.T) {
 	t.Parallel()
 	grant := map[string]string{"contents": "write", "metadata": "read"}
@@ -369,10 +300,6 @@ func TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories(t *test
 	}
 }
 
-// A 422 carrying GitHub's rate limit is GitHub's trouble and not its answer about the
-// installation, and the adapter tells the two apart so that a caller reading its failure reads
-// a rate limit as nothing about what the account grants: the trouble is returned as it came,
-// and the next provisioning asks again.
 func TestARateLimited422OfTheProvisioningReadIsNoFallbackToTheWriteToken(t *testing.T) {
 	t.Parallel()
 	const (
@@ -386,7 +313,6 @@ func TestARateLimited422OfTheProvisioningReadIsNoFallbackToTheWriteToken(t *test
 	github := provisioningStandIn(t,
 		provisioningInstallation{id: limitedInstallation, owner: limitedOwner, granted: writeSet,
 			answer: func(w http.ResponseWriter, _ map[string]string) {
-				// GitHub's secondary rate limit, which it answers 422 to a token request with.
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
 			}},

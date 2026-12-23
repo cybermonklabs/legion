@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// A read that GitHub answers not at all, a timeout or a dropped connection, is a GitHub fault as a
-// 5xx is: it is served from the answer kept in the last ten minutes, with its Age and one WARN line
-// that names the read's error, and the kept answer survives it, so a GitHub 5xx after it still
-// serves that answer. With no kept answer it stays 502 GITHUB_UPSTREAM, whose text says the read
-// failed.
 func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -46,8 +41,6 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 			var status atomic.Int32
 			status.Store(http.StatusOK)
 			fake.read = func(w http.ResponseWriter, r *http.Request) {
-				// While failing, every request fails, so the transport's own retry of a dropped
-				// connection fails too.
 				if failing.Load() {
 					tc.fail(w, r)
 					return
@@ -87,7 +80,6 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 				t.Errorf("WARN lines %q, want one kept-answer line with age_seconds=30 that names the read's error", warnings)
 			}
 
-			// The failed read neither removed nor revalidated the kept answer.
 			failing.Store(false)
 			status.Store(http.StatusInternalServerError)
 			now = now.Add(10 * time.Second)
@@ -96,9 +88,6 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 	}
 }
 
-// A repository whose App installation is suspended is a fact of the request, as one with no
-// installation is: 404 GITHUB_APP_NOT_INSTALLED, whose text says the installation is suspended,
-// answered with no new installation lookup for proxyAbsentWindow and looked up again after it.
 func TestASuspendedInstallationIsA404GitHubAppNotInstalledAndRemembered(t *testing.T) {
 	var lookups atomic.Int32
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

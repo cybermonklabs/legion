@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// Each rule's boot line names the issuer through redact.URL: an issuer holding a made-up token in
-// its query, its fragment or, percent-encoded, its path prints none of it. oidc.IssuerRefusal
-// refuses the first two at boot; the line holds whatever it is given. A plain issuer is named as
-// written.
 func TestEachRulesBootLineNamesNoCredentialOfTheIssuer(t *testing.T) {
 	const token = "madeUpIssuerToken0123456789"
 	rules := map[string]SignInRule{"the domain rule": DomainRule{Domain: "example.com"}, "the group rule": GroupRule{Group: "dispatch-members"}}

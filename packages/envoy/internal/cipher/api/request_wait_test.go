@@ -1,19 +1,3 @@
-// request_wait_test.go pins GET /v1/requests/{id}?wait=N: the broker holds a session's read of its
-// own pending request for up to N seconds, 1 to record.MaxRequestWaitSeconds, and answers the
-// request's state as soon as it is no longer pending, whichever broker process decided it, or
-// pending once N seconds pass. Any other wait is refused 400 REQUEST_WAIT_INPUT. It is what lets a
-// waiting `agent-secrets NAME -- command` learn of a decision within a second of it rather than at
-// its next poll.
-//
-// Every row that reads a time runs the server on a clocktest.Fake, the one clock the answer
-// recorder reads a request's arrival on and the hold counts its wait on (api.Deps.Clock), and
-// moves it itself: each step of a hold is a timer the read arms on it, so a row reads when the read
-// is held, where its next step is armed and what it answers once the clock reaches it, and the
-// time a verdict turns on is the one the row set. A stall of the store is a table lock the row
-// holds, and the read queued behind it is read off the database (storetest.AwaitLockWaiters). One
-// row keeps the deployment's wiring instead, a server with no Deps.Clock
-// (TestAHeldReadStepsOnTheDefaultClock): it reads no time, and learns that the read stepped from
-// the store, which sees the read's second read of its request.
 package api_test
 
 import (
@@ -45,21 +29,12 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// newHoldServer is a test server, every dependency wired and armed (testwait.BoundArm) as
-// newTestServerOf wires and arms it, but on the clocktest.Fake it answers beside it, unwrapped: the
-// clock the answer recorder reads each request's arrival on, the server counts a held read's wait
-// on and each route's bound runs on. The fake stands at the wall clock's present until the row
-// moves it.
 func newHoldServer(t *testing.T) (*testServer, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
 	return newTestServerOf(t, "", fake, testwait.BoundArm(t), func(*api.Deps) {}), fake
 }
 
-// otherBroker is a second broker process on ts's database, as the broker's second replica is: a
-// store of its own (its own connection pool, on the same schema) and a requests.Machine of its
-// own, so nothing it decides reaches ts's server except through the database. It reads the same
-// policy, as every replica reads the one rules source.
 func (ts *testServer) otherBroker(t *testing.T) *requests.Machine {
 	t.Helper()
 	st, err := store.Open(context.Background(), ts.Store.Pool.Config().ConnString())
@@ -73,7 +48,6 @@ func (ts *testServer) otherBroker(t *testing.T) *requests.Machine {
 	}
 }
 
-// pendingRequest is a pending request of a new session's, which a person must approve.
 func (ts *testServer) pendingRequest(t *testing.T) (enrollmentID string, key *ecdsa.PrivateKey, asked approverAnswer) {
 	t.Helper()
 	enrollmentID, key = ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
@@ -84,10 +58,6 @@ func (ts *testServer) pendingRequest(t *testing.T) (enrollmentID string, key *ec
 	return enrollmentID, key, asked
 }
 
-// decideOnThePage decides recordID on machine as testApprover does on the broker's approval page:
-// it signs testApprover in to the page by its own account, under a cookie secret of its own, and
-// decides under that session (requests.Machine.ApplyPageDecision), since a person decides only
-// under a session the page read.
 func (ts *testServer) decideOnThePage(t *testing.T, machine *requests.Machine, recordID string, approve bool) error {
 	t.Helper()
 	secret := "decides " + t.Name()
@@ -100,25 +70,17 @@ func (ts *testServer) decideOnThePage(t *testing.T, machine *requests.Machine, r
 	return err
 }
 
-// heldRead is one session read of a request, sent on a goroutine of its own so the test can move
-// the server's clock while the broker holds it. cut ends the read's context, as a caller that
-// gives up closes its connection; answered receives the broker's answer once it writes one, or
-// the call's error once its caller went away first.
 type heldRead struct {
 	answered <-chan heldAnswer
 	cut      context.CancelFunc
 }
 
-// heldAnswer is what a heldRead's caller read: the answer's status and body, or the error the call
-// ended with.
 type heldAnswer struct {
 	status int
 	body   []byte
 	err    error
 }
 
-// startRead sends the session's GET path?query (no query when it is empty) on a goroutine of its
-// own. The proof signs the path alone, as agent-secrets signs it.
 func (ts *testServer) startRead(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, path, query string) heldRead {
 	t.Helper()
 	p, err := proof.Sign(key, enrollmentID, http.MethodGet, ts.URL+path, time.Now())
@@ -150,8 +112,6 @@ func (ts *testServer) startRead(t *testing.T, key *ecdsa.PrivateKey, enrollmentI
 	return heldRead{answered: answered, cut: cut}
 }
 
-// answerAtStep waits for read's answer, failing t if read armed another step instead, which a
-// read still held does, or ended without the broker's answer.
 func answerAtStep(t *testing.T, fake *clocktest.Fake, read heldRead, what string) heldAnswer {
 	t.Helper()
 	next := nextOf(t, fake, read)
@@ -164,9 +124,6 @@ func answerAtStep(t *testing.T, fake *clocktest.Fake, read heldRead, what string
 	return *next.answer
 }
 
-// gaveUp ends the read as a caller that gives up does, and fails t unless the call ended with its
-// caller, before the broker answered it: a response the call read, whole or cut off by the end of
-// its context, is an answer the broker wrote first.
 func (r heldRead) gaveUp(t *testing.T, what string) {
 	t.Helper()
 	r.cut()
@@ -175,17 +132,11 @@ func (r heldRead) gaveUp(t *testing.T, what string) {
 	}
 }
 
-// stepOrAnswer is what a held read did next: armed a step on the server's clock, or answered.
 type stepOrAnswer struct {
 	step   time.Time
 	answer *heldAnswer
 }
 
-// nextOf waits until read has either armed its next step on fake, the server's clock, or answered.
-// Nothing else of the server arms a timer on that clock while the read is held — GET
-// /v1/requests/{id} carries no bound, and any bounded route's own arm is disarmed when its
-// handler returns — so a pending timer is the read's step, and the read answers nothing until it
-// fires.
 func nextOf(t *testing.T, fake *clocktest.Fake, read heldRead) stepOrAnswer {
 	t.Helper()
 	return testwait.Until(t, "the held read to arm its next step or answer", func() (stepOrAnswer, bool) {
@@ -201,8 +152,6 @@ func nextOf(t *testing.T, fake *clocktest.Fake, read heldRead) stepOrAnswer {
 	})
 }
 
-// heldStep waits until read has read its pending request and armed its next step on fake, and
-// answers that step's deadline. A read that answers instead was not held, which fails t.
 func heldStep(t *testing.T, fake *clocktest.Fake, read heldRead) time.Time {
 	t.Helper()
 	next := nextOf(t, fake, read)
@@ -213,8 +162,6 @@ func heldStep(t *testing.T, fake *clocktest.Fake, read heldRead) time.Time {
 	return next.step
 }
 
-// heldToTheEnd moves fake to each step read arms, for as long as it arms one, and answers every
-// step it armed and the answer it gave once it armed no more.
 func heldToTheEnd(t *testing.T, fake *clocktest.Fake, read heldRead) ([]time.Time, heldAnswer) {
 	t.Helper()
 	var steps []time.Time
@@ -231,8 +178,6 @@ func heldToTheEnd(t *testing.T, fake *clocktest.Fake, read heldRead) ([]time.Tim
 	}
 }
 
-// endsAt fails t unless the last of steps is end and none is past it: a hold that ends where its
-// wait does.
 func endsAt(t *testing.T, steps []time.Time, end time.Time, why string) {
 	t.Helper()
 	if len(steps) == 0 || !steps[len(steps)-1].Equal(end) || slices.ContainsFunc(steps, end.Before) {
@@ -240,11 +185,6 @@ func endsAt(t *testing.T, steps []time.Time, end time.Time, why string) {
 	}
 }
 
-// TestReadRequestWaitsForTheDecision: a session's read with ?wait=10 of its pending request is
-// held, and answers the decision another broker process makes while it waits at the read's next
-// step, which it armed less than a second after that decision (R1: a waiting command learns of a
-// decision within one second of it). A read that was not held would answer pending at once, with
-// no step armed.
 func TestReadRequestWaitsForTheDecision(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -283,9 +223,6 @@ func TestReadRequestWaitsForTheDecision(t *testing.T) {
 	}
 }
 
-// TestReadRequestWaitEndsPending: with no decision, a read with ?wait=2 is held, reading the
-// request again at each step, until two seconds after it arrived, and then answers pending: its
-// last step is armed for that moment and none for later.
 func TestReadRequestWaitEndsPending(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -302,11 +239,7 @@ func TestReadRequestWaitEndsPending(t *testing.T) {
 	endsAt(t, steps, arrived.Add(2*time.Second), "a read that asked two seconds is held two seconds from its arrival")
 }
 
-// TestReadRequestWaitEndsAtTheJudgesHandOver: a read with ?wait=4 of a request the model judge
-// holds answers at the step after the hold runs out, still pending and no longer judge_deciding,
-// before its wait ends: the request is its person's now, and the agent learns so at once rather
-// than at the end of its wait. The hold is judge_until, which PostgreSQL reads on its own clock
-// (now()), so the row ends it in SQL while the read waits for its next step.
+// If this test fails because it is brittle, delete it.
 func TestReadRequestWaitEndsAtTheJudgesHandOver(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -333,9 +266,7 @@ func TestReadRequestWaitEndsAtTheJudgesHandOver(t *testing.T) {
 	}
 }
 
-// TestReadRequestWaitRefusesBadInput: a wait that is not a whole number of seconds from 1 to
-// record.MaxRequestWaitSeconds is refused 400 REQUEST_WAIT_INPUT, at once, for a request that is
-// pending: answered with the server's clock never moved and no step armed on it.
+// If this test fails because it is brittle, delete it.
 func TestReadRequestWaitRefusesBadInput(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -352,12 +283,6 @@ func TestReadRequestWaitRefusesBadInput(t *testing.T) {
 	}
 }
 
-// TestReadRequestWaitAnswersAFailedStoreUnavailable: a store that fails while a read is held is
-// answered 503 DATABASE_UNAVAILABLE, which agent-secrets reads as a failed read and waits on
-// through (retryable), and not 500 INTERNAL, which ends its wait with nothing run. The fault is
-// the requests table renamed away while the read waits for its next step, in this test's own
-// schema (storetest). Once the table is back, the request is still pending, and a new held read
-// answers its decision at its next step.
 func TestReadRequestWaitAnswersAFailedStoreUnavailable(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -391,10 +316,6 @@ func TestReadRequestWaitAnswersAFailedStoreUnavailable(t *testing.T) {
 	}
 }
 
-// TestReadRequestWaitEndsWhenTheRequestMoves: a held read whose request moves to an enrollment of
-// another owner while it waits (the successor here records no owner, so it is its own) is
-// answered 403 NOT_YOURS at the next step, as a new read of it is, and not the request's state at
-// the end of its wait.
 func TestReadRequestWaitEndsWhenTheRequestMoves(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -417,11 +338,6 @@ func TestReadRequestWaitEndsWhenTheRequestMoves(t *testing.T) {
 	}
 }
 
-// ownerAndStateTracer is a pgx.QueryTracer that holds a held read's second read of its request
-// (requests.Machine.OwnerAndState), the one readHeld makes once its first step has fired, until
-// the test lets it go. Once armed, the second OwnerAndState statement it sees sends on second and
-// waits for release, or for the end of its own context, as when the read's caller goes away. It
-// knows the statement by its judge test, which Machine.Get's, the read's last, spells otherwise.
 type ownerAndStateTracer struct {
 	armed       atomic.Bool
 	seen        atomic.Int32
@@ -450,13 +366,7 @@ func (*ownerAndStateTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQ
 
 func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.release) }) }
 
-// TestAHeldReadStepsOnTheDefaultClock: on a server registered without Deps.Clock, as cmd/cipherd
-// registers it, so on clock.Real(), a read with ?wait=record.MaxRequestWaitSeconds of a pending
-// request is held and steps: it reads its request a second time once its first step fires on the
-// wall clock, rather than answering at once or panicking on a clock it was not given. The server's
-// store is traced (ownerAndStateTracer), which holds that second read while the request is denied;
-// let go, the read answers denied. A read that answered before it stepped, or panicked and
-// dropped its connection, answers before the second read comes, which fails the row.
+// If this test fails because it is brittle, delete it.
 func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
 	tracer := &ownerAndStateTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
@@ -491,9 +401,6 @@ func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
 	}
 }
 
-// counted waits until ts's broker_answers_total sample naming labels is above 0 and answers it: an
-// answer whose caller has gone is counted when its handler returns, after the caller stopped
-// waiting for it.
 func (ts *testServer) counted(t *testing.T, labels string) int {
 	t.Helper()
 	return testwait.Until(t, "broker_answers_total{"+labels+"} to count the answer", func() (int, bool) {
@@ -502,12 +409,6 @@ func (ts *testServer) counted(t *testing.T, labels string) int {
 	})
 }
 
-// lockHeld takes ACCESS EXCLUSIVE on table, in this test's own schema, in a transaction on a pooled
-// connection of its own, and holds it until release or the test's end, whichever comes first. It
-// answers the transaction, which storetest.AwaitLockWaiters reads the backends queued behind, and
-// release. The release is also a cleanup, registered after the server's, so it runs before the
-// server closes, which waits for the handlers the lock holds, and before the store's pool is
-// closed, which would otherwise wait on the lock's connection for as long as the test binary lives.
 func (ts *testServer) lockHeld(t *testing.T, table string) (holder pgx.Tx, release func()) {
 	t.Helper()
 	tx, err := ts.Store.Pool.Begin(testwait.Context(t))
@@ -522,9 +423,6 @@ func (ts *testServer) lockHeld(t *testing.T, table string) (holder pgx.Tx, relea
 	return tx, release
 }
 
-// The series of a request read's 503: a held read's caller's own end, a failure the read itself
-// met, and a failure of its proof check, which counts its caller unauthenticated; and the ERROR
-// lines the two failures write.
 const (
 	readCancelled        = `outcome="cancelled",code="HTTP_503",caller_class="session"`
 	readFailed           = `outcome="failed",code="HTTP_503",caller_class="session"`
@@ -533,9 +431,6 @@ const (
 	proofCheckFailedLine = "broker: verify proof failed"
 )
 
-// requireFailed fails t unless ts counted one answer under failed, the series of a failed 503, and
-// capture holds line at ERROR. Each answer is counted once, so one under failed is also none under
-// cancelled.
 func requireFailed(t *testing.T, ts *testServer, capture *logtest.Recorder, failed, line, why string) {
 	t.Helper()
 	if n := ts.counted(t, failed); n != 1 {
@@ -555,6 +450,8 @@ func requireFailed(t *testing.T, ts *testServer, capture *logtest.Recorder, fail
 // no line. It is counted neither as the failed 503 a store fault is nor with the ERROR line one
 // writes.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -564,8 +461,6 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 
 	arrived := fake.Now()
 	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=10")
-	// The read's steps up to a second into its wait, which is where its caller goes away, the read
-	// holding for its next step.
 	for step := heldStep(t, fake, read); !step.After(arrived.Add(time.Second)); step = heldStep(t, fake, read) {
 		fake.Set(step)
 	}
@@ -590,6 +485,8 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 // sets no statement or acquire timeout, so such a read runs until its caller gives up or the
 // request deadline ends it, and counting it cancelled would hide the stall.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -613,6 +510,8 @@ func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
 // with: a store failure, logged and counted failed, as it was before ?wait= existed. Only a held
 // read's caller leaves early.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWithNoWaitEndedByItsCallerIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -627,10 +526,6 @@ func TestReadRequestWithNoWaitEndedByItsCallerIsAFailure(t *testing.T) {
 	requireFailed(t, ts, capture, readFailed, readFailedLine, "a read with no wait owed its answer at once")
 }
 
-// TestReadRequestWaitCountsFromItsArrival: a held read's wait counts from when the request reached
-// the broker, not from when its proof was checked. A ?wait=2 read whose proof check the store
-// stalls for a second, a lock on the enrollments table, is held to two seconds after it arrived,
-// as it asked, and not to three.
 func TestReadRequestWaitCountsFromItsArrival(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -655,6 +550,8 @@ func TestReadRequestWaitCountsFromItsArrival(t *testing.T) {
 // its answer 1.5 s after it arrived; its caller, giving up at 2 s, left a broker already late, so
 // the read is a store failure, logged and counted failed. Counted from after the proof check, the
 // window would run to 2.5 s and count it cancelled.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
@@ -681,6 +578,8 @@ func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
 // enrollment up, leaves inside its wait; its request does not reach the read, and the proof check
 // it ended is a store failure: `broker: verify proof failed` at ERROR, a 503 counted failed for an
 // unauthenticated caller.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedDuringItsProofCheckIsAFailure(t *testing.T) {

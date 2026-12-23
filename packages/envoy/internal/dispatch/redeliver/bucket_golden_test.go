@@ -16,25 +16,36 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+func TestRedeliveryStateOpensWithThreeReplicas(t *testing.T) {
+	t.Parallel()
+	const copies = 3
+	cluster := testnats.StartCluster(t, copies)
+	conn := testnats.Connect(t, cluster.URL())
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := redeliver.OpenState(t.Context(), conn, js, copies); err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, js, "KV_"+bus.WebhookRedeliveryBucket, copies)
+}
 
 var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-golden.json from the bucket TestTheRedeliveryBucketKeepsItsFormat builds")
 
-// bucketGolden is the redelivery bucket as today's sweep leaves it, from this package's directory:
-// an object of every key the bucket holds, sorted, each value that is a JSON object as that object
-// and any other value as a JSON string of its bytes. Envoy intake takes the bucket over from the
-// sweep and reads its format from this file and from the package comment (doc.go), which carries
-// the rules the bytes do not.
 const bucketGolden = "testdata/bucket-golden.json"
 
 const rewriteBucketGolden = "go -C packages/envoy test -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
 
-// The deliveries of the golden, one for each state a record takes, by GUIDs fixed in the shape
-// GitHub gives an X-GitHub-Delivery.
 const (
 	goldenOpenGUID      = "10000000-0000-4000-8000-000000000001"
 	goldenBackoffGUID   = "20000000-0000-4000-8000-000000000002"
@@ -44,15 +55,8 @@ const (
 	goldenUndoneGUID    = "60000000-0000-4000-8000-000000000006"
 )
 
-// goldenStart is the moment the test's clock is set to before its first sweep. Every time the
-// bucket holds is read off that clock, so the golden is the same bytes on every run. Its seconds
-// are not zero, so the index keys show the minute they are truncated to.
 var goldenStart = time.Date(2026, time.January, 15, 10, 0, 30, 0, time.UTC)
 
-// goldenState is one record of the golden: the members it holds and the members it lacks, which
-// is what makes it the state it is named for, and whether its delivery member is the zero
-// githubapp.Delivery, which names no delivery. Every record that holds pending names an index
-// entry the bucket holds, an open record's and an undone first claim's alike.
 type goldenState struct {
 	name            string
 	guid            string
@@ -74,20 +78,6 @@ var goldenStates = []goldenState{
 	},
 }
 
-// TestTheRedeliveryBucketKeepsItsFormat holds the bucket today's sweep writes to
-// testdata/bucket-golden.json: one record in each state (open and due with no next_attempt_at, in
-// backoff with a next_attempt_at, claimed in_flight, delivered, expired, and a first claim undone
-// at a rate limit), the index entry each record names, the open records' and the undone claim's,
-// the cursor marked indexed and the back-fill marker. Each key is compared exactly, and each value
-// as JSON with its members in any order, so a change of a member's name, type or default, or of
-// the key layout, fails here until the same change rewrites the golden: rewriteBucketGolden.
-//
-// The sweep reaches every state itself, on the harness's GitHub and a clock set to goldenStart:
-// the open record is a claim a sweeper died under, claimed again once void and put back as it was
-// when GitHub rate-limited the request (undoClaim), which is the one way the sweep leaves an open
-// record with no next request; the undone first claim is the record undoClaim puts back when
-// GitHub rate-limits the first request for a delivery the bucket held no record of: the zero
-// record, whose zero delivery names no delivery, with the claim's index entry.
 func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -99,14 +89,9 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		return http.StatusOK
 	})
 
-	// 10:00:30. The first sweep writes the back-fill marker, claims the open delivery and dies
-	// before its request.
 	h.fail(goldenOpenGUID, http.StatusServiceUnavailable, time.Minute)
 	h.sweepAndDie(false)
 
-	// 10:00:40. A sweep asks for three more deliveries. GitHub answers the backoff delivery's
-	// request with another failed attempt, the delivered one's with an OK attempt, and the expired
-	// one's with a 404. The attempts are recorded oldest first, as GitHub lists them newest first.
 	h.clock.Set(goldenStart.Add(10 * time.Second))
 	expired := h.fail(goldenExpiredGUID, http.StatusServiceUnavailable, time.Minute)
 	h.fail(goldenDeliveredGUID, http.StatusServiceUnavailable, time.Minute)
@@ -119,14 +104,10 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenExpiredGUID:   redeliver.Expired,
 	})
 
-	// 10:00:50. The claimed delivery's attempt is the newest listed, so it is the first request
-	// of the next sweep, whose sweeper dies after its claim.
 	h.clock.Set(goldenStart.Add(20 * time.Second))
 	h.fail(goldenClaimedGUID, http.StatusServiceUnavailable, 5*time.Second)
 	h.sweepAndDie(false)
 
-	// 10:01:00. A complete sweep closes the delivered record on GitHub's OK attempt and writes
-	// the cursor. Both claims still stand.
 	h.clock.Set(goldenStart.Add(30 * time.Second))
 	report := h.sweep(redeliver.Options{})
 	requireGoldenOutcomes(t, "the sweep at 10:01:00", report, map[string]redeliver.Outcome{
@@ -140,9 +121,6 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		t.Fatalf("the sweep at 10:01:00 is not complete, so it wrote no cursor: %+v", report)
 	}
 
-	// 10:01:40. The open delivery's claim, made at 10:00:30, is void; the claimed delivery's, made
-	// at 10:00:50, still stands. The sweep claims the open delivery again, GitHub rate-limits the
-	// request, and the sweep puts the record back as it was before this claim.
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 	requireGoldenOutcomes(t, "the sweep at 10:01:40", h.sweep(redeliver.Options{}), map[string]redeliver.Outcome{
@@ -153,12 +131,6 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		goldenExpiredGUID:   redeliver.Closed,
 	})
 
-	// 10:01:50. A delivery fails that the bucket holds no record of. Its attempt is the newest
-	// listed, so its first request is the sweep's first. The limits the last sweep recorded are
-	// passed on the database's clock (PassLimits), and GitHub still rate-limits every request, so
-	// the sweep undoes its claim, putting back the record it read before it -- none, so the zero
-	// record -- with the claim's index entry (undoClaim), and stops there: no other delivery is
-	// decided and no cursor is written.
 	h.clock.Set(goldenStart.Add(claimDeadline + 20*time.Second))
 	h.fail(goldenUndoneGUID, http.StatusServiceUnavailable, 5*time.Second)
 	if slices.Contains(h.keys(), "guid."+goldenUndoneGUID) {
@@ -216,8 +188,6 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	}
 }
 
-// requireGoldenOutcomes fails the test unless each delivery of want had its outcome in report:
-// the sweep reached the state the golden's step is for.
 func requireGoldenOutcomes(t *testing.T, step string, report redeliver.Report, want map[string]redeliver.Outcome) {
 	t.Helper()
 	for _, state := range goldenStates {
@@ -231,9 +201,6 @@ func requireGoldenOutcomes(t *testing.T, step string, report redeliver.Report, w
 	}
 }
 
-// bucketValues is every key the state bucket holds with its value, read through the scan every
-// listing of the bucket goes through (kvwatch.ScanExistingKeys). A deleted key is left out, as the
-// scan hands its visitor no delete or purge marker.
 func (h *harness) bucketValues() map[string][]byte {
 	h.t.Helper()
 	held := map[string][]byte{}
@@ -246,11 +213,6 @@ func (h *harness) bucketValues() map[string][]byte {
 	return held
 }
 
-// requireGoldenStates checks that got, the bucket as its scan read it (bucketValues), holds what
-// the golden is meant to pin: the record of each state under its key guid.<GUID>, the undone
-// first claim's with the zero githubapp.Delivery as its delivery; the index entry every record
-// that holds pending names, open or not, and no entry that no record names; and the cursor, under
-// its key cursor and marked indexed.
 func (h *harness) requireGoldenStates(got map[string]any) {
 	h.t.Helper()
 	zeroDelivery, err := json.Marshal(githubapp.Delivery{})
@@ -307,9 +269,6 @@ func (h *harness) requireGoldenStates(got map[string]any) {
 	}
 }
 
-// goldenValue is a value of the bucket as the golden holds it: one that is a JSON object as that
-// object, its numbers as written (a delivery's id passes float64's exact range), and any other --
-// an index entry's, which is empty -- as a string of its bytes.
 func goldenValue(value []byte) any {
 	if trimmed := bytes.TrimSpace(value); len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed) {
 		decoder := json.NewDecoder(bytes.NewReader(trimmed))
@@ -322,10 +281,6 @@ func goldenValue(value []byte) any {
 	return string(value)
 }
 
-// bucketDiffs names each difference between the golden, want, and the bucket, got: a key one of
-// them holds and the other does not, and in a value each member, by its JSON path from the
-// value's root ($), that one holds and the other does not or that the two hold with another type
-// or value. A value the golden holds as a string is the bucket's bytes, compared byte for byte.
 func bucketDiffs(want, got map[string]any) []string {
 	var diffs []string
 	for _, key := range sortedUnion(want, got) {
@@ -376,8 +331,6 @@ func valueDiffs(key, path string, want, got any) []string {
 		}
 		return diffs
 	default:
-		// A scalar is a json.Number, a string, a bool or nil, all comparable, and two of another
-		// type are unequal.
 		if want == got {
 			return nil
 		}
@@ -403,7 +356,6 @@ func sortedUnion[V any](a, b map[string]V) []string {
 	return keys
 }
 
-// shownGolden is a value as JSON, so a number and a string of the same digits read apart.
 func shownGolden(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {

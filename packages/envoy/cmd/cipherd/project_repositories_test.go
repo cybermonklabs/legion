@@ -1,8 +1,3 @@
-// project_repositories_test.go drives GET /v1/project-repositories on the REAL compiled broker,
-// over HTTP, on a real Postgres, with the edge listener's entry read from BROKER_NATS_SERVICES and
-// Dispatch's answer read through BROKER_PROJECT_REPOSITORIES_URL and its token file, as a
-// deployment sets them: what cmd/cipherd wires, and not only what the API package does with what
-// it is given.
 package main
 
 import (
@@ -20,22 +15,10 @@ import (
 	"github.com/sjawhar/envoy/testport"
 )
 
-// edgeListenerAccount is the ServiceAccount BROKER_NATS_SERVICES lists as the edge listener of
-// PRIV.
 const edgeListenerAccount = "system:serviceaccount:example-ns:example-edge-listener"
 
-// edgeGoogleAccount is the Google service account BROKER_NATS_SERVICES lists as the edge listener
-// of PRIV on a VM.
 const edgeGoogleAccount = "example-edge@example-project.iam.gserviceaccount.com"
 
-// TestTheBrokerBinaryRelaysAnEdgeListenersRepositories: the edge listener BROKER_NATS_SERVICES
-// lists for PRIV is answered PRIV's list as the Dispatch at BROKER_PROJECT_REPOSITORIES_URL answers
-// it, presenting the bearer of BROKER_PROJECT_REPOSITORIES_TOKEN_FILE (the stand-in refuses any
-// other, which the broker answers 503); the Envoy listener, listed in both BROKER_NATS_SERVICES and
-// BROKER_API_ACCOUNTS, is refused; a Dispatch that is down is 503 REPOSITORIES_UNKNOWN; and a
-// broker with no BROKER_PROJECT_REPOSITORIES_URL answers the same edge listener 503
-// REPOSITORIES_UNKNOWN, whether or not BROKER_PROJECT_ACCESS_URL names the same Dispatch, so the
-// answers come from the repositories settings' wiring and not from the route alone.
 func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -68,10 +51,6 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 	}
 }
 
-// TestTheBrokerBinaryAnswersAnEdgeListenerWithNoAuthService: a broker that runs no NATS auth
-// service (no BROKER_NATS_URLS, no seeds), as the first deployment's does, records the service
-// off with the one edge listener it read from BROKER_NATS_SERVICES, and answers that edge
-// listener of PRIV its list, asking Dispatch once.
 func TestTheBrokerBinaryAnswersAnEdgeListenerWithNoAuthService(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -88,11 +67,6 @@ func TestTheBrokerBinaryAnswersAnEdgeListenerWithNoAuthService(t *testing.T) {
 	}
 }
 
-// TestTheBrokerBinaryAnswersAGoogleEdgeListener: an edge listener on a VM, whose entry names a
-// Google account, is the broker's only Google caller: no BROKER_API_ACCOUNTS entry and no VM
-// service name one. The broker still starts with BROKER_GOOGLE_OIDC_AUDIENCE, builds the Google
-// verifier through its own boot, and answers that edge listener's identity token PRIV's list; a
-// Google account no entry names is 403 NOT_AN_EDGE_LISTENER.
 func TestTheBrokerBinaryAnswersAGoogleEdgeListener(t *testing.T) {
 	t.Parallel()
 	google := oidctest.New(t)
@@ -113,13 +87,6 @@ func TestTheBrokerBinaryAnswersAGoogleEdgeListener(t *testing.T) {
 	}
 }
 
-// TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList: the broker of
-// TestTheBrokerBinaryAnswersAGoogleEdgeListener, with a Kubernetes edge listener's entry beside
-// the Google one and BROKER_K8S_OIDC_AUDIENCE listing two audiences. The Kubernetes edge listener's
-// token of the second listed audience is answered PRIV's list, and so is the Google edge
-// listener's identity token: the list's verifier finds that token of another issuer
-// (oidc.ErrIssuer), which is the one answer on which the broker hands a token on to its Google
-// verifier, as it does beside one audience.
 func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T) {
 	t.Parallel()
 	google := oidctest.New(t)
@@ -138,8 +105,6 @@ func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T)
 	requirePRIVsRepositories(t, "the Google edge listener of PRIV", status, answer)
 }
 
-// requirePRIVsRepositories fails unless the answer is 200 about PRIV with its list, acme/pub and
-// acme/two in that order; who says whose call it answered.
 func requirePRIVsRepositories(t *testing.T, who string, status int, answer map[string]any) {
 	t.Helper()
 	repositories, _ := answer["repositories"].([]any)
@@ -148,11 +113,6 @@ func requirePRIVsRepositories(t *testing.T, who string, status int, answer map[s
 	}
 }
 
-// edgeIdentityToken is the Google identity token an edge listener on a VM presents as account,
-// minted for the broker's machine audience with its address verified. It was issued five seconds
-// ago, so it lives about an hour and five seconds from its issue, well inside the hour and the
-// proof skew the broker allows an identity token; the iat of oidctest's Claims, a minute ago,
-// would put it on that bound.
 func edgeIdentityToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account string) string {
 	t.Helper()
 	claims := google.Claims(account, machineAudience)
@@ -162,17 +122,10 @@ func edgeIdentityToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key,
 	return google.Mint(t, key, claims)
 }
 
-// edgeRig is what the brokers of these tests read: a stand-in of Dispatch's access routes where
-// PRIV's issues resolve to acme/pub and acme/two, and the cluster issuer whose tokens they take,
-// with its signing key.
 type edgeRig struct {
-	dispatch *projectaccesstest.Server
-	cluster  *oidctest.Issuer
-	key      *oidctest.Key
-	// base is a broker's settings but its BROKER_NATS_* and Dispatch ones; repositories is
-	// BROKER_PROJECT_REPOSITORIES_URL and BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and access
-	// BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, each naming dispatch and a
-	// file holding the one bearer it takes.
+	dispatch                   *projectaccesstest.Server
+	cluster                    *oidctest.Issuer
+	key                        *oidctest.Key
 	base, repositories, access []string
 }
 
@@ -208,7 +161,6 @@ func newEdgeRig(t *testing.T) edgeRig {
 	return rig
 }
 
-// env is a broker's environment: the rig's base settings, then each of more in turn.
 func (r edgeRig) env(more ...[]string) []string {
 	env := append([]string{}, r.base...)
 	for _, settings := range more {
@@ -217,9 +169,6 @@ func (r edgeRig) env(more ...[]string) []string {
 	return env
 }
 
-// natsCalloutEnv is the NATS auth service's settings for a broker whose hub is not up: an address
-// that refuses every dial (the service connects in the background and retries), the three seeds,
-// and services as BROKER_NATS_SERVICES, for the cluster audience a service's NATS token carries.
 func natsCalloutEnv(t *testing.T, services string) []string {
 	t.Helper()
 	dir := t.TempDir()

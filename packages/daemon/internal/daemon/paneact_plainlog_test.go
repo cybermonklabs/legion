@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A caller of PaneAct that hands it plain loggers still logs a bounded part of what the act's
-// helper wrote, since the bound is PaneAct's own: of a helper that writes more log lines than the
-// daemon relays of one act, each longer than it logs of a line, the first LinesRelayed, each cut
-// to LineKept with the bytes cut on its record, and one warning naming how many were dropped; of
-// a fix-up that names more clones and entries than a boot step names, the first EntriesLogged of
-// each, each value cut the same way, and one line each counting the rest.
 func TestAPaneActBoundsWhatItHandsAPlainLogger(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

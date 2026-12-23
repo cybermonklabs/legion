@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// firstMessageRow is the first-message start of the rig issue's reviewer as the workflow queues it
-// (workflow's firstMessageWake): taskless, of the role message's wake, marked FirstMessage, for the
-// reviewer's step of the rig's two-step plan (putTwoStepPlan).
 func firstMessageRow(t *testing.T, rig *agentStartRig, token claim.Token, at time.Time) record.OutboxRow {
 	t.Helper()
 	return mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{
@@ -67,25 +64,10 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 	}
 }
 
-// TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive holds the bound of a
-// first-message start's wait (awaitFirstMessageTurn, firstMessageKeepBound). A row whose message
-// started no turn waits inside the bound, an hour past its making and past its launch included,
-// since a keep can be three hours long, and the reviewer's phase start waits behind it (store's
-// outboxInOrder). Past the bound the message can no longer arrive: the row finishes, logged at
-// INFO with the claim and its state, and the phase start comes due. The two ways a first message
-// ends unread:
-//   - the keep ends before the reviewer's pull request is recorded: its launch still waits for
-//     that pull request, with no process;
-//   - the launch waits longer than an hour, as a pause or the wake pacing holds it: the role comes
-//     up after its message's keep, ready, and takes no turn.
-//
-// Without the bound the row waits for good, and the phase start with it.
 func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// pullRequestWait wires the reviewer's launch to wait for the issue's first recorded pull
-		// request (reviewerWaitRig); firstRun is how long after its making the row first runs.
+		name            string
 		pullRequestWait bool
 		firstRun        time.Duration
 	}{
@@ -186,7 +168,6 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			if released != 1 {
 				t.Fatalf("logged %d INFO releases of %s's first-message start naming its state, want one: %s", released, token, logs.String())
 			}
-			// The outbox deletes a row whose run finished; the phase start behind it is then due.
 			if _, err := rig.runner.pool.Exec(ctx, `delete from outbox where id = $1`, first.ID); err != nil {
 				t.Fatalf("finish the first-message start: %v", err)
 			}

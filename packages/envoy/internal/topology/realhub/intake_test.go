@@ -120,7 +120,6 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	apply(writerToken).want(t, 0)
 	noWrites(t)
 
-	// Read both server-normalized configurations under the same name to include every field.
 	applied, err := js.StreamInfo(bodyStream)
 	require.NoError(t, err)
 	require.Equal(t, []string{"$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>"}, applied.Config.Subjects)

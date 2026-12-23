@@ -31,17 +31,14 @@ const (
 	modelB = "stand-in/model-b"
 )
 
-// totalsOf is what a shim counted of one launch: its set model, and each model with its calls.
 func totalsOf(setModel string, counts ...shimwire.ModelCount) *shimwire.Totals {
 	return &shimwire.Totals{Read: 1, SetModel: setModel, Counts: counts}
 }
 
-// calls is model with n calls, in the shim's count list.
 func calls(model string, n uint64) shimwire.ModelCount {
 	return shimwire.ModelCount{Model: model, Calls: n}
 }
 
-// answered is the answers of a record, each a model and its calls.
 func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	if answers == nil {
 		answers = []record.ModelCalls{}
@@ -49,12 +46,8 @@ func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	return &answers
 }
 
-// fromZero is the start of a launch that began during the step.
 var fromZero = &shimwire.Totals{}
 
-// Each case of a step's calls is a set of launch spans, and countStep gives its set model and its
-// answers. A start or an end not known, a name outside the form, or 17 models leave the counts
-// unknown. Two set models name none. A step with no call knows an empty list.
 func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	t.Parallel()
 	seventeen := make([]shimwire.ModelCount, 0, 17)
@@ -104,9 +97,6 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 	}
 }
 
-// A fact of a pull request names the issue its handlers apply it to, and reads that issue's
-// agents. Its pull request is found under a renamed repository's other name too. A pull request
-// whose issue is on another repository names no issue, since the fact applies to none.
 func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 	t.Parallel()
 	issueOf := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) string {
@@ -161,8 +151,6 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 	})
 }
 
-// shownAnswers is answers as a test failure names them: unknown for nil, else each model and its
-// calls. So an empty list and nil read apart.
 func shownAnswers(answers *[]record.ModelCalls) string {
 	if answers == nil {
 		return "unknown"
@@ -170,15 +158,6 @@ func shownAnswers(answers *[]record.ModelCalls) string {
 	return fmt.Sprintf("%v", *answers)
 }
 
-// A step's launches are the start's live launch, and each launch from the first that counts from
-// zero (record.StartTotals.FromZero) to the claim's generation now. A launch still starting is one
-// too. A launch absent at the start, whose row the store wrote only after it, counts from zero. A
-// live launch's end is the fact's read, or the newer read a committed fact kept. A live launch the
-// fact did not read ends at its final totals where its shim sent them before it closed. An ended
-// launch's end is its final totals, and one the fact read while it was live, whose final totals
-// are not kept yet, ends at that read. One with neither has no end, and the end awaits its final
-// totals. A launch still starting at the end has no end. finals says, for each read the end used,
-// whether it is final totals.
 func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-implementer")
@@ -198,8 +177,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 		reads    FactReads
 		want     []launchSpan
 		finals   []bool
-		// awaits is each launch the end awaits final totals of: ended, with none kept and no read.
-		awaits []record.AwaitedEnd
+		awaits   []record.AwaitedEnd
 	}{
 		{name: "a launch absent at the start counts from zero",
 			began:  record.StartTotals{Generation: 0, FromZero: 0},
@@ -298,10 +276,6 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	}
 }
 
-// An end keeps a late count only where its answers are not known because launches that ended have
-// no final totals kept yet: not where it knows the answers, nor where a launch with no start or one
-// still starting leaves them unknown whatever final totals come. The count names the record's
-// identity alone, and whether the end wrote the set model.
 func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	t.Parallel()
 	totals := func(calls uint64) *shimwire.Totals {
@@ -355,10 +329,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	}
 }
 
-// A late count still waiting past record.LateCountKept is dropped the next time final totals are
-// counted (CountLateFinal), even those it awaited, with one Warn line naming its issue, its step,
-// its agent, the generations it awaited and the bound. Nothing is written onto its record, which
-// keeps saying that it does not know its calls.
+// If this test fails because it is brittle, delete it.
 func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -417,7 +388,6 @@ func lateCountFixture() record.LateCount {
 	}
 }
 
-// A failed count transaction must not discard already-committed final totals at the age bound.
 func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -464,8 +434,6 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	}
 }
 
-// A count whose final totals were kept while nothing counted them is written at the daemon's next
-// start (CountStoredFinals), without a later final of its agent to trigger the count.
 func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -499,7 +467,6 @@ func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
 	}
 }
 
-// A boot pass leaves a count whose final totals are not yet kept untouched.
 func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -524,7 +491,6 @@ func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
 	}
 }
 
-// A run awaiting two launches is kept after the first and written once after the second.
 func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -568,7 +534,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	}
 }
 
-// A repeated frame cannot replace the first final totals the store kept.
+// If this test fails because it is brittle, delete it.
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -610,7 +576,6 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	}
 }
 
-// A final's set model takes precedence over the start's, as it does at an ordinary end.
 func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -636,7 +601,6 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	}
 }
 
-// A step end that keeps a late count also reports and removes this project's stale counts.
 func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

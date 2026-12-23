@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/envoy/testport"
 )
 
-// Gate is one TCP address a test holds for its whole life, which relays to srv while it is open
-// and has nothing listening at all while it is closed.
-//
-// nats.go runs ReconnectErrCB for a reconnect attempt whose dial failed, and, since v1.56.0
-// (doReconnect, nats-io/nats.go#2229), for one whose handshake failed after the dial, a failure
-// whose read error sendConnect may also hand AsyncErrorCB. The server's own relay accepts every
-// connection while the server is stopped and closes it, so its attempts fail in the handshake. A
-// test that needs a connected client's reconnect attempts each to fail at the dial alone needs an
-// address nothing listens on, and a test that then needs a successful
-// reconnect needs that same address to come back once the server is up. The gate's open relay
-// dials the server's URL, which names the server's relay and so survives Server.Stop and
-// Server.Start.
 type Gate struct {
 	t           testing.TB
 	address     string
@@ -63,10 +51,6 @@ func gatePorts(text string) (first, count int, err error) {
 	return first, gatePortCount, nil
 }
 
-// StartGate opens a gate on a port of the band gatePorts chooses from this machine's ephemeral
-// range that no other gate and no listener holds, relaying to srv, and closes it and gives up the
-// port when the test ends. It fails the test on a system other than Linux, before it claims
-// anything (the comment above ephemeralRangePath).
 func StartGate(t testing.TB, srv *Server) *Gate {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -126,13 +110,8 @@ func (g *Gate) release() {
 
 func (g *Gate) target() (string, error) { return g.server, nil }
 
-// URL is the client URL of the gate's address, which is the same for the test's whole life.
 func (g *Gate) URL() string { return "nats://" + g.address }
 
-// Close stops listening, so every dial of the gate's address is refused; the gate keeps its port
-// (holdGatePort). It does nothing when the gate is already closed. It does not break a connection
-// already joined through the gate, which keeps copying until one side ends, so a test that needs a
-// connected client to lose its connection stops the server too.
 func (g *Gate) Close() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -143,9 +122,6 @@ func (g *Gate) Close() {
 	g.relay = nil
 }
 
-// Open listens on the gate's address again, beside its reservation, so dials reach the server once
-// more. It does nothing when the gate is already open, and fails the test when the address cannot
-// be taken.
 func (g *Gate) Open() {
 	g.t.Helper()
 	g.mu.Lock()

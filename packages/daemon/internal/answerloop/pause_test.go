@@ -22,15 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// While the project is paused the loop answers as it does while the project runs, posts the reply
-// and counts its cost in the day's spend; the answer's tools run their reads and refuse every
-// write; and a model call the provider fails keeps its question for the resume. Each test runs the
-// loop with the project paused, so each fails with a pause gate in the loop that starts no answer,
-// stops one in flight and posts nothing until the resume.
-
-// countingTool is the rig's gh tool, recording the arguments of each call an answer runs through
-// it, each answered with PR 7's state as a read gives it; its lookups of an earlier call are the
-// rig's fakeTool's (lookedUp).
 type countingTool struct {
 	*fakeTool
 	mu   sync.Mutex
@@ -44,15 +35,12 @@ func (c *countingTool) Run(_ context.Context, call answer.GHCall) ghtool.Result 
 	return ghtool.Result{Output: "PR 7 is open.", Ran: true}
 }
 
-// ran is the arguments of each call the tool ran, in order.
 func (c *countingTool) ran() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.args)
 }
 
-// pauseRig is the rig with the project's pause flag, which reads counts the loop's reads of, a
-// counted gh tool and the loop's log.
 type pauseRig struct {
 	*rig
 	paused atomic.Bool
@@ -74,7 +62,6 @@ func newPauseRig(t *testing.T) *pauseRig {
 	return p
 }
 
-// question is the question id's row as the store holds it now.
 func (p *pauseRig) question(id string) store.AnswerQuestion {
 	p.t.Helper()
 	q, _, err := p.st.Question(p.ctx, id)
@@ -84,7 +71,6 @@ func (p *pauseRig) question(id string) store.AnswerQuestion {
 	return q
 }
 
-// spent is the day's spend on answers.
 func (p *pauseRig) spent() float64 {
 	p.t.Helper()
 	spent, err := p.st.AnswerSpend(p.ctx, project, testNow)
@@ -94,7 +80,6 @@ func (p *pauseRig) spent() float64 {
 	return spent
 }
 
-// pausingEnvoy is the listener, the project's pause coming as it takes the loop's send of a reply.
 type pausingEnvoy struct {
 	Envoy
 	paused *atomic.Bool
@@ -105,20 +90,10 @@ func (e pausingEnvoy) Send(ctx context.Context, m notify.Message) error {
 	return e.Envoy.Send(ctx, m)
 }
 
-// While the project is paused the loop answers each question as it does while the project runs,
-// posts its reply where it was asked, counts its cost in the day's spend and passes nothing to the
-// controller: a question received during the pause; one whose answer the pause comes during, its
-// gh call run; one whose answer the pause comes as it is prepared, the lookup of a gh comment an
-// earlier run left of unknown outcome made; and two questions of one session, the pause coming as
-// the first reply is sent. A pause gate in the loop that answered none of them, or posted none of
-// their replies, until the resume fails every case.
 func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		// pause makes the project's pause come where the case says.
-		pause func(p *pauseRig)
-		// envoy hands off two Envoy messages of one session rather than one Dispatch message;
-		// earlier records a gh comment of unknown outcome an earlier run of the question left.
+		name           string
+		pause          func(p *pauseRig)
 		envoy, earlier bool
 	}{
 		{name: "a question received while paused", pause: func(p *pauseRig) { p.paused.Store(true) }},
@@ -180,8 +155,6 @@ func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 	}
 }
 
-// toolResultOf is the tool_result block a Messages request body sends for the tool call id:
-// whether it is an error, and its content as JSON.
 func toolResultOf(t *testing.T, body, id string) (isError bool, content string) {
 	t.Helper()
 	var request struct {
@@ -209,13 +182,6 @@ func toolResultOf(t *testing.T, body, id string) (isError bool, content string) 
 	return false, ""
 }
 
-// While the project is paused the answer's tools run their reads and refuse every write, through
-// the real engine on the pinned Oh My Pi against a stand-in Anthropic endpoint: the model asks, one
-// call at a time, for a gh comment, a gh read, a dispatch comment and a dispatch read, then replies.
-// Each write is refused as the tool's result, an error naming the pause, and neither tool is
-// handed it; each read runs and its output reaches the model. The prompt says the project is
-// paused, and the reply that says the comment was not made is posted, its cost counted in the
-// day's spend.
 func TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite(t *testing.T) {
 	const reply = "PR 7 is open. I did not comment: the project is paused, and Legion makes no write in my name until it resumes."
 	ghWrite := []string{"pr", "comment", "7", "-R", "acme/widgets", "--body", "Done."}
@@ -288,19 +254,9 @@ func TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite(t *testing.T) {
 	}
 }
 
-// While the project is paused a model call the provider fails, as the model gateway does once it
-// refuses the project's calls, keeps its question for the resume, whether or not a model call
-// returned before it: the question is received again, nothing is posted or passed to the
-// controller, and the call's cost is the day's. While the pause stands the loop makes no
-// model call for that question again, nor for a later question of its session, which waits behind
-// it: a schedule meets the pause and starts no worker for the session. The resume's poke runs them
-// at once, the loop's sweep an hour away, in the order they were received, and each is answered
-// and posted. The control is the same fault while the project runs: the daemon's reply naming the
-// fault is posted and the question is passed to the controller, as before.
 func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		// turns is a fault after a model call returned; running is the control.
+		name           string
 		turns, running bool
 	}{
 		{name: "a first model call the provider fails"},
@@ -363,8 +319,6 @@ func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 				t.Fatalf("%d model calls while paused; want no more after the kept question's", p.answerCount())
 			}
 
-			// The wake Receive left is taken first, so once the loop's first schedule has read the
-			// pause only the resume's poke wakes it before its sweep.
 			select {
 			case <-p.loop.wake:
 			default:

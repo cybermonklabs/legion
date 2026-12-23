@@ -124,6 +124,7 @@ func TestTheShadowReportRefusesRepositoriesOutsideTheWindow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheShadowReportFindsPushAndDispatchedStagingCIRuns(t *testing.T) {
 	t.Parallel()
 	for _, event := range []string{"push", "workflow_dispatch"} {

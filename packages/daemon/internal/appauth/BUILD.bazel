@@ -50,7 +50,6 @@ go_test(
         "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":appauth"],
     tags = ["x86_64"],
     deps = [

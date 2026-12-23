@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 )
 
-// DaemonSeed reads the daemon's own seed by Seed's precedence under its own names: the configuration
-// key's file over NATS_DAEMON_NKEY_SEED_FILE over NATS_DAEMON_NKEY_SEED. It never reads the pane
-// seed's names, and Seed never reads its.
 func TestTheDaemonSeedResolvesByItsOwnNamesAlone(t *testing.T) {
 	daemon, _ := testnkeys.User(t)
 	pane, _ := testnkeys.User(t)
@@ -44,11 +41,6 @@ func TestTheDaemonSeedResolvesByItsOwnNamesAlone(t *testing.T) {
 	}
 }
 
-// A daemon seed configured but unusable is an error naming its key or variable, and the path of a
-// file that was opened (one that could not be is named by the key or variable and the system's
-// reason alone), under the pane seed's file mode rule (config.ReadGroupSecretPointer: a file the
-// daemon's uid owns is held to 0600, and only one another uid owns may be group-readable), never a
-// fallback to the next source, to the pane seed, or to no credential, and never carrying the seed.
 func TestAnUnusableDaemonSeedIsAnErrorNamingItsSource(t *testing.T) {
 	userSeed, _ := testnkeys.User(t)
 	missing := filepath.Join(t.TempDir(), "missing.seed")
@@ -95,7 +87,6 @@ func TestAnUnusableDaemonSeedIsAnErrorNamingItsSource(t *testing.T) {
 			}
 		})
 	}
-	// A daemon-owned 0640 seed is refused as the pane seed's is.
 	shared := testnkeys.SeedFile(t, userSeed)
 	if err := os.Chmod(shared, 0o640); err != nil {
 		t.Fatal(err)

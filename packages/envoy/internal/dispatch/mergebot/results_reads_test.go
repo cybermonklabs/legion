@@ -13,19 +13,9 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// Each step that reads issues' results writes one line of what it read: #1 and #2 of ACME-1, whose
-// read selects twelve heads of a check CI proves, and #3 of ACME-2, which has none, are three
-// reads, two of them of such a check, for 24 heads in all. A step that drains two judgements of
-// the repository reads each pull request twice and still writes one line, of both judgements'
-// reads. A read of ACME-2 that fails after its read at the head selected five heads is a failed
-// read whose heads count, since a read that lists check runs had listed them before it failed; one
-// that fails with no heads, as within the read at the head, is a failed read and no read of such a
-// check. A step that reads no issue's results, here of pull requests with no issue, writes no line.
 func TestTheBotWritesOneLineOfTheIssuesResultsEachStepRead(t *testing.T) {
 	t.Parallel()
 	const line = "dispatch: merge bot: read the issues' results"
-	// step steps a bot whose read of ACME-1 selects twelve heads and whose read of ACME-2 answers
-	// acme2 and acme2Err.
 	step := func(t *testing.T, prs []mergewindow.PullRequest, judgements int, acme2 mergebot.IssueResults, acme2Err error) []map[string]any {
 		t.Helper()
 		var records logtest.Recorder

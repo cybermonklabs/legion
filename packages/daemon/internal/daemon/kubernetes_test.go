@@ -44,9 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// kubernetesConfig is testConfig under runtime: kubernetes, its client a kubeconfig whose current
-// context points at server, and every role's reservation at the loader's defaults, as a loaded
-// configuration holds them.
 func kubernetesConfig(t *testing.T, server string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
@@ -58,9 +55,6 @@ func kubernetesConfig(t *testing.T, server string) config.Config {
 	return cfg
 }
 
-// defaultReservations are both pods' container requirements at the daemon's defaults, translated as
-// sandboxOptions translates them: what sandbox.New requires of a test that builds Options by hand,
-// since it refuses a pod with no reservation.
 func defaultReservations(t *testing.T) sandbox.PodResources {
 	t.Helper()
 	defaults := config.DefaultResources()
@@ -75,8 +69,6 @@ func defaultReservations(t *testing.T) sandbox.PodResources {
 	return sandbox.PodResources{Issue: issue, Controller: controller}
 }
 
-// defaultRepositoryCache is the repository cache at the daemon's defaults, translated as
-// sandboxOptions translates it, for a test that builds Options by hand.
 func defaultRepositoryCache(t *testing.T) sandbox.RepositoryCache {
 	t.Helper()
 	cache, err := repositoryCache(config.DefaultRepositoryCache())
@@ -125,11 +117,8 @@ func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
 	}
 }
 
-// noRepositories is a cache set that names none, for a test whose runtime makes no cache.
 func noRepositories() []ghrepo.Repository { return nil }
 
-// writeKubeconfig is a kubeconfig of one cluster at server and one context, its current context
-// when current names it.
 func writeKubeconfig(t *testing.T, server, current string) string {
 	t.Helper()
 	body := "apiVersion: v1\nkind: Config\n" +
@@ -146,13 +135,6 @@ func writeKubeconfig(t *testing.T, server, current string) string {
 	return path
 }
 
-// A daemon reaches a cluster it does not run in through a kubeconfig whose user holds no token and
-// is an exec credential instead: a command, which prints a token of the daemon's own cloud
-// identity. kubeClient, which the boot calls for runtime.kubernetes.kubeconfig, keeps that command
-// on the config it returns, so the first request a client of that config sends runs the command,
-// and the token the command printed is the request's bearer. The API server speaks TLS, as a
-// cluster's does: clientcmd reads a kubeconfig's user only for a server it reaches over TLS
-// (rest.IsConfigTransportTLS), so a plain-HTTP server would be sent no credential of any kind.
 func TestKubeClientCallsTheExecCommandOfItsUser(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -230,8 +212,6 @@ func TestKubeClientCallsTheExecCommandOfItsUser(t *testing.T) {
 	}
 }
 
-// A cluster without Agent Sandbox is refused by name (LEGION-206 Requirement 10) before the boot
-// is recorded: the CRD and the controller's Deployment are each named, and nothing is launched.
 func TestAKubernetesDaemonRefusesAClusterWithoutAgentSandboxBeforeItsBoot(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -273,10 +253,6 @@ func TestAKubernetesDaemonRefusesAClusterWithoutAgentSandboxBeforeItsBoot(t *tes
 	}
 }
 
-// A cluster that still holds a per-claim Sandbox of the layout before issue pods is refused by
-// name before the daemon opens its store: its Postgres is unreachable here, so a census that ran
-// after the store opened, or after a migration, would be refused for the store instead. The
-// cluster is only read.
 func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *testing.T) {
 	t.Parallel()
 	const legacy = "legion-test-legion-208-tester"
@@ -327,16 +303,11 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 	}
 }
 
-// The store opens outside the start budget the cluster check spends, and the steps after the open
-// get a budget of their own (c-boot-db-retry case 7). Here the real cluster check uses 22 s of the
-// 30 s budget, and the database accepts the first connection and never answers it: the first
-// attempt ends at its own limit, the second opens the store, and the fresh database is migrated
-// to the binary's newest migration more than 30 s into the start. That is the start LINUX's
-// daemon could not make on 2026-10-26, which opened its store on what the cluster check had left
-// of the budget and exited with `context deadline exceeded`.
 func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget(t *testing.T) {
 	t.Parallel()
-	const censusTakes = 22 * time.Second
+	const clusterBudget = 4 * time.Second
+	const censusTakes = 3 * time.Second
+	const openAttempt = 2 * time.Second
 	var census sync.Once
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -351,7 +322,6 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 				"metadata": map[string]any{"name": "agent-sandbox-controller", "namespace": "agent-sandbox-system"},
 				"status":   map[string]any{"availableReplicas": 1}}
 		case "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes":
-			// The census is the first read of the project's Sandboxes, and the only slow one.
 			census.Do(func() {
 				select {
 				case <-time.After(censusTakes):
@@ -384,11 +354,11 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	defer cancel()
 	done := make(chan error, 1)
 	started := time.Now()
-	go func() { done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen}) }()
-	// What follows the migration is not this test's: the runtime this configuration builds may
-	// refuse it (it names no session store), and the test stops the start once it reads the
-	// migration, so run may return before or after the stop, with anything but a refusal of the
-	// store it opened.
+	go func() {
+		done <- run(ctx, cfg, quietLogger(), overrides{
+			clock: stillClock{}, listen: heldListen, clusterCheckBound: clusterBudget, storeOpenBound: openAttempt,
+		})
+	}()
 	var version int
 	var ended error
 	returned := false
@@ -406,7 +376,6 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	})
 	took := time.Since(started)
 	if returned {
-		// run may have returned between the migration's end and the read before it.
 		version, _ = reader.SchemaVersion(context.Background())
 	} else {
 		cancel()
@@ -422,14 +391,11 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	if ended != nil && strings.Contains(ended.Error(), "connect to Postgres") {
 		t.Errorf("run = %v, want no refusal of the store it opened", ended)
 	}
-	if took <= bootTimeout {
-		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, bootTimeout)
+	if took <= clusterBudget {
+		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, clusterBudget)
 	}
 }
 
-// The worker image is proven after the runtime is built and before the daemon is ready, so before
-// a daemon without the workflow, as this one is, records its boot; a refusal refuses the boot,
-// which then records none.
 func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -450,14 +416,6 @@ func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T)
 	}
 }
 
-// Under kubernetes the worker stream is TCP on the daemon's bind, at a port the listener resolves
-// itself, the one address the runtime hands every pod's shim, and the runtime is given the
-// workflow's App tokens, its repository of an issue, already set when the runtime is built — for
-// an issue no record names, the repository Dispatch resolves the issue to, at GitHub's default
-// branch (unrecordedRepository) — and the cache set, the repositories the project's live records
-// name, which its repository caches follow: none for a project with no record. The host's own
-// agent machinery never runs: no pane launcher is installed, no Dispatch token file is written,
-// and the workflow's boot has no worker-bin stage.
 func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
@@ -534,7 +492,6 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	}
 }
 
-// bootField is one field of the "legion daemon started" line in a daemon's JSON log.
 func bootField(t *testing.T, logged, field string) string {
 	t.Helper()
 	for _, line := range strings.Split(logged, "\n") {
@@ -552,14 +509,6 @@ func bootField(t *testing.T, logged, field string) string {
 	return ""
 }
 
-// The worker stream's listen address derives from bind and worker_stream_port (prepareSandbox,
-// kubernetes.go), not a value prepare hardcodes or leaves at the zero a test's own config happens to
-// carry: a daemon configured with a distinctive port builds its plan's stream address from exactly
-// that port, before anything binds, and from bind even when advertise_host names the host pods dial
-// (openSupervision substitutes that once the real listener exists). The test above proves the bound
-// address is real and dialable; it cannot catch worker_stream_port being ignored, since
-// testConfig's own port is always 0 — this does, by configuring a nonzero one and checking
-// prepare()'s plan directly, with no listener bound.
 func TestPrepareDerivesTheWorkerStreamAddressFromWorkerStreamPort(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, bind, advertiseHost string }{
@@ -586,9 +535,6 @@ func TestPrepareDerivesTheWorkerStreamAddressFromWorkerStreamPort(t *testing.T) 
 	}
 }
 
-// shimAddress is where advertise_host takes effect: the substitution openSupervision applies to the
-// listener's bound address before handing it to the runtime factory. An address it cannot split
-// beside an advertise_host is refused rather than handed to pods.
 func TestShimAddressSubstitutesAdvertiseHostsHostKeepingTheBoundPort(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, bound, advertiseHost, want string }{
@@ -612,12 +558,6 @@ func TestShimAddressSubstitutesAdvertiseHostsHostKeepingTheBoundPort(t *testing.
 	}
 }
 
-// The full boot, through the real fake-runtime seam: with bind 0.0.0.0 and advertise_host
-// configured, the address the runtime factory actually receives (record.address, the one
-// prepareSandbox and openSupervision together produce) is advertise_host plus the listener's real,
-// kernel-chosen port — never listener.Addr()'s own wildcard, which no pod could dial. The Service
-// name resolves nowhere here, but the listener binds every interface, so 127.0.0.1 at the advertised
-// port reaches it: the port is the stream listener's own.
 func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -653,8 +593,6 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	}
 }
 
-// prepare refuses what the cluster would refuse only later: a kubeconfig with no current context
-// when runtime.kubernetes.context names none, or a context the kubeconfig does not have.
 func TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -687,12 +625,6 @@ func TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater(t *tes
 	}
 }
 
-// Every Oh My Pi resume in a pod carries --resume-in-cwd, so the image probe requires the image's
-// Oh My Pi to take it wherever a role runs on Oh My Pi: under the default backends, and where
-// every phase worker runs on Claude Code, since the architect runs on Oh My Pi alone. A regression
-// that required it for the reviewer alone would let a deployment boot on an image whose resumed
-// architect or worker stops at the flag, and would leave the pods' maker record no evidence that
-// their Oh My Pi takes it.
 func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
 	t.Parallel()
 	claudeWorkers := map[claim.Role]runtime.Backend{}
@@ -719,8 +651,6 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
-// runtime.kubernetes.sandbox reaches sandbox.Options: its canary issue runs in gVisor and every
-// other issue in a microVM, while leaving the block out runs every pod in gVisor.
 func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -758,11 +688,6 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	}
 }
 
-// A Kubernetes daemon refuses, before its boot, an operator pod that collides with Legion's own —
-// a mount at Legion's launcher token projection, a volume named as a volume of the slot of one of
-// Legion's roles, a provider key or pod variable a launch secret's pointer names (the Envoy
-// bearer's, the NATS nkey seed's), and, under dispatch_token_broker, a provider key named for the
-// Dispatch token — so no pod is ever built with it.
 func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -816,9 +741,6 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			want: "provider_keys names FOO from the providers Secret's key NATS_NKEY_SEED, which the pod mounts as the launch secret NATS_NKEY_SEED: the shim would export that secret into Oh My Pi's environment as FOO",
 		},
 		{
-			// The boot refuses this key with or without dispatch_token_broker, since the runtime
-			// owns its pointer, DISPATCH_TOKEN_FILE. Under the setting it gives the broker's own
-			// reason: each role trades its pod's identity for its own Dispatch token.
 			name: "a provider key for the Dispatch token under dispatch_token_broker",
 			change: func(cfg *config.Config) {
 				cfg.DispatchTokenBroker = true
@@ -828,8 +750,6 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			want: "provider_keys names DISPATCH_TOKEN, a Dispatch credential, under dispatch_token_broker: each role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no shared one; remove the key",
 		},
 		{
-			// Every agent reads it, and the dispatch command turns Dispatch off over a value that is
-			// not a URL, so the daemon refuses it here rather than leave each agent to find out.
 			name: "a public Dispatch dashboard that is not a URL",
 			change: func(cfg *config.Config) {
 				cfg.Runtime.Kubernetes.Pod = config.PodConfig{Env: map[string]string{"DISPATCH_PUBLIC_URL": "dispatch.example.org"}}
@@ -852,12 +772,6 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 	}
 }
 
-// The daemon holds the operator's pod to the exchange identity's names, before its boot and for
-// `legion config check`, only where runtime.kubernetes.agent_secrets names an
-// exchange_audience. With no agent_secrets block, or one that names no exchange_audience, an
-// operator's AGENT_SECRETS_MACHINE_IDENTITY and AGENT_SECRETS_MACHINE_TOKEN_FILE, a volume named
-// agent-secrets-exchange and a mount at /var/run/legion/agent-secrets-exchange are the operator's,
-// as they were before the key existed (R9); with one, the first of them is refused by name.
 func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *testing.T) {
 	t.Parallel()
 	emptyDir := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
@@ -895,11 +809,6 @@ func TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff(t *te
 	}
 }
 
-// At its boot the daemon takes an operator's pod volume named as the slot volume of an agent an
-// issue's plan can name beside its role's own, such as state-implementer-2: it logs a warning for
-// each such volume that names the volume, the form and the agent, and says that Kubernetes refuses
-// a pod with two volumes of one name. A volume no agent of a plan can collide with, such as
-// gh-cache, is taken with no warning.
 func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	t.Parallel()
 	boot := func(t *testing.T, names ...string) (string, error) {
@@ -938,10 +847,6 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	})
 }
 
-// The NATS nkey seed reaches every pod from the providers Secret, never from a copy in a claim's
-// Secret: whenever the daemon has one — from nats_nkey_seed_file, NATS_NKEY_SEED_FILE, or
-// NATS_NKEY_SEED — it is a launch secret the runtime reads from the providers mount, and with none
-// it is neither.
 func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) {
 	t.Parallel()
 	seedFile := testnkeys.SeedFile(t, testnkeys.UserSeed(t))
@@ -973,10 +878,6 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 	}
 }
 
-// awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
-// wait asks until testwait.Remaining's bound ends, so a daemon a loaded machine boots slowly is
-// waited for (one beside six busy loops on a two-CPU pod took 14 s to reach its intake stage), and
-// one that never answers fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
@@ -1001,11 +902,6 @@ func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	}
 }
 
-// No credential material — no key, no launcher credential, no bearer, no ServiceAccount token —
-// ever reaches a pod or a launch secret: the daemon's login reads its own token from token_file and
-// holds the key it wins only in the *cipher.Client's process memory, which sandbox.Options
-// carry no field for at all. newSecretsLogin hands the runtime only the broker URL, audience and
-// pod token lifetime, and no launch's secrets ever name an AGENT_SECRETS_* variable.
 func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -1044,8 +940,6 @@ func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 	}
 }
 
-// newSecretsLogin logs in at boot with the token token_file holds, posting it to the broker's token
-// route, and logs that it did; no confirmation code exists, so nothing waits for a person.
 func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -1095,9 +989,6 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	}
 }
 
-// The machines' Enroller hands the broker the claim a process runs for beside the rest of its
-// identity, so the broker files the pod's requests under the claim and the claim's next pod reads
-// them.
 func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -1146,11 +1037,6 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 	}
 }
 
-// ProbeBudget is the image probe's attempt budget: slow_command_timeout_seconds, or
-// worker_boot_timeout_seconds plus probeBudgetMargin when that is larger — derived true only then
-// — so the capacity stop (sandbox.Runtime.stuck) always has room, within one attempt, to see a
-// probe pod's Unschedulable age pass the boot timeout (LEGION-636: a deployment whose
-// worker_boot_timeout_seconds reached slow_command_timeout_seconds never got there).
 func TestProbeBudgetIsTheLargerOfTheTwoTimeoutsPlusAMargin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1172,9 +1058,6 @@ func TestProbeBudgetIsTheLargerOfTheTwoTimeoutsPlusAMargin(t *testing.T) {
 	}
 }
 
-// The boot log carries the derived budget, naming both keys, only when ProbeBudget derives one
-// above slow_command_timeout_seconds; a daemon whose worker_boot_timeout_seconds leaves it under
-// that bound logs nothing of it.
 func TestTheBootLogNamesTheDerivedProbeBudgetOnlyWhenItIsDerived(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -25,11 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
-// not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
-// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing
-// else of the source matters to the count, and the rest is what stranded_test.go's bare source
-// holds.
 func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -45,7 +40,6 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *sourc
 	}
 }
 
-// refreshCountState is the state refreshCountSource answers through a snapshot of its own.
 func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *source) api.State {
 	t.Helper()
 	ctx := context.Background()
@@ -61,27 +55,6 @@ func refreshCountState(t *testing.T, cfg config.Config, st *store.Store, view *s
 	return state
 }
 
-// `GET /legion/v1/state` says how many claims the stale-plugin lane still has to relaunch onto
-// this daemon's plugin, and the set it counts is the one the lane's own pass walks
-// (refreshStalePlugins, claimsToRefresh): a claim with a recorded session, whose process holds a
-// capability, whose recorded contract is not this daemon's, in no pod update round, and whose
-// launch installs a plugin.
-//
-// Each claim the count leaves out is here for a reason of its own, because the lane leaves it
-// out for a reason of its own: a claim already at this contract has nothing to refresh; a
-// suspended one has no process to replace, and the one its next launch starts speaks this
-// contract by itself; a claim in a pod round is passed over by the pass, which leaves it to the
-// replacement that round is carrying; a claim whose launch installs no plugin can never be
-// refreshed by a relaunch at all; and a claim with no recorded session has no process the lane
-// could read a contract from.
-//
-// A claim in a plugin round is counted, because the pass posts it: the boot's own de-round pass
-// has taken such a claim out of that round a moment before, and one machine's inbox is FIFO, so
-// the relaunch is the lane's work and a count that left it out would hide that work at the one
-// boot it exists to be read over (endPluginRounds, staleForTheLane).
-//
-// The count is read a second time with every claim brought onto this contract, because 0 is the
-// answer an operator reads a drained wave by and a count that can only rise says nothing.
 func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -144,8 +117,6 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		t.Fatalf("claimsToRefresh = %d, want %d: the claims the lane's own pass would post", got, want)
 	}
 
-	// Every claim relaunched onto this daemon's plugin: the lane has nothing left, and the count
-	// says so rather than going quiet.
 	for _, c := range run.claims {
 		c.PluginContract = api.DaemonAPIVersion()
 		if err := st.PutClaim(ctx, c); err != nil {
@@ -157,8 +128,6 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 	}
 }
 
-// putPlanRole records version 1 of the plan of issue, at its generation 1, as defining role and
-// no task: what a plan read of the role finds (record.Store.PlanRoleOf).
 func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRole) {
 	t.Helper()
 	ctx := context.Background()
@@ -176,14 +145,6 @@ func putPlanRole(t *testing.T, st *store.Store, issue string, role record.PlanRo
 	}
 }
 
-// A daemon that knows no plugin source to relaunch a stale process onto (PluginRelaunchable
-// false, LEGION-164's degraded Kubernetes mode) counts those claims all the same: the lane
-// posts nothing for them and writes one Error line each at boot, and the count is what that gap
-// costs, standing at the claims the lane cannot act on beside those lines. A count zeroed there
-// would read as a lane with nothing left, which is the one thing such a daemon is not
-// (dispatch://INFRA-2712 R4). Driven through the supervision option, as
-// TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing is: a real Kubernetes runtime needs a
-// cluster this pod has none of.
 func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

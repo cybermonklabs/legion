@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The placeholders the recording carries (testdata/gke-metadata.json): the pool of a project named
-// example-project, and an identity provider of the form a real cluster's has. No test here prints
-// a token, the fake service's included: a failure names a token's place, never its value.
 const (
 	testWorkloadPool     = "example-project.svc.id.goog"
 	testIdentityProvider = "https://container.googleapis.com/v1/projects/example-project/locations/example-location/clusters/example-cluster"
@@ -38,10 +35,8 @@ const (
 	tokenPath            = metadataPrefix + "instance/service-accounts/default/token"
 )
 
-// flavor is the header every request under the API needs.
 var flavor = map[string]string{"Metadata-Flavor": "Google"}
 
-// recordedAnswer is one answer of GKE's metadata server as the recording holds it.
 type recordedAnswer struct {
 	Name           string            `json:"name"`
 	Path           string            `json:"path"`
@@ -69,10 +64,6 @@ func recordedAnswers(t *testing.T) []recordedAnswer {
 	return recording.Answers
 }
 
-// fakeSTS stands in for Google's security token service. It checks that each exchange is the one
-// GKE's own server makes (the grant, the audience, the subject token's type and the token asked
-// for) and that the subject token it is sent is what the token file holds at that moment, and
-// answers a token of its own with expiresIn seconds left, or refuses the exchange while refusing.
 type fakeSTS struct {
 	t         *testing.T
 	tokenFile string
@@ -83,8 +74,6 @@ type fakeSTS struct {
 	exchanges []stsExchange
 }
 
-// stsExchange is one exchange the fake answered: the scope it was asked for, the subject token it
-// was sent and the access token it answered with.
 type stsExchange struct{ scope, subject, token string }
 
 func (s *fakeSTS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +106,6 @@ func (s *fakeSTS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.refusing {
 		s.refused++
 		w.WriteHeader(http.StatusBadRequest)
-		// A long answer, of characters that take two bytes each, which the failure line cuts.
 		_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"`+strings.Repeat("é", 300)+`"}`)
 		return
 	}
@@ -141,7 +129,6 @@ func (s *fakeSTS) refuse() {
 	s.refusing = true
 }
 
-// answered is every exchange the fake answered with a token, in order.
 func (s *fakeSTS) answered() []stsExchange {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -154,8 +141,6 @@ func (s *fakeSTS) refusals() int {
 	return s.refused
 }
 
-// scopeOf is the scope the fake was asked for when it answered token, "" for a token it never
-// answered.
 func (s *fakeSTS) scopeOf(token string) string {
 	for _, exchange := range s.answered() {
 		if exchange.token == token {
@@ -165,9 +150,6 @@ func (s *fakeSTS) scopeOf(token string) string {
 	return ""
 }
 
-// metadataRig is the endpoint's server under test, served over HTTP, with the fake service it
-// exchanges at, the token file it reads, the clock it reads a token's remaining seconds against
-// and the lines it logs.
 type metadataRig struct {
 	server    *metadataServer
 	url       string
@@ -197,7 +179,6 @@ func newMetadataRig(t *testing.T) *metadataRig {
 	return g
 }
 
-// writeSubjectToken writes the pod's projected token as the kubelet does, a new one in its place.
 func writeSubjectToken(t *testing.T, path, token string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
@@ -222,16 +203,11 @@ func (g *metadataRig) get(t *testing.T, path string, headers map[string]string) 
 	return getMetadata(t, g.url, path, headers)
 }
 
-// noRedirects is a client that hands back a redirect as it is answered, since a 301 is one of the
-// endpoint's answers, which a test compares with GKE's. It keeps no connection between requests,
-// so no idle connection of the client's outlives the server a test closes.
 var noRedirects = &http.Client{
 	Transport:     &http.Transport{DisableKeepAlives: true},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// getMetadata asks the endpoint at base for path with headers and answers the response and its
-// body.
 func getMetadata(t *testing.T, base, path string, headers map[string]string) (*http.Response, string) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, base+path, nil)
@@ -253,14 +229,12 @@ func getMetadata(t *testing.T, base, path string, headers map[string]string) (*h
 	return response, string(body)
 }
 
-// metadataToken is the endpoint's answer to a token request.
 type metadataToken struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`
 	TokenType   string `json:"token_type"`
 }
 
-// token asks for the default account's token with query (`?scopes=…`, or "") and answers it.
 func (g *metadataRig) token(t *testing.T, query string) metadataToken {
 	t.Helper()
 	response, body := g.get(t, tokenPath+query, flavor)
@@ -279,20 +253,15 @@ var (
 	expiresInField   = regexp.MustCompile(`"expires_in":[0-9]+`)
 )
 
-// redacted is body with any access token in it replaced, so a failure prints none.
 func redacted(body string) string {
 	return accessTokenField.ReplaceAllString(body, `"access_token":"<token>"`)
 }
 
-// The two content types GKE's server answers a value or a listing under: its own for the text
-// form, and JSON's for the form `?alt=json` asks for.
 const (
 	textType = "application/text"
 	jsonType = "application/json"
 )
 
-// entriesOf is the entries of a listing or a list value in the form contentType names: one a line
-// in the text form, and the strings of one JSON array in the form `?alt=json` asks for.
 func entriesOf(t *testing.T, contentType, body string) []string {
 	t.Helper()
 	if contentType != jsonType {
@@ -305,8 +274,6 @@ func entriesOf(t *testing.T, contentType, body string) []string {
 	return entries
 }
 
-// inForm is entries in the form contentType names (entriesOf), the JSON array as GKE's server
-// writes it: on one line, with no line break after it.
 func inForm(t *testing.T, contentType string, entries []string) string {
 	t.Helper()
 	if contentType != jsonType {
@@ -315,10 +282,6 @@ func inForm(t *testing.T, contentType string, entries []string) string {
 	return oneLineJSON(t, entries)
 }
 
-// jsonForm is what GKE's server answers with `?alt=json` where it answers text without it, by the
-// rule the recording shows on the paths it holds in both forms: a value, which ends in no line
-// break, is a JSON string, and a list value or a listing, one entry a line, is a JSON array of
-// the entries.
 func jsonForm(t *testing.T, text string) string {
 	t.Helper()
 	if strings.HasSuffix(text, "\n") {
@@ -336,17 +299,6 @@ func oneLineJSON(t *testing.T, v any) string {
 	return string(encoded)
 }
 
-// Every path the endpoint serves is answered as GKE's metadata server answered it from a Legion
-// issue pod (testdata/gke-metadata.json) — status, Metadata-Flavor, Content-Type, Location and
-// body — but for the token, which is the one the fake service handed out for the scopes the
-// request named, and its remaining seconds. A directory GKE lists entries of that the endpoint
-// does not serve is answered with exactly the entries it does serve, in GKE's order and form,
-// one a line or a JSON array: each entry it lists answers, and each it leaves out is a path it
-// does not serve. `?alt=json`, in any case of the letters, answers a value, a list value and a
-// listing as JSON and any other `alt` as text, while the token and `?recursive=true` stay JSON:
-// as recorded where the recording holds the path with that query, and on every other path it
-// holds as text, as the JSON of that text (jsonForm). Refusals, the redirects and the unknown
-// paths are GKE's own, `identity` among them.
 func TestMetadataAnswersEveryPathAsGKEsServerAnswersIt(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -395,8 +347,6 @@ func TestMetadataAnswersEveryPathAsGKEsServerAnswersIt(t *testing.T) {
 			if want.Status != http.StatusOK {
 				return
 			}
-			// A listing, in either form, names only entries that answer. `?recursive=true` answers
-			// a directory's contents, which is no listing.
 			if strings.HasSuffix(dir, "/") && !strings.Contains(query, "recursive=true") {
 				for _, entry := range entriesOf(t, response.Header.Get("Content-Type"), body) {
 					if response, _ := g.get(t, dir+entry, flavor); response.StatusCode != http.StatusOK && response.StatusCode != http.StatusMovedPermanently {
@@ -404,8 +354,6 @@ func TestMetadataAnswersEveryPathAsGKEsServerAnswersIt(t *testing.T) {
 					}
 				}
 			}
-			// The JSON form of each path recorded as text, the paths recorded in one form among
-			// them: the two directories above the API, most listings and the account's other name.
 			if contentType == textType && query == "" {
 				response, asJSON := g.get(t, want.Path+"?alt=json", want.RequestHeaders)
 				if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != jsonType ||
@@ -416,7 +364,6 @@ func TestMetadataAnswersEveryPathAsGKEsServerAnswersIt(t *testing.T) {
 			}
 		})
 	}
-	// The universe's other spelling, which GKE lists beside the one recorded, in both forms.
 	for _, want := range answers {
 		if want.Name != "universe-domain" && want.Name != "universe-domain-alt-json" {
 			continue
@@ -431,10 +378,6 @@ func TestMetadataAnswersEveryPathAsGKEsServerAnswersIt(t *testing.T) {
 	}
 }
 
-// servedToken checks a token answer against the recorded one and answers the recorded body with
-// the token the endpoint served in the placeholder's place and its remaining seconds in GKE's: the
-// token is the one the fake service handed out for the scopes the request named, an hour's token
-// read within a minute of its exchange.
 func servedToken(t *testing.T, g *metadataRig, want recordedAnswer, body string) string {
 	t.Helper()
 	var served metadataToken
@@ -460,13 +403,9 @@ func servedToken(t *testing.T, g *metadataRig, want recordedAnswer, body string)
 	return expiresInField.ReplaceAllString(wantBody, `"expires_in":`+strconv.Itoa(served.ExpiresIn))
 }
 
-// The endpoint gets its token as GKE's own server does: it exchanges the pod's projected token at
-// the security token service for the pool's audience (the fake checks every exchange), reading
-// the token file at each exchange, so a token the kubelet has rotated is the one sent next.
 func TestMetadataExchangesWhatTheTokenFileHoldsAtEachExchange(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
-	// A token with less than five minutes left is exchanged again at the next request.
 	g.sts.setExpiresIn(299)
 	g.token(t, "")
 	writeSubjectToken(t, g.tokenFile, "fake-subject-token-2\n")
@@ -485,8 +424,6 @@ func TestMetadataExchangesWhatTheTokenFileHoldsAtEachExchange(t *testing.T) {
 	}
 }
 
-// expires_in is the seconds the token handed out has left, read against the clock, so it falls as
-// the token ages while the endpoint hands out the one it holds.
 func TestMetadataExpiresInIsTheSecondsTheCachedTokenHasLeft(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -510,10 +447,6 @@ func TestMetadataExpiresInIsTheSecondsTheCachedTokenHasLeft(t *testing.T) {
 	}
 }
 
-// A token is handed out again until its last five minutes and exchanged again within them, so no
-// client is handed one that runs out while it uses it: one with six minutes left is handed out
-// again, one with less than five is not. The oauth2 library's own margin, ten seconds, would hand
-// out the latter.
 func TestMetadataRefreshesATokenBeforeItsLastFiveMinutes(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -537,8 +470,6 @@ func TestMetadataRefreshesATokenBeforeItsLastFiveMinutes(t *testing.T) {
 	}
 }
 
-// `?scopes=` is the scope the service is asked for, one token source per scope set whatever the
-// order the request names them in, and cloud-platform for a request that names none.
 func TestMetadataAsksTheServiceForTheScopesARequestNames(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -558,8 +489,6 @@ func TestMetadataAsksTheServiceForTheScopesARequestNames(t *testing.T) {
 	}
 }
 
-// At most sixteen token sources are kept, one per scope set, so a client naming ever new scope
-// sets cannot grow the launcher's memory.
 func TestMetadataKeepsAtMostSixteenTokenSources(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -577,8 +506,6 @@ func TestMetadataKeepsAtMostSixteenTokenSources(t *testing.T) {
 	}
 }
 
-// A token request without `Metadata-Flavor: Google`, or one with X-Forwarded-For, is refused as
-// GKE's server refuses it and before any exchange, so a request a proxy forwards gets no token.
 func TestMetadataRefusesARequestWithoutTheFlavorOrForwardedBeforeAnyExchange(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -601,10 +528,6 @@ func TestMetadataRefusesARequestWithoutTheFlavorOrForwardedBeforeAnyExchange(t *
 	}
 }
 
-// A failed exchange answers 500 with a short text that names no token, and is logged once a
-// minute at most, whatever the number of requests that fail: the line names neither the subject
-// token nor any access token, and quotes the service's answer cut to 256 bytes at a character's
-// start, so one long answer cannot flood the log.
 func TestMetadataAnswersAFailedExchangeWith500AndLogsItOnceAMinute(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -649,9 +572,6 @@ func TestMetadataAnswersAFailedExchangeWith500AndLogsItOnceAMinute(t *testing.T)
 	}
 }
 
-// Each path the endpoint does not serve is answered as GKE answers an unknown path and logged once,
-// so the container's log names every path a tool asked for in vain; the paths remembered are
-// bounded, so a client cannot grow the launcher's memory with ever new ones.
 func TestMetadataLogsEachPathItDoesNotServeOnce(t *testing.T) {
 	t.Parallel()
 	g := newMetadataRig(t)
@@ -686,11 +606,6 @@ func TestMetadataLogsEachPathItDoesNotServeOnce(t *testing.T) {
 	}
 }
 
-// The endpoint is a microVM pod's container's alone, in either of the launcher's forms, and named
-// whole: a gVisor pod reaches the node's metadata server, which the endpoint would shadow, and the
-// pool and the identity provider together make the exchange's audience. A microVM issue pod's
-// roles container and a microVM controller pod's single role each serve it; either form without
-// --microvm, or with the endpoint named in part, is refused.
 func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 	t.Parallel()
 	issuePod := func() Config {
@@ -731,13 +646,6 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 	}
 }
 
-// The controller's launcher, the single-role form, in a microVM pod whose deployment names the
-// endpoint (INFRA-4567), serves it as an issue pod's launcher does: it listens before the role's
-// first connection, and so before its first generation, names the address it bound in its own
-// environment, exchanges what the token file holds for a token of the pool it was named, and
-// tells each generation that address in both variables, over whatever the daemon's start command
-// carried.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (holdMetadataVariables).
 func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	named := func() *MetadataConfig {
@@ -751,7 +659,6 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	t.Cleanup(service.Close)
 	metadata := named()
 	metadata.address, metadata.tokenFile, metadata.tokenURL = "127.0.0.1:0", tokenFile, service.URL
-	// The rig has taken the launcher's first connection, and no generation has started.
 	g := newSessionRig(t, Config{StopGrace: 2 * time.Second, MicroVM: true, Metadata: metadata})
 	address := servedMetadataAddress(t)
 	if got := os.Getenv(MetadataIPVariable); got != address {
@@ -782,14 +689,8 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	}
 }
 
-// closeWait is how long a test waits for the endpoint to close a connection: far longer than the
-// bound the test named, and less than either of a pod's own, so an endpoint that kept a pod's
-// bound, or none, fails the test.
 const closeWait = 5 * time.Second
 
-// serveBoundedMetadata serves the endpoint as a pod's launcher does (serveMetadata), on a port of
-// its own and with the bounds named, 0 being a pod's own, until the test ends, and answers its
-// address.
 func serveBoundedMetadata(t *testing.T, readTimeout, idleTimeout time.Duration) string {
 	t.Helper()
 	holdMetadataVariables(t, "")
@@ -810,8 +711,6 @@ func serveBoundedMetadata(t *testing.T, readTimeout, idleTimeout time.Duration) 
 	return address
 }
 
-// sendMetadata opens a connection to the endpoint at address, which the test's end closes and
-// which waits closeWait at most for what it reads, and sends it sent.
 func sendMetadata(t *testing.T, address, sent string) net.Conn {
 	t.Helper()
 	conn, err := net.Dial("tcp", address)
@@ -828,12 +727,6 @@ func sendMetadata(t *testing.T, address, sent string) net.Conn {
 	return conn
 }
 
-// The endpoint gives a client its bound to send a request and no longer, so a process in the pod
-// holds no connection of the launcher's open by sending nothing more: a connection that sent part
-// of a request line, or a line and part of its headers, is closed with nothing served (Go's
-// server answers the first as a bad request and the second not at all), and one whose request
-// names a body it never sends is answered, since the endpoint reads no body, and closed.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (serveBoundedMetadata).
 func TestMetadataClosesAConnectionWhoseRequestDoesNotArriveInTime(t *testing.T) {
 	address := serveBoundedMetadata(t, 200*time.Millisecond, 0)
@@ -860,10 +753,6 @@ func TestMetadataClosesAConnectionWhoseRequestDoesNotArriveInTime(t *testing.T) 
 	}
 }
 
-// A connection a client keeps after its answer is closed once it has sent no next request for the
-// endpoint's idle bound, which is not the bound of a request: that one is a pod's own ten seconds
-// here, longer than the test waits.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (serveBoundedMetadata).
 func TestMetadataClosesAKeptConnectionThatSendsNoNextRequest(t *testing.T) {
 	address := serveBoundedMetadata(t, 0, 200*time.Millisecond)
@@ -883,10 +772,6 @@ func TestMetadataClosesAKeptConnectionThatSendsNoNextRequest(t *testing.T) {
 	}
 }
 
-// holdMetadataVariables puts both of the endpoint's variables in the process's environment at
-// carried, or out of it where carried is "", for the rest of the test: a launcher that serves the
-// endpoint names its address in its own environment, the test process's, and t.Setenv puts it
-// back as the test found it.
 func holdMetadataVariables(t *testing.T, carried string) {
 	t.Helper()
 	if carried == "" {
@@ -898,9 +783,6 @@ func holdMetadataVariables(t *testing.T, carried string) {
 	}
 }
 
-// newMetadataFleet starts a microVM issue pod's launcher told to serve the endpoint at address,
-// with one role, the tester, over a process environment whose two variables hold carried
-// (holdMetadataVariables).
 func newMetadataFleet(t *testing.T, carried, address string) *fleet {
 	t.Helper()
 	holdMetadataVariables(t, carried)
@@ -910,8 +792,6 @@ func newMetadataFleet(t *testing.T, carried, address string) *fleet {
 	}, "tester")
 }
 
-// servedMetadataAddress is the address the launcher named in its own environment once it listens,
-// failing the test unless it is a port the listener bound on the loopback.
 func servedMetadataAddress(t *testing.T) string {
 	t.Helper()
 	address := os.Getenv(MetadataHostVariable)
@@ -922,8 +802,6 @@ func servedMetadataAddress(t *testing.T) string {
 	return address
 }
 
-// takeAPort listens on a loopback port of its own for the rest of the test, as another process of
-// the container could on the endpoint's, and answers its address.
 func takeAPort(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -934,9 +812,6 @@ func takeAPort(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// toldMetadata starts generation of the tester with env as its start command's own Env, answers
-// what the endpoint's two variables held in its environment ("unset" for one it does not hold),
-// and stops it.
 func (f *fleet) toldMetadata(generation uint64, env []string) string {
 	f.t.Helper()
 	told := "told-" + strconv.FormatUint(generation, 10)
@@ -952,10 +827,6 @@ func (f *fleet) toldMetadata(generation uint64, env []string) string {
 	return said
 }
 
-// The launcher listens before it serves any role and names the address it bound in its own
-// environment, over whatever the container's environment carried, so its own Google clients (the
-// session database's proxy) read it too; and the endpoint answers there for the pool it was named.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *testing.T) {
 	newMetadataFleet(t, "169.254.169.254", "127.0.0.1:0")
@@ -969,10 +840,6 @@ func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *test
 	}
 }
 
-// Every generation of a launcher that serves the endpoint is told the address it bound in both
-// variables, over whatever the daemon's start command carried, so a role is told only the address
-// its own launcher serves.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -988,9 +855,6 @@ func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) 
 	}
 }
 
-// A launcher that serves no endpoint, a gVisor pod's, leaves each generation's environment as it
-// is: a value its start command carried reaches it, and none is added.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (holdMetadataVariables).
 func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *testing.T) {
 	holdMetadataVariables(t, "")
@@ -1005,10 +869,6 @@ func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *te
 	}
 }
 
-// A launcher that cannot listen on the endpoint's address, which another process holds, says so
-// in one line and names the address nowhere: not in its own environment, and (below) not to any
-// generation.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 	f := newMetadataFleet(t, "", takeAPort(t))
@@ -1022,9 +882,6 @@ func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 	}
 }
 
-// Every generation of a launcher whose endpoint could not listen is told what its start command
-// carried and nothing more, as a launcher that serves none tells it.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestEveryGenerationIsToldTheMetadataAddressOnlyByALauncherThatListens(t *testing.T) {
 	requireRoleNamespaces(t)

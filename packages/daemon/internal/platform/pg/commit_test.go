@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -189,7 +190,6 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	var aborted *notCommittedError
 	switch {
 	case unknown != nil:
-		// If the first status read timed out, the watcher can still confirm the abort.
 		transaction := "transaction=" + unknown.xid + " "
 		status := testwait.Until(t, "the watcher to record the outcome of transaction "+unknown.xid, func() (string, bool) {
 			switch {
@@ -225,8 +225,8 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
 	log := captureLog(t, rig.pool)
-	// parent stays live for the whole test; child, which shares its hold mark, is the only
-	// context Transact sees.
+	waits := clocktest.New(time.Now())
+	rig.pool.clock = waits
 	parent := poolguard.WithTransactionTracking(context.Background())
 	child, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -255,7 +255,6 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	if !strings.Contains(got.err.Error(), "transaction "+xid) {
 		t.Fatalf("Transact = %v, want an error naming transaction %s", got.err, xid)
 	}
-	// Why the store could not answer: the error of the status read, which readOutcome writes.
 	statusRead := "read the status of transaction " + xid + ":"
 	if !strings.Contains(got.err.Error(), statusRead) {
 		t.Fatalf("Transact = %v, want an error that carries the status read's error (%q)", got.err, statusRead)
@@ -265,11 +264,6 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 		t.Fatalf("when Transact returned, the log held %d lines %q naming transaction %s with the status read's error, want 1; the log:\n%s", n, lostReplyUnknown, xid, log.String())
 	}
 
-	// The control transaction: the caller's next transaction, open on the caller's mark before the
-	// store answers any read of the watcher's, and for the whole wait. The proxy refuses every
-	// connection until it is open, so it opens on the direct pool: the mark it sets is the
-	// caller's context's, whichever pool it holds a connection of, and that mark is what the
-	// watcher's reads must not wait on.
 	held, err := NewPool(rig.observer).BeginTx(parent, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the control transaction on the live parent: %v", err)
@@ -281,7 +275,12 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	if !poolguard.HoldsPooledConnection(parent) {
 		t.Fatal("the control transaction does not hold the caller's mark")
 	}
+	waits.AwaitArmed(t, "the watcher's first wait", 1)
+	waits.Advance(outcomeRetryFirst)
+	waits.AwaitArmed(t, "the watcher's wait after the store refused its read", 1)
+	rig.wantHooks(t, 0)
 	rig.fault.Refuse(false)
+	waits.Advance(2 * outcomeRetryFirst)
 
 	testwait.Eventually(t, "the watcher runs the hooks while the caller's mark holds a connection", func() bool {
 		return rig.hooks.Load() == 1
@@ -297,7 +296,9 @@ func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 		t.Fatalf("commit the control transaction: %v", err)
 	}
 
-	time.Sleep(2 * outcomeRetryFirst)
+	if armed := waits.Armed(); len(armed) != 0 {
+		t.Fatalf("the watcher waits for another read at %v after the store said the transaction committed, want none", armed)
+	}
 	rig.wantHooks(t, 1)
 	if n := logged(log, lostReplyUnknown); n != 1 {
 		t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyUnknown)
@@ -352,10 +353,6 @@ func TestAnOutcomeStillInProgressIsUnknownUntilItEnds(t *testing.T) {
 	})
 }
 
-// A transaction still in progress when its reply is lost, which then aborts: the outcome is
-// unknown at first, so the uncertainty hooks run before settleLostReply returns, and the watcher
-// reads the abort and drops the hooks. Every status is PostgreSQL's own; only the lost reply's
-// error is given.
 func TestTheWatcherDropsTheHooksOfATransactionThatAborts(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -400,7 +397,6 @@ func TestTheWatcherDropsTheHooksOfATransactionThatAborts(t *testing.T) {
 	}
 }
 
-// joinedHooks records the order the hooks of a transaction ran in.
 type joinedHooks struct {
 	mu  sync.Mutex
 	ran []string
@@ -420,11 +416,6 @@ func (h *joinedHooks) order() []string {
 	return slices.Clone(h.ran)
 }
 
-// A commit whose outcome the store cannot say runs the hooks its write registered for that case
-// (OnCommitOutcomeUnknown) once, on the owner's goroutine, before TransactRaw returns and before
-// its commit hooks, which wait for the store's answer: a caller that fences what such a commit may
-// have done has its fence in place when TransactRaw returns, and the commit hooks find it there
-// when they run.
 func TestAnUnknownOutcomeRunsItsUncertaintyHooksBeforeTransactReturns(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -457,10 +448,6 @@ func TestAnUnknownOutcomeRunsItsUncertaintyHooksBeforeTransactReturns(t *testing
 	}
 }
 
-// A commit whose outcome the store can say runs none of its uncertainty hooks
-// (OnCommitOutcomeUnknown), whatever that outcome: a commit the server answered, a lost reply the
-// store says committed or did not, a commit the server refused with an ERROR, and a write that
-// failed before its commit.
 func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -487,8 +474,6 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 	} {
 		var err error
 		var unsure int32
-		// Judge the hook on the attempt whose first status read answers. A cut
-		// transaction whose outcome is unknown can have committed its probe.
 		testwait.Eventually(t, row.name+" to return a known outcome", func() bool {
 			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, testwait.Margin))
 			defer stop()
@@ -522,8 +507,6 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 	}
 }
 
-// settlementPool puts only the first status read through the fault proxy. If that
-// read times out, the watcher cannot trigger the held-reply signal on its own read.
 type settlementPool struct {
 	*testPool
 	observer *pgxpool.Pool
@@ -549,8 +532,6 @@ func statusQueryTimedOut(err error, held <-chan struct{}) bool {
 	}
 }
 
-// measureHeldOutcomeRead retries only a setup timeout before the fault is met.
-// Each attempt owns its fixture, so a late hook or proxy fault cannot carry over.
 func measureHeldOutcomeRead(t *testing.T, attempt func(*testing.T) bool) {
 	t.Helper()
 	testwait.Eventually(t, "a status read to reach the COMMIT whose reply is withheld", func() bool {
@@ -593,9 +574,6 @@ func TestAnOutcomeReadWhoseCommitReplyIsWithheldEndsAtItsBound(t *testing.T) {
 			}
 			testdb.Met(t, fired)
 			t.Logf("the read returned after %s", elapsed)
-			// A COMMIT given the grace a caller's commit has ends at outcomeReadBound plus
-			// commitReplyBound; half that grace over the read's own bound leaves a loaded runner room
-			// and still tells the two apart.
 			if bound := outcomeReadBound + commitReplyBound/2; elapsed > bound {
 				t.Fatalf("readOutcome returned after %s, want at most %s: its COMMIT has no grace", elapsed, bound)
 			}

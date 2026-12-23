@@ -1,14 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_renew_command_test.go
-//
-// The renewal command `enroll --pod` prints, run exactly as printed. A pod enrolled into a
-// directory named by --out alone holds its key nowhere AGENT_SECRETS_KEY_DIR points, and `renew`
-// chooses its identity from that variable or from the $XDG_RUNTIME_DIR default and never from
-// --out, so a command naming only the token file exited 2 with no session identity. This drives
-// the line through a real shell and the built binary, from a directory whose name needs quoting,
-// so both the variable and the quoting are proved by the renewal reaching the broker; the same
-// command stripped of the variable is the control, and still finds nothing.
 package main
 
 import (
@@ -27,14 +18,9 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// printedRenewCommand is the command the enrolment named, taken out of its stderr line.
 var printedRenewCommand = regexp.MustCompile(`keep this lease alive with: (.*)`)
 
 // If this test fails because it is brittle, delete it.
-// TestThePrintedRenewalCommandRunsFromAnOutDirectory enrols a pod with --out and no
-// AGENT_SECRETS_KEY_DIR in the environment, then runs the printed command through /bin/sh with
-// the variable still empty. The renewal must reach the broker, which it can only do by finding
-// key.pem and enrollment in the directory the printed command names.
 func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

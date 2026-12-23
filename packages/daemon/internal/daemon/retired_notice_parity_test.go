@@ -273,10 +273,6 @@ func TestEvictedConflictNoticeMatchesRetained(t *testing.T) {
 	}
 }
 
-// retiredNumberedConflictRole is the role the conflict notice's row executor names for a retired
-// claim of a numbered agent, reviewer-2, whose slot names no role, with the claim's machine kept in
-// memory where keep holds and evicted otherwise. The row's notice is one the workflow no longer
-// owes (no record holds its issue), so the executor ends it at once, naming the recipient's role.
 func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	t.Helper()
 	ctx := context.Background()
@@ -307,10 +303,6 @@ func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	return role
 }
 
-// A conflict notice's recipient is judged by its claim's role (recipientRole), whether the daemon
-// holds the claim's machine or evicted it and reads the stored claim. A numbered agent's slot
-// (reviewer-2) names no role, so a reader that fell back to the slot's name once the machine left
-// memory would name the role reviewer-2.
 func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	held := retiredNumberedConflictRole(t, true)

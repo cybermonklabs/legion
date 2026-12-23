@@ -23,14 +23,10 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// heldPerson is the operator Dispatch holds in these tests.
 const heldPerson = "ada@example.com"
 
-// heldDescription is the token endpoint's description of its membership_held refusal.
 const heldDescription = heldPerson + "'s credentials are held by Dispatch; they work again when " + heldPerson + " signs in to Dispatch, or when Dispatch can confirm " + heldPerson + " with Google again"
 
-// TestMembershipHeldHelperKeepsItsLogin: the helper discards no credential because Dispatch holds
-// its person, in either mode, and is served again after the release with no new login.
 func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 	t.Parallel()
 	t.Run("machine login", func(t *testing.T) {
@@ -207,8 +203,6 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 	})
 }
 
-// tradeWaits stands in for the trade loop's waits (cipherclient.Config.After): each wait the
-// loop asks for is recorded with how long it asked, and ends only when the test ends it.
 type tradeWaits struct {
 	mu    sync.Mutex
 	asked []tradeWait
@@ -227,9 +221,6 @@ func (w *tradeWaits) after(d time.Duration) <-chan time.Time {
 	return ch
 }
 
-// wait answers the n-th wait the loop asked for, failing the test at the shared wait's bound when
-// the loop never asks for it: a loop that stopped trading asks for no more. The failure prints how
-// many waits it had asked for.
 func (w *tradeWaits) wait(t *testing.T, n int) tradeWait {
 	t.Helper()
 	var got tradeWait
@@ -245,8 +236,6 @@ func (w *tradeWaits) wait(t *testing.T, n int) tradeWait {
 	return got
 }
 
-// fire ends the n-th wait, once the loop has asked for it, and answers how long that wait was.
-// A wait the loop ends with a trade is followed by the next wait it asks for.
 func (w *tradeWaits) fire(t *testing.T, n int) time.Duration {
 	t.Helper()
 	asked := w.wait(t, n)

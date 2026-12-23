@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// serveRepo is a fake GitHub over g's real repository, which records the path of each request and
-// fails the test on any request g does not answer.
 func serveRepo(t *testing.T, g *githubtest.GitRepo) (api string, paths func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -42,10 +40,6 @@ func serveRepo(t *testing.T, g *githubtest.GitRepo) (api string, paths func() []
 	}
 }
 
-// Merge reads GitHub's three answers to a merge of one branch into another: a merge commit (201)
-// is a join, a head the base holds already (204) is nothing to join, and a conflict (409) is no
-// error but its own answer, with the base left where it was. A head GitHub does not have is an
-// error that names it.
 func TestMergeReadsTheThreeAnswers(t *testing.T) {
 	g := githubtest.GitRepository(t, "acme", "widgets", "main")
 	api, _ := serveRepo(t, g)
@@ -73,8 +67,6 @@ func TestMergeReadsTheThreeAnswers(t *testing.T) {
 	}
 }
 
-// Head is the commit a branch stands at, the head a merge that may be sent again sends, and a
-// branch GitHub does not have is an error that names it.
 func TestHeadReadsTheCommitABranchStandsAt(t *testing.T) {
 	g := githubtest.GitRepository(t, "acme", "widgets", "main")
 	api, _ := serveRepo(t, g)
@@ -89,10 +81,6 @@ func TestHeadReadsTheCommitABranchStandsAt(t *testing.T) {
 	}
 }
 
-// A merge's commit message is published on GitHub as the ref name of a create is, so a message
-// the rules the caller hands Merge match is refused before anything is sent: with the fixture's
-// rules (leakguardtest), a message naming the fixture's invented host asks GitHub for nothing, and
-// the refusal shows the message the rule matched.
 func TestMergeRefusesAMessageTheRulesMatch(t *testing.T) {
 	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
 	if err != nil {

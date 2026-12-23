@@ -34,31 +34,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// testBucket is the placeholder bucket the tests' packs live in.
 const testBucket = "example-legion-packs"
 
-// testPrefix is where testRepo's packs live: its owner and name lower-cased, then the clone's
-// objects/pack/.
 const testPrefix = "acme/widgets/objects/pack/"
 
-// testRepo is the repository whose packs the tests' bucket holds, written with capitals, as a
-// configuration may write it, so that the prefix's lower case shows.
 var testRepo = ghrepo.MustParse("Acme/Widgets")
 
-// bucketMode is one of the two ways a cache reaches its bucket, with package fakegcs's double in
-// Google's place. setup makes the double and points the process's environment at it as the mode
-// needs, and answers the opener the cache's own code is: openBucketAt with the double's endpoints
-// in production, openBucket itself in emulator mode. production says which it is; a production
-// signed address names Cloud Storage's own host, and an emulator's the double's.
 type bucketMode struct {
 	name       string
 	production bool
 	setup      func(t *testing.T, clock *bucketClock) bucketDouble
 }
 
-// bucketDouble is a double one mode's bucket reaches: the double, where it serves, the credential
-// file GOOGLE_APPLICATION_CREDENTIALS names in production (unreadableCredentials; "" in emulator
-// mode), and the opener of a bucket of the mode against it.
 type bucketDouble struct {
 	double      *fakegcs.Server
 	running     *fakegcs.Running
@@ -66,11 +53,6 @@ type bucketDouble struct {
 	open        func(ctx context.Context, name string) (*bucket, error)
 }
 
-// productionMode drives the production path against the double: the metadata server's identity
-// and token, through GCE_METADATA_HOST, and the Storage and IAM Credentials requests through the
-// test's seam (googleEndpoints), with the double requiring the metadata server's token as the
-// bearer of every Storage and IAM request, and GOOGLE_APPLICATION_CREDENTIALS naming a file no
-// code may read.
 var productionMode = bucketMode{name: "production", production: true, setup: func(t *testing.T, clock *bucketClock) bucketDouble {
 	double, running := startDouble(t, fakegcs.Options{Now: clock.Now, RequireToken: true})
 	t.Setenv(emulatorHostEnv, "")
@@ -83,10 +65,6 @@ var productionMode = bucketMode{name: "production", production: true, setup: fun
 	}}
 }}
 
-// emulatorMode drives emulator mode, as the real-binary harness and the burst Job run the cache:
-// STORAGE_EMULATOR_HOST names the double, which answers and signs as EmulatorEmail, and
-// GCE_METADATA_HOST names it too, so that a metadata request the mode must not make would be
-// counted there.
 var emulatorMode = bucketMode{name: "emulator", setup: func(t *testing.T, clock *bucketClock) bucketDouble {
 	double, running := startDouble(t, fakegcs.Options{Email: EmulatorEmail, Now: clock.Now})
 	t.Setenv(emulatorHostEnv, running.Addr())
@@ -96,24 +74,11 @@ var emulatorMode = bucketMode{name: "emulator", setup: func(t *testing.T, clock 
 	}}
 }}
 
-// bucketRow is one row of TestBucketAPIAndWorkloadIdentity, run in a mode.
 type bucketRow struct {
 	name string
 	run  func(t *testing.T, mode bucketMode)
 }
 
-// TestBucketAPIAndWorkloadIdentity holds the cache's view of its bucket (bucket) to Cloud
-// Storage's JSON API and IAM Credentials' signBlob, as package fakegcs's double answers them over
-// real HTTP, in both modes: production, whose identity and token come from the metadata server
-// alone, and emulator mode. In each: an upload is visible only once put returned; an object that
-// holds the file's bytes is taken with no upload; one that holds other bytes, there before the
-// upload or created during it, is refused and left as it was; every request names the
-// repository's lowercase prefix and no other repository's object is listed or deleted; a delete
-// removes only the generation it names; a signed address is a V4 GET of the object for 900
-// seconds, and a signer's failure is no address; and a cache told no bucket opens none and sends
-// nothing. Production also holds that only the metadata server's identity reaches Storage and IAM,
-// and that no credential file is read; emulator mode, that it sends no credential and takes only a
-// loopback STORAGE_EMULATOR_HOST.
 func TestBucketAPIAndWorkloadIdentity(t *testing.T) {
 	t.Run("object names are the clone's packs and indexes under the lowercase prefix", testObjectNames)
 	common := []bucketRow{
@@ -146,9 +111,6 @@ func TestBucketAPIAndWorkloadIdentity(t *testing.T) {
 	}
 }
 
-// testObjectNames: an object's name is the repository's lowercase prefix then a file name the
-// clone's tar streams in objects/pack, and clonePath and objectName map it to and from that file's
-// path in the clone, refusing every other shape.
 func testObjectNames(t *testing.T) {
 	if got := workspace.PackPrefix(testRepo); got != testPrefix {
 		t.Fatalf("Acme/Widgets's prefix is %q, not %q", got, testPrefix)
@@ -168,8 +130,8 @@ func testObjectNames(t *testing.T) {
 	for _, name := range []string{
 		"acme/gadgets/objects/pack/pack-" + sha1Hex + ".pack",
 		"Acme/Widgets/objects/pack/pack-" + sha1Hex + ".pack",
-		"acme/widgets-old/objects/pack/pack-" + sha1Hex + ".pack", // one whose name begins with this one's
-		testPrefix + "pack-" + sha1Hex + ".rev",                   // a reverse index, which git builds itself
+		"acme/widgets-old/objects/pack/pack-" + sha1Hex + ".pack",
+		testPrefix + "pack-" + sha1Hex + ".rev",
 		testPrefix + "pack-" + sha1Hex + ".bitmap",
 		testPrefix + "multi-pack-index",
 		testPrefix + "tmp_pack_" + sha1Hex,
@@ -192,10 +154,6 @@ func testObjectNames(t *testing.T) {
 	}
 }
 
-// testUploadVisibleOnceClosed: an upload held in the double after its last byte arrived, before
-// its object became visible, leaves put waiting and the object absent from a metadata read and
-// from list; once released, put returns, answering that it wrote the object, and the object is
-// there with the file's size, CRC32C and sha256 metadata.
 func testUploadVisibleOnceClosed(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	ctx := testwait.Context(t)
@@ -244,9 +202,6 @@ func testUploadVisibleOnceClosed(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testMatchingObjectReused: an object already under the name with the file's size, CRC32C and
-// sha256 metadata is the file's: put returns with no upload request, answering that it took the
-// object rather than wrote it, and the object keeps its generation.
 func testMatchingObjectReused(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	content := randomContent(t, 32<<10)
@@ -269,9 +224,6 @@ func testMatchingObjectReused(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testDifferingObjectRefused: an object already under the name that differs from the file in
-// its size, its CRC32C or its sha256 metadata is refused by name and field, with no upload and no
-// delete, and keeps its generation and its bytes.
 func testDifferingObjectRefused(t *testing.T, mode bucketMode) {
 	content := randomContent(t, 32<<10)
 	other := slices.Clone(content)
@@ -309,11 +261,6 @@ func testDifferingObjectRefused(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testCreateConflict: an object created under the name while put's own upload was held, after
-// put found the name free, makes the upload's create-only condition fail (412); put then reads
-// the object again and takes it where it holds the file's bytes, answering that it wrote nothing,
-// since the object is the other upload's, or refuses it, by name, where it holds others, leaving it
-// at the generation the other upload wrote.
 func testCreateConflict(t *testing.T, mode bucketMode) {
 	content := randomContent(t, 32<<10)
 	other := slices.Clone(content)
@@ -365,13 +312,6 @@ func testCreateConflict(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testRequestsNameThePrefix: with objects of other repositories in the bucket (another
-// repository of the owner, one whose name begins with this one's, and this one's names in their
-// configured case, which the cache never writes) and a file under the prefix that is no pack, the
-// cache's list, metadata reads, uploads and deletes all name acme/widgets/objects/pack/; list
-// answers only the cache's own objects and hands the stray file back as ignored; a put, delete or
-// signature of another prefix's object is refused with no request; and every other object keeps
-// its generation.
 func testRequestsNameThePrefix(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	ctx := testwait.Context(t)
@@ -445,9 +385,6 @@ func testRequestsNameThePrefix(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testDeleteMatchesGeneration: a delete of another generation than the object's is refused (412)
-// and leaves it; one of its own removes it; a second, of an object now gone, counts as done; and
-// one with no generation is refused before any request.
 func testDeleteMatchesGeneration(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	ctx := testwait.Context(t)
@@ -478,12 +415,6 @@ func testDeleteMatchesGeneration(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testSignedDownload: sign's address is a V4 GET of the object, signed as the bucket's identity
-// over the host alone, stating 900 seconds, on Cloud Storage's own host over HTTPS in production
-// and on the emulator's over HTTP; the double's verifier takes it and serves the object's exact
-// bytes to a request with no credential, at 899 seconds past its date too, and refuses it at 900.
-// With IAM refusing to sign, with the request's context ended, and for a name that is not the
-// cache's, sign answers an error and no address.
 func testSignedDownload(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	ctx := testwait.Context(t)
@@ -553,8 +484,6 @@ func testSignedDownload(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testNoBucketNoRequest: the constructor the cache calls, given no bucket name, answers no bucket
-// and no error, and no request of any kind reaches the double its environment names.
 func testNoBucketNoRequest(t *testing.T, mode bucketMode) {
 	d := mode.setup(t, &bucketClock{})
 	b, err := d.open(testwait.Context(t), "")
@@ -566,12 +495,6 @@ func testNoBucketNoRequest(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testOnlyMetadataIdentity: in production every Storage and IAM request carries a bearer, and
-// with the double refusing any but the token its metadata server issued (RequireToken), list, put,
-// sign and the signed download all succeed, as the account the metadata server named, the only
-// one the double signs for; the credential file GOOGLE_APPLICATION_CREDENTIALS names, a fifo no one
-// writes, is never opened, so no credential discovery ran. The double's refusal is real: the same
-// requests sent with no credential, by a bucket in emulator mode at the same double, are refused.
 func testOnlyMetadataIdentity(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	ctx := testwait.Context(t)
@@ -618,8 +541,6 @@ func testOnlyMetadataIdentity(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testEmulatorSendsNoCredential: in emulator mode no request carries an Authorization header, no
-// metadata request is sent, and the addresses are signed as EmulatorEmail.
 func testEmulatorSendsNoCredential(t *testing.T, mode bucketMode) {
 	rig := openRig(t, mode)
 	ctx := testwait.Context(t)
@@ -650,9 +571,6 @@ func testEmulatorSendsNoCredential(t *testing.T, mode bucketMode) {
 	}
 }
 
-// testEmulatorHostIsLoopback: a STORAGE_EMULATOR_HOST that is not a loopback address or localhost
-// with a port is refused, naming the value, and no request reaches the double; a loopback
-// host:port of each form opens a bucket, also with no request.
 func testEmulatorHostIsLoopback(t *testing.T, mode bucketMode) {
 	d := mode.setup(t, &bucketClock{})
 	ctx := testwait.Context(t)
@@ -689,23 +607,17 @@ func testEmulatorHostIsLoopback(t *testing.T, mode bucketMode) {
 	}
 }
 
-// bucketRig is one mode's bucket open against its own double, with the double's clock.
 type bucketRig struct {
 	bucketDouble
 	bucket *bucket
 	clock  *bucketClock
 }
 
-// opened is what a bucket's opener answered.
 type opened struct {
 	bucket *bucket
 	err    error
 }
 
-// openRig makes mode's double and opens the test bucket against it, as the cache would, closing
-// it when the test ends. The open runs apart from the test, which waits for it with
-// testwait.Receive, so that an open stuck reading the fifo GOOGLE_APPLICATION_CREDENTIALS names in
-// production fails by name.
 func openRig(t *testing.T, mode bucketMode) *bucketRig {
 	t.Helper()
 	clock := &bucketClock{}
@@ -723,9 +635,6 @@ func openRig(t *testing.T, mode bucketMode) *bucketRig {
 	return &bucketRig{bucketDouble: d, bucket: got.bucket, clock: clock}
 }
 
-// startDouble makes a double over a directory of the test's, serves it on a loopback address of
-// its own (testport.ListenLoopback, the shared listener for a fake a client dials), and stops it
-// when the test ends.
 func startDouble(t *testing.T, opts fakegcs.Options) (*fakegcs.Server, *fakegcs.Running) {
 	t.Helper()
 	opts.Root = t.TempDir()
@@ -742,11 +651,6 @@ func startDouble(t *testing.T, opts fakegcs.Options) (*fakegcs.Server, *fakegcs.
 	return double, running
 }
 
-// unreadableCredentials is a credential file no code may read, for GOOGLE_APPLICATION_CREDENTIALS
-// to name: a fifo no process writes. A plain open of it for reading, the open os.ReadFile and every
-// credential discovery makes, waits for a writer for ever, so a bucket that looked for
-// application default credentials would never open; and once the test ends, requireUnread finds
-// nothing of the process holding it or waiting on it.
 func unreadableCredentials(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "application-default-credentials.json")
@@ -757,9 +661,6 @@ func unreadableCredentials(t *testing.T) string {
 	return path
 }
 
-// requireUnread fails the test where any code of the process holds the fifo at path open for
-// reading, or waits in an open of it: an open of a fifo for writing that does not wait fails with
-// ENXIO only while it has no reader, and a plain open for reading counts as one while it waits.
 func requireUnread(t *testing.T, path string) {
 	t.Helper()
 	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
@@ -773,11 +674,8 @@ func requireUnread(t *testing.T, path string) {
 	}
 }
 
-// bucketClock is the double's clock: the real time until a test sets one, which the double's check
-// of a signed download's expiry then reads.
 type bucketClock struct{ at atomic.Pointer[time.Time] }
 
-// Now is the time last set, or the real time before any.
 func (c *bucketClock) Now() time.Time {
 	if at := c.at.Load(); at != nil {
 		return *at
@@ -785,11 +683,8 @@ func (c *bucketClock) Now() time.Time {
 	return time.Now()
 }
 
-// Set makes Now answer at.
 func (c *bucketClock) Set(at time.Time) { c.at.Store(&at) }
 
-// seed makes the double hold content under name with metadata, as an upload that is not the
-// cache's would, and answers its generation.
 func (r *bucketRig) seed(t *testing.T, name string, content []byte, metadata map[string]string) int64 {
 	t.Helper()
 	generation, err := r.double.Put(testBucket, name, bytes.NewReader(content), metadata)
@@ -799,7 +694,6 @@ func (r *bucketRig) seed(t *testing.T, name string, content []byte, metadata map
 	return generation
 }
 
-// list is the bucket's list, failing the test where it fails.
 func (r *bucketRig) list(t *testing.T) map[string]storedObject {
 	t.Helper()
 	listed, _, err := r.bucket.list(testwait.Context(t))
@@ -809,9 +703,6 @@ func (r *bucketRig) list(t *testing.T) map[string]storedObject {
 	return listed
 }
 
-// bucketResource is what the double's JSON API answers of an object, in the fields the tests
-// compare: Cloud Storage writes the generation and the size as strings, and the checksums in
-// base64.
 type bucketResource struct {
 	Name       string            `json:"name"`
 	Generation string            `json:"generation"`
@@ -821,8 +712,6 @@ type bucketResource struct {
 	Metadata   map[string]string `json:"metadata"`
 }
 
-// resource reads name's object from the double's JSON API, apart from the code under test, with
-// the metadata server's token, and answers the status and, where it is 200, the resource.
 func (r *bucketRig) resource(t *testing.T, name string) (int, bucketResource) {
 	t.Helper()
 	target := r.running.URL() + "/storage/v1/b/" + testBucket + "/o/" + url.PathEscape(name)
@@ -841,9 +730,6 @@ func (r *bucketRig) resource(t *testing.T, name string) (int, bucketResource) {
 	return status, res
 }
 
-// download GETs a signed address with no credential, as an issue pod's provision does, from the
-// double. A production address names Cloud Storage's own host over HTTPS, so its request goes to
-// the double with that Host, the host the double checks its signature over.
 func (r *bucketRig) download(t *testing.T, address string) (int, []byte) {
 	t.Helper()
 	u, err := url.Parse(address)
@@ -860,7 +746,6 @@ func (r *bucketRig) download(t *testing.T, address string) (int, []byte) {
 	return do(t, request)
 }
 
-// do sends request and reads its whole answer, failing the test where no answer came.
 func do(t *testing.T, request *http.Request) (int, []byte) {
 	t.Helper()
 	response, err := http.DefaultClient.Do(request)
@@ -875,9 +760,6 @@ func do(t *testing.T, request *http.Request) (int, []byte) {
 	return response.StatusCode, body
 }
 
-// requestName is the object name a Storage request named, or for a list the prefix it asked for,
-// and false for a request that names neither: a list's prefix parameter, a metadata read's or a
-// delete's object path segment, an upload's name parameter.
 func requestName(t *testing.T, request fakegcs.Request) (string, bool) {
 	t.Helper()
 	switch request.Route {
@@ -896,8 +778,6 @@ func requestName(t *testing.T, request fakegcs.Request) (string, bool) {
 	return "", false
 }
 
-// requireHolds fails the test unless res is the resource of an object holding content: its size,
-// CRC32C and MD5.
 func requireHolds(t *testing.T, res bucketResource, content []byte) {
 	t.Helper()
 	md5Sum := md5.Sum(content)
@@ -907,9 +787,6 @@ func requireHolds(t *testing.T, res bucketResource, content []byte) {
 	}
 }
 
-// writeLocal writes content to a file of the test's and answers it as put takes it
-// (localObjectOf), failing the test unless localObjectOf read content's own size, SHA-256 and
-// CRC32C.
 func writeLocal(t *testing.T, content []byte) localObject {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "pack")
@@ -926,20 +803,16 @@ func writeLocal(t *testing.T, content []byte) localObject {
 	return local
 }
 
-// packObject is the test repository's object name for content as a pack or an index (ext): a
-// SHA-1-shaped name drawn from content, which a pack's name is.
 func packObject(content []byte, ext string) string {
 	sum := sha1.Sum(content)
 	return testPrefix + "pack-" + hex.EncodeToString(sum[:]) + "." + ext
 }
 
-// sha256Of is content's SHA-256 in hex, the sha256 metadata the cache sets on each object.
 func sha256Of(content []byte) string {
 	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
 }
 
-// randomContent is n random bytes, the content of a pack whose bytes a test compares.
 func randomContent(t *testing.T, n int) []byte {
 	t.Helper()
 	content := make([]byte, n)

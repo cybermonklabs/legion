@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// TestLoadConfigLogsThroughTheBrokersLogger: the AWS configuration the broker loads writes the
-// SDK's lines as records of the default slog logger, a warning at WARN and a debug line at DEBUG,
-// each with the SDK's text in its text attribute.
 func TestLoadConfigLogsThroughTheBrokersLogger(t *testing.T) {
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "AWS_") {

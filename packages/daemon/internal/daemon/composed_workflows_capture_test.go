@@ -22,11 +22,6 @@ const composedPinnedWriter = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
 
 var composedContentToken = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// composedRig reuses the actual public-admission rig, not ownerStepsRig's seeded fixture.
-// Only agents/runtime, the listener and GitHub's external API are stood in for. Git is real.
-//
-// board is a scratch Dispatch its caller already started. With nil, the rig starts the Dispatch
-// of the checkout under test.
 func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 	t.Helper()
 	nats := os.Getenv(liveNATSURLEnv)
@@ -43,9 +38,8 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		if repository.Handler(w, r) {
 			return
 		}
-		// The architect that admission launches reads its repository's role file, which this
-		// repository does not hold.
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/contents/.legion/roles/") {
+		const rolePath = "/repos/acme/widgets/contents/.legion/roles"
+		if r.Method == http.MethodGet && (r.URL.Path == rolePath || strings.HasPrefix(r.URL.Path, rolePath+"/")) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 			return
@@ -84,8 +78,6 @@ func composedEvidence(t *testing.T) string {
 	return dir
 }
 
-// Keep actual response shapes, with credentials, run-local addresses and the host's name removed.
-// Captures contain only the neutral ACME project created by the test, never a deployed service.
 func composedCapture(t *testing.T, name string, value any, replacements ...string) {
 	t.Helper()
 	body, err := json.Marshal(value)

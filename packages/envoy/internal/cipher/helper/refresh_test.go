@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// keptLogin logs a Broker in against f and returns the machine file it kept, for a second Broker
-// to Start on.
 func keptLogin(t *testing.T, f *fakeBroker) (path string, kept *MachineFile) {
 	t.Helper()
 	b := loggedInBroker(t, f, "ada@example.com")
@@ -38,10 +36,6 @@ func keptLogin(t *testing.T, f *fakeBroker) (path string, kept *MachineFile) {
 	return b.MachineFile, kept
 }
 
-// TestALoginIsKeptOnDiskAndAStartResumesIt: an approved login is saved to the machine file before
-// the helper installs it, and a new Broker started on that file holds the same credential at once,
-// reports it issued, and refreshes it right away: the refresh spends the kept refresh token, and
-// the file then holds the rotated one.
 func TestALoginIsKeptOnDiskAndAStartResumesIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -85,9 +79,6 @@ func TestALoginIsKeptOnDiskAndAStartResumesIt(t *testing.T) {
 	}
 }
 
-// TestARefusedRefreshDropsTheLoginAndItsFile: a refresh the broker answers invalid_grant (the
-// login was revoked, lapsed, or its refresh token was reused) drops the credential with its own
-// reason and deletes the machine file, so the next start holds no login.
 func TestARefusedRefreshDropsTheLoginAndItsFile(t *testing.T) {
 	t.Parallel()
 	var out logtest.Buffer
@@ -119,9 +110,6 @@ func TestARefusedRefreshDropsTheLoginAndItsFile(t *testing.T) {
 	}
 }
 
-// TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin: a refresh that fails for any other reason
-// (here the broker answers 503) keeps the credential and the machine file as they were, and the
-// refresh loop retries it at the fixed retry until one succeeds.
 func TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -170,11 +158,6 @@ func TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	}
 }
 
-// TestARefreshKeepsTheLoginUnlessTheBrokerEndsItsGrant: the helper reads the broker's invalid_grant
-// as the login's end only from a 400 or 401 answer (oauthrefusal.EndsGrant), narrower than the
-// refusal it reads a login poll's code from. A 403 or a 408 naming invalid_grant, and a 5xx, a
-// broker that could not answer, end nothing: the refresh is retried and the credential and the
-// machine file stay as they were.
 func TestARefreshKeepsTheLoginUnlessTheBrokerEndsItsGrant(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{http.StatusForbidden, http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusServiceUnavailable} {
@@ -199,11 +182,6 @@ func TestARefreshKeepsTheLoginUnlessTheBrokerEndsItsGrant(t *testing.T) {
 	}
 }
 
-// TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts: a refresh with no answer
-// from the broker (a refused dial, a DNS failure, no route, a timeout, a lost answer, a cancelled
-// request), a 5xx or a 408, the outage set but 429 (oauthrefusal.Outage), waits the fixed 15 s
-// retry every time, however long the run, with no switch to backoff past the broker's five-minute
-// grace. The schedule's answers are computed, with no clock.
 func TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts(t *testing.T) {
 	t.Parallel()
 	post := func(err error) error {
@@ -230,9 +208,6 @@ func TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts(t *tes
 	}
 }
 
-// TestARateLimitedRefreshWaitsItsRetryAfter: a 429 waits the Retry-After the broker named, no less
-// than the fixed retry when it names a shorter one or none (at most a minute, capped elsewhere),
-// and does not start a backoff.
 func TestARateLimitedRefreshWaitsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	limited := func(retryAfter string) error {
@@ -255,9 +230,6 @@ func TestARateLimitedRefreshWaitsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// TestARefreshTheBrokerRefusedOtherwiseBacksOff: an error the broker answered that is neither a
-// 429 nor invalid_grant (a 400, a 403) waits a minute, doubling to an hour and holding there; a
-// success restarts it at a minute, and a run of no answers between keeps the fixed retry.
 func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 	t.Parallel()
 	refused := func(status int, code string) error {
@@ -281,9 +253,6 @@ func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 	}
 }
 
-// TestARefreshMovesTheExpiryAndSilencesTheOldWatch: a refresh swaps in the broker's new expiry,
-// so the credential is not dropped at the expiry it was installed with, and no warning or drop is
-// logged for that earlier expiry.
 func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	t.Parallel()
 	var out logtest.Buffer
@@ -321,8 +290,6 @@ func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	}
 }
 
-// TestAMachineFileThatDoesNotParseStopsTheStart: Start refuses a machine file it cannot read as a
-// login, naming it, rather than starting with no login and a file it would later overwrite.
 func TestAMachineFileThatDoesNotParseStopsTheStart(t *testing.T) {
 	t.Parallel()
 	path := machineFilePath(t)
@@ -338,9 +305,6 @@ func TestAMachineFileThatDoesNotParseStopsTheStart(t *testing.T) {
 	}
 }
 
-// heldRefresh starts b.refresh with the fake holding its refresh grant at a gate, and returns once
-// the grant has reached the fake (refresh then holds credMu), with the function that releases the
-// grant and waits for refresh's answer.
 func heldRefresh(t *testing.T, f *fakeBroker, b *Broker) (release func() error) {
 	t.Helper()
 	gate := make(chan struct{})
@@ -360,11 +324,6 @@ func heldRefresh(t *testing.T, f *fakeBroker, b *Broker) (release func() error) 
 	}
 }
 
-// TestAnExpiryDuringARefreshNeverUndoesIt: the held credential reaches its stored expiry while a
-// refresh of it is in flight, after the broker has rotated its tokens and before the helper swaps
-// the result in. The expiry's drop waits for the refresh, then finds the credential refreshed and
-// drops nothing: the helper holds the refreshed credential, its machine file names it, and no
-// expiry is logged.
 func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
 	var out logtest.Buffer
@@ -416,10 +375,6 @@ func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 }
 
-// TestARefusalDuringARefreshNeverUndoesIt: a launcher call signed with the credential being
-// refreshed is refused 401 LAUNCHER_INVALID while the refresh is in flight. The refusal's drop
-// waits for the refresh, then finds the credential refreshed: it drops nothing and hands the
-// caller the broker's refusal to retry, not errNoCredential.
 func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -446,8 +401,6 @@ func TestARefusalDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 }
 
-// TestAStartRefreshesTheKeptLoginBeforeItHoldsIt: Start refreshes a kept login before it returns,
-// so a restarted helper's first answer already holds the rotated login, in memory and on disk.
 func TestAStartRefreshesTheKeptLoginBeforeItHoldsIt(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -474,10 +427,6 @@ func TestAStartRefreshesTheKeptLoginBeforeItHoldsIt(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshIsRefusedHoldsNothing: the broker refuses the kept login's refresh
-// (revoked, lapsed or reused), so by the time Start returns the helper holds no credential,
-// reads expired, refused for that reason, and the machine file is gone: a revoked machine never
-// resumes its login as issued.
 func TestAStartWhoseRefreshIsRefusedHoldsNothing(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -500,8 +449,6 @@ func TestAStartWhoseRefreshIsRefusedHoldsNothing(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshFailsResumesTheLogin: a refresh whose outcome the helper does not learn
-// (here a 503) resumes the kept login as issued, the file unchanged, for the loop to retry.
 func TestAStartWhoseRefreshFailsResumesTheLogin(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -524,10 +471,6 @@ func TestAStartWhoseRefreshFailsResumesTheLogin(t *testing.T) {
 	}
 }
 
-// TestALauncherRefusalSettlesTheMachineFileAtOnce: a launcher call the broker answers 401
-// LAUNCHER_INVALID drops the credential and wakes the refresh loop, which refreshes the dropped
-// login at once; the broker refuses it (the machine was revoked), so the machine file is deleted
-// within seconds rather than at the next day's refresh.
 func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -559,9 +502,6 @@ func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	}
 }
 
-// TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile: a 401 LAUNCHER_INVALID can be a proof
-// the broker could not verify (clock skew, a URL mismatch) of a login it has not ended: the
-// refresh the drop wakes succeeds, and the machine file keeps the rotated login for a restart.
 func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -593,8 +533,6 @@ func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	}
 }
 
-// unwritable makes the directory holding path refuse new files until the returned restore runs
-// (also at cleanup), so a machine-file save fails the way a full or read-only disk fails it.
 func unwritable(t *testing.T, path string) (restore func()) {
 	t.Helper()
 	dir := filepath.Dir(path)
@@ -610,8 +548,6 @@ func unwritable(t *testing.T, path string) (restore func()) {
 	return restore
 }
 
-// fileHoldsTheHeldLogin reports whether b holds a credential other than the one whose refresh
-// token is old, and its machine file names that credential's refresh token.
 func fileHoldsTheHeldLogin(b *Broker, old string) bool {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
@@ -620,10 +556,6 @@ func fileHoldsTheHeldLogin(b *Broker, old string) bool {
 	return err == nil && held != nil && now.RefreshToken == held.refreshToken && now.RefreshToken != old
 }
 
-// TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval: Start's refresh succeeds but its save
-// fails, so the disk still names the refresh token the broker just rotated. The helper holds the
-// rotated login and retries at the retry interval, not at the next day's refresh, so the file
-// holds a current refresh token soon after the disk takes writes again.
 func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -648,10 +580,6 @@ func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 	waitFor(t, func() bool { return fileHoldsTheHeldLogin(b, kept.RefreshToken) })
 }
 
-// TestALauncherRefusalWhoseSettlementSaveFailsIsRetried: the settlement refresh a 401
-// LAUNCHER_INVALID wakes succeeds, but the rotated login cannot be saved. The helper holds the
-// rotated credential, so it keeps working, and retries at the retry interval until the file holds
-// the login it holds.
 func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -687,11 +615,6 @@ func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 	waitFor(t, func() bool { return fileHoldsTheHeldLogin(b, original) })
 }
 
-// TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter: the broker's 429 (its token
-// endpoint's per-address limit) is a refresh whose outcome the helper must retry, never a refusal:
-// the credential and the machine file stay as they were, and the next attempt waits at least the
-// Retry-After the broker named (1 s here), however short the loop's own retry. What the loop
-// waits is read from the wait it arms on this broker's own clock, never from the clock itself.
 func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -744,10 +667,6 @@ func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound: a startup refresh the broker does not
-// answer is abandoned at Start's bound (defaultStartRefreshBound, armed on the broker's clock and
-// fired here), so serve listens within the wait `register` gives it: the kept login is installed
-// as issued and the loop retries the refresh.
 func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -775,32 +694,16 @@ func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 	}
 }
 
-// TestAShortLivedCredentialIsRefreshedBeforeItLapses: a broker that mints credentials for less
-// than the day between refreshes still sees each refreshed before it lapses: the loop refreshes
-// at half the time left, rescheduled when a login installs one. The schedule is read from the
-// refresh the loop arms on the broker's own clock, and fired there. The fake names each
-// credential's expiry on that same clock: on the wall clock, in whole seconds, a refresh the row
-// fires a moment after the login would name the same expiry as the login, and the row would wait
-// for a later one that never comes.
 func TestAShortLivedCredentialIsRefreshedBeforeItLapses(t *testing.T) {
 	t.Parallel()
 	refreshShortLivedLogin(t, false)
 }
 
-// TestALoginInstalledBeforeTheRefreshLoopRunsIsRescheduled: Start hands the refresh loop to a
-// goroutine of its own and returns, so a login can install its credential before that goroutine
-// has run at all. The loop still refreshes at half that credential's time left, not a day after
-// Start: the row holds the loop's goroutine where it starts, before it reads its signals or arms
-// its first wait, until the login's install has asked it to reschedule, and only then lets it run.
 func TestALoginInstalledBeforeTheRefreshLoopRunsIsRescheduled(t *testing.T) {
 	t.Parallel()
 	refreshShortLivedLogin(t, true)
 }
 
-// refreshShortLivedLogin logs a Started broker with no machine file in to a credential of 2 s,
-// fires the refresh the loop arms at half its time left, and waits for the refreshed credential.
-// With holdLoop the loop's goroutine starts only once the login's install has asked it to
-// reschedule.
 func refreshShortLivedLogin(t *testing.T, holdLoop bool) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
@@ -844,10 +747,6 @@ func refreshShortLivedLogin(t *testing.T, holdLoop bool) {
 	})
 }
 
-// heldRefreshLoop holds a refresh loop's goroutine for a row, through the loop's test hooks: at
-// the due of its nth refresh (testRefreshDue), and where it next waits once the row asks for that
-// (releaseToNextWait, testRefreshLoopWaits). Each hold announces itself on due or waiting and
-// lasts until the row sends on resume, or ctx ends.
 type heldRefreshLoop struct {
 	due, waiting, resume chan struct{}
 	dues                 atomic.Int32
@@ -880,7 +779,6 @@ func holdRefreshLoop(ctx context.Context, b *Broker, nth int32) *heldRefreshLoop
 	return h
 }
 
-// releaseToNextWait lets the loop held at a due run its refresh, and holds it where it next waits.
 func (h *heldRefreshLoop) releaseToNextWait(t *testing.T, what string) {
 	t.Helper()
 	h.holdWait.Store(true)
@@ -888,8 +786,6 @@ func (h *heldRefreshLoop) releaseToNextWait(t *testing.T, what string) {
 	testwait.Receive(t, what, h.waiting)
 }
 
-// reloginWhileHeld logs b in again while its refresh loop is held at a due, and waits for the
-// login's install to ask the loop to reschedule. It returns the login's credential.
 func reloginWhileHeld(t *testing.T, b *Broker) *machineCredential {
 	t.Helper()
 	relogged := expiryLogin(t, b)
@@ -900,16 +796,6 @@ func reloginWhileHeld(t *testing.T, b *Broker) *machineCredential {
 	return relogged
 }
 
-// TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer: a login can install its credential
-// after the refresh loop's timer fired and before the refresh that timer fires takes credMu, so
-// that refresh renews the login's credential. When the broker's answer to it is lost, the loop
-// retries at the 15 s retry, inside the broker's rotation grace, with the outcome unknown. The
-// login's reschedule, which that refresh already covered, must not reset the schedule once that
-// outcome is read: that would clear the unknown outcome and wait for the next refresh of the
-// day, past the grace, and a refresh after the grace presents a token the broker may have rotated
-// away, which it revokes the machine for. The row holds the loop between its timer and its
-// refresh for the login, then where it next waits, and reads its wait and its pending wake-ups
-// there.
 func TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -951,14 +837,6 @@ func TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer(t *testing.T) {
 	})
 }
 
-// TestARefreshThatRacesALoginStartsTheLoginsBackoff: a login that installs after the refresh
-// loop's timer fired and before the refresh that timer fires takes credMu resets the loop's
-// schedule as every install does, though that refresh takes the login's reschedule. When the
-// broker refuses the login's refresh without ending its grant, the loop waits the backoff's start
-// (a minute), not the backoff the previous credential's refusals grew, which goes up to an hour
-// and can outlast a credential that lives an hour or less. The row grows the backoff with three
-// refusals, holds the loop at its fourth refresh's due for the login, then where it next waits,
-// and reads its wait there.
 func TestARefreshThatRacesALoginStartsTheLoginsBackoff(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)

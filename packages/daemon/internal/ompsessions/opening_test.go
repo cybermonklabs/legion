@@ -47,7 +47,6 @@ func isOpening(sql string) bool      { return openingName(sql) != "" }
 func isReadOpening(sql string) bool  { return sql == OpenRead16 || sql == OpenRead17 }
 func isWriteOpening(sql string) bool { return sql == OpenWrite16 || sql == OpenWrite17 }
 
-// openingFor selects the matching control message without changing the Conn's unread cache.
 func openingFor(conn *pgx.Conn, read bool) string {
 	if parseOpeningVersion(conn.PgConn().ParameterStatus("server_version")) == openingCapable {
 		if read {
@@ -112,7 +111,6 @@ func TestOpeningVersionParserRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// metadataBackend sends only startup metadata and records Queries on that physical connection.
 type metadataBackend struct {
 	address           string
 	startups, queries atomic.Int32
@@ -143,9 +141,6 @@ func startMetadataBackend(t *testing.T, statuses ...string) *metadataBackend {
 			}
 			backend := pgproto3.NewBackend(socket, socket)
 			startup, err := backend.ReceiveStartupMessage()
-			// pgx sends the CancelRequest of a connection it closes mid-query (asyncClose) through
-			// the config's DialFunc, which a test may route here. PostgreSQL reads a CancelRequest on a
-			// connection of its own and closes it, so it takes none of the startups this serves.
 			if _, cancel := startup.(*pgproto3.CancelRequest); cancel {
 				_ = socket.Close()
 				continue
@@ -204,7 +199,6 @@ func startMetadataBackend(t *testing.T, statuses ...string) *metadataBackend {
 	return server
 }
 
-// Terminate is the barrier: the backend has received everything sent before the holder's close.
 func (s *metadataBackend) holdNoSQL(t *testing.T) {
 	t.Helper()
 	if err := testwait.Receive(t, "startup backend's Terminate", s.done); err != nil {
@@ -264,15 +258,11 @@ func TestOpeningMetadataRefusalAfterAReplacementSendsNoSQL(t *testing.T) {
 			if got := conn.c.ServerVersion(); got != "18.6" {
 				t.Fatalf("first startup server_version = %q, want 18.6", got)
 			}
-			// The fixture refuses the first opening before COMMIT. inTransaction treats any
-			// opening failure as unrepairable and replaces the physical connection for its retry.
 			called := false
 			err = inTransaction(ctx, conn, true, func(pinned) error { called = true; return nil })
 			if err != ErrOpeningMetadata || !errors.Is(err, ErrOpeningMetadata) || called {
 				t.Errorf("replacement metadata refusal = %v, callback %t; want the direct sentinel and no work", err, called)
 			}
-			// The first connection's Terminate, which the client sent as it closed it, before the
-			// holder closes the Conn.
 			if err := testwait.Receive(t, "the first connection's Terminate", server.done); err != nil {
 				t.Error(err)
 			}
@@ -301,7 +291,6 @@ func TestOpeningMetadataRefusalAfterAReplacementSendsNoSQL(t *testing.T) {
 	}
 }
 
-// openingOrderFailure judges a completed opening from the server, not a client tracer or clock.
 func openingOrderFailure(text string) string {
 	first, rest, ok := strings.Cut(text, ";")
 	if !ok || strings.TrimSpace(first) != "SET LOCAL transaction_timeout = 0" {
@@ -314,9 +303,6 @@ func openingOrderFailure(text string) string {
 	return ""
 }
 
-// completedOpening finds the completed simple Query immediately before operation's work on the
-// named database/backend. The operation's exact work SQL correlates two openings on one backend
-// without using elapsed time, application_name before the stop, or a constant as order evidence.
 func completedOpening(jsonlog []byte, database string, pid uint32, work string) (string, error) {
 	var opening string
 	var matched string
@@ -370,8 +356,6 @@ func TestTheOpeningRunsTheTimerStopFirst(t *testing.T) {
 	holdOpeningOrder(t, server, server.client, OpenRead17, OpenWrite17)
 }
 
-// holdOpeningOrder checks the caller's complete expected read and write messages on its loggable
-// server and database. This helper changes no server logging setting.
 func holdOpeningOrder(t *testing.T, server leftServer, address, expectedRead, expectedWrite string) {
 	t.Helper()
 	ctx := context.Background()

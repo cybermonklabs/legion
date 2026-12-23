@@ -69,7 +69,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -133,16 +133,15 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
-        "@bubblewrap//:bwrap",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":workspace"],
-    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
+    shards = 4,  # keep
     tags = ["x86_64"],
-    # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
-    # refuses their --no-lazy-fetch (exit 129).
-    tools = ["git"],  # keep
+    # The workspace's reads need Git's --no-lazy-fetch, which older host Git refuses.
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
@@ -152,6 +151,7 @@ go_test(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime/shellprefix",

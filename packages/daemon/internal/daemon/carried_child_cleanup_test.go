@@ -30,22 +30,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// At the old root's linger expiry the new tree's hold on a carried child's role and the old tree's
-// close come due together: the hold's deadline suspends the role, its session kept, and the old
-// tree's cleanup, which no longer waits on a claim that runs nothing and whose issue has moved,
-// reaches the runtime before the new tree's start does. The cleanup deletes the child's Sandbox
-// with the rest of the tree's — there is no disk to carry, since an issue pod's disk went with
-// that pod — and the new tree's start then creates a Sandbox of the child's own and resumes the
-// role's session, which the store holds, in a pod of its own.
 func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t *testing.T) {
 	t.Parallel()
 	f := newCarriedCleanup(t, true)
 	ctx, st, api, logs, childKey, childSandbox, implementer := f.ctx, f.st, f.api, f.logs, f.childKey, f.childSandbox, f.implementer
 	f.cleanupAndSweep()
 
-	// Then the new tree's start of the implementer. The controller acknowledges suspension but
-	// creates no pod, so the launch writes its template and Running patch into the new Sandbox,
-	// then ends at its wait for a pod. The assertions read what it wrote.
 	clock := time.Now()
 	runner := &outbox{pool: f.pool, records: f.records, project: "legion", dispatchProject: "LEGION", supervisor: f.sup, trees: st, tokens: outboxTokens{},
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -84,12 +74,6 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 	}
 }
 
-// A carried child whose own tree's launch has created a Sandbox for it keeps that Sandbox while
-// it waits in admission's line, though no lifecycle of its tree is open yet: the orphan sweep,
-// reading the real store, leaves it (Store.IssueSandboxHome), since a pod of the child's may
-// already be running in it. Once the child leaves the line (a person sets it to backlog) it can
-// no longer be admitted into that tree, so the Sandbox belongs nowhere and the sweep deletes it,
-// fenced and logged, as every other orphan is.
 func TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine(t *testing.T) {
 	t.Parallel()
 	f := newCarriedCleanup(t, false)
@@ -115,13 +99,6 @@ func TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine(t *testing.T
 	}
 }
 
-// carriedCleanup is the state a done root's linger expiry leaves a carried child in: the old root's
-// architect retired by the close, the old tree's cleanup reserved, and the child's implementer
-// suspended by the hold's deadline in its old tree, its session kept and not yet re-pointed, since
-// the new tree's start has not run. The child waits in todo, handed over, at generation 2 of its own
-// tree, which admission has opened or not (opened). Each Sandbox is on the real runtime against a
-// fake API, with the real store. The fake API serves a watch its initial events alone, so a runtime
-// sees a Sandbox as the API holds it only from its own first listing (newRuntime).
 type carriedCleanup struct {
 	t                         *testing.T
 	ctx                       context.Context
@@ -175,7 +152,6 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	if err != nil || !reserved {
 		t.Fatalf("reserve the old tree's cleanup = %+v, %t, %v; want it reserved", lifecycle, reserved, err)
 	}
-	// The child's Sandbox, left Running by its old tree, and the old root's own.
 	rootSandbox, childSandbox := "legion-legion-legion-207", "legion-legion-legion-208"
 	api := newIssueSandboxAPI(issueSandbox(rootSandbox, "sandbox-uid-root", rootKey, rootKey), issueSandbox(childSandbox, "sandbox-uid-child", rootKey, childKey))
 	server := httptest.NewServer(api)
@@ -234,10 +210,6 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 		child: child, implementer: implementer}
 }
 
-// cleanupAndSweep runs the old tree's cleanup, which reaches the runtime before the new tree's
-// start does, then the orphan sweep on a runtime that lists the Sandboxes as the cleanup left
-// them: the old root's Sandbox and the carried child's are both deleted, with everything each
-// owned, and the sweep finds nothing of the tree left to judge.
 func (f *carriedCleanup) cleanupAndSweep() {
 	t, api := f.t, f.api
 	t.Helper()
@@ -260,10 +232,6 @@ func (f *carriedCleanup) cleanupAndSweep() {
 	}
 }
 
-// launchedChildSandbox puts the Sandbox the child's own tree's launch creates into the API, under
-// the child's tree, as this runtime makes one for an issue: the launch itself needs a controller
-// to finish, which the fixture has none of, and what the sweep judges is the Sandbox the API
-// holds.
 func (f *carriedCleanup) launchedChildSandbox(uid string) {
 	f.t.Helper()
 	s := issueSandbox(f.childSandbox, uid, f.childKey, f.childKey)

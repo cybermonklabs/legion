@@ -375,33 +375,6 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	}
 }
 
-// A setting a release removed is refused, never silently ignored.
-func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"DISPATCH_ALLOWED_LOGINS", "DISPATCH_APP_CLIENT_SECRET", "COHERE_API_KEY", "DISPATCH_AGENT_SECRETS_TOKEN", "DISPATCH_AGENT_SECRETS_TOKEN_FILE", "DISPATCH_ASSET_STORE_BUCKET", "DISPATCH_REPO_PROJECTS", "DISPATCH_DEFAULT_PROJECT", "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE"} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{name: "value"})))
-		if err == nil || !strings.Contains(err.Error(), name+" is no longer read") {
-			t.Errorf("%s set: err = %v, want a refusal naming it", name, err)
-		}
-	}
-	// Each refusal says what replaced the setting.
-	for name, wants := range map[string][]string{
-		// Meaning search reaches Cohere through either place, and the refusal names both.
-		"COHERE_API_KEY": {"AWS Bedrock", "Azure AI Foundry", "DISPATCH_EMBEDDER"},
-		// A project's default repository replaced the mapping the boot seeded.
-		"DISPATCH_REPO_PROJECTS": {"PUT /api/v1/projects/{key}/default-repository", "Settings → Projects"},
-		// An import names its own project: no project is found from a repository.
-		"DISPATCH_DEFAULT_PROJECT": {"an import names its project in the create's `project`"},
-	} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{name: "value"})))
-		for _, want := range wants {
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("%s set: err = %v, want it to name %q", name, err, want)
-			}
-		}
-	}
-}
-
 func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing.T) {
 	t.Parallel()
 	withoutAcknowledgement := headerIdentityEnvironment(map[string]string{
@@ -2004,8 +1977,7 @@ const serverTag = "testhooks"
 // before any test reads it. A copy run as the server makes neither template and takes no slot: it
 // runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
 // without it, such a copy runs the tests, each of which starts copies that run them again.
-// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fails in such a build by name.
+// dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal).
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {

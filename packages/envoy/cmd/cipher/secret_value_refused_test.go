@@ -21,20 +21,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes is the case the broker's
-// own value check is for: a person who may retag a secret and may not read its value retags a
-// stored secret holding a value with no app_id to github-app. The retag cannot check the value (its
-// GetSecretValue is refused AccessDeniedException), so it writes the tags and says on stderr that
-// the value was not checked. The broker (ciphertest's, over the same awstest.Local, reading with
-// its own access) reads and decodes the value at the reread the retag asks for, before any mint,
-// and refuses the secret as value-malformed: one RefusedMessage line and one
-// broker_unservable_secrets series for the secret. The broker serves a github-app secret only
-// through a profile, so APP_KEY is served by the profile of its own name, on the one account the
-// retag names, and a reread of that name answers the profile (policy.Current.RefreshOne): the
-// retag exits 1 on its refusal, profile-source-missing, whose source the broker refuses, and the
-// profile has a series of its own. A reload writes no further line and reads no value. Once
-// `secret set` stores a value the decoder reads, the reread it asks for writes one
-// ServableMessage line, both series are gone, and a release of the secret mints.
 func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of AGENT_SECRETS_URL, awstest.Use, useRigSession); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault); it sets a package variable the package's other tests read (main.useStdin, secretStdin).
 	recorder := &logtest.Recorder{}

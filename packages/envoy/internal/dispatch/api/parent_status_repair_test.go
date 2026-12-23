@@ -1,12 +1,3 @@
-// parent_status_repair_test.go holds the tests of the start-up repair of rule 1, a closed issue
-// has no open issue below it: at each start, in each project that
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, each closed issue with an open issue below it moves
-// to in_progress, written as a child's reopen writes each closed issue above it
-// (TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress), and the start logs how
-// many it moved. No link changes, no held issue moves, and a second start changes nothing. The
-// tests run it over the chains captured from a deployment on 2026-11-20, stored with neutral keys
-// (testdata/parent-status-repair/chains.jsonl), and over a few rows beside them for the cases the
-// chains lack.
 package api
 
 import (
@@ -28,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// repairIssue is an issue as the repair's tests load it and read it back.
 type repairIssue struct {
 	Key    string   `json:"key"`
 	Status string   `json:"status"`
@@ -36,13 +26,6 @@ type repairIssue struct {
 	Labels []string `json:"labels"`
 }
 
-// repairSyntheticIssues are the rows beside the captured chains, for the cases the chains lack: a
-// closed issue (ACME-901) over a held one (ACME-902) over an open one (ACME-903); held issues
-// (ACME-911 to ACME-913) over one in work (ACME-914), under no closed issue; two closed issues
-// (ACME-921 over ACME-922) over an open one (ACME-923); a closed tree with nothing open in it
-// (ACME-931 over ACME-932); and two trees across the projects, a closed ZETA issue (ZETA-2001)
-// over an open ACME one (ACME-941), and a closed ACME issue (ACME-951) over an open ZETA one
-// (ZETA-2002).
 var repairSyntheticIssues = []repairIssue{
 	{Key: "ACME-901", Status: "done"},
 	{Key: "ACME-902", Status: "backlog", Parent: new("ACME-901")},
@@ -62,16 +45,8 @@ var repairSyntheticIssues = []repairIssue{
 	{Key: "ZETA-2002", Status: "todo", Parent: new("ACME-951")},
 }
 
-// repairMoved is each closed issue of the fixture that has an open issue below it, which the
-// repair moves to in_progress where its project is listed, in key order: ACME-22 over the held
-// ACME-79, ACME-901 over the held ACME-902, ACME-921 and ACME-922 over the open ACME-923, ACME-951
-// over the open ZETA-2002 of the other project, and ZETA-60, ZETA-1407 and ZETA-1473, each over
-// open children, and ZETA-2001 over the open ACME-941 of the other project. Every other closed
-// issue of the fixture has nothing open below it and stays closed.
 var repairMoved = []string{"ACME-22", "ACME-901", "ACME-921", "ACME-922", "ACME-951", "ZETA-1407", "ZETA-1473", "ZETA-2001", "ZETA-60"}
 
-// repairMovedIn is each issue of repairMoved whose own project is one of projects: the rule reopens
-// no issue of a project it does not list, whatever the project of the open issue below it.
 func repairMovedIn(projects ...string) []string {
 	var moved []string
 	for _, key := range repairMoved {
@@ -83,19 +58,12 @@ func repairMovedIn(projects ...string) []string {
 	return moved
 }
 
-// repairRig is a server, with the rule off, whose database holds the fixture as a start finds it
-// before the repair: the captured chains and the synthetic rows.
 type repairRig struct {
 	ruleRig
-	// loaded is each issue of the fixture as loaded, by key, and keys is their keys.
 	loaded map[string]repairIssue
 	keys   []string
 }
 
-// newRepairRig loads the fixture into a server's database, in one batch: every parent before its
-// children, each issue with its key, number, status, parent and labels, a closed one with its
-// closed_at, and each project's next_number past its largest number. Every parent that the
-// fixture names is in it.
 func newRepairRig(t *testing.T) repairRig {
 	t.Helper()
 	ctx := context.Background()
@@ -150,10 +118,6 @@ func newRepairRig(t *testing.T) repairRig {
 	return repairRig{ruleRig: rig, loaded: loaded, keys: slices.Sorted(maps.Keys(loaded))}
 }
 
-// repairAtBoot runs the start-up repair for projects, the projects
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, as a process's start does: it makes the rule from
-// them (NewParentStatusRule), which refuses a project no row has, and runs the repair with deps
-// holding it. It answers the first error.
 func repairAtBoot(ctx context.Context, deps Deps, projects []string) error {
 	rule, err := NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
@@ -163,8 +127,6 @@ func repairAtBoot(ctx context.Context, deps Deps, projects []string) error {
 	return RunParentStatusRepairAtBoot(ctx, deps)
 }
 
-// repair runs the start-up repair for projects with a logger of its own, fails t on its error, and
-// answers what it logged.
 func (rig repairRig) repair(t *testing.T, projects ...string) []slog.Record {
 	t.Helper()
 	records := &logtest.Recorder{}
@@ -176,7 +138,6 @@ func (rig repairRig) repair(t *testing.T, projects ...string) []slog.Record {
 	return records.Records()
 }
 
-// stored is each issue of the fixture as the database holds it now.
 func (rig repairRig) stored(t *testing.T) map[string]repairIssue {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `select key, status, parent_key, labels from issues where key = any($1)`, rig.keys)
@@ -194,8 +155,6 @@ func (rig repairRig) stored(t *testing.T) map[string]repairIssue {
 	return stored
 }
 
-// repaired is the fixture as the repair for projects leaves it: each issue of repairMovedIn in
-// in_progress, and every other status, every link and every label as loaded.
 func (rig repairRig) repaired(projects ...string) map[string]repairIssue {
 	repaired := maps.Clone(rig.loaded)
 	for _, key := range repairMovedIn(projects...) {
@@ -206,8 +165,6 @@ func (rig repairRig) repaired(projects ...string) map[string]repairIssue {
 	return repaired
 }
 
-// requireIssues fails t for each issue of the fixture that the database does not hold as want
-// holds it: its status, its parent and its labels.
 func (rig repairRig) requireIssues(t *testing.T, want map[string]repairIssue) {
 	t.Helper()
 	stored := rig.stored(t)
@@ -220,7 +177,6 @@ func (rig repairRig) requireIssues(t *testing.T, want map[string]repairIssue) {
 	}
 }
 
-// repairParentName is a parent as a failure names it.
 func repairParentName(parent *string) string {
 	if parent == nil {
 		return "no parent"
@@ -228,7 +184,6 @@ func repairParentName(parent *string) string {
 	return *parent
 }
 
-// requireClosedAtCleared fails t unless no issue of keys holds a closed_at.
 func (rig repairRig) requireClosedAtCleared(t *testing.T, keys []string) {
 	t.Helper()
 	var closed []string
@@ -242,8 +197,6 @@ func (rig repairRig) requireClosedAtCleared(t *testing.T, keys []string) {
 	}
 }
 
-// requireLoggedReopened fails t unless records hold one line at INFO whose reopened attribute
-// counts reopened issues.
 func requireLoggedReopened(t *testing.T, records []slog.Record, reopened int) {
 	t.Helper()
 	var counts []string
@@ -260,11 +213,6 @@ func requireLoggedReopened(t *testing.T, records []slog.Record, reopened int) {
 	}
 }
 
-// TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress: at a start that lists both of the
-// fixture's projects, each closed issue with an open issue below it moves to in_progress and holds
-// no closed_at, a closed issue over another closed one over an open one included (ACME-921). No
-// link changes, no held issue moves, no other status moves, and a closed issue with nothing open
-// below it stays closed. The start logs, at INFO, how many issues it reopened.
 func TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -274,9 +222,6 @@ func TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress(t *testing.T) {
 	requireLoggedReopened(t, records, len(repairMoved))
 }
 
-// TestTheRepairTouchesOnlyTheListedProjects: at a start that lists ACME alone, the repair moves
-// ACME's closed issues over open ones to in_progress and leaves every issue of ZETA as loaded,
-// its closed issues over open children among them.
 func TestTheRepairTouchesOnlyTheListedProjects(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -302,7 +247,6 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	}
 	checkCrossProject(t, storedComments(t, rig.database, "ACME-951"), "ZETA-2002")
 
-	// An ordinary reopen restores an ancestor with the same boundary for its comment.
 	other := newListedRuleRig(t)
 	parent := other.fileIn(t, ruleProject, "Public parent", "in_progress", "")
 	child := other.fileIn(t, ruleUnlistedProject, "Private child", "done", parent)
@@ -312,8 +256,6 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	checkCrossProject(t, storedComments(t, other.database, parent), child)
 }
 
-// TestASecondStartRepairsNothing: the repair runs at every start, and a start after one that
-// repaired the fixture changes nothing: no row, no event and no comment is written.
 func TestASecondStartRepairsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -324,13 +266,6 @@ func TestASecondStartRepairsNothing(t *testing.T) {
 	assertUnchanged(t, "a second start's repair", repaired, databaseFingerprint(t, rig.database))
 }
 
-// TestTheRepairWritesWhatAReopenWrites: each issue the repair moves gets what a reopen writes: an
-// issue.updated of Dispatch's system actor whose payload holds the fields the daemon's
-// decodeDispatchEvent reads (packages/daemon/internal/intake/decode.go) - the key, status
-// in_progress, the parent kept, and changed status and closed_at - and, where it has a parent, a
-// child.status on that parent from done to in_progress. An ask the issue's close withdrew is open
-// again: here an issue filed and asked on through the routes, closed over its open child while
-// the rule was off.
 func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -413,11 +348,6 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	}
 }
 
-// TestTwoStartsTogetherRepairEachIssueOnce: two processes start together, each with a store pool
-// of its own on the one database, and both run the repair, which takes no lease. Each start answers
-// no error, and each issue the repair moves gets one issue.updated to in_progress, not one from
-// each process: the reopen's owner locks on the issues above put the two passes' reopens of one
-// chain one after the other, and the second finds the issue open and writes nothing.
 func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -457,9 +387,6 @@ func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	}
 }
 
-// TestTheRepairWaitsForItsSetting: a start whose DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no
-// project sends no statement through the store, so it reads nothing and writes no row, event or
-// comment.
 func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -478,9 +405,6 @@ func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	rig.requireIssues(t, rig.loaded)
 }
 
-// TestAStartRefusesAProjectNoneHas: a start whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a
-// project that no row has is refused with an error that names the setting and that key, and
-// writes nothing, the issues of the projects it names beside it included.
 func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -493,8 +417,6 @@ func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 	assertUnchanged(t, "a start refused for a missing project", before, databaseFingerprint(t, rig.database))
 }
 
-// A failed reopen must not stop the pass from repairing unrelated issues or let the server serve
-// with the rule still broken. The trigger fails both ACME-921 and ACME-922's planned reopen.
 func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -541,10 +463,6 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	}
 }
 
-// TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead: the pass reads its candidates once,
-// and another process serves meanwhile, so the last open issue below a candidate can close between
-// that read and the reopen. The reopen reads again under the candidate's owner lock and leaves it
-// closed, writing nothing: no reopen, no event and no comment.
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -560,9 +478,6 @@ func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	if index < 0 {
 		t.Fatalf("the repair's candidates %+v hold no ACME-921", repairs)
 	}
-	// ACME-923, the one open issue below ACME-921, closes after the read, as a write of another
-	// process would close it. ACME-922, the closed issue between them, stays closed, so nothing
-	// below ACME-921 is open any more.
 	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set status = 'done', closed_at = now() where key = 'ACME-923'`); err != nil {
 		t.Fatalf("close ACME-923: %v", err)
 	}

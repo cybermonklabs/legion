@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A checks settlement of a repository the daemon hears that lacks a field the daemon orders or
-// judges it by is no fact, and the decoder says which field and what was wrong with it, one row
-// for each way a field can be wrong, so the consumer can name it rather than drop the settlement
-// in silence. The head, generation and snapshot its payload gives are carried with the reason,
-// each only where it reads as its type, so the line names the settlement even when one of them is
-// the field refused. A payload of a repository the daemon does not hear, or of another kind, is no
-// checks settlement of this daemon: no fact, and nothing refused.
 func TestDecodeChecksNamesTheFieldOfARefusedSettlement(t *testing.T) {
 	t.Parallel()
 	runs := []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 2}}
@@ -86,6 +79,14 @@ func TestDecodeChecksNamesTheFieldOfARefusedSettlement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("refusals are acknowledged rather than terminated", func(t *testing.T) {
+		badCount := settlementPayload(runs, []string{"unit"}, nil)
+		badCount["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
+		requireDroppedAck(t, statusesSubject, settlementEnvelope(t, "checks-refused", badCount), 3)
+		badGeneration := settlementPayload(runs, nil, nil)
+		badGeneration["generation"] = "4"
+		requireDroppedAck(t, statusesSubject, settlementEnvelope(t, "checks-refused-again", badGeneration), 1)
+	})
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
@@ -111,9 +112,6 @@ func TestDecodeChecksNamesTheFieldOfARefusedSettlement(t *testing.T) {
 	})
 }
 
-// readFromPayload is what a refused settlement's identity should read as, taken from the payload
-// as the test built it, before any JSON: each of sha and snapshot that is a string and a
-// generation that is a whole number.
 func readFromPayload(payload map[string]any) settlementRead {
 	var read settlementRead
 	if sha, ok := payload["sha"].(string); ok {
@@ -129,11 +127,6 @@ func readFromPayload(payload map[string]any) settlementRead {
 	return read
 }
 
-// deliveredMessage is one JetStream delivery of data on subject, its first, to a handling its row
-// expects to acknowledge it: it counts its acknowledgements in acks, takes every progress report
-// and answers its metadata and its headers (one Nats-Msg-Id, which a fact kept for an unrecorded
-// pull request keeps with its message), and every other call fails the row by the call's name
-// (unexpectedMessage), so a handling that naks or terminates it fails the test saying which.
 type deliveredMessage struct {
 	unexpectedMessage
 	subject string
@@ -143,8 +136,6 @@ type deliveredMessage struct {
 
 var _ jetstream.Msg = deliveredMessage{}
 
-// settlementDelivery is payload delivered under event id on statusesSubject to the row t runs, with
-// its acknowledgements counted in acks.
 func settlementDelivery(t *testing.T, id string, payload map[string]any, acks *atomic.Int64) deliveredMessage {
 	t.Helper()
 	return deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: statusesSubject, data: settlementEnvelope(t, id, payload), acks: acks}
@@ -162,7 +153,6 @@ func (deliveredMessage) Metadata() (*jetstream.MsgMetadata, error) {
 	return &jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: 7, Consumer: 7}, NumDelivered: 1}, nil
 }
 
-// settlementEnvelope is payload as the listener publishes it, under event id.
 func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte {
 	t.Helper()
 	text, err := json.Marshal(payload)
@@ -172,25 +162,6 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 	return envelopeJSON(t, id, "github", string(text))
 }
 
-// dropConsumer is the consumer's spec over logs, with a consumer's memory of the drops it logged,
-// as one durable consumer holds them for as long as it runs (consumeConsumer), and the context
-// each of the row's handlings runs under.
-//
-// Its AckWait is a hang guard, not the subject. The rows count acknowledgements, lines and
-// transactions, and AckWait bounds the one read a settlement's handling makes before any of them,
-// whether its pull request is recorded (recordedPullRequest, which cuts the read at AckWait). On
-// the unrecorded row's pool, new to the row, that read is the pool's first and opens its first
-// connection. Any fixed window loses that race on a machine slow enough: at consumerSpec's 200 ms
-// a loaded runner's connection outran it, and at one minute a connection made in 61 s did, under
-// a -timeout of 4 minutes, so the read was cut, the delivery naked and the row's verdict was the
-// machine's. The window is testwait.Remaining, so a read a loaded machine makes slow is waited
-// out. A window is a span from each read's start, though, and a row hands several messages to the
-// consumer one after another: after a read that took most of it, the next read's window would run
-// past the end of the bound Remaining gave when the spec was made. So the handlings also run under
-// the returned context, whose deadline is that end: only a read that outlasts it is cut, there,
-// failing the row by its nak (deliveredMessage) before the binary's own timeout would. The
-// progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3 in
-// consume.go), and each handling here ends long before that.
 func dropConsumer(t *testing.T, logs *logtest.Buffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {
 	t.Helper()
 	spec := consumerSpec(logs)
@@ -204,24 +175,25 @@ func dropConsumer(t *testing.T, logs *logtest.Buffer) (context.Context, Consumer
 	return ctx, spec, &issueNames{}, NewRecentKeys[string](DroppedSettlementsKept)
 }
 
-// consumeDropped runs consumeMessage on message under ctx as consumeConsumer does, for the
-// consumer and the context dropConsumer gives: its metadata parsed once and handed on with it,
-// over pool counted as the daemon's own pool is, with no handler.
 func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpec, pool store.TxPool, names *issueNames, refused *RecentKeys[string]) bool {
 	metadata, _ := message.Metadata()
 	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: testpg.ForProject(pool), names: names, remade: &remadeFailures{}, refused: refused}
 	return consumeMessage(ctx, message, metadata, run, nil)
 }
 
-// A checks settlement of a pull request the daemon does not record is kept for the path that
-// records the pull request (kept.go), in one fact transaction that writes its mark and its kept row
-// and runs no handler, with no read of GitHub, and it is acknowledged; it is no longer dropped, so
-// no line says a checks settlement was dropped. The same settlement delivered three times
-// is kept once, its next two deliveries answered as already applied; another settlement of the same
-// head, at a new generation, is kept beside it.
-//
-// Negative control: at main 49c6a355 such a settlement is acknowledged with no transaction and the
-// INFO drop line, and nothing is kept.
+func requireDroppedAck(t *testing.T, subject string, body []byte, deliveries int) {
+	t.Helper()
+	logs := &logtest.Buffer{}
+	ctx, spec, names, refused := dropConsumer(t, logs)
+	var acks atomic.Int64
+	message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: body, acks: &acks}
+	for delivery := 1; delivery <= deliveries; delivery++ {
+		if !consumeDropped(ctx, message, spec, nil, names, refused) || acks.Load() != int64(delivery) {
+			t.Fatalf("delivery %d: got %d acknowledgements, want one per delivery:\n%s", delivery, acks.Load(), logs)
+		}
+	}
+}
+
 func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -245,8 +217,6 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	if kept := keptSettlements(t, pool); kept != 1 {
 		t.Fatalf("%d kept settlements after the settlement was delivered three times, want 1:\n%s", kept, logs)
 	}
-	// The kept row holds the message that delivered it, as a give-up record holds a message, so a
-	// kept review GitHub later reports gone is given up whole (record.GiveUpGoneKeptReview).
 	var subject, headers, payload []byte
 	if err := pool.QueryRow(context.Background(), `select subject, headers, payload from kept_pull_request_facts where event_id = 'checks-unrecorded'`).
 		Scan(&subject, &headers, &payload); err != nil {
@@ -271,7 +241,6 @@ func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	}
 }
 
-// keptSettlements is the count of checks settlements kept for a pull request no path recorded.
 func keptSettlements(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var count int

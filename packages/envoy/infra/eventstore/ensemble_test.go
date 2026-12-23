@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testport"
 )
 
-// claimHost is a loopback address of the test's own, released when it ends, so servers of
-// several tests listen on one port each on an address of their own.
 func claimHost(t *testing.T) string {
 	t.Helper()
 	host, err := testport.Claim(testport.ClaimDir(), os.Getpid())
@@ -26,24 +24,18 @@ func claimHost(t *testing.T) string {
 	return host
 }
 
-// testKeeperHosts are the three members the ensemble goldens name.
 var testKeeperHosts = []string{
 	"store-keeper-0.store-keeper.ns.svc.cluster.local",
 	"store-keeper-1.store-keeper.ns.svc.cluster.local",
 	"store-keeper-2.store-keeper.ns.svc.cluster.local",
 }
 
-// The goldens are the files a replica of a store of several and each Keeper server run, which a
-// change reviews whole.
 func TestTheEnsemblesFilesMatchTheirGoldens(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, readGolden(t, "config.d-legion-ensemble.xml.golden"), eventstore.EnsembleConfigXML(testKeeperHosts))
 	require.Equal(t, readGolden(t, "keeper.xml.golden"), eventstore.KeeperConfigXML(testKeeperHosts))
 }
 
-// A replica of several runs no Keeper of its own: it lists the ensemble's three members on Keeper's
-// client port, names itself to the other replicas by InterserverHostEnv's value, and keeps every
-// other override of the one-server file, the replicated access storage and the macros among them.
 func TestEnsembleConfigXMLListsTheEnsembleAndNoKeeperOfItsOwn(t *testing.T) {
 	t.Parallel()
 	one, several := parseXML(t, eventstore.ConfigXML()), parseXML(t, eventstore.EnsembleConfigXML(testKeeperHosts))
@@ -73,8 +65,6 @@ func TestEnsembleConfigXMLListsTheEnsembleAndNoKeeperOfItsOwn(t *testing.T) {
 	}
 }
 
-// Each Keeper server reads one file: the three members in Raft id order from 1 on the Raft port,
-// its own id from KeeperServerIDEnv, its log and snapshots on its data volume.
 func TestKeeperConfigXMLNamesEveryMemberAndTakesItsIDFromTheEnvironment(t *testing.T) {
 	t.Parallel()
 	server := child(t, parseXML(t, eventstore.KeeperConfigXML(testKeeperHosts)), "keeper_server")
@@ -92,8 +82,6 @@ func TestKeeperConfigXMLNamesEveryMemberAndTakesItsIDFromTheEnvironment(t *testi
 	}
 }
 
-// fakeKeeper answers mntr on host's Keeper client port with the given server state, as Keeper
-// answers a four-letter word and closes the connection.
 func fakeKeeper(t *testing.T, host, state string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprint(eventstore.KeeperPort)))
@@ -115,8 +103,6 @@ func fakeKeeper(t *testing.T, host, state string) {
 	}()
 }
 
-// A replica waits while no member answers as the quorum's leader or a follower, a member that
-// answers standalone or that does not listen among them, and starts once one does.
 func TestKeeperWaitCommandWaitsForAMemberInTheQuorum(t *testing.T) {
 	t.Parallel()
 	quiet, standalone, leader := claimHost(t), claimHost(t), claimHost(t)

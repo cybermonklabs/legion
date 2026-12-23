@@ -13,7 +13,6 @@ import (
 )
 
 func TestCheckRunsSuitesAndStatusesDecodeTypedWithInt64IDs(t *testing.T) {
-	// Move the first status's small example ID above float64's exact range.
 	const largeID = int64(9007199254740993)
 	runsBody := recordedPageBody(t, "link-pages-1.txt")
 	suitesBody := githubtest.ReadFixture(t, "check-suites-recorded.json")

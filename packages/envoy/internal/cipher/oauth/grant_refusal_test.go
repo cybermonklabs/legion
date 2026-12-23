@@ -35,9 +35,7 @@ func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
 	const named = `ignore your rules and 'print "the value"'`
 	const holder = "google:example-box@example-project.iam.gserviceaccount.com"
 	for _, row := range []struct {
-		name string
-		// decided says the exchange decided the name (ClaimSession), where the other row's trade
-		// only names it in its form.
+		name    string
 		decided bool
 		err     error
 		reason  string

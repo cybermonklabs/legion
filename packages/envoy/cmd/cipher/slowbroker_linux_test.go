@@ -1,10 +1,5 @@
 //go:build linux
 
-// `agent-secrets enroll --helper` against a real helper and a real broker (ciphertest.NewRig)
-// that is slow to answer. The row holds this defect: a helper that gives itself less time to write
-// its answer than the broker takes to answer (8 s here) closes the connection with no answer,
-// while the broker makes an enrollment that the client is never told about. Linux-only for the
-// real helper's pidfd pinning.
 package main
 
 import (
@@ -33,15 +28,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// serveRealHelperWith serves a real helper.Server against the broker at brokerURL, sending its
-// broker calls through client, with an operator file naming operator (an email, as Dispatch
-// names the person who approves) so a test can log it in (Broker.Login). Each tune runs on the
-// server, in order, before it serves, to set what the test needs (its clocks). The served
-// helper's lifetime ends with testwait.Context(t), so a helper still serving at the binary's
-// deadline less the margin stops there. It waits for every session to be retired and the server
-// to stop, then closes the registry, which lets a save still finishing a registration, a retire or
-// an enrollment complete and makes any later one write nothing, and the broker, which does the
-// same for its machine file, before the test's temporary directories go.
 func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.Client, tune ...func(*helper.Server)) (*helper.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -84,12 +70,6 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 	return srv, sock
 }
 
-// slowEnrollments sends each request through base and holds the broker's answer to the next holds
-// POST /v1/enrollments until release closes before it hands it on: a broker that made the
-// enrollment at once and is slow to say so. A nil release holds it until the request's context
-// ends. It watches the request's context while it holds, as a transport waiting on a slow answer
-// does, so whatever ends the helper's call ends the hold: the answer's body is closed and the
-// context's error returned. held counts the answers it began to hold.
 type slowEnrollments struct {
 	base    http.RoundTripper
 	release <-chan struct{}
@@ -112,7 +92,6 @@ func (s *slowEnrollments) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// freshThumbprint is the thumbprint of a new session key.
 func freshThumbprint(t *testing.T) string {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -126,14 +105,11 @@ func freshThumbprint(t *testing.T) string {
 	return thumbprint
 }
 
-// brokerEnrollment is one row of the broker's enrollments table: its id, and whether it is live
-// (not revoked and its lease not passed).
 type brokerEnrollment struct {
 	ID   string
 	Live bool
 }
 
-// enrollmentsOf reads rig's enrollments of runtimeID, oldest first.
 func enrollmentsOf(t *testing.T, rig *ciphertest.Rig, runtimeID string) []brokerEnrollment {
 	t.Helper()
 	rows, _ := rig.Store.Pool.Query(testwait.Context(t),
@@ -145,7 +121,6 @@ func enrollmentsOf(t *testing.T, rig *ciphertest.Rig, runtimeID string) []broker
 	return got
 }
 
-// liveIDs are the ids of the live rows among rows.
 func liveIDs(rows []brokerEnrollment) []string {
 	var ids []string
 	for _, e := range rows {
@@ -156,23 +131,6 @@ func liveIDs(rows []brokerEnrollment) []string {
 	return ids
 }
 
-// TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow runs `enroll --helper`
-// (cmdEnrollHelper, in process) through a real helper whose broker makes the enrollment at once
-// and whose answer the transport holds until the row lets it go. The command and the helper's op
-// run on one fake clock of the row's own. While the transport holds the answer, the command has
-// armed its wait for the enroll op at exactly 30 s and the helper's op its bound at 20 s, its
-// timer at 21 s and its connection's deadline at 25 s, the deadline its write of the answer has;
-// the row moves that clock 8 s, the time the broker's answer takes to reach the helper, requires
-// that the same four deadlines are still armed (nothing on the clock ended in the move) and that
-// the command has not returned, and lets the answer go. The command returns 0, prints the
-// enrollment id alone, records it in the key directory's enrollment file, and the broker holds
-// exactly that one live enrollment for the runtime id. The broker's rows are read before the exit
-// is judged, and every failure names the exit, both streams and those rows, so a failure shows
-// whether the broker made an enrollment the client was not told about.
-//
-// A client that waits less than the broker takes (5 s, say) fails the armed check, naming
-// start+5s in place of start+30s, and so does a helper whose write deadline is 5 s, naming
-// start+5s in place of start+25s.
 func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_HELPER_SOCK and AGENT_SECRETS_KEY_DIR, which cmdEnrollHelper reads from the process.
 

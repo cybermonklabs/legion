@@ -10,27 +10,15 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter: a sign-in that could
-// not reach its provider is answered 503 "Sign-in unavailable" with Retry-After, and is no refusal
-// of the person. At the callback, a key set that cannot be read when the ID token is checked
-// reached no verdict on the token: the wait is that key set's FailureSpacing, 5 s by default, and
-// the sign-in status reports issuer_unreachable. At the sign-in start, a discovery document that
-// cannot be read carries no key set's wait, and the page asks for the default, the same 5 s.
-// An ID token signed by another key under the published key id, while the set reads, is a verdict:
-// 403 SIGN_IN_UNVERIFIED with no Retry-After, and the status reports bad_signature.
 // If this test fails because it is brittle, delete it.
 func TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter(t *testing.T) {
 	recordID := strings.Repeat("a", 64)
 	for _, row := range []struct {
-		name string
-		// drive takes a sign-in through r and answers the broker's last answer to the browser.
-		drive  func(t *testing.T, r *rig) ciphertest.Response
-		status int
-		// heading is the page's heading, code the refusal its answer's record names ("" for an
-		// answer that refuses nothing) and retryAfter its Retry-After ("" for none).
+		name                      string
+		drive                     func(t *testing.T, r *rig) ciphertest.Response
+		status                    int
 		heading, code, retryAfter string
-		// reason is what the sign-in status reports afterwards, "" for no failure written.
-		reason string
+		reason                    string
 	}{
 		{"callback unreadable", func(t *testing.T, r *rig) ciphertest.Response {
 			b := r.browser(t)

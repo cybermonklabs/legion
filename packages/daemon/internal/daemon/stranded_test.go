@@ -33,13 +33,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// strandedLine is the error the daemon logs once a boot has re-adopted its claims, naming every
-// claim nothing will wake.
 const strandedLine = "legion daemon started with claims nothing will wake"
 
-// previousRun is what a previous daemon of cfg's project left: issue records, the admission slots
-// of the roots that ran, the claims on them, and outbox rows. Every claim is bound to its tree's
-// open lifecycle under the workflow's authority, as the workflow's starts bind theirs.
 type previousRun struct {
 	issues []record.Issue
 	slots  []string
@@ -61,8 +56,6 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 	records := record.NewStore()
 	now := time.Now().UTC()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		// A slot's index is unique across every project's slots, so this run's take indices above
-		// any the shared database already holds.
 		taken, err := records.Slots(ctx, tx)
 		if err != nil {
 			return err
@@ -71,7 +64,6 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 		for _, slot := range taken {
 			base = max(base, slot.Index+1)
 		}
-		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt).
 		for _, issue := range run.issues {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
@@ -106,7 +98,6 @@ func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
 	}
 }
 
-// previousClaim is the claim role held on issue of tree when the previous daemon stopped.
 func previousClaim(t *testing.T, cfg config.Config, tree, issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -123,29 +114,20 @@ func previousClaim(t *testing.T, cfg config.Config, tree, issue string, role cla
 	}
 }
 
-// operatorHeld is c as the operator's suspend leaves it: suspended, recorded as the operator's.
 func operatorHeld(c supervise.Claim) supervise.Claim {
 	c.SuspendedBy = supervise.SuspendedByOperator
 	return c
 }
 
-// holdingTask is c as a suspension leaves a worker that kept the task its start gave it: the
-// delivery stays unconfirmed through the suspension (supervise's settle), so the work is still the
-// claim's. Admission's repair of a slot whose worker has no task passes such a claim over
-// (admit's resumeSlottedWorkers), which is what a previous daemon's slotted worker looks like.
 func holdingTask(c supervise.Claim, p phase.Phase, task string) supervise.Claim {
 	c.Pending = &supervise.Delivery{ID: "delivery:" + string(c.Token), Task: task, Generation: c.Generation, Phase: p, QueuedAt: time.Now().UTC()}
 	return c
 }
 
-// runningRoot is a root admitted at generation 1 and working phase p, showing the status that
-// phase shows (workflow.PhaseStatus): what the daemon that ran it recorded, and what the boot's
-// correction of a status that is not its phase's leaves alone.
 func runningRoot(key string, p phase.Phase) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: projectOf(key), Title: key, Phase: p, Generation: 1, Status: workflow.PhaseStatus(p), Rank: "m", HandedOver: true}
 }
 
-// projectOf is the Dispatch project key an issue key names.
 func projectOf(key string) string {
 	for i := len(key) - 1; i >= 0; i-- {
 		if key[i] == '-' {
@@ -155,8 +137,6 @@ func projectOf(key string) string {
 	return key
 }
 
-// bootState is the state document a booted daemon serves, decoded as JSON, so the test reads the
-// wire rather than the Go type that writes it.
 func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 	t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
@@ -170,8 +150,6 @@ func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
 	return state
 }
 
-// strandedOnTheWire is the state's strandedClaims, failing the test when the state has none: the
-// field is never absent, an empty list included.
 func strandedOnTheWire(t *testing.T, state map[string]json.RawMessage) []map[string]string {
 	t.Helper()
 	raw, ok := state["strandedClaims"]
@@ -196,42 +174,16 @@ func keysOf(state map[string]json.RawMessage) []string {
 	return keys
 }
 
-// A daemon restarted after an operator suspended its fleet mid-phase names, once it has re-adopted
-// every claim, the claims nothing will wake: a suspended worker owning its issue's phase (nothing
-// but a start for that phase resumes it, and its start already ran), one whose phase start the
-// outbox still holds (that start waits for the operator's resume, since the operator suspended the
-// claim), a suspended tree architect (a notice to it is held, and only an admission starts it), a
-// failed phase worker (its issue is held from that phase), a failed tree architect and a retired
-// worker owning its issue's phase (no rule the daemon runs starts a retired claim, and the boot's
-// repair reads only a suspension). It names none of the claims something will still start: a
-// worker whose phase is not its own, and the members of a tree that lingers, which re-admission
-// starts again. One error line names them all,
-// each under the key of the move that brings it back (api.StrandedClaim.Move): the suspended
-// architects under `resume`, the suspended phase workers under `suspendedWorkers`, the failed
-// architects under `retry` and the failed phase workers and the retired claims under
-// `needsWorkflowStart`; the state carries the same claims, each with its state, `retired` among
-// them (INFRA-1480).
-//
-// Every slot here holds a worker with work, as a previous daemon's slot does: the suspended,
-// failed and retired workers kept the task their start gave them (holdingTask) and the planner's
-// start is still queued. A slot whose worker has neither is not stranded but repaired, since
-// admission starts that worker's phase again on its first pass (admit's resumeSlottedWorkers).
 func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	key := func(n string) string { return cfg.Project + "-" + n }
 	implementing, reviewing, tested, lingering, lingeringChild, planning := key("1"), key("2"), key("3"), key("4"), key("5"), key("6")
-	// The tree whose tester a close retired while the tree runs again: its session is kept and
-	// the start executor would retry it, but nothing queues that start.
 	retired := key("7")
 	until := time.Now().Add(time.Hour)
 	parked := record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: lingering, Project: cfg.Project, Title: lingering, Phase: phase.Done, Generation: 1, Status: "backlog", Rank: "n", HandedOver: true, LingerUntil: &until}
 	child := runningRoot(lingeringChild, phase.Retro)
 	child.Tree, child.Parent = lingering, &parked.Key
-	// The tester's start for its phase is due in an hour: the outbox holds it, but the operator
-	// suspended the tester, so the start waits for the operator's resume and wakes nothing. The
-	// planner's is due then too, so the planning root's slot holds a worker whose start is owed
-	// and only its architect, which that start does not wake, is stranded.
 	queuedStart, err := record.NewOutboxRow(tested, record.SuperviseRequest{Op: "start", Tree: tested, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Test it."}, time.Now().Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
@@ -299,9 +251,6 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 }
 
-// A daemon restarted with only claims something will still start — workers suspended once their
-// phase was over or before it began, and the members of a lingering tree, its architect included —
-// reports nothing: no line, and an empty list in the state.
 func TestABootWithOnlyIdleSuspendedClaimsReportsNothing(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -328,8 +277,6 @@ func TestABootWithOnlyIdleSuspendedClaimsReportsNothing(t *testing.T) {
 
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
 
-	// The report runs beside the API: /healthz answering says nothing about whether it has read
-	// yet, so "no line" is asserted only once it has finished.
 	awaitStrandedReport(t, reported)
 	if lines := loggedLines(t, logs.String(), strandedLine); len(lines) != 0 {
 		t.Fatalf("the boot logged %v, want no line %q", lines, strandedLine)
@@ -339,16 +286,12 @@ func TestABootWithOnlyIdleSuspendedClaimsReportsNothing(t *testing.T) {
 	}
 }
 
-// strandedReportDone hooks o so the returned channel closes once the boot's stranded report has
-// finished, logged or not.
 func strandedReportDone(o *overrides) <-chan struct{} {
 	reported := make(chan struct{})
 	o.strandedReported = func() { close(reported) }
 	return reported
 }
 
-// awaitStrandedReport waits for the report strandedReportDone hooked, bounded by the report's own
-// timeout with room for the boot around it.
 func awaitStrandedReport(t *testing.T, reported <-chan struct{}) {
 	t.Helper()
 	select {
@@ -379,8 +322,6 @@ func (g *strandedQueryGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (*strandedQueryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// The report's shown-claims read must not hold the already-started API. The gate lets boot's
-// essential reads finish, then a real table lock holds the report's own query inside Postgres.
 func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -401,8 +342,6 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	deadline := time.Now().Add(3 * time.Second)
-	// exited closes once run returns, with runErr its answer: every wait below, and the cleanup,
-	// can see the return, which a value taken off a channel by one of them would hide from the rest.
 	exited := make(chan struct{})
 	var runErr error
 	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -415,10 +354,6 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 		close(exited)
 	}()
 	t.Cleanup(func() {
-		// The lock's transaction holds a connection of the store's pool until it ends, and the
-		// store's Close (an earlier cleanup, so a later one to run) waits for every connection:
-		// end it whether or not the table lock was taken. After the body's own Rollback this
-		// answers pgx.ErrTxClosed, which is nothing to report.
 		_ = lock.Rollback(context.Background())
 		cancel()
 		select {
@@ -480,14 +415,6 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	}
 }
 
-// A state transaction is a snapshot: when a claim changes after that snapshot begins, its worker
-// view and strandedClaims must both say what the snapshot saw. Reading worker state from the live
-// supervisor after beginning the transaction, while RoleRuns stayed in the transaction, used to
-// answer the newer `suspended` worker with no stranded entry.
-//
-// The claim the snapshot saw retired is the other half of that consistency (INFRA-1480): its
-// worker view says `retired` and the report names it, since only a start of its phase relaunches
-// it and no rule queues one.
 func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -551,20 +478,6 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 	}
 }
 
-// Two claims of one role on one issue can both be released, each the worker of a step of a task
-// of its own: the issue in implementing, its tasks a and b each at its implementer's step, a's open
-// run on the role's own claim and b's on the numbered agent implementer-2's, both claims left
-// `released` by the pod's release. One wake was taken since, of implementer-2's claim alone, an
-// hour ago, and its role has taken no first turn: the pod that wake was for never came back, and
-// the wake's record names that claim (store.PodResume.Claim). The claims nothing will wake, read as
-// the boot's report and the state route read them — the real store's unfinished resumes
-// (strandedReleaseWakes, over store.UnfinishedPodResumesTx) judged by workflow.Stranded in one
-// snapshot — name implementer-2's claim and not the role's own: nothing woke the own claim, so it
-// waits for a delivery, as a released pod is meant to (workflow.Stranded's rule for a released
-// claim).
-//
-// The fault it catches is a wake matched to a released claim by its issue and role alone, which
-// names every released claim of the role stranded once one of them has a wake that ran out.
 func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -576,9 +489,6 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 	putOutboxIssue(t, pool, records, issue)
 	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
-	// The plan rows are written directly, as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep
-	// writes them, so the record reads both tasks already at their implementer's steps, each step's
-	// open run started under its agent's claim.
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	var tasks []record.PlanTask
@@ -635,8 +545,6 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
 	}
 	st := outboxTreeStore(t, pool, issue.Key)
-	// Each claim as the idle release leaves it: suspended with the source `released`, serving the
-	// issue's generation.
 	for _, token := range []claim.Token{own, second} {
 		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
@@ -645,8 +553,6 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 			t.Fatalf("seed the released claim %s: %v", token, err)
 		}
 	}
-	// The pod's release, then a wake of the second claim an hour ago that no turn followed: an open
-	// resume of the pod's newest release, which the stranded read reads.
 	woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	release, _, err := st.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: issue.Key, Generation: 1,
 		Roles: []string{string(claim.RoleImplementer)}, Claims: []string{string(own), string(second)}, At: woke.Add(-time.Minute)})
@@ -688,8 +594,6 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 	}); err != nil {
 		t.Fatalf("read the claims nothing will wake as the boot's report reads them: %v", err)
 	}
-	// The case's premise: both claims are genuine workers, each of the step of a task of its own, so
-	// neither is left out because it works no step.
 	workers := map[string]claim.Token{}
 	for _, step := range running {
 		if step.Role != claim.RoleImplementer {

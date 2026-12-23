@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A read the reconcile gives up on records Dispatch's error as the daemon keeps any far side's
-// error text (storetext.FarSideError), for a pair's change set and for a review history alike. An
-// error that holds a NUL, a byte that is not UTF-8, a URL's token and more than 2048 runes is
-// recorded valid, with U+FFFD for the NUL and for the byte, with no token, and cut to its start.
-// So the store keeps the reason as the reconcile wrote it, and the record and the news hold one
-// text. The whole error is in the log beside the row (storetext.LogWhole), its last words
-// included, and with no token either.
 func TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItWhole(t *testing.T) {
 	t.Parallel()
 	const planted = "planted-reconcile-token"

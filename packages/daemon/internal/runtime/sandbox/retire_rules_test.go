@@ -136,7 +136,7 @@ func checkProjectRulesRetirementHTTP(t *testing.T, apply bool, change func(*unst
 	clean, legacy := retirementFixture(t)
 	seen := retirementObject(t, clean, legacy)
 	live := seen.DeepCopy()
-	live.SetResourceVersion("7") // The fence must use the fresh API read, not the informer version.
+	live.SetResourceVersion("7")
 	original, err := live.MarshalJSON()
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +196,6 @@ func checkProjectRulesRetirementHTTP(t *testing.T, apply bool, change func(*unst
 			answer.SetGeneration(live.GetGeneration() + 1)
 			preview := slices.Equal(dryRun, []string{metav1.DryRunAll})
 			if preview {
-				// A Kubernetes PATCH can update the server's field ownership records.
 				answer.Object["metadata"].(map[string]any)["managedFields"] = []any{
 					map[string]any{"manager": "example-daemon", "operation": "Update"},
 				}

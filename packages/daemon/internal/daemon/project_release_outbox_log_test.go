@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releaseLogRow runs one start row of LEGION-208's implementer, a claim created queued on sup,
-// once, through an outbox that logs JSON at Debug into the buffer it returns, the row having made
-// attempts attempts before. The outbox holds no release mark, so the row runs: it stands for a row
-// that began before the release marked. The row is kept to run again.
 func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *logtest.Buffer {
 	t.Helper()
 	ctx := context.Background()
@@ -56,16 +52,6 @@ func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *logtest.Buffer 
 	return logs
 }
 
-// A start row whose run meets the runtime's refusal of a start the project release holds, the
-// release having marked after the start's launch check let it through (supervise's
-// startWaitsForRelease), is retried, and settle writes its "outbox row failed" line at
-// Debug: the refusal is routine and no wait, and nobody has to act on it, since the operator who
-// released the project asked for it. Every other failure of the start is still written at Error
-// (supervise.DecisionErrorLevel). At Error, each start in flight when the release marks would
-// leave one Error line.
-//
-// The negative control is settle writing "outbox row failed" at Error for every error that is no
-// wait: the release's refusal then writes it at Error.
 func TestAnOutboxStartTheReleaseRefusesAtTheRuntimeLogsNoError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -93,15 +79,6 @@ func TestAnOutboxStartTheReleaseRefusesAtTheRuntimeLogsNoError(t *testing.T) {
 	}
 }
 
-// A start row that waits on the release's routine wait alone stays at Debug from attempt
-// waitWarnAttempts on, as every routine wait does, while one whose wait carries a fault joined to
-// it, a store that did not answer the launch check beside the release's wait, is logged as a
-// warning there, as any other wait that has lasted is: settle reads a wait as routine only where
-// every error in it is (wait.OnlyRoutine). A start's decision joins whatever it met (supervise's
-// Machine.handle), so the release's wait in its error says nothing of the rest of it.
-//
-// The negative control is settle's rule finding the mark anywhere in the error:
-// the wait with the fault joined to it then stays at Debug.
 func TestAnOutboxWaitWithAFaultJoinedToTheReleasesWaitWarns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

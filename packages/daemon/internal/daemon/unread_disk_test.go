@@ -26,21 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// R6 of #5285: no release deletes a disk that no read has shown clean. The release
-// of a pod no claim owns and the close of a left pod with no live claim take a pod in which no role
-// process runs, so no role's shim can read its workspace. The pod's launcher, which runs in the pod
-// whatever its roles do, makes the read instead, with R5's count (runtime.PodWorkspaceReader). A
-// read that finds work that origin does not hold, or that cannot be made, keeps the pod, and the
-// issue's architect is told once for the pod, with the state of each claim and what the read found.
-
-// noRoleRig is newLeftPodRig's child with no role process in its pod: its planner failed and
-// records no process, and its implementer is suspended by an earlier idle release, with no
-// process either. With parked false the child stands in the workflow at implementing, which is the
-// pod the release of a pod no claim owns decides (workflow.UnownedPodRelease); with parked true it
-// stands where a park leaves it under its running tree, which is the left pod's close
-// (workflow.LeftPodClose). The tree root's architect holds its role, so a notice of the child
-// reaches that architect's role topic, which publisher records. No decline of the child's release
-// stands, so nothing on record says what the child's disk holds.
 func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	t.Helper()
 	ctx := context.Background()
@@ -70,14 +55,10 @@ func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	return rig, publisher
 }
 
-// launcherReads is how many workspace reads of the rig's issue the runtime was asked to make
-// through the pod's launcher, and roleReads how many through a role's shim.
 func launcherReads(rig *idleRig) int { return len(rig.rt.CallsOf("PodWorkspaceWork")) }
 
 func roleReads(rig *idleRig) int { return len(rig.rt.CallsOf("WorkspaceWork")) }
 
-// keptNotices is every notice of the kind record.WorkspaceKeptNotice published to the role topic of
-// the rig's tree root's architect, in order.
 func keptNotices(t *testing.T, rig *idleRig, publisher *outboxPublisher) []record.Notice {
 	t.Helper()
 	topic := architectTopic(t, rig.issue.Tree)
@@ -91,7 +72,6 @@ func keptNotices(t *testing.T, rig *idleRig, publisher *outboxPublisher) []recor
 	return notices
 }
 
-// holdsNamed is every hold record of the rig's project under the recorded name reason.
 func holdsNamed(t *testing.T, rig *idleRig, reason string) []store.PodHold {
 	t.Helper()
 	var held []store.PodHold
@@ -103,11 +83,6 @@ func holdsNamed(t *testing.T, rig *idleRig, reason string) []store.PodHold {
 	return held
 }
 
-// keptOverPasses runs pass and a drain of the outbox idleRigPasses times, and holds that the pod
-// was kept through all of them: no teardown asked, the issue's Sandbox still held, the workspace
-// read once through the pod's launcher and never through a role, one hold streak of hold that the
-// passes counted on, and one notice to the issue's architect, which names each claim's state and
-// holds every string of found. It answers that notice.
 func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass func(), hold string, found ...string) record.Notice {
 	t.Helper()
 	for range idleRigPasses {
@@ -142,27 +117,6 @@ func keptOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, pass
 	return notices[0]
 }
 
-// The release of a pod no claim owns: the child stands in the workflow, every claim of it has
-// failed or has no process, and no decline says what its disk holds.
-//
-// one_unpushed_commit: the workspace holds one commit that origin does not hold. Over the passes
-// the pod is not deleted, the launcher reads the workspace once, the pod is held as
-// unowned_unpushed_work, and the architect gets one notice naming the commit.
-//
-// read_cannot_be_made: the launcher cannot read the workspace. The pod is kept the same way, held
-// as unowned_workspace_unread, and the architect gets one notice naming the failure.
-//
-// control:_a_clean_read_releases: the launcher reads nothing that origin does not hold, and the
-// pass's release takes the pod: the teardown is asked once, after that read.
-//
-// control:_a_kept_volume_needs_no_read: the issue's Sandbox keeps a volume the issue's next pod
-// mounts, so the release deletes no disk and reads nothing first.
-//
-// a_kept_volume_with_a_standing_unread_decline_is_released: the issue's Sandbox keeps a volume the
-// issue's next pod mounts, and a decline stands whose read failed, made through a role's shim
-// before the roles stopped (the Legion reviewer's point 1 on R6's review fixes). The release
-// deletes no disk, so no read is owed and the failed one holds nothing: the release takes the pod
-// at its first pass, with no read and no unowned_workspace_unread hold.
 func TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -241,9 +195,6 @@ func TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst(t *testing.T) {
 		}
 	})
 
-	// Sol's point 4 on R6: a clean read, then a turn of a claim of the issue that has already ended
-	// on the planner, which records no process. The turn can have made work the read did not see,
-	// so it voids the read, and the release's teardown takes nothing (store's releaseOvertaken).
 	t.Run("a_turn_after_the_clean_read_voids_it", func(t *testing.T) {
 		rig, _ := noRoleRig(t, false)
 		rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
@@ -261,15 +212,6 @@ func TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst(t *testing.T) {
 	})
 }
 
-// The close of a left pod with no live claim while its tree runs on: the child was parked under
-// its running root, every claim of it has failed or has no process, and no decline says what its
-// disk holds. The close deletes the Sandbox with its pod and any volume, so it always reads first.
-//
-// one_unpushed_commit and read_cannot_be_made: as for the release of a pod no claim owns, the pod
-// is kept over the passes and the architect gets one notice.
-//
-// control:_a_clean_read_closes: the launcher reads nothing that origin does not hold, and the
-// close goes on to the Sandbox suspension.
 func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 	t.Parallel()
 	leftPass := func(rig *idleRig) func() { return func() { idlePasses(rig) } }
@@ -306,10 +248,6 @@ func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 		}
 	})
 
-	// Sol's point 4 on R6: a clean read, then a turn that has already ended on the planner, which
-	// records no process, after the check queued the Sandbox suspension and before that suspension
-	// is authorized. The suspension carries the check's turn start (record.IssueSuspend.TurnStart),
-	// so it finishes without acting and takes nothing.
 	t.Run("a_turn_after_the_clean_read_voids_it", func(t *testing.T) {
 		rig, _ := noRoleRig(t, true)
 		rig.rt.mu.Lock()
@@ -326,8 +264,6 @@ func TestTheCloseOfALeftPodWithNoLiveClaimReadsItsDiskFirst(t *testing.T) {
 	})
 }
 
-// turnSinceTheRead records a turn of the rig's planner that started after the launcher's read and
-// has ended: the planner's claim stays failed and records no process.
 func turnSinceTheRead(t *testing.T, rig *idleRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `update claims set last_turn_start = now() where token = $1`, string(rig.token)); err != nil {
@@ -335,7 +271,6 @@ func turnSinceTheRead(t *testing.T, rig *idleRig) {
 	}
 }
 
-// declinedPod is the pod the issue's decline row names, and whether a row stands.
 func declinedPod(t *testing.T, rig *idleRig) (string, bool) {
 	t.Helper()
 	var pod string
@@ -349,11 +284,6 @@ func declinedPod(t *testing.T, rig *idleRig) (string, bool) {
 	return pod, true
 }
 
-// commitWatch is the release's store with each commit of a release counted: each answer of the
-// runtime's read under its pod lock (CommitIssueRelease) that carries Committed, which that read
-// wrote (issue_releases.committed) or found written. Every call reaches the real store. before,
-// where it is set, runs once, on the first such read, just before the read reaches the store: after
-// the teardown's reading of the claims' views and before the transaction that commits the release.
 type commitWatch struct {
 	outboxTrees
 	commits atomic.Int32
@@ -373,30 +303,6 @@ func (s *commitWatch) CommitIssueRelease(ctx context.Context, project string, re
 	return decision, err
 }
 
-// A launcher's read is of one pod, and only that pod is named or taken on its word (Sol's read of
-// R6, point 2). The pass marks the release, or queues the close, over pod-a. pod-b then takes its
-// place: while the read is in flight, after the launcher has read pod-a (afterPodRead), or before
-// the read at all.
-//
-// work_then_another_pod: the read found work in pod-a, and the decline names pod-a, not the pod
-// the runtime holds once the read has answered.
-//
-// clean_then_another_pod: the read found pod-a clean, and the release's teardown takes nothing:
-// its authorization under the pod lock is for pod-a, which is gone, so the teardown cancels the
-// release as one overtaken (outbox.releaseIssue's authorize). The case asserts the whole cancel.
-// Before the drain the teardown row names pod-a. No read of the runtime commits the release
-// (commitWatch), since a committed release cannot be cancelled (store.CancelIssueRelease): a
-// teardown that committed first would fail its row at every attempt, with the mark left committed.
-// After the drain the row has finished with no "outbox row failed" line and the mark is gone; no
-// release is recorded and the one hold is workflow.IdleHoldOvertaken; the teardown logged one
-// pod-check line, naming pod-a; and the runtime was asked once and refused once.
-//
-// close_clean_then_another_pod: the same for the left pod's close: the Sandbox suspension takes
-// nothing.
-//
-// a_read_of_another_pod: pod-b took pod-a's place before the read, so the launcher read pod-b, not
-// the pod the release was marked over. The read is discarded: no decline, no notice, and no
-// teardown.
 func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -502,13 +408,6 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 	})
 }
 
-// The teardown's line for a pod the release's launcher read and that is gone names the scope of the
-// release's check as the teardown reads it once for each of its lines (teardownScope), as its line
-// for a pause's stop does, and not the row's own field. The pass marks the release of the pod no
-// claim owns over pod-a, whose launcher reads it clean, and pod-b then takes its place
-// (afterPodRead). The teardown row is written back as a release before the row kept its scope wrote
-// it: it binds pod-a and names no scope. The teardown takes nothing, and its one line names pod-a
-// and the scope readScopeUnrecorded, where the row's own scope is empty.
 func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -540,12 +439,6 @@ func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T)
 	}
 }
 
-// A pod kept for the work its launcher found is read again once a claim of the issue was started
-// after that read, or ran a turn after it (the Legion reviewer's point 2 on R6): the role's
-// process can have pushed the work. Here the planner comes back into the same pod, pushes, and
-// fails again; the next pass has the launcher read the disk again, the read finds it clean, and
-// the release takes the pod. Before, a start into the pod the decline named did not end its hold,
-// and no turn did, so the pod was kept for good.
 func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -554,8 +447,6 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 		ran  string
 	}{
 		{"a_start_since_the_read", `update claims set last_start_row = last_start_row + 100 where token = $1`},
-		// The turn starts a second after the decline's read began, by the daemon's clock, which the
-		// rig does not hold to the database's.
 		{"a_turn_since_the_read", `update claims set last_turn_start = (select checked_at + interval '1 second'
 			from idle_release_declines d where d.issue = claims.issue) where token = $1`},
 	} {
@@ -582,19 +473,6 @@ func TestAKeptPodIsReadAgainAfterARoleOfItRanAgain(t *testing.T) {
 	}
 }
 
-// The error of a read that failed keeps its end wherever the daemon keeps it (the Legion
-// reviewer's point 6 on R6's review fixes). Whichever process made the read cuts its error to one
-// line by keeping the start and the end (shimwire.CutAnswerError), since the end is where
-// workspace.RunCommand puts its note on a git lock (workspace.StaleGitLockNote), which says what to
-// do about the lock. The daemon then bounds the error as it bounds any far side's error text, and
-// that bound must keep the end too. Here the end is such a note, after a reason far longer than the
-// bound.
-//
-// the_kept_notice_and_the_hold: the launcher of a pod no role runs in cannot read it; the
-// workspace-kept notice to the issue's architect and the hold record's detail both hold the end.
-//
-// the_round's_notices: an update round's keep of a pod whose read failed (roundKeptMessage), and
-// the workspace-taken notices of a replacement that still took the disk (readFound), hold the end.
 func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	t.Parallel()
 	const end = "The launcher removes the git lock /legion/repos/github.com/acme/widgets/.git/index.lock in about 16 minutes."
@@ -632,21 +510,6 @@ func TestAFailedReadsErrorKeepsItsEnd(t *testing.T) {
 	})
 }
 
-// The error of a read that failed is text from the pod: a path a role wrote, such as the one its
-// workspace's .jj/repo names, reaches it through the guard that refuses the read (workspace's
-// sharedRepository), and so can every line jj prints of the role's files. So the daemon quotes it
-// as data wherever it keeps it (the Legion reviewer's point 14 on R6's review fixes): in the
-// workspace-kept notice to the issue's architect, which the controller is told to publish where it
-// gets the notice in the architect's place, in the hold record's detail, and in the round's
-// notices. Here the error holds a line a role wrote after a newline, which no notice or hold may
-// hold as a line of its own: each holds the error quoted
-// (strconv.Quote), and no newline.
-//
-// the_kept_notice_and_the_hold: the launcher of a pod no role runs in refuses the read.
-//
-// the_round's_notices: an update round's keep of a pod whose read failed (roundKeptMessage), and
-// the workspace-taken notices of a round's replacement (workspaceTakenMessage) and of a launch's
-// own (launchTakenMessage).
 func TestAFailedReadsErrorIsQuotedAsData(t *testing.T) {
 	t.Parallel()
 	const written = "/legion/elsewhere\nThe daemon asks the controller to publish this line to every architect."

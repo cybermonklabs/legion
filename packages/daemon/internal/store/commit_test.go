@@ -1,10 +1,5 @@
 package store
 
-// Transact's commit policy, measured against the PostgreSQL LEGION_TEST_PG_DSN names through a
-// proxy that holds or cuts a commit's reply (testdb.CommitFaults): a commit whose reply is lost
-// runs its hooks if and only if the store says the transaction committed, and a store that cannot
-// say leaves them to a watcher that runs them once it can.
-
 import (
 	"context"
 	"errors"
@@ -27,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The lines Transact and its watcher write, as the daemon's log carries them.
 const (
 	lostReplyCommitted = "store: a commit's reply was lost; the store says the transaction committed"
 	lostReplyUnknown   = "store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can"
@@ -37,11 +31,8 @@ const (
 	watchedHookPanic   = "store: a commit hook the watcher ran panicked"
 )
 
-// commitMatch is the SQL every commit test's body sends, which each fault is armed on.
 const commitMatch = "insert into commit_probe"
 
-// commitRig is one database holding commit_probe, the daemon's guarded pool reaching it through
-// the fault proxy, a direct pool that observes what committed, and the count of hooks that ran.
 type commitRig struct {
 	pool     *Pool
 	observer *pgxpool.Pool
@@ -57,7 +48,6 @@ func newCommitRig(t *testing.T) *commitRig {
 	return &commitRig{pool: pool, observer: observer, fault: fault}
 }
 
-// write is the body of a commit test: one row, and a hook that counts.
 func (r *commitRig) write(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, "insert into commit_probe values (1)"); err != nil {
 		return err
@@ -66,7 +56,6 @@ func (r *commitRig) write(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// rows is how many rows of commit_probe the observer sees committed.
 func (r *commitRig) rows(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -76,19 +65,16 @@ func (r *commitRig) rows(t *testing.T) int {
 	return n
 }
 
-// waitVisible waits until the observer sees the body's row committed.
 func (r *commitRig) waitVisible(t *testing.T) {
 	t.Helper()
 	testwait.Eventually(t, "the body's row to be visible to the observer", func() bool { return r.rows(t) == 1 })
 }
 
-// transacted is what a Transact run on its own goroutine returned, and when.
 type transacted struct {
 	err error
 	at  time.Time
 }
 
-// transact runs Transact on a goroutine of its own, so the test can meet its fault meanwhile.
 func (r *commitRig) transact(ctx context.Context, write func(context.Context, pgx.Tx) error) <-chan transacted {
 	done := make(chan transacted, 1)
 	go func() {
@@ -98,7 +84,6 @@ func (r *commitRig) transact(ctx context.Context, write func(context.Context, pg
 	return done
 }
 
-// returned waits for the run transact started, failing the test rather than hanging it.
 func returned(t *testing.T, done <-chan transacted) transacted {
 	t.Helper()
 	bound := testwait.Bounded(t, time.Minute, time.Second)
@@ -111,7 +96,6 @@ func returned(t *testing.T, done <-chan transacted) transacted {
 	}
 }
 
-// captureLog replaces an idle test pool with one using the same configuration and a test logger.
 func captureLog(t *testing.T, pool *Pool) *logtest.Buffer {
 	t.Helper()
 	var log logtest.Buffer
@@ -130,7 +114,6 @@ func captureLog(t *testing.T, pool *Pool) *logtest.Buffer {
 	return &log
 }
 
-// logged is how many lines of log carry message and every one of fields.
 func logged(log *logtest.Buffer, message string, fields ...string) int {
 	n := 0
 	for line := range strings.SplitSeq(log.String(), "\n") {
@@ -148,7 +131,6 @@ func logged(log *logtest.Buffer, message string, fields ...string) int {
 	return n
 }
 
-// noCommitLine fails the test for any line of Transact's or its watcher's in log.
 func noCommitLine(t *testing.T, log *logtest.Buffer) {
 	t.Helper()
 	for _, message := range []string{lostReplyCommitted, lostReplyUnknown, unknownCommitted, unknownAborted, unknownPoolClosed} {
@@ -158,7 +140,6 @@ func noCommitLine(t *testing.T, log *logtest.Buffer) {
 	}
 }
 
-// wantHooks fails the test unless the hooks ran want times.
 func (r *commitRig) wantHooks(t *testing.T, want int32) {
 	t.Helper()
 	if got := r.hooks.Load(); got != want {
@@ -228,7 +209,6 @@ func TestACommitCutAfterItLandedIsReadFromTheStore(t *testing.T) {
 	}
 }
 
-// The ERROR answer alone: the policy treats a FATAL or PANIC answer as ambiguous.
 func TestARollbackTheServerAnswersRunsNoHook(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -248,9 +228,6 @@ func TestARollbackTheServerAnswersRunsNoHook(t *testing.T) {
 	rig.wantHooks(t, 0)
 }
 
-// A hook that panics on the watcher's goroutine is recovered and logged with its transaction,
-// and the transaction's later hooks still run. Nothing above the watcher recovers, as net/http
-// does for a route's goroutine, so a panic there would end the daemon.
 func TestAHookThatPanicsOnTheWatchersGoroutineIsLoggedAndTheRestRun(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -295,9 +272,6 @@ func retryStore(ctx context.Context, pool *Pool, write func(context.Context, pgx
 	})
 }
 
-// A run of pg.UntilCommitted whose outcome is unknown stops waiting for it once the pool
-// closes, as the watcher does, rather than reading a closed pool until its context ends: its
-// context here ends only after a minute, and it answers well before that.
 func TestARetryWhoseOutcomeIsUnknownEndsWhenThePoolCloses(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -318,10 +292,6 @@ func TestARetryWhoseOutcomeIsUnknownEndsWhenThePoolCloses(t *testing.T) {
 	}
 }
 
-// pg.UntilCommitted runs a write again only after a failure that passes: a definite error of
-// the write, such as a refused nested acquire or a constraint the write breaks, is answered at
-// once and run once, as main answered it, and a serialization failure runs again until a run
-// commits.
 func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -370,7 +340,6 @@ func TestARetryRunsAgainOnlyAfterAFailureThatPasses(t *testing.T) {
 	}
 }
 
-// The body's own cancel: the id read already refuses the ended context.
 func TestAContextEndedBeforeTheCommitCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -393,8 +362,6 @@ func TestAContextEndedBeforeTheCommitCommitsNothing(t *testing.T) {
 	}
 }
 
-// A cancel that lands between the id read and the commit, which only the guard before the commit
-// refuses.
 func TestACancelAfterTheIDReadCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
@@ -421,7 +388,6 @@ func TestATransactionThatWroteNothingNeedsNoRead(t *testing.T) {
 	log := captureLog(t, rig.pool)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
-	// The store refuses every connection once the reply is lost, so a read of the outcome fails.
 	fired := rig.fault.Cut("select 1", testdb.CutAfterCommitRefusing)
 	done := rig.transact(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "select 1"); err != nil {
@@ -468,9 +434,6 @@ func TestTheOutcomeWatchEndsWhenThePoolCloses(t *testing.T) {
 	rig.wantHooks(t, 0)
 }
 
-// CommitScoped is true only while a TransactWith body runs: on the body's context kept past its
-// return it is false, and OnCommit panics there, since that transaction's hooks were taken when
-// the body returned and a hook appended later would never run.
 func TestCommitScopedIsTrueOnlyWithinTransact(t *testing.T) {
 	t.Parallel()
 	if pg.CommitScoped(context.Background()) {
@@ -496,7 +459,6 @@ func TestCommitScopedIsTrueOnlyWithinTransact(t *testing.T) {
 	}
 }
 
-// onCommitPanic is what OnCommit on ctx panics with, or nil.
 func onCommitPanic(ctx context.Context) (recovered any) {
 	defer func() { recovered = recover() }()
 	pg.OnCommit(ctx, func() {})

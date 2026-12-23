@@ -1,4 +1,3 @@
-// Package agentstreamtest provides a core NATS hub with real per-session grants.
 package agentstreamtest
 
 import (
@@ -16,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
-// Hub starts NATS with Dispatch's user and one natsgrant.Session user per ID.
-// It returns the URL, a connection as Dispatch, and the user seeds by session ID.
 func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]string) {
 	t.Helper()
 	quote := func(subjects []string) string {
@@ -67,7 +64,6 @@ type StopCase struct {
 	Value json.RawMessage `json:"value"`
 }
 
-// StopCases reads the shared wire fixtures from the API and agentstream packages' directories.
 func StopCases(t *testing.T) (interrupts, answers []StopCase) {
 	t.Helper()
 	const path = "../../../../contracts/fixtures/agent-stream-stop.json"

@@ -50,11 +50,6 @@ func (issueProvisionTokens) Token(context.Context, ghrepo.Repository) (string, e
 	return "fixture-provision-token", nil
 }
 
-// A close whose role stop is still pending acts on nothing, and the same close, resumed after the
-// daemon and its runtime restart, suspends the issue's Sandbox and deletes it: neither the runtime
-// nor the outbox keeps the pending effect in memory, and the database owns it. The stopped role's
-// session is the store's and outlives the Sandbox, which owned no part of it. The tree stays live
-// until its linger closes, and its cleanup then finds the issue's Sandbox already gone.
 func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -96,8 +91,6 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	sup, stopRuntime := newSupervisorRuntime()
 	clock := time.Now()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	// newRunner is the outbox over the given supervisor: the restart below builds a second one
-	// over the restarted runtime, since the outbox carries locks a copy must not.
 	newRunner := func(sup *supervisor) *outbox {
 		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
@@ -127,12 +120,9 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		and payload->>'op' = 'suspend' and payload->>'role' = 'planner')`, issue.Key).Scan(&pendingStop); err != nil || !pendingStop {
 		t.Fatalf("close lost the stored launching role's stop before its machine appeared: pending=%t, err=%v", pendingStop, err)
 	}
-	// Restart the runtime and outbox while the close still waits. Neither has retained watch
-	// membership or an in-memory suspension request; the same database owns the pending effect.
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	// The stored role's orderly stop completes independently of the runtime watch population.
 	stored.State = supervise.StateSuspended
 	if err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
@@ -173,8 +163,6 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	}
 }
 
-// issueSandboxOptions are the options these tests build the real Sandbox runtime of project legion
-// from, reading st and logging to log.
 func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandbox.Options {
 	t.Helper()
 	return sandbox.Options{
@@ -190,14 +178,9 @@ func issueSandboxOptions(t *testing.T, st sandbox.Store, log *slog.Logger) sandb
 	}
 }
 
-// issueSandboxRuntime is the real Sandbox runtime of project legion over api, which it serves,
-// reading st, built with the options TestIssueCloseDeletesTheSandboxAfterARestart gives its own
-// (issueSandboxOptions). The runtime stops when the test ends, before the server closes: a server
-// closed while the runtime's watches are open waits for them, and they never end.
 func issueSandboxRuntime(t *testing.T, api *issueSandboxAPI, st sandbox.Store) *sandbox.Runtime {
 	t.Helper()
 	url := api.serve(t)
-	// Cleanups run last first, so this one, registered after the server's, runs before it.
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	rt, err := sandbox.New(ctx, sandboxRESTConfig(url), issueSandboxOptions(t, st, quietLogger()))
@@ -207,10 +190,6 @@ func issueSandboxRuntime(t *testing.T, api *issueSandboxAPI, st sandbox.Store) *
 	return rt
 }
 
-// sandboxTeardowns is the idle rig's runtime with the issue's two teardowns, the close's
-// (SuspendIssue) and the release's (ReleaseIssue), made by the real Sandbox runtime over the
-// test's API. What else a release asks of the runtime — the workspace read, the role stops, and
-// the pod the idle pass reads — stays the rig's.
 type sandboxTeardowns struct {
 	*releaseRuntime
 	sandboxes *sandbox.Runtime
@@ -226,29 +205,9 @@ func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string,
 	return r.sandboxes.ReleaseIssue(ctx, issue, tree, authorize, writing)
 }
 
-// A release leaves the issue in the workflow, so its teardown row (record.IssueRelease) asks the
-// runtime's release (runtime.IssueReleaser): the Sandbox of a kept volume stays, Suspended, with
-// the same uid, and the volume it owns with it, for the issue's next pod. A Sandbox with an
-// ephemeral volume holds nothing the next pod can use, and is deleted in the foreground. Both
-// release rules do this: the idle release, and the release of a pod no claim of the issue owns. A
-// close takes the issue out of the workflow, and its row (record.IssueSuspend) deletes the kept
-// volume's Sandbox in the foreground too.
-//
-// A teardown whose Sandbox another hand deleted after the release was marked finds none, and the
-// runtime answers that it released none. The release of a pod no claim owns then records no pod
-// release and logs no release line, since it took nothing, and logs that it found no Sandbox to
-// release. The idle release records its release and logs its line all the same, since its stops
-// suspended the roles a wake pairs with that record. Both still do what is owed whoever took the
-// pod: the end of the pod runs, the claims the idle release's stops suspended get their backstop,
-// and the mark is cleared. A kept Sandbox the release of a pod no claim owns has just released is
-// not released again by the pass after it, though the runtime's store has not yet shown the
-// release's record (INFRA-3149).
 func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// overSandbox is the idle rig whose issue's Sandbox the test API holds, Running, owning a kept
-	// volume where kept is true and no volume otherwise, with the issue's teardowns made by the
-	// real Sandbox runtime over that API.
 	overSandbox := func(t *testing.T, kept bool) (*idleRig, *issueSandboxAPI, string) {
 		t.Helper()
 		rig := newIdleRig(t)
@@ -261,7 +220,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 		rig.sup.deps.Runtime = &sandboxTeardowns{releaseRuntime: rig.rt, sandboxes: issueSandboxRuntime(t, api, rig.st)}
 		return rig, api, name
 	}
-	// served fails the test on a request the API did not know or a request on a claim.
 	served := func(t *testing.T, api *issueSandboxAPI) {
 		t.Helper()
 		api.requireServed(t)
@@ -272,14 +230,9 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 		}
 	}
 	for _, release := range []struct {
-		name  string
-		queue func(t *testing.T, rig *idleRig)
-		// backstops is how many backstops the release arms: one for the implementer the idle
-		// release's stop suspended, none for the release that suspends no claim.
-		backstops int
-		// line is the release's own line, and recordsGone whether its teardown records the release
-		// when the runtime found no Sandbox to release: the idle release does, the release that
-		// suspends no claim does not.
+		name        string
+		queue       func(t *testing.T, rig *idleRig)
+		backstops   int
 		line        string
 		recordsGone bool
 	}{
@@ -336,8 +289,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
 				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
 			}
-			// The Sandbox goes by another hand between the mark and the teardown, as an operator's
-			// own delete of it would take it.
 			api.mu.Lock()
 			api.deleteLocked("sandboxes", name)
 			api.mu.Unlock()
@@ -380,17 +331,12 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	}
 	t.Run("the release of a pod no claim owns releases a kept volume's Sandbox once", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
-		// The daemon's passes read the real runtime's store, as they read the Kubernetes
-		// runtime's in a deployment.
 		pods := rig.sup.deps.Runtime.(*sandboxTeardowns).sandboxes
 		rig.w.idleRuntime = pods
 		idleRigEventually(t, "the runtime's store to hold the running kept Sandbox", func() bool {
 			got, present := pods.IssueSandbox(rig.issue.Key)
 			return present && got == name
 		})
-		// The watch holds the release's record until the daemon's next pass has run: the API
-		// answers the teardown's patch, and the runtime's store still holds the kept Sandbox as
-		// the suspension left it, Suspended with no record.
 		release := make(chan struct{})
 		let := sync.OnceFunc(func() { close(release) })
 		t.Cleanup(let)
@@ -404,7 +350,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
 		}
 
-		// The daemon's next pass, while the store does not show the release's record yet.
 		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); slices.Contains(queued, "issue_release") {
 			t.Fatalf("the pass after the release queued %v, want no second release of the kept Sandbox it released", queued)
 		}
@@ -423,7 +368,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 			Linger: time.Hour}, quietLogger(), workflowtest.Core)
 		rig.runner.handlers = []intake.Handler{engine}
-		// A person parks the root: the close stops its role and queues the issue's suspension.
 		if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
 			Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 			Status: "backlog", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine); err != nil {
@@ -440,9 +384,6 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	})
 }
 
-// issueLaunchSpecs builds a launch the Sandbox runtime accepts for any workflow claim: a role prompt
-// on disk and the issue's repository; the machine fills in the claim, its generation, its boot
-// token, the session it resumes and whether its role commits in its phase.
 type issueLaunchSpecs struct{ prompt string }
 
 func (s issueLaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
@@ -454,20 +395,8 @@ func (s issueLaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.S
 	}, nil
 }
 
-// A child closed as done gives its Sandbox back at once while its parent keeps running: the
-// close's issue_close rows retire the child's claims, keeping their sessions, and its
-// issue_suspend row foreground-deletes the child's Sandbox — taking what it owns with it, with no
-// PVC request from the restricted daemon; the root's Sandbox stays Running. A child parked in
-// backlog keeps its claims suspended with their sessions, and its Sandbox goes the same way,
-// since the pod it ran in, and the disk with it, go either way. The done child set back to todo
-// starts again on a new Sandbox and resumes the sessions its claims kept: the close cleared
-// neither the session id nor the resume path.
 func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	t.Parallel()
-	// Two children under the running root: the one closed as done, whose planner is stopped with
-	// its session kept, and the one parked in backlog, whose tester is. The root's own implementer
-	// works the phase the root stands in, so admission's pass starts no worker of the root's while
-	// the children depart.
 	rig := newFenceRig(t, fenceSetup{rootImplementer: true, children: []fenceChild{
 		{status: "testing", at: phase.Testing, role: claim.RolePlanner, uid: "sandbox-uid-done"},
 		{status: "in_progress", at: phase.Planning, role: claim.RoleTester, uid: "sandbox-uid-parked"},
@@ -479,7 +408,6 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	architect, planner, tester := rig.architect, done.suspended, parked.suspended
 	run, storedClaim, effectsLeft := rig.run, rig.storedClaim, rig.effectsLeft
 
-	// (a) The done child: its claims closed, its Sandbox and its pod's disk gone, its parent untouched.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-done", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
@@ -503,12 +431,6 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if _, touched := api.deleted(rootSandbox); touched || api.pvcRequests != 0 {
 		t.Fatalf("the child's close deleted the root's Sandbox (%t) or sent %d PVC requests, want neither", touched, api.pvcRequests)
 	}
-	// The claim keeps both halves of the session it recorded: a done issue is reopened, and its
-	// roles are then started again on the same issue, where only the resume path brings the
-	// worker that did the work back (dispatch://INFRA-714 R8, A10). This deployment's sessions
-	// are rows in a session database (Options.SessionStore above), not files on the volume the
-	// close deletes, so the path still names a session its store holds and the close leaves it
-	// alone.
 	if got := storedClaim(planner.Token); got.State != supervise.StateRetired || got.Session != planner.Session || got.SessionFile != planner.SessionFile || got.Locator != nil {
 		t.Fatalf("done child's planner after the close = %+v, want retired with its session, its resume path and no locator", got)
 	}
@@ -525,8 +447,6 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 		t.Fatal("the close logged no line naming the issue's Sandbox")
 	}
 
-	// (c) The parked child: its claims suspended with their sessions, and its Sandbox deleted as
-	// the done child's was, since its pod and the disk under it go either way.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: parked.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: parked.Title, Parent: root.Key, Rank: "W"}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
@@ -544,12 +464,6 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 		t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want every one finished", left)
 	}
 
-	// (b) The done child set back to todo re-enters under its live tree and its planner starts
-	// again: a new Sandbox whose workspace-init expects no volume, resuming the planner's own
-	// recorded session. The controller acknowledges suspension but creates no pod, so the
-	// launch ends at its wait for a pod. The assertions read what it asked of the API.
-	// The child closed with no merge in its record: a person's confirmation that its work never
-	// merged (D17) is what lets its todo take today's re-entry.
 	confirmOutboxNeverMerged(t, pool, done.Key)
 	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
 	stopController := api.runSuspensionOnly(t)
@@ -566,22 +480,11 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	if !slices.Contains(env, "PATH") {
 		t.Fatalf("the re-entered child's workspace-init environment %v names no PATH; the Running patch wrote no pod template", env)
 	}
-	// The pod and its disk are new, and the session is not: the planner that worked this issue is
-	// started again on the session it recorded, where a fresh agent would have read none of its
-	// own earlier work (dispatch://INFRA-714 R8, A10). Both halves of that record survive the
-	// close here — the id, which the session database holds and the volume reaping reads as its
-	// evidence, and the resume path, which is the only handle a runtime resumes by. No session
-	// store the configuration accepts keeps a session on the deleted disk (config's
-	// readSessionStore refuses pvc), so the close never clears the path.
 	if got := storedClaim(planner.Token); got.Session != "saved-planner" || got.SessionFile != planner.SessionFile {
 		t.Fatalf("re-entered child's planner = %+v, want the session and resume path it recorded kept", got)
 	}
 }
 
-// fenceChild is one child a reader asks the rig for: an issue at status standing at phase at,
-// carrying a Sandbox of its own under uid, and one stopped role, the claim the rig seeds,
-// restores and is read against. The rig names the issue itself, in the order the setup gives
-// them: LEGION-209, LEGION-210, and so on.
 type fenceChild struct {
 	status string
 	at     phase.Phase
@@ -589,50 +492,31 @@ type fenceChild struct {
 	uid    string
 }
 
-// fenceSetup is the arrangement a reader asks the rig to stand up.
 type fenceSetup struct {
-	children []fenceChild
-	// rootImplementer gives the root the implementer of the phase it stands in, holding the
-	// delivery it was given: an issue that holds an admission slot has a worker with the task of
-	// its phase, and admission's pass starts one again for a slot whose worker has none (admit's
-	// resumeSlottedWorkers). A reader that must see no launch of the root's own asks for it.
+	children        []fenceChild
 	rootImplementer bool
 }
 
-// oneFenceChild is the setup the readers of the fence itself take: the single child at status,
-// standing at phase at, whose one stopped role is role. Its Sandbox carries the uid those readers
-// name in their assertions.
 func oneFenceChild(status string, at phase.Phase, role claim.Role) fenceSetup {
 	return fenceSetup{children: []fenceChild{{status: status, at: at, role: role, uid: "sandbox-uid-child"}}}
 }
 
-// fenceIssue is one child as the rig seeded it: the issue the records hold, the Sandbox the API
-// serves for it, and its one stopped role, holding the session a departure leaves it.
 type fenceIssue struct {
 	record.Issue
 	sandbox   string
 	suspended supervise.Claim
 }
 
-// fenceRig is the fixture a reader of the start fence and of a departure's effects stands on: a
-// running root holding its admission slot, the setup's children under it, each with a Sandbox and
-// one stopped role of its own, and the outbox over the real Sandbox runtime. Every reader takes a
-// rig of its own, because a departure gives its issue's Sandbox back and a Sandbox is given back
-// once.
 type fenceRig struct {
-	ctx       context.Context
-	pool      *store.Pool
-	st        *store.Store
-	api       *issueSandboxAPI
-	engine    *workflow.Engine
-	admission *admit.Admission
-	// logs is everything the fixture logged, at debug, for a reader that reads a line of it.
-	logs *logtest.Buffer
-	root record.Issue
-	// rootSandbox is the root's own Sandbox, the one no child's departure may touch.
-	rootSandbox string
-	// architect is the root's working role, which keeps the tree live: a lingering tree has a
-	// start fence of its own, and the fence a rig reads must be the issue's own standing.
+	ctx          context.Context
+	pool         *store.Pool
+	st           *store.Store
+	api          *issueSandboxAPI
+	engine       *workflow.Engine
+	admission    *admit.Admission
+	logs         *logtest.Buffer
+	root         record.Issue
+	rootSandbox  string
 	architect    supervise.Claim
 	children     []fenceIssue
 	base         time.Time
@@ -642,7 +526,6 @@ type fenceRig struct {
 	enqueueStart func(issue string, role claim.Role, due time.Time) int64
 }
 
-// newFenceRig builds the rig the setup asks for.
 func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	t.Helper()
 	if len(setup.children) == 0 {
@@ -709,8 +592,6 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	// The root's architect works on, with its session, so the tree runs and never lingers. Each
-	// child's role stands stopped with its session kept, as a phase's end or a park leaves it.
 	architect := supervise.Claim{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: root.Key, Role: claim.RoleArchitect,
 		State: supervise.StateWorking, Generation: 1, Session: "saved-architect", SessionFile: "/legion/sessions/architect.jsonl"}
 	seeded := []supervise.Claim{architect}
@@ -749,10 +630,6 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		root: root, rootSandbox: rootSandbox, architect: architect, children: children, base: base}
 	rig.run = func(what string) {
 		t.Helper()
-		// The clock may not simply advance: the rows the facts write carry next_at from the real
-		// clock — the engine here has no Clock of its own and admission always reads time.Now —
-		// and a row is due only when the runner's clock is at or past it, so a rig clock left
-		// behind the real one leaves those rows undue and the drain acts on nothing.
 		clock = clock.Add(2 * time.Second)
 		if now := time.Now(); clock.Before(now) {
 			clock = now
@@ -780,10 +657,6 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		}
 		return left
 	}
-	// enqueueStart queues issue's start of role and answers its row id. It names no phase, as a
-	// relaunch and a production check's look do, so the phase fence never answers for the standing
-	// fence a rig's reader reads; due is the row's next_at, which is what puts it behind a
-	// departure's own rows in the drain (record.Store.DueRows orders by next_at, then id).
 	rig.enqueueStart = func(issue string, role claim.Role, due time.Time) int64 {
 		t.Helper()
 		row := mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: role, Generation: 1}, due)
@@ -800,28 +673,8 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	return rig
 }
 
-// A start that outlives its issue's departure from the workflow starts nothing. The workflow
-// writes a role's start while its issue is still in the workflow, and the row can reach the runner
-// after the close or the park that took that issue out: it serves the same generation, it names
-// the same tree, and a start that names no phase has no phase to be held to, so none of the
-// start's own fences stands between it and the claim. The departure has already given the issue's
-// Sandbox back, so a start acted on here builds the pod again behind an issue the board shows
-// closed or parked, and brings back the claim that departure had just put down. Which of the two
-// rows was written first decides nothing: a stop is fenced by the newest start run against its
-// claim and not by the row ids, so a start queued before the departure and one queued after it
-// both reach the runner behind it, and both must be declined. The Sandbox goes exactly once
-// either way: the runtime reads it before it deletes and returns at once when it is already gone
-// ((*Runtime).SuspendIssue), so no second delete is ever issued, and a drain that ends with no
-// effect of the issue left has no suspension that could issue one. The fence is the status rule
-// itself (record.OutOfWorkflow) rather than a list of its own, so every status that takes an issue
-// out of the workflow declines the start while a status the workflow runs in still starts it.
 func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 	t.Parallel()
-	// departed reads what a declined start leaves behind: nothing launched — the fixture seeds the
-	// child's Sandbox, so a Sandbox created here is a relaunch and nothing else — no start recorded
-	// against the claim, a claim with no process and no locator, and the issue's Sandbox given back
-	// with its pod and the disk under it, fenced to the Sandbox the departure read. The delete
-	// happened once: nothing is left of the issue to issue a second one.
 	departed := func(t *testing.T, rig *fenceRig, child fenceIssue, start int64) {
 		t.Helper()
 		if slices.Contains(rig.api.created, child.sandbox) {
@@ -846,9 +699,6 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 	}
 
-	// The start queued before the close carries the lower id and the later next_at, so the drain
-	// hands it to the runner after the close's own rows: the claim is retired and the Sandbox
-	// given back by the time it runs, and it must start nothing on top of that.
 	t.Run("a start queued before the close runs after it", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("testing", phase.Testing, claim.RolePlanner))
 		child := rig.children[0]
@@ -863,9 +713,6 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 	})
 
-	// The same start written after the close carries the higher id, which is the order a stop's
-	// own fence (workflow.StopActs) would read as a newer run: it is not one, and the start is
-	// declined as the one before it was.
 	t.Run("a start queued after the close waits behind it", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("testing", phase.Testing, claim.RolePlanner))
 		child := rig.children[0]
@@ -880,9 +727,6 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 	})
 
-	// A park is the same departure by another op: the child moved to backlog has stopped rather
-	// than finished, so the departure suspends its roles where a close retires them, and both keep
-	// their sessions. Its Sandbox goes either way, and so does the start.
 	t.Run("a start queued before the park runs after it", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("in_progress", phase.Planning, claim.RolePlanner))
 		child := rig.children[0]
@@ -897,10 +741,6 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		}
 	})
 
-	// The fence is the standing rule and not a list of its own. Every status record.OutOfWorkflow
-	// names declines the start, whether or not a departure ran in this drain, and the control
-	// below starts the same row at a status the workflow runs in: without it a fence written for
-	// done and backlog alone would read the same here.
 	for _, status := range []string{"triage", "icebox", "backlog", "done"} {
 		t.Run("a start of an issue at "+status, func(t *testing.T) {
 			if !record.OutOfWorkflow(status) {
@@ -937,33 +777,12 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 	})
 }
 
-// An issue that comes back is not stranded by the start fence. record.OutOfWorkflow, the rule the
-// fence is held to, names the parked statuses as well as done, so the start of a parked issue is
-// declined with the rest (TestAStartThatOutlivesItsIssuesDepartureStartsNothing above). What that
-// must never cost is the way back. The way back is the way in: an issue a person brings back is
-// started by the run that brings it and never by the row the fence declined, and there are two
-// doors it comes in through. A parked child moved to todo re-enters under its live tree
-// (Engine.ReenterChild), which clears the run the park left and hands the waiting line its first
-// phase to start again. A tree whose linger expired and whose root a person sets back to todo is
-// re-admitted, and its promotion starts every member where it stood (admit's
-// startMidPhaseMembers). Each door is read in the lighter rig that can express it: the first over
-// the real Sandbox runtime, because what it must show is the pod built again behind the issue that
-// came back, and the second over the stand-in runtime, because what it must show is which rows the
-// re-admission wrote and which claim each brought back.
 func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	t.Parallel()
-	// Door one. The rig is newFenceRig's, the one
-	// TestAStartThatOutlivesItsIssuesDepartureStartsNothing reads the fence in, cut to the single
-	// park this door needs: a running root holding its admission slot, the tree's one child under
-	// it standing mid-run in implementing with its implementer stopped and its session kept, a
-	// Sandbox apiece, and the outbox over the real Sandbox runtime.
 	t.Run("a parked child moved back to todo re-enters and starts its first phase", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("in_progress", phase.Implementing, claim.RoleImplementer))
 		child := rig.children[0]
 
-		// The implementer's start, written while the child still stood in the workflow and reaching
-		// the runner behind the park that took it out: its next_at puts it behind the park's own
-		// rows in the drain (record.Store.DueRows).
 		startID := rig.enqueueStart(child.Key, claim.RoleImplementer, rig.base.Add(time.Second))
 		if _, err := intake.ApplyFact(rig.ctx, rig.pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission); err != nil {
 			t.Fatal(err)
@@ -980,10 +799,6 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		// The person moves the parked child back to todo. Engine.ReenterChild clears the run the
-		// park left and enters the child again under its live tree at the next generation, standing
-		// at admitted; the waiting line promotes it in the same pass, and what it starts is the
-		// child's first phase (record.LineFirstPhase), not the phase the park interrupted.
 		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
@@ -993,14 +808,6 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
 				back.Phase, back.Generation, back.Tree, child.Generation+1)
 		}
-		// Nothing of the old run's phase work is wanted back: the re-entry queued two starts, the
-		// plain start of the child's own architect, which every child's first phase start queues
-		// ahead of its planner's (workflow's Engine.StartFirstPhase) and which resumes an architect
-		// claim the park suspended (none is seeded here), naming the person's move back to todo as
-		// the re-admission that opened the generation (record.SuperviseRequest.Readmission), and
-		// the planner's, of the new generation and the new run's first
-		// phase, carrying that phase's own task at the entry the transition raised on the planner's
-		// phases row, which is no resume of anything (workflow.StartOrOwe).
 		queued := startRequestsOf(t, rig.pool, child.Key)
 		if len(queued) != 2 {
 			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
@@ -1018,9 +825,6 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
-		// The controller acknowledges suspension but creates no pod, so the planner's launch
-		// ends at its wait for a pod and the rows wait on their backoff. The assertions read what
-		// the launch asked of the API and recorded against the claim.
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's planner start")
@@ -1034,20 +838,11 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
 			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
 		}
-		// The old run's implementer is not resumed: the implementer whose start the fence declined
-		// is left exactly as the park left it, and the run that came back never asked for it. A
-		// planner claim of the old run (none is seeded here) would be resumed by the new run's
-		// planner start.
 		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateSuspended || got.Session != child.suspended.Session {
 			t.Fatalf("the re-entered child's implementer = %+v, want the old run's role left suspended with its session and no start recorded against it", got)
 		}
 	})
 
-	// Door two. The whole tree stopped, so what must come back is a member standing in a worker
-	// phase, and what this door reads is which rows the re-admission wrote for it and which claim
-	// each one brought back — nothing of a pod or a disk — so it takes the lighter rig
-	// TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted builds, the stand-in runtime over a
-	// supervisor of its own, with a member added beneath that test's root.
 	t.Run("a re-admitted tree starts its mid-phase member again", checkReopenedMembers)
 }
 
@@ -1082,11 +877,6 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	run := func(what string) {
 		t.Helper()
-		// The engine here takes this clock, but admission does not: admit.New always reads
-		// time.Now (admit.New's `now: time.Now`) and writes its rows with it, so the promotion's rows carry
-		// the real clock whatever the engine's is. A row is due only when the runner's clock
-		// is at or past its next_at, so this clock may not simply advance: left behind the
-		// real one on a slow runner, it leaves those rows undue and the drain acts on nothing.
 		clock = clock.Add(2 * time.Second)
 		if now := time.Now(); clock.Before(now) {
 			clock = now
@@ -1095,12 +885,6 @@ func checkReopenedMembers(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// The tree as it ran: its architect, the member's implementer working the phase the member
-	// stands in, and the member's planner, a role of an earlier phase left live with its
-	// session so that a person can still talk to it. Each is spawned and registered on the
-	// supervisor itself rather than through a start row of its own, so that every start the
-	// outbox runs in this door is one the way back wrote, and the arrangement stands whatever
-	// the fence does with a start.
 	started := func(issue string, role claim.Role, generation uint64, session string) claim.Token {
 		t.Helper()
 		tok := mustClaimToken(t, issue, role)
@@ -1125,16 +909,10 @@ func checkReopenedMembers(t *testing.T) {
 	worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
 	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
 
-	// A person parks the root, which begins the tree's linger and suspends every member's
-	// claims where they stand (workflow's beginLinger). A root parked rather than finished
-	// hands no member to Legion when the linger ends (workflow's unfinishedHandOvers), so the
-	// member is still this tree's when the tree comes back.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	run("the root's park")
-	// The linger runs out: every role of every member is retired, keeping its session, and the
-	// tree's workspaces go.
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-308:3", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
@@ -1149,8 +927,6 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
-	// The person sets the closed root back to todo. It is a queued root again
-	// (record.QueuedRoot), and its promotion opens the tree and starts its members.
 	applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
@@ -1159,15 +935,6 @@ func checkReopenedMembers(t *testing.T) {
 	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
 		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
 	}
-	// The rows admit.startMidPhaseMembers wrote for the member, which is the only pass that
-	// wrote a start of it here: the phase's own role, the implementer, through
-	// workflow.StartOrOwe, which writes one row carrying the phase's resume task (workflow's
-	// Engine.ResumeTask), marked ResumeTask and held unclaimable until the member holds a
-	// slot — and, beside it, one start with no task at all for each other role of the member
-	// that has run, since a role with nothing to do comes back and is told nothing. The
-	// planner is the one such role here: the claim row it kept through the close is the
-	// durable record that it ran, and the tester, the reviewer, the merger and the member's
-	// own sub-architect hold none, so the re-admission starts no session for them at all.
 	resume := resumeTaskOf(t, pool, engine, member.Key)
 	taskless := map[claim.Role]bool{}
 	var owed *record.SuperviseRequest
@@ -1197,8 +964,6 @@ func checkReopenedMembers(t *testing.T) {
 
 	run("the re-admitted tree's branches and relaunches")
 	run("the relaunches left over the branches")
-	// The member's start row waits for a slot of its own, which the next admission pass grants;
-	// the controller's tick is that pass here.
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
 	run("the member's resume task, once its slot came")
 	for _, tc := range []struct {
@@ -1232,10 +997,6 @@ func checkReopenedMembers(t *testing.T) {
 	}
 }
 
-// startRequestsOf is every start the outbox holds for issue, oldest first, decoded as the pass
-// that queued it wrote it. The rows a drain has run are gone, so a reader must take them before
-// it drains. The name is this file's own: internal/daemon's stopped_worker_test.go has a
-// startRowsOf of its own, which answers the same rows as rendered strings.
 func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'supervise'
@@ -1262,24 +1023,12 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 	return starts
 }
 
-// A production check's look starts its role behind a root that does not linger. The issue is
-// done, so the standing status fence (record.OutOfWorkflow) would decline any other start of it,
-// and its tree's linger has run out, so the lingering-tree guard never reaches the row: neither
-// of the two paths that let a check start through a closed issue before this one is open here.
-// What is left is the look's own exemption — the fence sits inside payload.CheckLook == 0, so a
-// look is the one start an issue out of the workflow still runs — and this arrangement is the
-// one that fence alone governs. The role the check records comes back in the stand-in runtime,
-// the claim records the row as its newest start, and the issue is still done when the look is
-// running: a look runs behind the close rather than reopening the issue.
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
 	root := checkRoot()
-	// The linger the close gave the tree has run out while the check stays open: the check
-	// outlives the tree it was opened under (two weeks against an hour), so this is the state a
-	// look spends nearly all its life in.
 	root.LingerUntil = nil
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))

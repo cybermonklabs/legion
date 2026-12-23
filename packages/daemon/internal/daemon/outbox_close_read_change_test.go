@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A close read queued before a production next change counts for that change when its read begins
-// after the change started. After a bound production assessment passes, the executor's current
-// generation lets passing after_merge checks end the change without a pull request.
 func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -80,8 +77,6 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 			t.Fatalf("apply %s = %+v, %v", id, result, err)
 		}
 	}
-	// A result requests the bound assessment only for a production-look check of the newest read.
-	// That read is the preceding generation's, so it cannot end the change.
 	apply("preceding-generation-read", intake.CloseChecksRead{Issue: issue.Key, Generation: 3, ReadAt: since.Add(time.Minute),
 		Answer: &record.CheckReadAnswer{Results: board.results}})
 	now = now.Add(time.Minute)
@@ -129,13 +124,6 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	}
 }
 
-// A held next change whose last reported defect was withdrawn after its read was lost ends at the
-// read that recovery, the controller's tick or the boot, queues for it, with the close_read executor
-// running that row and applying its read as the row's own fact. A read that counts for no merge
-// leaves the change held and queues its read again on the backoff; the fresh read at that row's
-// time ends the change in verifying, its stopped task done, with no worker started. The workflow's
-// rows of this case (TestANextChangeEndsWhenItsLastReasonIsWithdrawn) build the read in the test,
-// so only this row fails where the executor finishes a row without applying its read.
 func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 	t.Parallel()
 	for _, entry := range []struct {
@@ -210,9 +198,6 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 				blocks: map[int][]dispatch.DocumentBlock{1: {{ID: "c-after", Type: "check", Attributes: map[string]string{"when": "after_merge"},
 					Text: "The service answers after the merge."}}},
 			}
-			// A check that names another merge than the recorded one makes the executor ask GitHub
-			// whether that merge holds the recorded one (readMergeAncestry); diverged says it does
-			// not, so the read counts for no merge.
 			comparison := "/repos/" + merge.Repo + "/compare/" + merge.SHA + "..." + anotherMerge
 			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != comparison {

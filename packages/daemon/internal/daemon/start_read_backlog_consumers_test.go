@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A daemon's start read waits on its own intake consumers, not on a stand-in: with a GitHub
-// message stored on the notification stream and not yet acknowledged by the GitHub consumer, the
-// start reads only once its bound passes, says so, and its summary says backlog_caught_up false.
-// Once the consumer has acknowledged the message, the next start finds the backlog caught up at
-// once and says backlog_caught_up true.
 func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

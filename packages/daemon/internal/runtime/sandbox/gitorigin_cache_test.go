@@ -18,23 +18,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// originBase is a git base URL holding a `$`, which workspace.ParseGitBaseURL takes and the kubelet
-// reads as the start of a reference, so a cache pod's template stores it doubled (kubeletLiteral)
-// and the process is handed it as written. otherOriginBase is another deployment's base.
 const (
 	originBase      = "https://git.example.test/legion$mirror"
 	otherOriginBase = "https://git.example.test:8443/other"
 )
 
-// originBundle and renewedOriginBundle are two CA bundles, which the runtime carries as bytes it
-// does not read.
 var (
 	originBundle        = []byte("# the git origin's authority\n")
 	renewedOriginBundle = []byte("# the git origin's authority, renewed\n")
 )
 
-// atGitOrigin is sharedAccount with the deployment's git origin at base, "" for GitHub, and its CA
-// bundle ca, nil for none, as boot hands them to the runtime (Options.GitBaseURL and GitCA).
 func atGitOrigin(base string, ca []byte) func(*Options) {
 	return func(o *Options) {
 		sharedAccount(o)
@@ -42,9 +35,6 @@ func atGitOrigin(base string, ca []byte) func(*Options) {
 	}
 }
 
-// cacheWrittenUnder is cacheRepo's cache as a runtime configured by written left it: its Sandbox
-// Running with the pod template that configuration writes, and its Secret holding the tokens and
-// that configuration's bundle (writeCacheSecret).
 func cacheWrittenUnder(t *testing.T, written func(*Options)) []k8sruntime.Object {
 	t.Helper()
 	r := configuredRuntime(t, written)
@@ -61,11 +51,6 @@ func cacheWrittenUnder(t *testing.T, written func(*Options)) []k8sruntime.Object
 	return []k8sruntime.Object{u, secret}
 }
 
-// cacheOriginOf is what a cache pod made from spec is told of the git origin: the base URL its
-// cache container is handed (workspace.GitBaseURLVariable, as the kubelet expands it), "" for
-// none; the file it is told holds the bundle (workspace.GitOriginCAFileVariable), "" for none; and
-// the file at which its provisioning volume projects the bundle's key (gitOriginCAKey) in that
-// container, "" where it projects none.
 func cacheOriginOf(t *testing.T, spec corev1.PodSpec) (base, caFile, projected string) {
 	t.Helper()
 	cache := containerNamed(t, spec, cacheContainer)
@@ -91,9 +76,6 @@ func cacheOriginOf(t *testing.T, spec corev1.PodSpec) (base, caFile, projected s
 	return base, caFile, projected
 }
 
-// requireCacheOrigin fails t unless a cache pod made from spec is told base and, where ca is a
-// bundle, the one file its provisioning volume projects the bundle at; with no bundle it is told
-// no file and projects none.
 func requireCacheOrigin(t *testing.T, what string, spec corev1.PodSpec, base string, ca []byte) {
 	t.Helper()
 	got, caFile, projected := cacheOriginOf(t, spec)
@@ -108,10 +90,6 @@ func requireCacheOrigin(t *testing.T, what string, spec corev1.PodSpec, base str
 	}
 }
 
-// requireMountable fails t unless a pod made from spec can mount secret: its provisioning volume is
-// optional, or every key it projects is one secret holds. The kubelet refuses to mount a Secret
-// volume that projects a key its Secret lacks, so every pod the Sandbox controller makes from such
-// a template stays in ContainerCreating.
 func requireMountable(t *testing.T, what string, spec corev1.PodSpec, secret *corev1.Secret) {
 	t.Helper()
 	if secret == nil {
@@ -135,8 +113,6 @@ func requireMountable(t *testing.T, what string, spec corev1.PodSpec, secret *co
 	t.Errorf("%s holds no %s volume", what, provisionVolume)
 }
 
-// requireSecretBundle fails t unless secret holds ca under gitOriginCAKey, or no such key where ca
-// is nil.
 func requireSecretBundle(t *testing.T, what string, secret *corev1.Secret, ca []byte) {
 	t.Helper()
 	if secret == nil {
@@ -152,18 +128,6 @@ func requireSecretBundle(t *testing.T, what string, secret *corev1.Secret, ca []
 	}
 }
 
-// A cache pod follows the git origin as the configuration now names it, as it follows the cache's
-// bucket (TestRepositoryCacheBucketAccountReconciliation): a Sandbox whose pod template was
-// written for another base, or with a bundle where none is configured now, or without one where
-// one is, is given a new pod whose container is told the base and the bundle's file, and whose
-// Secret projection names the bundle's key exactly where a bundle is configured. The replacement
-// keeps the Sandbox, by uid, and its volume claim template, and the next ensure writes nothing: a
-// template compared as it stores the base, `$` doubled, is not made again at every ensure. A
-// template written for the origin and the bundle the configuration names is left alone, and so is
-// one whose bundle's bytes alone were renewed, which reach the pod through its Secret, as a token
-// does. At every step the template projects no key its Secret lacks. A pod sending a tar keeps
-// running until it sends none, its Secret still mountable while it waits, a token refresh
-// included.
 func TestACachePodFollowsTheGitOriginAndItsBundle(t *testing.T) {
 	t.Parallel()
 	name := CacheSandboxName(testProject, cacheRepo)
@@ -174,7 +138,6 @@ func TestACachePodFollowsTheGitOriginAndItsBundle(t *testing.T) {
 			t.Fatalf("EnsureRepositoryCache: %v", err)
 		}
 	}
-	// podWrites are the ensure's writes to the cache's Sandbox and pods.
 	podWrites := func(g *rig) []string {
 		var out []string
 		for _, w := range g.writes() {
@@ -184,8 +147,6 @@ func TestACachePodFollowsTheGitOriginAndItsBundle(t *testing.T) {
 		}
 		return out
 	}
-	// replaced is whether the ensure suspended the cache's Sandbox and then set it Running with a
-	// pod template, which is how a cache pod is made again.
 	replaced := func(t *testing.T, g *rig) bool {
 		t.Helper()
 		var suspended, running bool
@@ -200,14 +161,9 @@ func TestACachePodFollowsTheGitOriginAndItsBundle(t *testing.T) {
 	secret := func(g *rig) *corev1.Secret { return g.secret(cacheSecretName(name)) }
 
 	for _, tc := range []struct {
-		name string
-		// written is the configuration the Sandbox's pod template and Secret were written under;
-		// live is whether a pod of it runs, on the configured account and image, else its
-		// controller acknowledges suspension but makes no pod.
-		written func(*Options)
-		live    bool
-		// base and ca are the origin the ensure runs under, and replaced whether it makes the
-		// pod again.
+		name     string
+		written  func(*Options)
+		live     bool
 		base     string
 		ca       []byte
 		replaced bool

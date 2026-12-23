@@ -17,17 +17,10 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// unpaced is the pace of a test that measures neither the rests nor the progress: the wall clock,
-// no wait after a batch and the default logger.
 func unpaced() pacer {
 	return pacer{now: time.Now, rest: func(context.Context, time.Duration) error { return nil }, logger: slog.Default()}
 }
 
-// workTracer stands for the database's time on the fill's statements. Each statement started on
-// the pool it traces moves the fake clock by step, as if the statement had run that long, so a
-// batch's time on the pass's clock is its statements' count times step; with no fake clock, as a
-// test that times nothing gives it, it moves none. It records, too, the rows each delete from
-// text_trees took.
 type workTracer struct {
 	fake *clocktest.Fake
 	step time.Duration
@@ -36,7 +29,6 @@ type workTracer struct {
 	deletes []int64
 }
 
-// tracedSQL carries a statement's SQL from its start to its end.
 type tracedSQL struct{}
 
 func (w *workTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -56,8 +48,6 @@ func (w *workTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 	w.deletes = append(w.deletes, data.CommandTag.RowsAffected())
 }
 
-// tracedFill is the fill's pool on a database of the test's own, every statement of which moves
-// fake by step where fake is not nil (workTracer).
 func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step time.Duration) (*store.Pool, *workTracer) {
 	t.Helper()
 	tracer := &workTracer{fake: fake, step: step}
@@ -68,11 +58,6 @@ func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step 
 	return fill, tracer
 }
 
-// restRecorder is the rest of a pass on a fake clock: it records each rest it is asked for, with
-// how long the pass had worked since the rest before it ended (or since the recorder was made),
-// and moves the fake past the rest rather than waiting for it. stop, when set, is asked before
-// each rest and ends the rest with context.Canceled where it answers true: a process stopping
-// between two batches.
 type restRecorder struct {
 	fake  *clocktest.Fake
 	since time.Time
@@ -96,20 +81,12 @@ func (r *restRecorder) rest(_ context.Context, d time.Duration) error {
 	return nil
 }
 
-// pace is the pace the recorder rests for, on its fake clock, logging to logger.
 func (r *restRecorder) pace(logger *slog.Logger) pacer {
 	return pacer{now: r.fake.Now, rest: r.rest, logger: logger}
 }
 
-// discard is a logger that writes nowhere, for a test that reads no line of the pass's.
 var discard = slog.New(slog.DiscardHandler)
 
-// The fill rests after each batch for as long as the batch ran, so it works at most half of its
-// time: on a corpus of twelve texts in batches of three, the trees it stores a second of its own
-// time are at most half the trees a second of its work, the rate it would store them at unpaced.
-// The pass runs on a fake clock that every statement of the fill's pool moves by a fixed step, the
-// database's time on it (workTracer), and each rest moves the clock past itself rather than
-// waiting (restRecorder), so the rows per interval are counted on that clock alone.
 func TestTheFillRestsAsLongAsEachBatchRanSoItStoresAtMostHalfItsUnpacedRate(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
@@ -146,11 +123,6 @@ func TestTheFillRestsAsLongAsEachBatchRanSoItStoresAtMostHalfItsUnpacedRate(t *t
 	}
 }
 
-// The fill says where it stands: once as it begins, with the rows of stored texts left past its
-// cursor, and then at most once every progressEvery of its time, with the rows and texts it has
-// stored, the rows left, its rate over its whole time - its rests counted - and the seconds that
-// rate leaves it. Each statement here moves the pass's clock by 20 s, so every batch and its rest
-// pass progressEvery and each batch is followed by a line.
 func TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
@@ -202,9 +174,6 @@ func TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft(t *testing.T) {
 	}
 }
 
-// A pass stopped between two batches - the process stopped for DISPATCH_TEXT_TREE_FILL=off, a
-// deploy or a pod replaced - takes no batch after the rest it was stopped in, and the next pass
-// takes only the texts past the cursor the stopped one left.
 func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)

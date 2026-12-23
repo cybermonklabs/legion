@@ -20,14 +20,8 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
-// otherContexts are the contexts of ses_a, besides those of the shared vectors, whose positions
-// the tests below write as the session's user.
 var otherContexts = []string{strings.Repeat("0f", 32), strings.Repeat("1e", 32), strings.Repeat("2d", 32)}
 
-// sessionPublish is the whole publish grant of ses_a's user in the session account: ses_a's own
-// presence keys, its legacy position key, and the exact native position key, n.<pkey>, of each of
-// its contexts (the shared vectors' and otherContexts), and no $JS.API subject. A native position
-// key names no session in a token of its own, so only the exact keys keep the grant to ses_a's.
 func sessionPublish(t *testing.T) []string {
 	t.Helper()
 	grant := []string{
@@ -47,12 +41,6 @@ func sessionPublish(t *testing.T) []string {
 	return grant
 }
 
-// sessionAccountsConfig is the configuration of one server of two accounts, laid out as a
-// deployment that gives native sessions an account of their own lays them out. STORE has
-// JetStream, holds the admin, the no_auth_user a client with no credential connects as, and
-// exports the key subjects of the presence bucket and of the positions bucket as services.
-// SESSION has no JetStream, imports exactly those two services, and holds one user, session's,
-// who may publish to publish and subscribe to nats.go's reply inboxes alone.
 func sessionAccountsConfig(adminKey, sessionKey string, publish []string) string {
 	services := []string{"$KV." + native.PresenceBucket + ".>", "$KV." + native.PositionsBucket + ".>"}
 	quoted := make([]string, len(publish))
@@ -78,10 +66,6 @@ no_auth_user: %q
 `, adminKey, services[0], services[1], sessionKey, strings.Join(quoted, ", "), natsgo.InboxPrefix+">", services[0], services[1], adminKey)
 }
 
-// sessionAccounts is a server sessionAccountsConfig lays out with sessionPublish as the session's
-// grant: store, the admin's connection in STORE, which made the presence bucket and the positions
-// bucket, as the provisioning table does, and reads them through js; and session, ses_a's
-// connection in SESSION, whose asynchronous errors are errs.
 type sessionAccounts struct {
 	store   *natsgo.Conn
 	js      jetstream.JetStream
@@ -89,7 +73,6 @@ type sessionAccounts struct {
 	errs    <-chan error
 }
 
-// startSessionAccounts starts the server of sessionAccounts and makes its connections.
 func startSessionAccounts(t *testing.T) *sessionAccounts {
 	t.Helper()
 	_, adminKey := testnkeys.User(t)
@@ -114,7 +97,6 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	return &sessionAccounts{store: store, js: js, session: session, errs: errs}
 }
 
-// last is the last message under key in the positions bucket, read from its stream by the admin.
 func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg {
 	t.Helper()
 	ctx := testnats.Context(t)
@@ -125,8 +107,6 @@ func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg
 	return message
 }
 
-// revision is the revision key holds in the positions bucket, the sequence of its last message, or
-// 0 when its subject holds nothing, read from its stream by the admin.
 func (s *sessionAccounts) revision(t *testing.T, key string) uint64 {
 	t.Helper()
 	ctx := testnats.Context(t)
@@ -140,11 +120,6 @@ func (s *sessionAccounts) revision(t *testing.T, key string) uint64 {
 	return message.Sequence
 }
 
-// granted runs request, what, on a goroutine of its own with a context under testnats.Context's,
-// and returns its error. A permissions violation among errs, the asynchronous errors of the
-// connection request uses, fails the test at once naming it, since a refused request draws no
-// answer and would otherwise end only as its context does. request runs off the test goroutine,
-// so it calls no method of t.
 func granted(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
@@ -165,14 +140,6 @@ func granted(t *testing.T, errs <-chan error, what string, request func(ctx cont
 	}
 }
 
-// refusedRequest runs request on a goroutine of its own with a context under testnats.Context's,
-// waits for the server's permissions violation naming what, a fragment of its text such as
-// `Publish to "x"`, among errs, then cancels the context and returns request's error. A refused
-// publish gets no reply, so the violation, not a timeout of the request's own, is the event that
-// ends it. A request the server accepted is sent no violation and returns on its own, and one the
-// server refused on another subject draws a violation naming that subject: each fails the test at
-// once, naming what it returned or drew. request runs off the test goroutine, so it calls no
-// method of t.
 func refusedRequest(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
@@ -197,34 +164,10 @@ func refusedRequest(t *testing.T, errs <-chan error, what string, request func(c
 	return testwait.Receive(t, "the refused request to return once its context was cancelled", returned)
 }
 
-// A native session writes its positions on its own connection, from an account with no JetStream
-// that imports the positions bucket's key subjects as a service, on one server of two accounts
-// (sessionAccountsConfig), whose session user may publish ses_a's exact keys alone
-// (sessionPublish):
-//   - UpdateLegacy and UpdateNative of each of ses_a's position vectors as that user, each at the
-//     revision its key holds, store the vector's exact bytes under its key at the revision the
-//     write answered, which the admin reads back and native's codec decodes to the vector's
-//     record; no permissions violation comes of them (granted);
-//   - the same user's UpdateLegacy of ses_b's position, and its UpdateNative of ses_b's native
-//     position, n.<pkey> of ses_b's context, each at the revision ses_b's key holds, draw the
-//     server's permissions violation of the key's subject, which each answers as *Refused naming
-//     that violation, and ses_b's keys keep the entries the admin wrote;
-//   - the same user's open of the bucket's handle, jetstream.KeyValue, which first sends
-//     $JS.API.STREAM.INFO.KV_envoy_session_positions, is refused, so a write through a handle
-//     could not run there;
-//   - UpdateLegacy at a revision the key has moved past is the conflict, for which
-//     errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds, a *Refused and never an *Outage,
-//     and the key keeps the write that moved it;
-//   - UpdateNative at revision 0 of a key whose subject holds nothing, and then at the revision it
-//     answered, stores each position under the key at the revision the write answered;
-//   - UpdateNative at a revision the key has moved past is the same conflict, and the key keeps the
-//     write that moved it;
-//   - DeleteLegacy at the key's current revision leaves a delete marker last under the key.
 func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	vectors := positionVectors(t)
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
-	// legacyOf is the legacy vector of session sid and the position it decodes to.
 	legacyOf := func(t *testing.T, sid string) (positionVector, native.LegacyPosition) {
 		t.Helper()
 		for _, v := range vectors.Legacy {
@@ -237,8 +180,6 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		t.Fatalf("the shared vectors hold no legacy position of %s", sid)
 		return positionVector{}, native.LegacyPosition{}
 	}
-	// nativeOf is two of ses_a's native positions of distinct values, each moved to the mailbox of
-	// ses_a's context contextID, and that context's key.
 	nativeOf := func(t *testing.T, contextID string) (first, second native.NativePosition, key string) {
 		t.Helper()
 		mailbox, err := native.SessionMailboxSubject("ses_a", contextID)
@@ -257,7 +198,6 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		require.NoError(t, err)
 		return taken[0], taken[1], key
 	}
-	// stored is key's value, which must be its last message, stored at revision.
 	stored := func(t *testing.T, key string, revision uint64) string {
 		t.Helper()
 		message := s.last(t, key)
@@ -265,7 +205,6 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		require.Empty(t, message.Header.Get("KV-Operation"), "the last message under %s is a marker", key)
 		return string(message.Data)
 	}
-	// write is a write as the session user, which must be taken, and the revision it answered.
 	write := func(t *testing.T, what string, request func(ctx context.Context) (uint64, error)) uint64 {
 		t.Helper()
 		var revision uint64
@@ -277,15 +216,12 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		require.NoError(t, err, what)
 		return revision
 	}
-	// encoded is position as the bucket stores it.
 	encoded := func(t *testing.T, position native.NativePosition) string {
 		t.Helper()
 		raw, err := native.EncodeNativePosition(position)
 		require.NoError(t, err)
 		return string(raw)
 	}
-	// conflict requires err to be the conflict of a write at a revision the key moved past: a
-	// *Refused for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds, never an *Outage.
 	conflict := func(t *testing.T, err error) {
 		t.Helper()
 		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "an update at a revision the key moved past")
@@ -343,8 +279,6 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
 		require.Equal(t, v.Value, stored(t, v.Key, held), "the refused write changed ses_b's key")
 
-		// ses_b's native position key, n.<pkey> of ses_b and its context, which no token of the
-		// subject ties to ses_b, is outside ses_a's exact keys.
 		var other *positionVector
 		for i := range vectors.Native {
 			if vectors.Native[i].SID == "ses_b" {
@@ -438,30 +372,16 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	})
 }
 
-// A position write carries no Nats-Msg-Id, since a key-value write takes no publication id. On the
-// server of sessionAccountsConfig, UpdateNative as ses_a's user in the session account, and
-// UpdateLegacy as the admin, the legacy path's writer, each store position A, then B, then A again
-// under one key, each at the revision the write before answered. The message each write stored,
-// read by a stream message get at the revision it answered before the next write replaces it (the
-// bucket keeps one entry for each key), names the key. Each write answers a revision above the one
-// before, the key holds A after the third write, and no stored message carries a Nats-Msg-Id. A
-// write that set an id of its record would have its third write answered as a duplicate inside the
-// stream's duplicate window, at A's first revision, which stores nothing and leaves B in force; one
-// that set any id would leave it on a stored message.
 func TestPositionWriteCarriesNoPublicationID(t *testing.T) {
 	vectors := positionVectors(t)
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
 	stream, err := s.js.Stream(ctx, "KV_"+native.PositionsBucket)
 	require.NoError(t, err)
-	// writes are the revisions the writes under one key answered and the Nats-Msg-Id values of the
-	// messages they stored.
 	type writes struct {
 		revisions []uint64
 		carried   []string
 	}
-	// stored adds a write that answered revision under key. A revision at or below the one before
-	// stored no message of this write, and holdsA refuses it.
 	stored := func(t *testing.T, w *writes, key string, revision uint64) {
 		t.Helper()
 		if len(w.revisions) == 0 || revision > w.revisions[len(w.revisions)-1] {
@@ -472,8 +392,6 @@ func TestPositionWriteCarriesNoPublicationID(t *testing.T) {
 		}
 		w.revisions = append(w.revisions, revision)
 	}
-	// holdsA requires each of the three writes to answer a revision above the one before, key to
-	// hold a at the third write's, and no write to carry a publication id.
 	holdsA := func(t *testing.T, w *writes, key, a string) {
 		t.Helper()
 		require.Len(t, w.revisions, 3)

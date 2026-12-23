@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// attemptAt claims row id as a lane claims a due row at at, runs it, and settles what it answered
-// as the lane does (outbox.settle): a failure returns the row to the outbox on its backoff, with the
-// failure as its last error, and a row that ran is finished. It answers what the row answered.
 func (rig *taskBranchRig) attemptAt(t *testing.T, id int64, at time.Time) error {
 	t.Helper()
 	ctx := context.Background()
@@ -39,8 +36,6 @@ func (rig *taskBranchRig) attemptAt(t *testing.T, id int64, at time.Time) error 
 	return err
 }
 
-// joinFailedNotices is the reason of each task-join-failed notice the outbox holds, each with the
-// role it reaches before it.
 func (rig *taskBranchRig) joinFailedNotices(t *testing.T) []string {
 	t.Helper()
 	rows, err := rig.pool.Query(context.Background(), `select payload->>'role' || ': ' || (payload->>'reason') from outbox
@@ -55,18 +50,6 @@ func (rig *taskBranchRig) joinFailedNotices(t *testing.T) []string {
 	return notices
 }
 
-// A task's join holds the steps of that task alone, and a join that cannot end is told: task a
-// holds the issue's branch and is at work, and d, which needs c, waits for its join at its first
-// step. d's task_branch row is answered 500 and waits on its backoff, and the start of a's next
-// step, queued after it, is due at once, while d's step keeps its wait. Then GitHub has no branch of
-// c, so the row is answered 404 for it: its owner, the architect, is told once that d waits for the
-// join of its need c, whose branch GitHub lacks, and the row's next 404 tells
-// nobody again. Once c's branch is on GitHub, the row's next try joins it and applies the end of the
-// join.
-//
-// The faults it catches are one task's join that holds the starts of every task of the issue (its
-// control: the start's fence on each older task_branch row of its issue, so a's start waits), and
-// a join that cannot end, told to nobody (its control: the executor without its notice).
 func TestAJoinHoldsOnlyItsOwnTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

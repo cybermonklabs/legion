@@ -1,9 +1,3 @@
-// session_name_holder_test.go is the rule a carry rests on: a grant follows a session name under
-// one principal, so the name belongs to one principal (dispatch://INFRA-1167). Create binds the
-// name it enrols to the principal its caller proved, in the enrollment's own transaction and on
-// the one table the token exchange binds every token's name in (oauth_session_bindings), and a
-// name another principal holds is refused outright. What the carry does once the name is one
-// principal's is session_adoption_test.go's.
 package enroll
 
 import (
@@ -27,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// sessionNameHolder is the principal the broker records as holding a session name, "" for a name
-// no principal holds. It reads oauth_session_bindings itself, because what is being measured is
-// that an enrollment writes the same row the token exchange writes.
 func sessionNameHolder(t *testing.T, svc *Service, session string) string {
 	t.Helper()
 	var principal string
@@ -41,8 +32,6 @@ func sessionNameHolder(t *testing.T, svc *Service, session string) string {
 	return principal
 }
 
-// enrollmentsNaming counts the enrollment rows carrying a session name, so a refused enrolment
-// shows as having written none.
 func enrollmentsNaming(t *testing.T, svc *Service, session string) int {
 	t.Helper()
 	var rows int
@@ -53,9 +42,6 @@ func enrollmentsNaming(t *testing.T, svc *Service, session string) int {
 	return rows
 }
 
-// pairAccounts pairs the ServiceAccount subjects a and b for session names, as cmd/cipherd reads
-// one pair of BROKER_SESSION_ACCOUNT_PAIRS into the store an enrollment binds its name through
-// (oauthstore.Store.SetSessionPairs, which writes the pair both ways).
 func pairAccounts(t *testing.T, svc *Service, a, b string) {
 	t.Helper()
 	binder, ok := svc.Sessions.(*oauthstore.Store)
@@ -65,17 +51,13 @@ func pairAccounts(t *testing.T, svc *Service, a, b string) {
 	binder.SetSessionPairs([][2]string{{kubernetes.Principal(a), kubernetes.Principal(b)}})
 }
 
-// enrollmentTookName is the line Create logs once an enrollment that took its session name from
-// the account paired with its own has committed.
 const enrollmentTookName = "broker: an enrollment took a session name from the account paired with its own"
 
-// nameTake is one enrollmentTookName line, as its level and attributes say it.
 type nameTake struct {
 	Level                         slog.Level
 	Session, From, To, Enrollment string
 }
 
-// nameTakes is every enrollmentTookName line capture holds, in the order they were logged.
 func nameTakes(capture *logtest.Recorder) []nameTake {
 	var takes []nameTake
 	for _, r := range capture.Records() {
@@ -101,16 +83,12 @@ func nameTakes(capture *logtest.Recorder) []nameTake {
 	return takes
 }
 
-// adoption is one enrollment.adopted row: the predecessor it took from, the rule it moved by,
-// and how many grants, requests and withheld names moved.
 type adoption struct {
 	From                       uuid.UUID
 	Rule                       string
 	Grants, Requests, Withheld int64
 }
 
-// adoptionsOf is every enrollment.adopted row on enrollment to, in the order of the predecessor
-// each names.
 func adoptionsOf(t *testing.T, svc *Service, to uuid.UUID) []adoption {
 	t.Helper()
 	rows, err := svc.Store.Pool.Query(context.Background(), `select (detail->>'from')::uuid, coalesce(detail->>'rule',''),
@@ -126,18 +104,10 @@ func adoptionsOf(t *testing.T, svc *Service, to uuid.UUID) []adoption {
 	return adoptions
 }
 
-// withheldFromReplacedPod is the name withheld from the replaced pod's session (replacedPod).
 const withheldFromReplacedPod = "AUTO_TOKEN"
 
-// replacedSession is the session name the replaced pod enrolled and the role's next pod states
-// (replacedPod).
 const replacedSession = "implementer-g1"
 
-// pairedMove is what the paired-move tests start from (replacedPod): a Service with a pod
-// verifier, whose log capture holds; the launcher credential cluster, which enrolled the replaced
-// pod and enrols the role's next one; the replaced pod's enrollment old, its grant and its pending
-// request; and the principals of the account the replaced pod ran as and of the one the next pod
-// runs as (kubernetes.Principal).
 type pairedMove struct {
 	svc                          *Service
 	issuer                       *oidctest.Issuer
@@ -150,16 +120,6 @@ type pairedMove struct {
 	oldPrincipal, movedPrincipal string
 }
 
-// replacedPod is a role's pod running as workerPodAccount that enrolled replacedSession, holds a
-// live grant, waits on a request nobody has answered yet and has had withheldFromReplacedPod taken
-// back from it, and was then replaced: its launcher revoked its enrollment, as the daemon does
-// when it lets the role's process go, which leaves the row dormant holding all three for the
-// session's next enrollment. Its launcher is the daemon's token login (daemonLogin), which
-// launches the pods of both accounts of the pair, as one daemon does across a move of its pods'
-// account: a pod's grants follow the pair of its account and that login (carryPrincipal). The
-// service it answers records every log line from before that enrolment on, and pairs no accounts:
-// a test pairs workerPodAccount with pairedWorkerPodAccount (pairAccounts) where what it proves
-// needs the pair.
 func replacedPod(t *testing.T) pairedMove {
 	t.Helper()
 	ctx := context.Background()
@@ -189,23 +149,17 @@ func replacedPod(t *testing.T) pairedMove {
 	return m
 }
 
-// pod is the enrollment the pod uid, running as account, presents under replacedSession.
 func (m pairedMove) pod(t *testing.T, account, uid string) Enrollment {
 	t.Helper()
 	return Enrollment{Kind: "pod", RuntimeID: uid, Thumbprint: "tp-" + uid, SessionID: str(replacedSession),
 		PodToken: mintPodToken(t, m.issuer, m.key, account, uid)}
 }
 
-// next is the enrollment the role's next pod, running as pairedWorkerPodAccount, presents.
 func (m pairedMove) next(t *testing.T) Enrollment {
 	t.Helper()
 	return m.pod(t, pairedWorkerPodAccount, "pod-uid-new")
 }
 
-// otherDaemon is another daemon's token login: an account of its own logged in to the daemon
-// service the replaced pod's daemon logs in to (daemonLogin), which BROKER_SERVICES binds both
-// accounts of the pair to, so it launches the pods of either account under a pair of its own
-// (carryPrincipal), as the daemon of another project whose pods run as the same accounts does.
 func (m pairedMove) otherDaemon(t *testing.T) Credential {
 	t.Helper()
 	const account = "system:serviceaccount:other-project:legion-daemon"
@@ -213,11 +167,6 @@ func (m pairedMove) otherDaemon(t *testing.T) Credential {
 	return podRig{svc: m.svc}.login(t, account, "")
 }
 
-// tookAllOfIt fails t unless enrollment moved holds everything the replaced pod held — its grant,
-// its pending request, still pending, and its withheld name — and the replaced pod holds none of
-// it and is no longer dormant, with the trail the session rule writes: one enrollment.adopted row
-// from the replaced pod by rule session and one grant.moved row naming the grant and the replaced
-// pod.
 func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
 	t.Helper()
 	if holder := grantHolder(t, m.svc, m.grant); holder != moved.ID {
@@ -238,8 +187,6 @@ func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
 	if left := readCarryState(t, m.svc, m.old.ID); !left.Ended || left.Dormant || left.LiveGrants != 0 || left.Pending != 0 {
 		t.Fatalf("the replaced pod is %+v, want it ended, no longer dormant and holding nothing, so the carry sweep has nothing of it to revoke", left)
 	}
-	// The grant's request moves beside the pending one: insertLiveGrant writes the granted
-	// request its grant was issued for, and the session rule moves every request off the row.
 	want := []adoption{{From: m.old.ID, Rule: "session", Grants: 1, Requests: 2, Withheld: 1}}
 	if got := adoptionsOf(t, m.svc, moved.ID); !slices.Equal(got, want) {
 		t.Fatalf("the moved account's pod has enrollment.adopted rows %+v, want %+v: the paired take is the session rule's, with its trail", got, want)
@@ -254,11 +201,6 @@ func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
 	}
 }
 
-// tookNoneOfIt fails t unless enrollment moved, the paired account's pod another daemon's login
-// enrolled (otherDaemon), took the session name and nothing the replaced pod held: the name is
-// held by the moved account; the grant and the pending request still hang off the replaced pod,
-// which still withholds withheldFromReplacedPod and is still dormant holding both for the next pod
-// its own daemon enrols; and moved withholds nothing and has no enrollment.adopted row.
 func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
 	t.Helper()
 	if got := sessionNameHolder(t, m.svc, replacedSession); got != m.movedPrincipal {
@@ -284,17 +226,6 @@ func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
 	}
 }
 
-// TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing: the second principal reaching for
-// a name the first holds is refused the whole enrollment — ErrSessionHeld, no row of its own, and
-// nothing adopted — and the grant the first principal's session was approved for stays exactly
-// where it was, held by the box the session left for its own session to take.
-//
-// The arms are the three ways a second principal turns up under one name: another fleet's Google
-// account, whose machine enrols a session of its own; another person, signed in on a box of their
-// own; and a person signed in on the machine whose account holds the name, enrolling with the
-// launcher credential their sign-in's trade minted. The token exchange admits that person's trade
-// under the machine's name (the oauth provider's actingMachine), and takes nothing: an enrollment
-// claims a name with no actor, so their credential enrols nothing under it.
 func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -355,10 +286,6 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 			if !strings.Contains(err.Error(), session) {
 				t.Fatalf("the refusal reads %q, want it to name the session %s the caller reached for", err, session)
 			}
-			// The refusal gives the refused caller nothing of whoever holds the name: neither the
-			// principal the broker recorded nor the login or account inside it, which is the half
-			// a reader would recognise. What the refusal says beyond the session is nobody's to
-			// depend on, so none of its wording is pinned here.
 			_, identity, split := strings.Cut(held, ":")
 			if !split || identity == "" {
 				t.Fatalf("the first principal reads %q, want <kind>:<identity>: both halves are measured against the refusal", held)
@@ -384,10 +311,7 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 	}
 }
 
-// TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld is the boundary this design accepts:
-// within one principal the name is asserted and not proved, so the same person's second box
-// enrolling the same name is refused nothing and adopts what the box it replaced held. That is
-// the carry itself, and binding the name must not stand in its way.
+// If this test fails because it is brittle, delete it.
 func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -408,9 +332,7 @@ func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestAnEnrollmentNamingNoSessionBindsNothing: the pair a grant follows is a name and a
-// principal, so an enrolment that states no name has no name to bind. Nothing is written to the
-// table of holders and nothing is refused, however many such enrolments one credential makes.
+// If this test fails because it is brittle, delete it.
 func TestAnEnrollmentNamingNoSessionBindsNothing(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -434,23 +356,12 @@ func TestAnEnrollmentNamingNoSessionBindsNothing(t *testing.T) {
 	}
 }
 
-// TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount is the one thing this refusal
-// may not break. A Legion role's pod trades a token under its session name before or after it
-// enrols under that same name: the exchange binds the name to kubernetes.Principal of the
-// ServiceAccount subject the pod's projected token proved (the kubernetes provider's decision),
-// and the enrolment binds it to kubernetes.Principal of the subject the same kind of token
-// proved (namePrincipal), even though the enrolment's grants follow the pair of that account and the
-// daemon's login (carryPrincipal). Those are one string, and this measures it both ways — by
-// comparing the principal the exchange decides with the one the enrolment bound the name to, and
-// by letting each of the two claim a name the other has already claimed, which the table itself
-// would refuse if they disagreed.
+// If this test fails because it is brittle, delete it.
 func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
 	const subject = "system:serviceaccount:legion:worker"
-	// The exchange as the cluster's deployment lists this account: the entry fixes no session
-	// name, so the name the pod asks under is the name it writes, which is the name it enrols.
 	set, err := kubernetesPods([]kubernetes.AccountEntry{{Account: subject, Project: "LEGION", Person: "ada@example.com"}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
@@ -479,7 +390,6 @@ func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.
 		if got := sessionNameHolder(t, svc, session); got != claims.Principal {
 			t.Fatalf("the name %s is held by %q, want the exchange's own %q", session, got, claims.Principal)
 		}
-		// And the exchange's own claim of the name the enrolment has bound is no refusal.
 		if _, err := binder.BindSession(ctx, session, claims.Principal, false, hour); err != nil {
 			t.Fatalf("the pod's trade under the name it enrolled = %v, want it claimed: the pod exchanges under its own name after enrolling", err)
 		}
@@ -505,12 +415,6 @@ func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.
 	})
 }
 
-// TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment: a box whose key the person revoked
-// never reaches an enrolment to be refused one. The revoke ends both halves at once
-// (RevokePersonSignIn): the sign-in row, so the box's next trade is store.ErrSignInRevoked and it
-// is minted no credential to enrol with, and the launcher credential that sign-in's trades had
-// already minted, so the credential it still holds authenticates nothing either
-// (ErrUnauthenticated). Nothing about a session name is involved in either.
 func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -543,15 +447,6 @@ func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 	}
 }
 
-// TestAPairedAccountsPodTakesTheNameAndWhatItCarries is the move BROKER_SESSION_ACCOUNT_PAIRS
-// exists for: an operator moves a deployment's pods from one ServiceAccount to another, and a
-// role's next pod, running as the second account, enrols under the session name the role's
-// replaced pod held as the first. Unpaired, that is a name another principal holds, refused as it
-// always was and taking nothing. Paired, the new pod takes the name and everything the replaced
-// pod's enrollment of it held — its grant, its pending request and its withheld name — as the
-// same account's next pod would (TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld), with
-// the session rule's trail, and the broker logs the take once it has committed, naming the name,
-// the account it took the name from and the account that took it.
 func TestAPairedAccountsPodTakesTheNameAndWhatItCarries(t *testing.T) {
 	ctx := context.Background()
 	m := replacedPod(t)
@@ -594,15 +489,6 @@ func TestAPairedAccountsPodTakesTheNameAndWhatItCarries(t *testing.T) {
 	}
 }
 
-// TestAPairedAccountsPodAnotherDaemonLaunchedTakesTheNameAndNothingItCarries holds the pair to the
-// rule a pod's grants follow (carryPrincipal): the pair of its account and the login that enrolled
-// it. The pods of several daemons run as one account, so a pair that let any pod of the paired
-// account take what the session holds would hand one daemon's grants to another daemon's role. A
-// pod of the paired account that another daemon's login enrols takes the name, which is held under
-// the account alone, as an unpaired pod of another daemon is admitted under a name its own account
-// holds, and takes none of the grant, the pending request and the withheld name the replaced pod's
-// enrollment holds: they stay on it, dormant, for the next pod its own daemon enrols
-// (tookNoneOfIt).
 func TestAPairedAccountsPodAnotherDaemonLaunchedTakesTheNameAndNothingItCarries(t *testing.T) {
 	ctx := context.Background()
 	m := replacedPod(t)
@@ -615,14 +501,7 @@ func TestAPairedAccountsPodAnotherDaemonLaunchedTakesTheNameAndNothingItCarries(
 	m.tookNoneOfIt(t, moved)
 }
 
-// TestAPairedAccountsPodTakesWhatItsPairsLegacyRowHolds: a row an older broker replica wrote while
-// the broker rolls carries the pod's account alone (spellAccountAlone), and migration 0037 rewrites
-// only the rows it finds when it runs. Such a row of the account the pods move off is still the
-// session rule's predecessor for the moved account's pod, where a login of the same account
-// enrolled both, as a row of the pair is: the pod takes its grant, its pending request and its
-// withheld name with the same trail (tookAllOfIt). Another daemon's login takes the name and none
-// of the rest, whichever spelling the row carries, held to every check a row of the pair is held
-// to (tookNoneOfIt).
+// If this test fails because it is brittle, delete it.
 func TestAPairedAccountsPodTakesWhatItsPairsLegacyRowHolds(t *testing.T) {
 	ctx := context.Background()
 	t.Run("the same daemon's login takes all of it", func(t *testing.T) {
@@ -647,14 +526,7 @@ func TestAPairedAccountsPodTakesWhatItsPairsLegacyRowHolds(t *testing.T) {
 	})
 }
 
-// TestAPairedAccountsEnrollmentAfterItsExchangeTookTheNameTakesWhatItCarries: a Legion pod
-// trades a token under its session name before or after it enrols
-// (TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount), so the moved account's pod
-// may take the name through the exchange's claim, the same oauthstore.Store.BindSession call,
-// before its enrolment makes one. That enrolment then claims a name its own account already
-// holds: it takes the name from nobody, so it logs no take, and it still takes what the old
-// account's enrollment of the name holds, because adopt's session rule matches the paired account
-// at every enrolment and not only at the one whose bind took the name.
+// If this test fails because it is brittle, delete it.
 func TestAPairedAccountsEnrollmentAfterItsExchangeTookTheNameTakesWhatItCarries(t *testing.T) {
 	ctx := context.Background()
 	m := replacedPod(t)

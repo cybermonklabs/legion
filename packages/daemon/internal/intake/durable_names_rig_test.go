@@ -24,22 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rig of the daemon's fresh-name rows (durable_names_test.go and, under the odatrace tag,
-// durable_names_forced_order_test.go): the daemon's database as the operator's cutover leaves it,
-// records as a killed daemon leaves them, the stream as the listener makes it, the daemon's JSON
-// log, and a spy on every consumer request the server is sent.
-
-// nameNotSettled is the message of the daemon's one ERROR line for a failed name step.
 const nameNotSettled = "intake: a durable consumer's physical name could not be settled"
 
-// identifiedStream creates ENVOY_NOTIFICATIONS on js as the listener does, carrying its stream
-// identity (consumernames.StreamIdentityMetadataKey), which a last floor must name to count.
 func identifiedStream(t *testing.T, js jetstream.JetStream) (jetstream.Stream, string) {
 	t.Helper()
 	return identifiedStreamOf(t, js, 1)
 }
 
-// identifiedStreamOf is identifiedStream keeping replicas copies, on a cluster.
 func identifiedStreamOf(t *testing.T, js jetstream.JetStream, replicas int) (jetstream.Stream, string) {
 	t.Helper()
 	id := consumernames.FreshName("stream")
@@ -62,7 +53,6 @@ func identifiedStreamOf(t *testing.T, js jetstream.JetStream, replicas int) (jet
 	return stream, id
 }
 
-// freshJetStream is the package's server and its notification stream, with its identity.
 func freshJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream, string) {
 	t.Helper()
 	js := testnats.JetStream(t)
@@ -70,7 +60,6 @@ func freshJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream, string
 	return js, stream, id
 }
 
-// cutoverOf writes family's sentinel with marker, as cutover writes the rig project's.
 func cutoverOf(t testing.TB, pool *pgxpool.Pool, family, marker string) {
 	t.Helper()
 	state := consumernames.StoreState{Family: family, Cutover: marker, StreamID: sentinelStreamID, Boundary: 1}
@@ -79,7 +68,6 @@ func cutoverOf(t testing.TB, pool *pgxpool.Pool, family, marker string) {
 	}
 }
 
-// rigFamily is the selection store family of the rig's project (consumerSpec's): daemon/<project>.
 func rigFamily() string {
 	family, err := consumernames.DaemonFamily(consumerSpec(&logtest.Buffer{}).Project)
 	if err != nil {
@@ -88,7 +76,6 @@ func rigFamily() string {
 	return family
 }
 
-// familyOf is project's selection store family, failing t when no store keeps it.
 func familyOf(t testing.TB, project string) string {
 	t.Helper()
 	family, err := consumernames.DaemonFamily(project)
@@ -98,7 +85,6 @@ func familyOf(t testing.TB, project string) string {
 	return family
 }
 
-// storeOf is family's selection store on pool, failing t when no store keeps family.
 func storeOf(t testing.TB, family string, pool *pgxpool.Pool) *pgstore.Store {
 	t.Helper()
 	store, err := pgstore.New(family, pool)
@@ -108,10 +94,6 @@ func storeOf(t testing.TB, family string, pool *pgxpool.Pool) *pgstore.Store {
 	return store
 }
 
-// plantSentinel writes state raw as the rig project's sentinel row, under that row's own key
-// (consumernames.PGSentinelKey), as any login that may write intake_consumers can: the store's
-// WriteSentinel refuses a state that names another family, so a sentinel of another family under
-// the daemon's key comes only from a write such as this one.
 func plantSentinel(t testing.TB, pool *pgxpool.Pool, state consumernames.StoreState) {
 	t.Helper()
 	state.Key = consumernames.PGSentinelKey(rigFamily())
@@ -124,7 +106,6 @@ func plantSentinel(t testing.TB, pool *pgxpool.Pool, state consumernames.StoreSt
 	}
 }
 
-// selectionOf is logical's selection record, failing t when there is none.
 func selectionOf(t testing.TB, pool *pgxpool.Pool, logical string) consumernames.Record {
 	t.Helper()
 	rec, _, err := storeOf(t, rigFamily(), pool).Read(context.Background(), logical)
@@ -134,8 +115,6 @@ func selectionOf(t testing.TB, pool *pgxpool.Pool, logical string) consumernames
 	return rec
 }
 
-// putRecord writes logical's record over whatever it holds, as a daemon killed at some step
-// leaves it.
 func putRecord(t testing.TB, pool *pgxpool.Pool, logical string, rec consumernames.Record) {
 	t.Helper()
 	store := storeOf(t, rigFamily(), pool)
@@ -148,7 +127,6 @@ func putRecord(t testing.TB, pool *pgxpool.Pool, logical string, rec consumernam
 	}
 }
 
-// selectionRows counts intake_consumers' rows, the sentinel among them.
 func selectionRows(t testing.TB, pool *pgxpool.Pool) int {
 	t.Helper()
 	var rows int
@@ -158,7 +136,6 @@ func selectionRows(t testing.TB, pool *pgxpool.Pool) int {
 	return rows
 }
 
-// heldInfo is name's info on stream, or nil when the stream holds no such consumer.
 func heldInfo(t testing.TB, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
 	consumer, err := stream.Consumer(context.Background(), name)
@@ -171,7 +148,6 @@ func heldInfo(t testing.TB, stream jetstream.Stream, name string) *jetstream.Con
 	return consumer.CachedInfo()
 }
 
-// consumerNames are the names of every consumer stream holds, sorted.
 func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 	t.Helper()
 	var names []string
@@ -186,20 +162,15 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 	return names
 }
 
-// fixedNames are the three names the daemon of project creates on fixed names.
 func fixedNames(project string) []string {
 	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
 }
 
-// isFresh reports whether physical is a fresh name of logical: logical, '~' and a NUID.
 func isFresh(logical, physical string) bool {
 	rest, ok := strings.CutPrefix(physical, logical+"~")
 	return ok && len("~"+rest) == len(consumernames.FreshName(""))
 }
 
-// consumerCalls is every JetStream consumer request the server is sent on the spy's account while
-// it watches, read off the requests themselves: a create's action is the request body's, so a
-// create and an update of one name are told apart.
 type consumerCalls struct {
 	conn     *nats.Conn
 	received chan *nats.Msg
@@ -210,7 +181,6 @@ type consumerCalls struct {
 	infos    []string
 }
 
-// watchConsumerCalls starts the spy on conn, which must be granted `$JS.API.CONSUMER.>`.
 func watchConsumerCalls(t testing.TB, conn *nats.Conn) *consumerCalls {
 	t.Helper()
 	calls := &consumerCalls{conn: conn, received: make(chan *nats.Msg, 1<<14)}
@@ -225,9 +195,6 @@ func watchConsumerCalls(t testing.TB, conn *nats.Conn) *consumerCalls {
 	return calls
 }
 
-// read takes every request the server has sent the spy so far: a flush's answer comes after every
-// message the server sent before it, and the client's read loop has put each of those on the
-// channel by then.
 func (c *consumerCalls) read(t testing.TB) {
 	t.Helper()
 	if err := c.conn.Flush(); err != nil {
@@ -263,7 +230,6 @@ func (c *consumerCalls) read(t testing.TB) {
 	}
 }
 
-// created are the names the server was sent a create of, in order.
 func (c *consumerCalls) created(t testing.TB) []string {
 	t.Helper()
 	c.read(t)
@@ -272,8 +238,6 @@ func (c *consumerCalls) created(t testing.TB) []string {
 	return slices.Clone(c.creates)
 }
 
-// touched are the names the server was sent a create, an update, a delete or an info of: every
-// call that reads or writes one consumer.
 func (c *consumerCalls) touched(t testing.TB) []string {
 	t.Helper()
 	c.read(t)
@@ -282,7 +246,6 @@ func (c *consumerCalls) touched(t testing.TB) []string {
 	return slices.Concat(c.creates, c.updates, c.deletes, c.infos)
 }
 
-// deleted are the names the server was sent a delete of.
 func (c *consumerCalls) deleted(t testing.TB) []string {
 	t.Helper()
 	c.read(t)
@@ -291,18 +254,12 @@ func (c *consumerCalls) deleted(t testing.TB) []string {
 	return slices.Clone(c.deletes)
 }
 
-// deletedBeyondEarlier are the names the server was sent a delete of, but the deletes every start
-// sends of project's earlier releases' consumers (deletePreviousConsumers, previousConsumerNames),
-// which natsgrant.Daemon() does not hold and which name no durable of the daemon's family: a delete
-// of one of the daemon's own names, logical or fresh, or of any other consumer, stays in.
 func (c *consumerCalls) deletedBeyondEarlier(t testing.TB, project string) []string {
 	t.Helper()
 	earlier := previousConsumerNames(project)
 	return slices.DeleteFunc(c.deleted(t), func(name string) bool { return slices.Contains(earlier, name) })
 }
 
-// noNameCreatedTwice fails t when any name was sent to a create more than once, or when a fixed
-// name of project was created, updated or deleted: on fresh names the daemon never meets one.
 func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 	t.Helper()
 	created := c.created(t)
@@ -320,7 +277,6 @@ func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 	}
 }
 
-// errorLines are the daemon's ERROR lines for a failed name step in logs, each decoded.
 func errorLines(t testing.TB, logs *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -339,8 +295,6 @@ func errorLines(t testing.TB, logs *logtest.Buffer) []map[string]any {
 	return lines
 }
 
-// oneErrorLine fails t unless logs hold exactly one ERROR line for a failed name step, naming
-// logical and op, with exactly the line's fields, and returns it.
 func oneErrorLine(t testing.TB, logs *logtest.Buffer, logical string, op consumernames.Operation) map[string]any {
 	t.Helper()
 	lines := errorLines(t, logs)
@@ -362,8 +316,6 @@ func oneErrorLine(t testing.TB, logs *logtest.Buffer, logical string, op consume
 	return line
 }
 
-// fetchSeqs pulls name's messages until none comes for a second, acknowledging each, and
-// returns their stream sequences in delivery order.
 func fetchSeqs(t testing.TB, stream jetstream.Stream, name string) []uint64 {
 	t.Helper()
 	consumer, err := stream.Consumer(context.Background(), name)
@@ -397,7 +349,6 @@ func fetchSeqs(t testing.TB, stream jetstream.Stream, name string) []uint64 {
 	}
 }
 
-// seqRange is from to through, inclusive.
 func seqRange(from, through uint64) []uint64 {
 	var seqs []uint64
 	for seq := from; seq <= through; seq++ {
@@ -406,8 +357,6 @@ func seqRange(from, through uint64) []uint64 {
 	return seqs
 }
 
-// publishWakes publishes n wake reports and returns their stream sequences: the wake consumer
-// filters on their subject alone.
 func publishWakes(t testing.TB, js jetstream.JetStream, n int) []uint64 {
 	t.Helper()
 	var seqs []uint64
@@ -421,9 +370,6 @@ func publishWakes(t testing.TB, js jetstream.JetStream, n int) []uint64 {
 	return seqs
 }
 
-// operatorServer is the consumers of a stream as the operator's credential reaches them: the info
-// and the delete the daemon's own grant does not hold. It stands in for the server side of
-// `envoy-infra consumer-names cleanup`, whose command reads the daemon's records the same way.
 type operatorServer struct{ stream jetstream.Stream }
 
 func (s operatorServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -444,11 +390,6 @@ func (s operatorServer) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
-// operatorCleanup is the operator's `envoy-infra consumer-names cleanup` of logical in the rig
-// project's store: the protocol on the operator's credential (operatorServer), judging the record
-// and each consumer it deletes by the family's own naming from the families' table
-// (consumernames.FamilyNaming), never a Config built by hand, as consumernames.CheckFamily and
-// consumernames.OwnsFamily do. It answers how many retired names it deleted.
 func operatorCleanup(t testing.TB, pool *pgxpool.Pool, stream jetstream.Stream, logical string) (int, error) {
 	t.Helper()
 	naming, err := consumernames.FamilyNaming(rigFamily(), logical)

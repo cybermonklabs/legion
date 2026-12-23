@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// An asset of another build goes out in the encoding the browser takes when that build published
-// its sibling (dashboard.Publish stores every file of the assets directory): the store is asked in
-// one call for each key the browser takes, best first, and answers the first it holds. The answer
-// carries the type of the file the browser asked for, never the sibling's, which would be one a
-// browser refuses to run as a module script. A build published before its siblings were written
-// holds none, so its asset goes out as it is after that one call, and a second request for it asks
-// the store nothing.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestStaticHandlerSendsARetainedAssetInTheEncodingTheCallerTakes(t *testing.T) {
 	var logs logtest.Buffer
@@ -87,9 +79,6 @@ func TestStaticHandlerSendsARetainedAssetInTheEncodingTheCallerTakes(t *testing.
 	}
 }
 
-// A compressed copy the filesystem fails to open, here one the server may not read, is the same
-// 500 as an unreadable build, never kept for an asset's year, and never a quiet fall back to the
-// plain file: a copy the build wrote and the server cannot read is a broken build.
 func TestStaticHandlerAnswers500WhenACompressedCopyCannotBeRead(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()
@@ -98,7 +87,6 @@ func TestStaticHandlerAnswers500WhenACompressedCopyCannotBeRead(t *testing.T) {
 	}
 	copied := filepath.Join(webDist, "assets", "index-abc.js.br")
 	for file, mode := range map[string]os.FileMode{filepath.Join(webDist, "assets", "index-abc.js"): 0o600, copied: 0} {
-		// Masked so no mode here holds an execute bit (testexec.Unguarded): neither file runs.
 		if err := os.WriteFile(file, bytes.Repeat([]byte("/"), 2048), mode&0o666); err != nil {
 			t.Fatal(err)
 		}

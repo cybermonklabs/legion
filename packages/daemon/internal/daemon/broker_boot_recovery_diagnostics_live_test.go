@@ -1,9 +1,5 @@
 //go:build e2e
 
-// The parts of the transport recorder (broker_boot_recovery_diagnostics_test.go) that only the
-// broker boot recovery driver calls: its call traces, its sidecar dials, its dial cancellation
-// and its final account.
-
 package daemon
 
 import (
@@ -21,13 +17,8 @@ import (
 	"time"
 )
 
-// Only the proxy's own Rewrite installs this holder; no incoming header supplies its value.
 type bootDiagnosticRequestIDKey struct{}
 
-// waitConnections runs after caller roots stop and cancelOrphanDials closes dial admission and
-// cancels abandoned transport work. Counts own each admitted callback through its final capture
-// and each connection through Close. Only closed admission makes zero counts prove quiescence;
-// closing the origin guard alone cannot stop a direct sidecar dial.
 func (d *bootDiagnostics) waitConnections(ctx context.Context) bool {
 	for {
 		d.mu.Lock()
@@ -59,9 +50,6 @@ func (d *bootDiagnostics) registerTransport(transport *http.Transport) {
 	}
 }
 
-// cancelOrphanDials closes callback admission under the counting mutex before ending transport
-// dials whose request has already stopped waiting. Transport retains the dial's context after
-// RoundTrip returns, including while TLS is still in progress.
 func (d *bootDiagnostics) cancelOrphanDials() {
 	d.mu.Lock()
 	d.canceling = true
@@ -72,8 +60,6 @@ func (d *bootDiagnostics) cancelOrphanDials() {
 	}
 }
 
-// admitDial counts a dial callback unless cancelOrphanDials has closed admission. An admitted
-// callback calls endDial once, after its final capture.
 func (d *bootDiagnostics) admitDial() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -104,17 +90,12 @@ func (d *bootDiagnostics) bypassed() {
 	d.mu.Unlock()
 }
 
-// drainFailed counts a cleanup join that did not finish, or a component that closed with an
-// error. It never touches the sink, and the account stays incomplete.
 func (d *bootDiagnostics) drainFailed() {
 	d.mu.Lock()
 	d.integrity.DrainErrors++
 	d.mu.Unlock()
 }
 
-// finalAccount is the account taken after the sink is closed, so it holds a close failure, any
-// capture lost after finish and the dials and connections still active now. The account finish
-// returns is taken before that close and is not the final one.
 func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -127,7 +108,6 @@ func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity
 	return account
 }
 
-// Hooks can outlive RoundTrip. They keep only atomic state, never a request or its payload.
 type bootCallTrace struct {
 	connected, handshaken, written, firstByte atomic.Bool
 	localTCPPort                              atomic.Int64
@@ -174,7 +154,6 @@ func (c *bootCallTrace) stage() string {
 
 func (c *bootCallTrace) usedLocalTCPPort() int { return int(c.localTCPPort.Load()) }
 
-// bootDiagnosticContext is the state of a request's own context once its call failed.
 func bootDiagnosticContext(ctx context.Context) string {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -204,8 +183,6 @@ func bootDiagnosticErrorSide(ctx context.Context, err error, caller string) stri
 	return "unknown"
 }
 
-// bootDiagnosticCallKey carries locally generated metadata for every outgoing call. Unlike the
-// proxy's mutable request-ID holder, these values stay with a dial after its request has returned.
 type bootDiagnosticCallKey struct{}
 
 type bootDiagnosticCall struct {
@@ -214,7 +191,6 @@ type bootDiagnosticCall struct {
 	returned        *atomic.Bool
 }
 
-// bootTCPPort reads only the numeric TCP port; zero or an unavailable port is not a measurement.
 func bootTCPPort(address net.Addr) int {
 	if tcp, ok := address.(*net.TCPAddr); ok && tcp != nil && tcp.Port > 0 && tcp.Port <= 65535 {
 		return tcp.Port
@@ -222,10 +198,6 @@ func bootTCPPort(address net.Addr) int {
 	return 0
 }
 
-// dialSidecar runs only within an admitted bootSidecarDialer.DialContext callback. It preserves
-// Transport's nil-hook fallback: an unconfigured net.Dialer, not http.DefaultTransport's defaults.
-// Its TCP connection stays counted through Close, including TLS handshakes and connections
-// Transport opens after their request has already returned.
 func (d *bootDiagnostics) dialSidecar(ctx context.Context, network, address string, sidecar int, connectionID int64) (net.Conn, error) {
 	call, _ := ctx.Value(bootDiagnosticCallKey{}).(bootDiagnosticCall)
 	start := time.Now()
