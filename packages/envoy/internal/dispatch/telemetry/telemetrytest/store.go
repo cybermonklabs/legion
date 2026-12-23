@@ -17,6 +17,7 @@
 package telemetrytest
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
@@ -132,11 +133,15 @@ func sizedServerConfig(t testing.TB, memory int64) string {
 // TELEMETRY_READER_IMAGE). With none set, Start runs its own servers from the images the store
 // image helper names, and StartReader runs its reader image.
 func EnvOptions() Options {
+	reader := os.Getenv("TELEMETRY_READER_BIN")
+	if runfile := os.Getenv("TELEMETRY_READER_RUNFILE"); runfile != "" {
+		reader = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(runfile))
+	}
 	return Options{
 		ClickHouseURL:    os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
 		ClickHouseNative: os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
 		NATSURL:          os.Getenv("TELEMETRY_NATS_URL"),
-		ReaderBinary:     os.Getenv("TELEMETRY_READER_BIN"),
+		ReaderBinary:     reader,
 		ClickHouseImage:  os.Getenv("TELEMETRY_CLICKHOUSE_IMAGE"),
 		NATSImage:        os.Getenv("TELEMETRY_NATS_IMAGE"),
 		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),

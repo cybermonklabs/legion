@@ -89,6 +89,32 @@ SERVICES = {
         env = _nats_urls(NATS_JETSTREAM_POOL),
         data = [],
     ),
+    # The event-store fixture needs JetStream before migration, and takes the reader
+    # binary as data so the test can start and stop it after migration.
+    "nats_event_store": struct(
+        label = "//bazel/nats:server_event_store",
+        env = {
+            "TELEMETRY_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server_event_store.client}",
+            "TELEMETRY_READER_RUNFILE": "$(rlocationpath //bazel/redpanda:connect)",
+        },
+        data = ["//bazel/redpanda:connect"],
+    ),
+    "clickhouse": struct(
+        label = "//bazel/clickhouse:server",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume": struct(
+        label = "//bazel/clickhouse:server_volume",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume.http}",
+        },
+        data = [],
+    ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
     # <host>:<port>.<gRPC port>, which one-collection.sh takes; the -filer.collection the server

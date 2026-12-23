@@ -34,6 +34,14 @@ go_library(
     ],
 )
 
+exports_files(
+    [
+        "clickhouse/legion.xml",
+        "clickhouse/users.xml",
+    ],
+    visibility = ["//bazel/clickhouse:__pkg__"],
+)
+
 go_test(
     name = "telemetrytest_test",
     srcs = [

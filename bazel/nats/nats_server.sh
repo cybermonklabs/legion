@@ -7,6 +7,8 @@
 # - :server_jetstream, nats-server 2.15.4 with JetStream (NATS_JETSTREAM=1), its store a new
 #   directory in $TEST_TMPDIR: the pool of the daemon's NATS fixture for a target that names it
 #   (packages/daemon/internal/testnats, which empties it for each test).
+# - :server_event_store uses the same JetStream binary with a 1 TiB file store limit, for
+#   the event store's CI stream's 101,265 MiB reservation.
 #
 # Usage: NATS_SERVER=<runfiles path> [NATS_JETSTREAM=1] nats_server.sh -p <client port> -m <monitor port>
 #   The itest_service passes the two ports svcinit assigned. The runfiles are $RUNFILES_DIR's,
@@ -24,5 +26,10 @@ if [ "${NATS_JETSTREAM:-}" = 1 ]; then
   : "${TEST_TMPDIR:?nats_server.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
   store=$(mktemp -d "$TEST_TMPDIR/nats-jetstream.XXXXXX")
   set -- -js -sd "$store" "$@"
+elif [ "${NATS_JETSTREAM:-}" = event-store ]; then
+  : "${TEST_TMPDIR:?nats_server.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
+  store=$(mktemp -d "$TEST_TMPDIR/nats-jetstream.XXXXXX")
+  printf 'jetstream { max_file_store: 1TB }\n' >"$store/nats.conf"
+  set -- -js -sd "$store" -c "$store/nats.conf" "$@"
 fi
 exec "$runfiles/$NATS_SERVER" -a 127.0.0.1 "$@"
