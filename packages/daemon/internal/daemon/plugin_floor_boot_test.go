@@ -419,11 +419,13 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			return applied
 		})
 	}
-	// noticesTaken is how many owner-step notices of the acceptance the listener took for token.
-	noticesTaken := func(r *pauseDaemonRig, token claim.Token) int {
+	// noticesTaken is how many owner-step notices of issue's acceptance the listener took for
+	// token. The outbox publishes a notice's summary as its message (noticeSummary) and the notice
+	// itself as the payload, so the summary is what names an owner-step notice of issue.
+	noticesTaken := func(r *pauseDaemonRig, issue string, token claim.Token) int {
 		n := 0
 		for _, published := range r.envoy.publishedTo(token) {
-			if strings.Contains(published.message, "Phase: accepting.") {
+			if published.message == noticeSummary(record.OwnerStepNotice, issue) {
 				n++
 			}
 		}
@@ -438,9 +440,9 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			t.Fatalf("the replacement's first prompt is %+v for the task %+v; want the held owner step %s", prompt, sent, held.ID)
 		}
 		readyApplied(t, r, old.Token)
-		if testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return noticesTaken(r, old.Token) != 0 }) {
+		if testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return noticesTaken(r, issue, old.Token) != 0 }) {
 			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s; want none: the held task is the one telling",
-				noticesTaken(r, old.Token), issue)
+				noticesTaken(r, issue, old.Token), issue)
 		}
 		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 		sh.send(shimwire.AgentStart{DeliveryID: held.ID})
@@ -448,7 +450,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		r.eventually("the turn that took the held task to record that run 1's owner step reached the session", func() bool {
 			return ownerStepReceipts(t, r, issue)[1] == session
 		})
-		if taken := noticesTaken(r, old.Token); taken != 0 {
+		if taken := noticesTaken(r, issue, old.Token); taken != 0 {
 			t.Fatalf("after the turn the listener took %d owner-step notices of %s; want none", taken, issue)
 		}
 	})
@@ -468,14 +470,14 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		}
 		session := r.claim(old.Token).Session
 		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
-			return noticesTaken(r, old.Token) >= 1 || heldPut()
+			return noticesTaken(r, issue, old.Token) >= 1 || heldPut()
 		})
 		once := func() bool {
-			return !heldPut() && noticesTaken(r, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
+			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
 		}
 		if !once() || !testwait.Holds(3*time.Second, 100*time.Millisecond, once) {
 			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s, the step reached %v, and the held task of run 1 was put: %t; want run 2's notice alone",
-				noticesTaken(r, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
+				noticesTaken(r, issue, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
 		}
 	})
 }
