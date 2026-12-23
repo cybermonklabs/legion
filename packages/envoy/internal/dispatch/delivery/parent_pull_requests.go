@@ -125,7 +125,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	}
 	var counts parentReadCounts
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
-		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, false)
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
