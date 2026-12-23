@@ -28,14 +28,10 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// startBound is how long a start that its settings do not refuse is let run before it is
-// stopped: a refusal comes before any dial, so far within it.
 const startBound = 30 * time.Second
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
 
-// ownSettings is the receiver's own environment: values from its closed settings list.
-// Both listen addresses are deliberately occupied, and its NATS address refuses dials.
 func ownSettings(t *testing.T) []string {
 	t.Helper()
 	values := map[string]string{
@@ -54,10 +50,6 @@ func ownSettings(t *testing.T) []string {
 	return environ
 }
 
-// startReceiver runs the receiver's binary with environ and no argument, and answers its exit
-// code and its standard error. A start that its settings refuse exits 2 before it dials anything.
-// Passing settings admission can instead fail at the occupied listen addresses before any dial.
-// A start still running after startBound is stopped, which reads as -1.
 func startReceiver(t *testing.T, environ []string) (int, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), startBound)
@@ -81,17 +73,17 @@ func startReceiver(t *testing.T, environ []string) (int, string) {
 func TestTheReceiverRefusesEverySettingOutsideItsList(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []string{
-		"GITHUB_TOKEN",                   // a GitHub credential
-		"GH_TOKEN",                       // the gh command's GitHub credential
-		"DISPATCH_APP_PEM_B64",           // Dispatch's GitHub App key
-		"LEGION_PRIVATE_NAME_RULES_FILE", // the private-name term list
-		"ENVOY_VERDICT_APP_ID",           // the listener's and the processor's verdict App
-		"ENVOY_WEBHOOKS",                 // the listener's webhook routes
-		"ENVOY_INTAKE_HOOK_LIST",         // the processor's hook list
-		"DATABASE_URL",                   // Dispatch's database
-		"BROKER_DATABASE_URL",            // the broker's database
-		"AGENT_SECRETS_URL",              // the Cipher client's broker
-		"MERGE_WINDOW_LISTEN",            // the merge window's address
+		"GITHUB_TOKEN",
+		"GH_TOKEN",
+		"DISPATCH_APP_PEM_B64",
+		"LEGION_PRIVATE_NAME_RULES_FILE",
+		"ENVOY_VERDICT_APP_ID",
+		"ENVOY_WEBHOOKS",
+		"ENVOY_INTAKE_HOOK_LIST",
+		"DATABASE_URL",
+		"BROKER_DATABASE_URL",
+		"AGENT_SECRETS_URL",
+		"MERGE_WINDOW_LISTEN",
 	} {
 		t.Run(refused, func(t *testing.T) {
 			t.Parallel()
@@ -113,9 +105,6 @@ func TestTheReceiverRefusesEverySettingOutsideItsList(t *testing.T) {
 	})
 }
 
-// standInNATS is a NATS server on loopback that asks each client for a credential, with nonce
-// to sign, and answers each connection's CONNECT with an authorization error, as a server that
-// refuses it does. connects receives each CONNECT's fields, in the order the connections sent them.
 func standInNATS(t *testing.T, nonce string) (url string, connects <-chan map[string]any) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -161,6 +150,7 @@ func standInNATS(t *testing.T, nonce string) (url string, connects <-chan map[st
 // service's CONNECT presents its token, from its file or from the metadata server for its
 // audience, as the password of natscred.ServiceUser.
 func TestTheRunningReceiverDialsWithEachCredentialRow(t *testing.T) {
+	t.Parallel()
 	const nonce = "stand-in-nonce"
 	dir := t.TempDir()
 	seed, public := testnats.User(t)
@@ -182,7 +172,7 @@ func TestTheRunningReceiverDialsWithEachCredentialRow(t *testing.T) {
 	for _, row := range []struct {
 		setting, value string
 		platform       []string
-		presents       string // the service token the CONNECT presents; empty for a seed
+		presents       string
 	}{
 		{setting: "NATS_NKEY_SEED", value: seed},
 		{setting: "NATS_NKEY_SEED_FILE", value: seedFile},
@@ -190,6 +180,7 @@ func TestTheRunningReceiverDialsWithEachCredentialRow(t *testing.T) {
 		{setting: "NATS_SERVICE_GOOGLE_AUDIENCE", value: "receiver-audience", platform: []string{"GCE_METADATA_HOST=" + strings.TrimPrefix(metadata.URL, "http://")}, presents: "google-identity-token"},
 	} {
 		t.Run(row.setting, func(t *testing.T) {
+			t.Parallel()
 			url, connects := standInNATS(t, nonce)
 			process, _, _ := receiverProcess(t, url, append([]string{row.setting + "=" + row.value}, row.platform...)...)
 			var connect map[string]any

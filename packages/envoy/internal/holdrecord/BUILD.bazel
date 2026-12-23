@@ -22,6 +22,8 @@ go_library(
 go_test(
     name = "holdrecord_test",
     size = "small",  # keep
+    # The model has its own target so its walk does not consume the PostgreSQL setup budget.
+    # keep
     srcs = [
         "barrier_test.go",
         "client_test.go",
@@ -43,10 +45,6 @@ go_test(
         "journal_strict_test.go",
         "journal_test.go",
         "journal_wayout_test.go",
-        "model_classes_test.go",
-        "model_state_test.go",
-        "model_test.go",
-        "model_transitions_test.go",
         "table_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -64,4 +62,18 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test(
+    name = "holdrecord_model_test",
+    size = "small",
+    srcs = [
+        "model_classes_test.go",
+        "model_state_test.go",
+        "model_test.go",
+        "model_transitions_test.go",
+    ],
+    embed = [":holdrecord"],
+    tags = ["resources:memory:2700"],
 )

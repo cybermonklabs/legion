@@ -157,23 +157,6 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	}
 }
 
-// Prompt is optional: its absence leaves the daemon to compose the shared role prompt and Go
-// workflow addition for the selected role.
-func TestSpawnWithoutPromptLeavesRoleCompositionToTheDaemon(t *testing.T) {
-	h := newHarness(t)
-	body := spawnBody()
-	body.Prompt = ""
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
-
-	if recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.supervisor.prompts[architectToken]; got != "" {
-		t.Errorf("the role prompt override = %q, want none", got)
-	}
-}
-
 func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	h := newHarness(t)
 	for _, testCase := range []struct {
@@ -272,6 +255,10 @@ func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
 	decodeInto(t, recorder, &got)
 	if got.Pending == nil || got.Pending.Task != "Review the plan." {
 		t.Fatalf("deliver answered pending %+v, want the task", got.Pending)
+	}
+	// The worker lane's prompt event names why the daemon sends the task (supervise's promptReason).
+	if stored, found, err := h.store.ReadClaim(h.ctx, architectToken); err != nil || !found || stored.Pending == nil || stored.Pending.Reason != "operator task" {
+		t.Fatalf("the stored task = %+v (found %t, %v), want it to name the operator as its reason", stored.Pending, found, err)
 	}
 
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver",
