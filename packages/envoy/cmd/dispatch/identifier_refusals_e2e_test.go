@@ -4513,7 +4513,7 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 		if err := json.Unmarshal(ans.body, &out); err != nil || out.Token == "" {
 			t.Fatalf("%s decode minted %s token: err=%v body=%s", s.Role, scope, err, string(ans.body))
 		}
-		s.noteTokenExpiry(t, "idref-"+scope)
+		s.noteTokenExpiry(t, "idref-"+scope, out.Token)
 		return out.Token
 	}
 
@@ -4524,33 +4524,121 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 	}
 }
 
-// noteTokenExpiry notes the expires_at the row of s's fixture token name holds
-// (identifierTokenExpiries), by which the comparison binds the Dispatch-Token-Expires header each
-// answer to a request carrying the token names. A row with no expires_at is W's, whose token tables
-// have no such column, and notes nothing.
-func (s *identifierRoleStack) noteTokenExpiry(t *testing.T, name string) {
+// identifierStackMints is, by stack and fixture token name, the SHA-256 of each secret the stack
+// minted under that name, the token_hash its row holds (agentTokenInsert): on a database W seeded
+// before H upgraded it, a fixture name has W's row and H's, and only the hash tells a stack's own.
+var identifierStackMints = struct {
+	mu     sync.Mutex
+	hashes map[*identifierRoleStack]map[string][][]byte
+}{hashes: map[*identifierRoleStack]map[string][][]byte{}}
+
+// noteTokenExpiry notes the expires_at the row of the fixture token name s just minted with secret
+// holds (identifierTokenExpiries), by which the comparison binds the Dispatch-Token-Expires header
+// each answer to a request carrying the token names. A row with no expires_at is W's, whose token
+// tables have no such column, and notes nothing.
+func (s *identifierRoleStack) noteTokenExpiry(t *testing.T, name, secret string) {
 	t.Helper()
+	sum := sha256.Sum256([]byte(secret))
+	identifierStackMints.mu.Lock()
+	byName := identifierStackMints.hashes[s]
+	if byName == nil {
+		byName = map[string][][]byte{}
+		identifierStackMints.hashes[s] = byName
+	}
+	byName[name] = append(byName[name], sum[:])
+	hashes := slices.Clone(byName[name])
+	identifierStackMints.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rows, err := s.Pool.Query(ctx, `
-		SELECT `+actRowTokenExpiryColumn+` FROM agent_tokens t WHERE owner = $1 AND name = $2
-		UNION ALL
-		SELECT `+actRowTokenExpiryColumn+` FROM agent_read_tokens t WHERE owner = $1 AND name = $2`, idRefPersonEmail, name)
+	expires, err := identifierMintedTokenExpiry(ctx, s.Pool, name, hashes)
 	if err != nil {
 		t.Fatalf("%s read the expiry of fixture token %s: %v", s.Role, name, err)
 	}
-	expiries, err := pgx.CollectRows(rows, pgx.RowTo[*string])
-	if err != nil || len(expiries) != 1 {
-		t.Fatalf("%s read the expiry of fixture token %s: %d rows, %v; want one row", s.Role, name, len(expiries), err)
-	}
-	if expiries[0] == nil {
+	if expires == nil {
 		return
 	}
-	at, err := time.Parse(time.RFC3339Nano, *expiries[0])
+	at, err := time.Parse(time.RFC3339Nano, *expires)
 	if err != nil {
-		t.Fatalf("%s fixture token %s expires_at %q: %v", s.Role, name, *expiries[0], err)
+		t.Fatalf("%s fixture token %s expires_at %q: %v", s.Role, name, *expires, err)
 	}
 	identifierTokenExpiries.note(at, s.Role, name)
+}
+
+// identifierMintedTokenExpiry is the expires_at, as JSON text, of the one row of the person's
+// fixture token name whose token_hash is one of hashes, the secrets a stack minted under that name;
+// nil where its table has no such column. Any count of rows other than one fails naming it: a
+// stack that minted the name twice holds two.
+func identifierMintedTokenExpiry(ctx context.Context, db r4FactReader, name string, hashes [][]byte) (*string, error) {
+	rows, err := db.Query(ctx, `
+		SELECT `+actRowTokenExpiryColumn+` FROM agent_tokens t WHERE owner = $1 AND name = $2 AND token_hash = ANY($3::bytea[])
+		UNION ALL
+		SELECT `+actRowTokenExpiryColumn+` FROM agent_read_tokens t WHERE owner = $1 AND name = $2 AND token_hash = ANY($3::bytea[])`,
+		idRefPersonEmail, name, hashes)
+	if err != nil {
+		return nil, err
+	}
+	expiries, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return nil, err
+	}
+	if len(expiries) != 1 {
+		return nil, fmt.Errorf("%d rows among the %d tokens this stack minted under that name; want one row", len(expiries), len(hashes))
+	}
+	return expiries[0], nil
+}
+
+// TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint holds the expiry a stack notes to the row
+// of the token it minted (identifierMintedTokenExpiry) on a database W seeded before H upgraded
+// it, where each fixture name has W's row and H's in agent_tokens and in agent_read_tokens: H's
+// own hash reads H's row alone. A name the stack minted twice, and a hash no row holds, fail by
+// name, as the read by name alone would have found two rows.
+func TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	hash := func(secret string) []byte {
+		sum := sha256.Sum256([]byte(secret))
+		return sum[:]
+	}
+	hExpires := time.Date(2099, 1, 2, 3, 4, 5, 123456000, time.UTC)
+	for table, scope := range map[string]string{"agent_tokens": "person", "agent_read_tokens": "read"} {
+		for _, row := range []struct {
+			secret  string
+			expires any
+		}{{"w-" + table, nil}, {"h-" + table, hExpires}} {
+			if _, err := database.Pool.Exec(ctx, `insert into `+table+` (owner, name, token_hash, prefix, scopes, expires_at)
+				values ($1, 'idref-fixture', $2, $3, array[$4::text], coalesce($5::timestamptz, now() + interval '90 days'))`,
+				idRefPersonEmail, hash(row.secret), row.secret, scope, row.expires); err != nil {
+				t.Fatalf("seed %s's %s row: %v", row.secret, table, err)
+			}
+		}
+		var byName int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from `+table+` where owner = $1 and name = 'idref-fixture'`, idRefPersonEmail).Scan(&byName); err != nil || byName != 2 {
+			t.Fatalf("the upgraded database must hold W's row and H's of one name in %s: %d, %v", table, byName, err)
+		}
+	}
+	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
+		expires, err := identifierMintedTokenExpiry(ctx, database.Pool, "idref-fixture", [][]byte{hash("h-" + table)})
+		if err != nil || expires == nil {
+			t.Fatalf("H's own %s row must give its expiry: %v, %v", table, expires, err)
+		}
+		if at, err := time.Parse(time.RFC3339Nano, *expires); err != nil || !at.Equal(hExpires) {
+			t.Fatalf("H's own %s row's expiry is %s, want %s: %v", table, *expires, hExpires.Format(time.RFC3339Nano), err)
+		}
+	}
+	for _, c := range []struct {
+		name, want string
+		hashes     [][]byte
+	}{
+		{"a-name-the-stack-minted-twice", "2 rows among the 2 tokens", [][]byte{hash("h-agent_tokens"), hash("h-agent_read_tokens")}},
+		{"a-hash-no-row-holds", "0 rows among the 1 tokens", [][]byte{hash("never-minted")}},
+	} {
+		_, err := identifierMintedTokenExpiry(ctx, database.Pool, "idref-fixture", c.hashes)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s must fail naming %q: %v", c.name, c.want, err)
+		}
+		t.Logf("must-fail control %s: %v", c.name, err)
+	}
 }
 
 // ensureSeedProject creates the project key on s, after the delivery rank cutover where s's build
