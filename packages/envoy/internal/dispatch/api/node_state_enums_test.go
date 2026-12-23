@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -16,7 +17,8 @@ import (
 // the store takes for a node's state and visibility: each such enum is written by hand on its Go
 // field's tag, and a value the store gains would otherwise reach one answer's enum and not
 // another's. A `visibility` enum is the two visibilities, graphstore.VisibilityProject and
-// graphstore.VisibilityAuthor. A `state` enum that names only node states (graphstore.NodeStates)
+// graphstore.VisibilityAuthor, but a project's, public or private, which is passed over. A `state`
+// enum that names only node states (graphstore.NodeStates)
 // is every one of them on a schema the API answers; a request body (a schema named `...Input`)
 // may take fewer, the states its route writes, and none the store does not hold. A `state` enum
 // of something else - an ask's, a check's, a pinned block's - names no node state and is passed
@@ -49,6 +51,11 @@ func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 				slices.Sort(values)
 				at := path + "/properties/" + field
 				if field == "visibility" {
+					// A project's visibility (ProjectAccess, AccessAnswer and the access write's
+					// body) is public or private, and names no node's visibility.
+					if slices.Equal(values, []string{model.ProjectPrivate, model.ProjectPublic}) {
+						continue
+					}
 					held++
 					if !slices.Equal(values, visibilities) {
 						t.Errorf("%s declares %s as one of %v; a node's visibility is one of %v", name, at, values, visibilities)

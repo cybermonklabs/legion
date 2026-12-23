@@ -31,18 +31,16 @@ const SummaryLimit = 1_000_000
 // summary longer than 65,535 characters, and no character is shorter than one byte.
 const CheckSummaryLimit = 65_000
 
-// censusNames is the most paths with no class, and the most paths of one unknown class value, the
-// summary names.
 const censusNames = 20
 
 // Report is one run of the report over a pull request.
 type Report struct {
 	Schema         string
-	Base, Head     string // commit SHAs
-	PullRequest    int    // from GITHUB_EVENT_PATH; 0 off CI
+	Base, Head     string
+	PullRequest    int
 	Census         census.Census
-	CensusChanged  bool     // the change edits the census, the root .gitattributes
-	ChangedPins    []string // pin files the change edits
+	CensusChanged  bool
+	ChangedPins    []string
 	ChangedConfigs []string
 	Unread         []string
 	Notes          []string
@@ -166,10 +164,9 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 	return out, nil
 }
 
-// line is one line of the summary.
 type line struct {
 	text    string
-	row     bool // a row of the tool table
+	row     bool
 	finding bool
 	opens   bool
 	closes  bool
@@ -198,8 +195,6 @@ func Summaries(r Report) (step, check string) {
 	return step, m.render(CheckSummaryLimit)
 }
 
-// measured is the summary's lines with the bytes of the whole text, each line with its newline,
-// and the counts of tool rows and of findings among them.
 type measured struct {
 	lines                []line
 	size, rows, findings int
@@ -219,7 +214,6 @@ func measure(lines []line) measured {
 	return m
 }
 
-// render is the summary within limit bytes, as Markdown says.
 func (m measured) render(limit int) string {
 	var b strings.Builder
 	if m.size <= limit {
@@ -230,8 +224,6 @@ func (m measured) render(limit int) string {
 		}
 		return b.String()
 	}
-	// The reserve holds the closing </details>, the blank line before the notice, and the notice
-	// at the totals: a smaller count left out has no more digits.
 	reserve := len(closeDetails) + 2 + len(notice(m.rows, m.findings)) + 1
 	open, blank, rows, findings := false, true, 0, 0
 	for _, l := range m.lines {
@@ -265,8 +257,6 @@ func (m measured) render(limit int) string {
 	return b.String()
 }
 
-// notice says that the summary stops, and counts the rows of the tool table and the findings it
-// left out, which report.json in the artifact holds; its last line is the count of findings.
 func notice(rows, findings int) string {
 	return fmt.Sprintf("The summary stops here, at its limit: %d more rows of the tool table are in the artifact quality-report.\n"+
 		"%d more findings are in the artifact quality-report.", rows, findings)
@@ -285,8 +275,6 @@ func summaryLines(r Report) []line {
 		"Census: "+r.Census.Line()+".", "")
 	rows := ordered(r.Rows)
 	var notes []string
-	// Each list of paths names at most censusNames (someOf), so a census with thousands of paths
-	// with no class, as a tree with no .gitattributes has, still leaves room for the table.
 	if len(r.Census.Unclassified) > 0 {
 		notes = append(notes, "- No quality-class on "+someOf(r.Census.Unclassified)+"; `quality census` lists every such path.")
 	}
@@ -305,7 +293,6 @@ func summaryLines(r Report) []line {
 		notes = append(notes, "- The change edits the tool pin "+code(p)+": the counts do not include its effect.")
 	}
 	if r.CensusChanged {
-		// Each side's classes come from its own commit, so this edit's effect is in the counts.
 		notes = append(notes, "- The change edits the census, "+code(".gitattributes")+": each side reads its own commit's classes, so a changed file the edit moves out of a tool's class shows that file's base findings as Fixed.")
 	}
 	for _, p := range r.ChangedConfigs {
@@ -362,7 +349,6 @@ func summaryLines(r Report) []line {
 	return out
 }
 
-// ordered is the rows in the order of census.ToolNames, then any other tool in its given order.
 func ordered(rows []run.Row) []run.Row {
 	place := func(tool string) int {
 		if i := slices.Index(census.ToolNames, tool); i >= 0 {
@@ -375,8 +361,6 @@ func ordered(rows []run.Row) []run.Row {
 	return out
 }
 
-// someOf names the first censusNames of paths, each as a code span, and the count of the rest:
-// "`a`, `b` and 3 more".
 func someOf(paths []string) string {
 	shown := make([]string, 0, min(len(paths), censusNames))
 	for _, p := range paths[:min(len(paths), censusNames)] {
@@ -403,15 +387,12 @@ func tableRow(row run.Row) string {
 			fmt.Sprintf("%d → %d", row.Inputs[0], row.Inputs[1]),
 			fmt.Sprint(len(row.Delta.New)), fmt.Sprint(len(row.Delta.Fixed)), fmt.Sprint(len(row.Delta.Unchanged)), fmt.Sprint(row.Dropped))
 	} else {
-		// A tool that did not run read nothing: no count of its reads as clean.
 		cells = append(cells, "—", "—", "—", "—", "—")
 	}
 	cells = append(cells, duration(row.Elapsed))
 	return "| " + strings.Join(cells, " | ") + " |"
 }
 
-// findingText is "path:line rule message", with the anchor of a finding that names no line when
-// it says more than the message (a cycle).
 func findingText(f diag.Finding) string {
 	where := f.Path
 	if f.Line > 0 {
@@ -447,8 +428,6 @@ func orDash(s string) string {
 
 var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// cell is s as the text of one table cell: HTML and the column separator escaped, each line break
-// a <br>.
 func cell(s string) string {
 	s = htmlEscaper.Replace(strings.TrimRight(s, "\n"))
 	return strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\n", "<br>").Replace(s)
@@ -460,10 +439,8 @@ var markdownEscaper = strings.NewReplacer(
 	"\r\n", " ", "\n", " ",
 )
 
-// text is s as literal Markdown text on one line.
 func text(s string) string { return markdownEscaper.Replace(s) }
 
-// code is s as one Markdown code span, whatever backticks it holds; "" is a dash.
 func code(s string) string {
 	if s == "" {
 		return "—"
