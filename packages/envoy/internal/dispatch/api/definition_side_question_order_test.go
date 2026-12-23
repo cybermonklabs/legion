@@ -264,13 +264,22 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	defined, question := rig.sentSideQuestion(askID)
 	rig.oweSideQuestion(defined.ID)
 	ctx := context.Background()
+	claim, err := rig.served.claimSideQuestion(ctx, defined.ID)
+	if err != nil || claim.at.IsZero() {
+		t.Fatalf("claim the side question: %v, %v", claim, err)
+	}
 	rig.endSideQuestionWait(defined.ID)
+	if err := rig.database.Pool.QueryRow(ctx, `
+		update definitions set side_question_claimed_at = now() - interval '20 seconds'
+		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&claim.at); err != nil {
+		t.Fatal(err)
+	}
 	settling, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the side question's settle: %v", err)
 	}
 	defer settling.Rollback(ctx)
-	settled, err := settling.Exec(ctx, settleSideQuestionSQL, defined.ID, askWriter, question)
+	settled, err := settling.Exec(ctx, settleSentSideQuestionSQL, claim.id, claim.at)
 	if err != nil || settled.RowsAffected() != 1 {
 		t.Fatalf("settle definition %s's side question as sent: %d rows, %v", defined.ID, settled.RowsAffected(), err)
 	}

@@ -323,14 +323,17 @@ const settleUnsentSideQuestionSet = `question_owed = false, side_question_claime
 			writer = case when agent_answer is null then null else writer end,
 			agent_question = case when agent_answer is null then null else agent_question end`
 
+const settleSentSideQuestionSQL = `update definitions set side_question_claimed_at = null
+	where id = $1::uuid and side_question_claimed_at = $2`
+
 func (s *server) settleSideQuestion(claim sideQuestionClaim, sent bool) error {
 	ctx, cancel := context.WithTimeout(s.postContext(), dispatchenvoy.CallWindow)
 	defer cancel()
-	set := `side_question_claimed_at = null`
-	if !sent {
-		set = settleUnsentSideQuestionSet
+	if sent {
+		_, err := s.deps.Store.Pool.Exec(ctx, settleSentSideQuestionSQL, claim.id, claim.at)
+		return err
 	}
-	_, err := s.deps.Store.Pool.Exec(ctx, `update definitions set `+set+`
+	_, err := s.deps.Store.Pool.Exec(ctx, `update definitions set `+settleUnsentSideQuestionSet+`
 		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
 	return err
 }
