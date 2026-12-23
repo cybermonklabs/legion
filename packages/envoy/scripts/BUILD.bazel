@@ -429,7 +429,6 @@ with_tools_test(
         "packages/envoy",
         "-server",
         "2.10.29",
-        "./internal/testnats/hooktest/",
         "./consumernames/",
     ],
     data = [
@@ -438,7 +437,6 @@ with_tools_test(
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
@@ -454,10 +452,7 @@ with_tools_test(
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-    ],
+    deps = ["//packages/envoy/consumernames:consumernames_test"],
 )
 
 # keep

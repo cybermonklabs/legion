@@ -1,10 +1,3 @@
-// The session resume lane: where the listener records how far a session's consumer had read
-// before it deleted that consumer, and where a consumer created again for the session reads that
-// position back (SessionConsumers.Delete, SessionConsumers.Ensure). One message per session, on
-// the session's own subject under SessionResumeSubjectPrefix, and the newest stands.
-//
-// The lane is the listener's own, which is why it lives beside the session consumers rather than
-// among the notification subjects (stream.go): the stream carries the prefix
 // (listenerOwnStreamLanes, streamCarriedSubjects) where no filter built from the stream's subjects
 // takes it (StreamSubjects), the listener's durable, whose filter takes every subject, acknowledges
 // a record under it undelivered (cmd/listener's durableNeedsDelivery), no session may register a
@@ -67,52 +60,6 @@ type SessionResumeRecord struct {
 	StreamID string `json:"stream_id"`
 }
 
-// recordResumeFloorAt publishes session sessionID's resume record, a floor and the stream's own
-// identity, on the session's resume lane (SessionResumeSubject), and returns the floor it
-// recorded. The newest record stands, so the write takes no precondition
-// (Client.publishStoredRaw).
-//
-// Each write draws its own Nats-Msg-Id once (id.New), shared by its resend after a closed
-// connection (Client.sendStored), so no second copy is stored. A later write draws a fresh id
-// of its own even when its body is equal. A lost reply, or a replacement that is down, answers
-// the loss at once on the session consumers' client (withLossAtOnce): the delete deletes nothing,
-// and its caller retries once the connection is back with no lock held (Reconnected).
-//
-// The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
-// sequence, as the stream read this call makes reads it (streamState, whose read begins after this
-// call, and so after the read of the consumer the caller took floor from), and as the later reads
-// read it that pastStreamEnd makes until one catches floor up or the wait's bound has passed: a
-// read can come from a copy of the stream that trails the one the consumer's floor came from
-// (pastEndWait), and a floor such a read alone put past the end is recorded as it is. A floor still
-// past the end after that wait is recorded as the sequence before the stream's first (firstStart
-// minus one, the stream's first sequence minus one: 0 for a stream that has stored nothing or whose
-// first sequence is still 1, and the stream's last sequence for a stream that age or a purge has
-// emptied, whose first sequence is then its last plus one). Such a floor is the ack floor of a
-// consumer the stream's sequences went back under (ackFloor reads no lower than the floor the
-// server reports, and at least the sequence before the start of a consumer that has acked
-// nothing): one an earlier build created past the end, before create reset every start past the
-// end, or one a one-copy stream's loss of every message left unreconciled (RestartAtFloor); or it
-// is the sequence before the pending start a restart of such a consumer left when its create
-// failed (recordDroppedStart).
-// Every message the stream holds is then at a sequence below that consumer's next one, so none of
-// them was ever handed to it, the ones stored after its start was fixed among them. From the
-// sequence before the stream's first, the next create of the session starts at the stream's first
-// sequence, whether its start is 0, which starts at the record's floor plus one, or a caller's
-// start, which the record rule lowers to that floor plus one (SessionConsumers.create), as create's
-// reset of a start past the end and the relay's restart of a consumer past the end do
-// (RestartAtFloor), and it skips none of those messages. Where the stream holds messages, a record
-// of its last sequence would start that create after them and skip every one. The cost is the
-// reset's own: the session is handed again what it was handed before at the sequences the stream
-// holds, which its plugin's ledger drops within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000
-// frames (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts).
-//
-// So a record this call writes never holds a floor past the stream's end, and a loss that later
-// cuts the stream below a floor it recorded removes the record too, since the stream stored the
-// record after the floor. Once the record's publish succeeded, and only then, a floor past the
-// end is logged as a WARN line naming the session (session_id), the floor asked (floor), the floor
-// recorded (recorded_floor), the stream's last sequence (stream_last_seq) and the stream's
-// identity (stream_id). A call that fails, its stream read or its publish, records nothing, logs
-// nothing and returns 0 with its error.
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
