@@ -43,7 +43,7 @@ func readyPull(number, place int) mergewindow.PullRequest {
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"},
 		Mergeable:        mergewindow.MergeableYes,
 		CheckRuns: []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
-			{Name: "private-names", Conclusion: "success", App: actionsApp}, {Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
+			{Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue,
 			Project: own.Project, Priority: &priority, BoardRank: own.Board,
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}},

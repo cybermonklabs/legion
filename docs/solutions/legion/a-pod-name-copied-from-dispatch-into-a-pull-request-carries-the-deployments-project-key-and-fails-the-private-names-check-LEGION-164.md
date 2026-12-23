@@ -8,7 +8,7 @@ tags:
   - pr-body
   - operator-output
 date: 2026-10-13
-status: active
+status: superseded in part by cybermonklabs/legion#11516 — check-pr-text.sh runs no private-name scan and check-private-names.sh is gone; `legion gh` scans text before it writes it to cybermonklabs/legion (docs/kubernetes/the-deployments-private-name-rules.md, "GitHub writes to Legion"), and the worker image's pre-push hook scans a push to it (docs/kubernetes/worker-image.md); the rule, elide the deployment's names from operator output before pasting it, stands
 module: .github/scripts
 related_issues:
   - "LEGION-164"

@@ -409,6 +409,31 @@ check_live_proof() (
   landed "$public" refs/heads/scratch "$base"
 )
 
+# A finding in a commit that a live branch reaches below its tip passes: the live lookup lists the
+# branch, and the walk from its tip shows the commit public. The destination gets the branch
+# directly, with no tracking ref for it here, so only the live lookup can prove it.
+check_live_history_proof() (
+  local public=$scratch/live-history-$1/github.com/cybermonklabs/legion.git
+  local planted tip
+  new_guarded_fixture "$scratch/live-history-source-$1" "$public"
+  git remote add origin "$public"
+  git push origin main > "$push_log" 2>&1 || fail 'could not seed the live-history fixture'
+  git switch -qc prior
+  printf '%s\n' zebracorn-fixture >> note.txt
+  git commit -qam zebracorn-fixture
+  planted=$(git rev-parse HEAD)
+  git commit -q --allow-empty -m 'Build on the planted commit'
+  git --git-dir="$public" fetch -q "$PWD" refs/heads/prior:refs/heads/prior
+  git switch -qc topic "$planted"
+  git commit -q --allow-empty -m 'Build on the planted commit again'
+  tip=$(git rev-parse HEAD)
+  git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
+    fail 'the push of a commit in the history of a live branch was refused'
+  landed "$public" refs/heads/topic "$tip"
+  [[ $(<"$push_log") == *"finding in $planted is already public in the history of a live branch of "* ]] ||
+    fail 'the push did not report its finding as public in the history of a live branch'
+)
+
 check_five_cold_merges() (
   local public=$scratch/five-$1/github.com/cybermonklabs/legion.git
   local seed=$scratch/five-source-$1 clone=$scratch/five-clone-$1 trace=$scratch/five-packets-$1
@@ -513,23 +538,23 @@ SH
 chmod +x "$refusing_timeout/timeout"
 real_timeout=$(command -v timeout) || fail 'no timeout on PATH'
 
-# A push of 34 commits starts the live lookup. With every branch tip it reports held here, the
-# lookup leaves out the published side branch and the default branch, so only the one new commit
-# is scanned, and nothing is fetched.
+# A push of 33 commits, the fewest that start the live lookup. With every branch tip the lookup
+# reports held here, it leaves out the published side branch and the default branch, so only the
+# one new commit is scanned, and nothing is fetched.
 check_wide_range_narrows() (
   local public=$scratch/wide-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-trace-$1 tip
   new_guarded_fixture "$scratch/wide-source-$1" "$public"
   git remote add origin "$public"
   git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the wide fixture'
   git switch -qc side
-  empty_commits 32
+  empty_commits 31
   git push -q --no-verify origin side > "$push_log" 2>&1 || fail 'could not publish the side branch'
   git switch -qc topic
   printf '%s\n' 'Wide work' > wide.txt
   git add wide.txt
   git commit -qm 'Add wide work'
   tip=$(git rev-parse HEAD)
-  [[ $(git rev-list --count HEAD) == 34 ]] || fail 'the wide push does not send 34 commits'
+  [[ $(git rev-list --count HEAD) == 33 ]] || fail 'the wide push does not send 33 commits'
   rm -f "$trace" "$updates" "$args"
   GIT_TRACE2_EVENT=$trace git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
     fail 'the wide push with live tips held here was refused'
@@ -590,12 +615,12 @@ check_wide_range_gone_branch() (
 )
 
 # A live lookup that fails proves nothing. A side branch of 32 commits, the first with the term, is
-# published; a 34-commit push on top of it is refused while the lookup fails, with every commit
-# scanned and the finding unproven, and pushes once the lookup works, which leaves the published
-# side branch, finding and all, out of the scan.
+# published; a 34-commit push on top of it is refused at once while the lookup fails, with no
+# commit scanned, and pushes once the lookup works, which leaves the published side branch,
+# finding and all, out of the scan.
 check_wide_range_failed_lookup() (
   local public=$scratch/wide-lookup-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-lookup-trace-$1
-  local refused_git=$scratch/wide-lookup-refused-$1 finding tip expected log
+  local refused_git=$scratch/wide-lookup-refused-$1 tip expected log
   new_guarded_fixture "$scratch/wide-lookup-source-$1" "$public"
   git remote add origin "$public"
   git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the lookup fixture'
@@ -603,7 +628,6 @@ check_wide_range_failed_lookup() (
   printf '%s\n' zebracorn-fixture > side.txt
   git add side.txt
   git commit -qm 'Add side work'
-  finding=$(git rev-parse HEAD)
   empty_commits 31
   git push -q --no-verify origin side > "$push_log" 2>&1 || fail 'could not publish the side branch'
   git switch -qc topic
@@ -616,13 +640,14 @@ check_wide_range_failed_lookup() (
   rm -f "$trace" "$updates" "$args" "$refused_git"
   PATH=$refusing_timeout:$PATH REFUSE_GIT=ls-remote REFUSED_GIT=$refused_git REAL_TIMEOUT=$real_timeout \
     GIT_TRACE2_EVENT=$trace refused origin refs/heads/topic \
-    'private-names: could not verify that the findings were already public'
+    "private-names: could not read the live branches of $public: git ls-remote $public failed."
   [[ -e $refused_git ]] || fail 'the wide push never tried the live lookup'
   log=$(<"$push_log")
-  [[ $log == *"$finding"* ]] || fail 'the refusal did not name the commit of the unproven finding'
+  [[ $log == *'would send 33 or more commits'*'so nothing was sent. Try the push again.'* ]] ||
+    fail 'the refusal did not say why nothing was sent'
   [[ $log != *'is already public'* ]] || fail 'a failed lookup proved a finding public'
-  [[ $(patch_scanned "$trace") == "$expected" ]] ||
-    fail "a failed live lookup narrowed the scan to $(patch_scanned "$trace" | wc -l) of 34 commits"
+  [[ -z $(patch_scanned "$trace") ]] ||
+    fail "a failed live lookup still scanned $(patch_scanned "$trace" | wc -l) of 34 commits"
   rm -f "$trace" "$updates" "$args"
   GIT_TRACE2_EVENT=$trace git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
     fail 'the same push was refused with a working lookup'
@@ -783,6 +808,7 @@ exercise() {
   check_octopus_merge "$mode"
   check_tags "$mode"
   check_live_proof "$mode"
+  check_live_history_proof "$mode"
   check_five_cold_merges "$mode"
   check_cold_conflict_resolution "$mode"
   check_malformed_rules

@@ -91,8 +91,10 @@ It carries:
   A merge contributes only paths that differ from every parent; the hook compares those paths with the first parent.
   The hook reads what the destination already holds only from the remote tips in git's update lines and from one live `git ls-remote` of its branches, made anonymously over HTTPS to github.com; it never reads local tracking refs.
   It makes that lookup for a push of 33 commits or more, to leave out what the live tips reach, and for a finding, which passes only in a commit a live tip reaches.
-  When this clone lacks the tip of the destination's default branch, the hook fetches that branch's commits by name, and refuses the push if the fetch fails.
-  The hook refuses other findings, unreadable rules, a gitleaks of another version, or errors from Git or Gitleaks.
+  When this clone lacks the tip of the destination's default branch, the hook fetches that branch's commits by name.
+  When that fetch fails, the hook refuses the push and asks for a `git fetch` of the default branch before the next push.
+  When the live lookup fails, the hook refuses a push of 33 commits or more at once, before any scan, and asks for the push to be tried again; in a smaller push it refuses each finding, since none can be proven public.
+  The hook also refuses other findings, unreadable rules, a gitleaks of another version, and an error from Git or Gitleaks while it lists, reads or scans what the push sends.
   After this check clears, or for any other push destination, the hook runs `legion leak-check pre-push` as described below.
 
 - what `legion leak-check pre-push` clears with no check, a push that can only write to a local path:

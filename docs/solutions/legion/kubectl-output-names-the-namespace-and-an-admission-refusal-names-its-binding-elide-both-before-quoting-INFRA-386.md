@@ -6,7 +6,7 @@ tags:
   - kubectl
   - evidence
 date: 2026-10-25
-status: active
+status: superseded in part by cybermonklabs/legion#11516 — check-private-names.sh is gone; the worker image's pre-push hook and `legion gh` run the deployment's rules file, which knows a namespace or policy name only where a rule lists it, so the elision and the sweep stand
 module: legion-worker
 related_issues:
   - "INFRA-386"

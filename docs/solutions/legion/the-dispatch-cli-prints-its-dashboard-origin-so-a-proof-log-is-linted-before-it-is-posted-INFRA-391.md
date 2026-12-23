@@ -7,7 +7,7 @@ tags:
   - live-proof
   - dispatch-cli
 date: 2026-10-26
-status: superseded in part by INFRA-8556 — check-private-names.sh no longer refuses a Tailscale MagicDNS host, and the Dispatch origin is no private name, so a proof log that carries it needs no replacement host; running the check on a comment before posting it, and deleting one that slipped through, stand for the names the check still refuses
+status: superseded by INFRA-8556 and cybermonklabs/legion#11516 — the Dispatch origin is no private name, so a proof log that carries it needs no replacement host, and check-private-names.sh is gone; `legion gh` scans a comment or pull request text before it writes it to cybermonklabs/legion (docs/kubernetes/the-deployments-private-name-rules.md, "GitHub writes to Legion"), and deleting a comment that slipped through stands
 module: .github/scripts/check-private-names.sh
 related_issues:
   - "INFRA-391"

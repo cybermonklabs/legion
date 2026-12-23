@@ -7,7 +7,7 @@ tags:
   - test-fixtures
   - ci-gates
 date: 2026-11-01
-status: superseded in part by INFRA-8556 — the gate no longer matches Tailscale MagicDNS hosts, which are no private names; it matches the deployment repository's name, the company's, private internal hosts and the deployment's own term list, and the rule that a green gate is no evidence of a fixture free of private names stands
+status: superseded in part by INFRA-8556 and cybermonklabs/legion#11516 — the CI gate is gone; the worker image's pre-push hook and `legion gh` run the deployment's rules file in its place, and the rule that a clean result is no evidence of a fixture free of private names stands
 module: scripts/e2e
 related_issues:
   - "sjawhar/legion#2620"

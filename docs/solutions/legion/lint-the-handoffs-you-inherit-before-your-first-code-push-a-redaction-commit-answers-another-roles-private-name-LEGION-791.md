@@ -8,7 +8,7 @@ tags:
   - skip-checks
   - implementer
 date: 2026-10-21
-status: superseded by sjawhar/legion#2354 — a phase's handoff is a record on its Dispatch issue, and no phase commits or pushes one; see docs/solutions/legion/handoffs-are-dispatch-records-and-the-notes-that-teach-handoff-commits-are-superseded-pr2354.md
+status: superseded by sjawhar/legion#2354 and cybermonklabs/legion#11516 — a phase's handoff is a record on its Dispatch issue, and no phase commits or pushes one (see docs/solutions/legion/handoffs-are-dispatch-records-and-the-notes-that-teach-handoff-commits-are-superseded-pr2354.md); check-private-names.sh is gone, and the worker image's pre-push hook and `legion gh` check pushes and text written to cybermonklabs/legion
 module: .github/scripts
 related_issues:
   - "LEGION-791"

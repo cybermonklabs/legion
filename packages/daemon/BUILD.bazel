@@ -179,6 +179,18 @@ harness_test(
     env = {"GITLEAKS_RUNFILE": "$(rlocationpath @com_github_zricethezav_gitleaks_v8//:v8)"},
 )
 
+# keep
+harness_test(
+    name = "gitleaks_version_test",
+    src = "docker/githooks/gitleaks-version.test.sh",
+    data = [
+        "docker/githooks/private-names",
+        "docker/worker.Dockerfile",
+        "go.mod",
+        "//patches:gitleaks-version.patch",
+    ],
+)
+
 # Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,
 # through docker/omp-plugins/codegraph-text-test.sh) against the plugin and CLI as the image's
 # plugin-deps stage installs them: @codegraph_plugin_deps and @codegraph_cli_deps install each from

@@ -9,7 +9,7 @@ tags:
   - handoff
   - skip-checks
 date: 2026-10-21
-status: active
+status: superseded by cybermonklabs/legion#11516 — check-pr-text.sh runs no private-name scan and check-private-names.sh is gone; `legion gh` scans a title, body or comment before it writes it to cybermonklabs/legion (docs/kubernetes/the-deployments-private-name-rules.md, "GitHub writes to Legion"), so the text is fixed before it is posted, not after a failed check
 module: .github/scripts
 related_issues:
   - "LEGION-781"
