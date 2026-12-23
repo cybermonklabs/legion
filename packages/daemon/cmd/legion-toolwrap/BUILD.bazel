@@ -4,7 +4,7 @@ go_library(
     name = "legion-toolwrap_lib",
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap",
-    visibility = ["//visibility:private"],
+    visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/toolwrap",

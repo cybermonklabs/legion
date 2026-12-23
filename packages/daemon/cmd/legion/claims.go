@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -31,7 +32,7 @@ import (
 // the tree's close, through its root claim, for a tree no workflow issue backs: the root, then
 // every other claim of the tree.
 func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
+	return cli.Group(&cobra.Command{Use: "claims", Short: "the operator's hand on the daemon's claims"},
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
 		claimsCommand("suspend", "suspend a claim, once the turn its agent is in ends", claimsSuspend, stdout, stderr),
@@ -48,9 +49,9 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // claimsCommand is `legion claims <sub>`: declare gives it the flags of its own beside the ones
 // every claims command takes (newClaimsCall), and answers its body.
-func claimsCommand(sub, short string, declare func(c *claimsCall) action, stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{Use: sub, Short: short, Args: noArguments}
-	cmd.RunE = runs(declare(newClaimsCall(cmd, stdout, stderr)))
+func claimsCommand(sub, short string, declare func(c *claimsCall) cli.Action, stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: sub, Short: short, Args: cli.NoArguments}
+	cmd.RunE = cli.Runs(declare(newClaimsCall(cmd, stdout, stderr)))
 	return cmd
 }
 
@@ -433,7 +434,7 @@ func quotedOrNone(value string) string {
 // claimsSpawn creates the claim on --role of --issue, in the tree --tree roots, and launches it.
 // --prompt-file is an optional operator override; omitted, the daemon composes the role's shared
 // and Go-specific parts. --task is its first delivery, sent once the agent is ready.
-func claimsSpawn(c *claimsCall) action {
+func claimsSpawn(c *claimsCall) cli.Action {
 	tree := c.flags.String("tree", "", "issue key of the tree's root (required)")
 	issue := c.flags.String("issue", "", "issue key the claim is on (required)")
 	role := c.flags.String("role", "", "role the claim holds on the issue (required)")
@@ -463,7 +464,7 @@ func claimsSpawn(c *claimsCall) action {
 }
 
 // claimsDeliver gives --claim the task --task.
-func claimsDeliver(c *claimsCall) action {
+func claimsDeliver(c *claimsCall) cli.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	task := c.flags.String("task", "", "the task (required)")
 	return func(ctx context.Context, _ []string) int {
@@ -479,8 +480,8 @@ func claimsDeliver(c *claimsCall) action {
 }
 
 // claimRequest is a subcommand that posts request, with no body, to --claim's route.
-func claimRequest(request string) func(c *claimsCall) action {
-	return func(c *claimsCall) action {
+func claimRequest(request string) func(c *claimsCall) cli.Action {
+	return func(c *claimsCall) cli.Action {
 		token := c.flags.String("claim", "", "the claim's token (required)")
 		return func(ctx context.Context, _ []string) int {
 			if code, ok := c.check("claim"); !ok {
@@ -497,7 +498,7 @@ func claimRequest(request string) func(c *claimsCall) action {
 
 // claimsForgetSession clears the recorded session of a stopped claim. The operator must name the
 // session being abandoned, so it cannot clear a newly registered session by mistake.
-func claimsForgetSession(c *claimsCall) action {
+func claimsForgetSession(c *claimsCall) cli.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	session := c.flags.String("session", "", "the claim's recorded session to abandon (required)")
 	return func(ctx context.Context, _ []string) int {
@@ -521,7 +522,7 @@ func claimsForgetSession(c *claimsCall) action {
 // names among them first, and a broker that does not answer that release (503) or refuses it (502)
 // frees nothing either. Each refusal is printed as every one is, the daemon's status and sentence
 // (operatorCall.request), and the command fails.
-func claimsReleaseNames(c *claimsCall) action {
+func claimsReleaseNames(c *claimsCall) cli.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("claim"); !ok {
@@ -562,7 +563,7 @@ func printReleasedNames(w io.Writer, answer []byte) error {
 // shortened — a handoff Oh My Pi refused is reported with Oh My Pi's own words for it, and one
 // that made no document with the daemon's — and whatever task the claim owed has gone again in
 // either case.
-func claimsCompact(c *claimsCall) action {
+func claimsCompact(c *claimsCall) cli.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("claim"); !ok {
@@ -605,7 +606,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 // refused turns (supervise's freshSession): a new session is the operator's or the controller's
 // choice, for an agent wedged in a way no budget counts, or a session its provider keeps refusing
 // when a new one would not be.
-func claimsRetry(c *claimsCall) action {
+func claimsRetry(c *claimsCall) cli.Action {
 	token := c.flags.String("claim", "", "the claim's token (this, or --failed)")
 	failed := c.flags.Bool("failed", false, "retry every claim the daemon holds failed")
 	fresh := c.flags.Bool("fresh-session", false, "start the claim's agent in a new session rather than resuming the recorded one")
@@ -618,9 +619,9 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 	}
 	if (token == "") != failed {
 		if failed {
-			return refuse(c.cmd, "--claim and --failed each name what to retry; give one")
+			return cli.Refuse(c.cmd, "--claim and --failed each name what to retry; give one")
 		}
-		return refuse(c.cmd, "--claim is required, or --failed")
+		return cli.Refuse(c.cmd, "--claim is required, or --failed")
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -663,7 +664,7 @@ const suspendPoll = 250 * time.Millisecond
 // suspended. A suspend of a worker whose start is still running is answered 200: the request
 // stops that start before it waits for the claim's decision (supervise's Handle), and the start
 // is charged nothing.
-func claimsSuspend(c *claimsCall) action {
+func claimsSuspend(c *claimsCall) cli.Action {
 	token := c.flags.String("claim", "", "the claim's token (required)")
 	return func(ctx context.Context, _ []string) int { return c.suspend(ctx, *token) }
 }
@@ -751,7 +752,7 @@ func (c *claimsCall) awaitSuspended(ctx context.Context, op operator, token legi
 
 // claimsList prints the claims the daemon's operator list shows, in token order.
 // Under --json it joins the pages into one answer for `legion sessions import --claims`.
-func claimsList(c *claimsCall) action {
+func claimsList(c *claimsCall) cli.Action {
 	issue := c.flags.String("issue", "", "read every claim of this issue, including retired claims")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {

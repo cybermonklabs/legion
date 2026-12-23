@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The release archives of the Go `legion`: one per target .github/go-release-targets.json lists,
-# each holding that target's static binary and its THIRD_PARTY_NOTICES, packed into
-# assets/legion-<os>-<arch>.tar.gz for the publish job to upload.
+# One archive per target in .github/go-release-targets.json, holding legion, legion-harness,
+# legion-toolwrap and their THIRD_PARTY_NOTICES in assets/legion-<os>-<arch>.tar.gz.
 #
 # This script is where the release says with which environment and command legion is built for a
 # target. Its modes answer those questions from the same functions its build runs, so a reader
@@ -27,8 +26,8 @@
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
-# list: `go list <go list flag>... ./cmd/legion` in packages/daemon, with the environment the build
-# gives <os>/<arch>: what that target's binary is built from.
+# list: `go list <go list flag>...` over the three commands in packages/daemon, with the
+# environment the build gives <os>/<arch>: what that target's archive is built from.
 # env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
 # go.work that target's build reads.
 # modules: `go list -m` in packages/daemon with that environment, the go.mod of each main module:
@@ -61,16 +60,18 @@ for_target() {
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" "$@"
 }
 
+release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
+
 release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
 go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
+  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" "$4"
 }
 
 build() {
-  local list target dir flags
+  local list target dir flags command
   local -a each
   # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
   # have none and need none.
@@ -82,9 +83,11 @@ build() {
   for target in "${each[@]}"; do
     dir="legion-${target%/*}-${target#*/}"
     mkdir -p "out/$dir"
-    go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
+    for command in "${release_commands[@]}"; do
+      go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/${command##*/}" "$command"
+    done
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion)
+      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" "${release_commands[@]}")
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }
@@ -104,7 +107,7 @@ case $1 in
     mode=$1 target=$2
     shift 2
     if [ "$mode" = list ]; then
-      for_target "$target" go -C packages/daemon list "$@" ./cmd/legion
+      for_target "$target" go -C packages/daemon list "$@" "${release_commands[@]}"
     elif [ "$mode" = env ]; then
       for_target "$target" go -C packages/daemon env "$@"
     elif [ "$mode" = modules ]; then
@@ -113,7 +116,7 @@ case $1 in
     else
       [ $# -eq 0 ] || refuse "link takes a target alone"
       flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-      go_build "$target" "$flags" /dev/null
+      go_build "$target" "$flags" /dev/null ./cmd/legion
     fi
     ;;
   *) refuse "unknown mode $1" ;;

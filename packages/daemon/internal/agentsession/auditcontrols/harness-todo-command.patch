@@ -1,6 +1,6 @@
-diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/harness.go
---- a/packages/daemon/cmd/legion/harness.go
-+++ b/packages/daemon/cmd/legion/harness.go
+diff --git a/packages/daemon/cmd/legion-harness/harness.go b/packages/daemon/cmd/legion-harness/harness.go
+--- a/packages/daemon/cmd/legion-harness/harness.go
++++ b/packages/daemon/cmd/legion-harness/harness.go
 @@ -42,6 +42,7 @@
  	for _, newCommand := range harnessCommands {
  		cmd.AddCommand(newCommand(stdout, stderr))

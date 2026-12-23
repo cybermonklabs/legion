@@ -76,6 +76,22 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 	return path, nil
 })
 
+// Stage the sibling once per test process, only when conformance needs it.
+var legionHarnessFixture = sync.OnceValues(func() (string, error) {
+	legion, err := legionFixture()
+	if err != nil {
+		return "", err
+	}
+	harness, err := fixturePath("LEGION_TEST_FIXTURE_HARNESS")
+	if err != nil {
+		return "", err
+	}
+	if err := copyFixtureExecutable(harness, filepath.Join(filepath.Dir(legion), harnessBinary)); err != nil {
+		return "", err
+	}
+	return legion, nil
+})
+
 // Copy into the private directory so os.Executable and any re-exec of the
 // command name the same executable and its adjacent wait bounds file.
 func copyFixtureExecutable(from, to string) error {
@@ -138,7 +154,10 @@ var legionHidden = [][]string{
 // lists it, which clitest reads for visible groups alone.
 func TestLegionConformance(t *testing.T) {
 	t.Parallel()
-	legion := buildLegion(t)
+	legion, err := legionHarnessFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
 	recorder := clitest.NewRecorder(t)
 	env := []string{"LEGION_DAEMON_URL=" + recorder.URL()}
 	clitest.Conformance(t, legion, clitest.Case{
@@ -146,6 +165,33 @@ func TestLegionConformance(t *testing.T) {
 		Hidden:   legionHidden,
 		Env:      env,
 		Server:   recorder,
+	})
+	t.Run("harness-help", func(t *testing.T) {
+		want := []string{"client", "driver", "executor", "gateway", "migrate", "run"}
+		for _, completion := range []string{"__complete", "__completeNoDesc"} {
+			cmd := exec.CommandContext(testwait.Context(t), legion, completion, "help", "harness", "")
+			cmd.Env = env
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("legion %s help harness: %v, stdout %q", completion, err, out)
+			}
+			var names []string
+			for line := range strings.Lines(string(out)) {
+				name, _, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+				if !strings.HasPrefix(name, ":") {
+					names = append(names, name)
+				}
+			}
+			if !slices.Equal(names, want) {
+				t.Errorf("legion %s help harness lists %q, want %q", completion, names, want)
+			}
+		}
+		cmd := exec.CommandContext(testwait.Context(t), legion, "help", "harness", "--bogus")
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "legion help: unknown flag: --bogus") {
+			t.Errorf("legion help harness --bogus: %v, output %q; want exit 2 with an unknown flag error", err, out)
+		}
 	})
 	t.Run("hidden", func(t *testing.T) {
 		// Each group holding a hidden command, with the names of those commands.

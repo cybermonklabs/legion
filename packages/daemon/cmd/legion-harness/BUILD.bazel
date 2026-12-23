@@ -1,0 +1,148 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+# keep
+HARNESS_CLI_CONFIG_TESTS = [
+    "TestAHarnessFlagWinsOverTheConfigFile",
+    "TestAModelCallsSpanReachesTheCollector",
+    "TestHarnessConfigActors",
+    "TestHarnessConfigReadsTheRecordAndOutputDirs",
+    "TestHarnessExecutorCallTimeoutConfig",
+    "TestHarnessServesOnStdioOrALoopbackListenerWithCallers",
+    "TestHarnessToolUserRefusesRoot",
+    "TestHarnessTreeGolden",
+    "TestReservedActorRefused",
+]
+
+# keep
+HARNESS_CLI_RUNTIME_TESTS = [
+    "TestAnExecutorThatLosesItsRecordDirExits",
+    "TestHarnessClient",
+    "TestHarnessClientStopsAnAgentThatOutlivesItsInput",
+    "TestHarnessToolUserChecksAtStart",
+    "TestNoTodoTool",
+    "TestTheDefaultDirectoriesNameTheExecutor",
+    "TestTwoHarnessRunsStartOnOneHost",
+]
+
+# keep
+HARNESS_TEST_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"}
+
+go_library(
+    name = "legion-harness_lib",
+    srcs = [
+        "harness.go",
+        "harness_client.go",
+        "harness_config.go",
+        "harness_driver.go",
+        "harness_tracing.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-harness",
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/cli",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_spf13_cobra//:cobra",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_opentelemetry_go_otel//:otel",
+        "@io_opentelemetry_go_otel//attribute",
+        "@io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp//:otlptracehttp",
+        "@io_opentelemetry_go_otel_sdk//resource",
+        "@io_opentelemetry_go_otel_sdk//trace",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+go_binary(
+    name = "legion-harness",
+    embed = [":legion-harness_lib"],
+    visibility = ["//visibility:public"],
+)
+
+# keep
+go_test(
+    name = "legion-harness_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "harness_client_test.go",
+        "harness_config_test.go",
+        "harness_dirs_test.go",
+        "harness_interfaces_test.go",
+        "harness_test.go",
+        "harness_tracing_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.run",
+        anchored(HARNESS_CLI_RUNTIME_TESTS),
+        "-test.parallel=4",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/daemon/cmd/legion-toolwrap",  # keep
+    ],
+    deadline = 55,
+    embed = [":legion-harness_lib"],
+    env = HARNESS_TEST_ENV,
+    services = ["postgres"],
+    shared_inner = True,
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/legionacp",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+        "@io_opentelemetry_go_otel//:otel",
+        "@io_opentelemetry_go_otel_trace//noop",
+        "@io_opentelemetry_go_proto_otlp//collector/trace/v1:trace",
+        "@org_golang_google_protobuf//proto",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "harness_cli_config_test",
+    size = "small",
+    timeout = "short",
+    of = "legion-harness_test",
+    args = [
+        "-test.run",
+        anchored(HARNESS_CLI_CONFIG_TESTS),
+    ],
+    deadline = 55,
+    shared = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)

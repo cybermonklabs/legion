@@ -87,7 +87,7 @@ type Config struct {
 	Workdir string
 	// Toolwrap is the path of the supervisor binary, `legion-toolwrap`; empty is ToolwrapName in
 	// the directory of this process's own executable, where the release archive and the worker
-	// image put it beside `legion`.
+	// image put it beside `legion-harness`.
 	// It runs with an empty environment: it gets nothing of the executor's own.
 	Toolwrap string
 	// User is the identity tools run as; nil runs them as the executor's own user.

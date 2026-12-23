@@ -10,8 +10,8 @@ It carries:
   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and `--version` prints only the upstream version, the same for every fork release of that version.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion`, which is the `legion` on `PATH` and the image's `ENTRYPOINT`.
-  The `agent-secrets` client is beside it at `/opt/legion/bin/agent-secrets`, and `legion-toolwrap` (`packages/daemon/cmd/legion-toolwrap`) at `/opt/legion/bin/legion-toolwrap`.
-  `legion-toolwrap` is the supervisor that a harness executor starts for each tool call, from the directory of its own executable.
+  The `agent-secrets` client is beside it, as are `legion-harness` (`packages/daemon/cmd/legion-harness`) and `legion-toolwrap` (`packages/daemon/cmd/legion-toolwrap`).
+  `legion harness` starts `legion-harness` from that directory. The harness executor starts `legion-toolwrap` there for each tool call.
   `legion` links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
   `legion` embeds Legion's role prompts under `packages/daemon/internal/prompts`.
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.

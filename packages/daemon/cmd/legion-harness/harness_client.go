@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -72,7 +73,7 @@ result, 1 at the first error, and 2 for bad arguments.`,
 	cmd.Flags().StringVar(&flags.tokenFile, "token-file", "", "the file holding this caller's token for the --connect listener")
 	cmd.Flags().StringVar(&flags.agent, "agent", "", `a command, run by /bin/sh, that serves ACP on its stdin and stdout, such as "legion harness run --stdio --stdio-actor person:owner@example.com --config harness.yaml"`)
 	cmd.Flags().BoolVar(&flags.legion, "legion", false, "opt in to Legion's ACP extensions at initialize, as the daemon and Dispatch do")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		return runHarnessClient(ctx, flags, requests, stdout, stderr)
 	})
 	return cmd
@@ -83,26 +84,26 @@ result, 1 at the first error, and 2 for bad arguments.`,
 func (f clientFlags) requests(args []string) ([]clientRequest, error) {
 	switch {
 	case f.connect != "" && f.agent != "":
-		return nil, usageError{errors.New("--connect and --agent each name an agent: name one")}
+		return nil, cli.UsageError(errors.New("--connect and --agent each name an agent: name one"))
 	case f.connect == "" && f.agent == "":
-		return nil, usageError{errors.New("name the agent: --connect HOST:PORT with --token-file, or --agent COMMAND")}
+		return nil, cli.UsageError(errors.New("name the agent: --connect HOST:PORT with --token-file, or --agent COMMAND"))
 	case f.connect != "" && f.tokenFile == "":
-		return nil, usageError{errors.New("--connect needs --token-file: a gateway's listener serves a client that authenticates with its token")}
+		return nil, cli.UsageError(errors.New("--connect needs --token-file: a gateway's listener serves a client that authenticates with its token"))
 	case f.agent != "" && f.tokenFile != "":
-		return nil, usageError{errors.New("--token-file is for --connect: an agent the client starts serves it without a token")}
+		return nil, cli.UsageError(errors.New("--token-file is for --connect: an agent the client starts serves it without a token"))
 	case len(args) == 0:
-		return nil, usageError{errors.New("no REQUEST: give one or more, each as METHOD JSON")}
+		return nil, cli.UsageError(errors.New("no REQUEST: give one or more, each as METHOD JSON"))
 	}
 	if f.connect != "" {
 		if _, _, err := net.SplitHostPort(f.connect); err != nil {
-			return nil, usageError{fmt.Errorf("--connect %q is no HOST:PORT: %v", f.connect, err)}
+			return nil, cli.UsageError(fmt.Errorf("--connect %q is no HOST:PORT: %v", f.connect, err))
 		}
 	}
 	requests := make([]clientRequest, len(args))
 	for i, arg := range args {
 		r, err := parseClientRequest(i+1, arg)
 		if err != nil {
-			return nil, usageError{err}
+			return nil, cli.UsageError(err)
 		}
 		requests[i] = r
 	}

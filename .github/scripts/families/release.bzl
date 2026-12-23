@@ -55,15 +55,23 @@ _LEGION_RELEASE_X_DEFS = {
     "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:",
 }
 
+_LEGION_RELEASE_COMMANDS = {
+    "legion": "//packages/daemon/cmd/legion:legion_lib",
+    "legion-harness": "//packages/daemon/cmd/legion-harness:legion-harness_lib",
+    "legion-toolwrap": "//packages/daemon/cmd/legion-toolwrap:legion-toolwrap_lib",
+}
+
 # Each command the releases cross-compile and no other target compiles for every release target:
-# legion (release.yaml), the darwin agent-secrets client (release-envoy-listener.yaml) and every
-# command of packages/envoy/infra/cmd (release-envoy-infra.yaml), as (command, binary, target).
+# the three commands in the Legion archive (release.yaml), the darwin agent-secrets client
+# (release-envoy-listener.yaml) and every command of packages/envoy/infra/cmd
+# (release-envoy-infra.yaml), as (command, binary, target).
 # Each is built for the target's rules_go platform, which has cgo off, as each of those release
 # builds sets CGO_ENABLED=0. These are Bazel actions, cached as any other, so a change compiles
 # again only the packages it touches, for each platform. A test's host go has no build cache that
 # holds these platforms' packages, and compiling them all there takes longer than the test's timeout.
 _RELEASE_BINARIES = [
-    ("legion", ":legion_release", target)
+    (command, ":" + command + "_release", target)
+    for command in _LEGION_RELEASE_COMMANDS
     for target in _LEGION_RELEASE_TARGETS
 ] + [
     ("cipher", "//packages/envoy/cmd/cipher", target)
@@ -267,6 +275,8 @@ def release_targets():
         name = "go_release_notices_go_srcs",
         deps = [
             "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legion-harness",
+            "//packages/daemon/cmd/legion-toolwrap",
             "//packages/envoy/cmd/cipher",
             "//packages/envoy/cmd/cipher-helper",
             "//packages/envoy/cmd/listener",
@@ -275,14 +285,14 @@ def release_targets():
         ],
     )
 
-    # legion linked with the release's -X list, so a variable the linker refuses to set fails its
-    # link.
-    go_binary(
-        name = "legion_release",
-        embed = ["//packages/daemon/cmd/legion:legion_lib"],
-        tags = ["manual"],
-        x_defs = _LEGION_RELEASE_X_DEFS,
-    )
+    # Link each Legion archive command with the release's -X list.
+    for command, library in _LEGION_RELEASE_COMMANDS.items():
+        go_binary(
+            name = command + "_release",
+            embed = [library],
+            tags = ["manual"],
+            x_defs = _LEGION_RELEASE_X_DEFS,
+        )
 
     for command, binary, target in _RELEASE_BINARIES:
         go_cross_binary(

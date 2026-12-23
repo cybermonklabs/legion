@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Applies controls/<control>.patch to private copies of its files. The end-to-end controls build
-# a Legion executable with those copies (go build -overlay); the driver control runs its test
+# a Legion executable and its harness companion with those copies (go build -overlay); the driver control runs its test
 # with go test -overlay. Each control must fail with the expected test message.
 #
 #   packages/daemon/internal/agentsession/e2e/controls.sh [control...]
@@ -99,6 +99,7 @@ for control in "${controls[@]}"; do
 	test_dir=$here
 	test_args=(.)
 	legion=$work/legion
+	harness=$work/legion-harness
 	toolwrap=$work/legion-toolwrap
 	if [ "$control" = measure-tail-by-index ]; then
 		test_dir=$daemon
@@ -106,11 +107,13 @@ for control in "${controls[@]}"; do
 	elif [ "$control" = shallow-step-prefix ]; then
 		# Only the test binary changes. Use the normal fixture binaries.
 		legion=${LEGION_HARNESS_E2E_LEGION:-}
+		harness=${LEGION_HARNESS_E2E_HARNESS:-}
 		toolwrap=${LEGION_HARNESS_E2E_TOOLWRAP:-}
 	else
 		# The mutant's legion-toolwrap, from the same overlay, is the one the tests pass to --toolwrap.
-		if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$work/legion" ./cmd/legion &&
-			go build -overlay "$work/overlay.json" -o "$work/legion-toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
+		if ! (cd "$daemon" && go build -overlay "$work/overlay.json" -o "$legion" ./cmd/legion &&
+			go build -overlay "$work/overlay.json" -o "$harness" ./cmd/legion-harness &&
+			go build -overlay "$work/overlay.json" -o "$toolwrap" ./cmd/legion-toolwrap) >"$work/build.log" 2>&1; then
 			echo "control $control: the mutant does not build ($work/build.log)"
 			failed=1
 			continue
@@ -124,7 +127,8 @@ for control in "${controls[@]}"; do
 		# Require each topology's 200 MiB memory and read assertions, not any one
 		# failure in the package. A crash or a timeout is not a positive control.
 		status=0
-		(cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap \
+		(cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_HARNESS=$harness \
+			LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap \
 			go test -json -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1 || status=$?
 		if [ "$status" -ne 1 ] || ! jq -es --arg memory "${wanted[0]}" --arg bytes "${wanted[1]}" --arg floor "${wanted[2]}" '
 			def failed($case): any(.[]; .Test == $case and .Action == "fail");
@@ -144,7 +148,8 @@ for control in "${controls[@]}"; do
 				(.Output | contains($memory) or contains($bytes) or contains($floor))) | .Test + ": " + .Output' "$work/test.log"
 		continue
 	fi
-	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
+	if (cd "$test_dir" && LEGION_HARNESS_E2E_LEGION=$legion LEGION_HARNESS_E2E_HARNESS=$harness \
+		LEGION_HARNESS_E2E_TOOLWRAP=$toolwrap go test -count=1 -timeout 120m -run "$run" "${test_args[@]}") >"$work/test.log" 2>&1; then
 		echo "control $control: FAILED: $run passed against the mutant ($work/test.log)"
 		failed=1
 		continue

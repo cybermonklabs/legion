@@ -209,10 +209,10 @@ func TestHarnessClient(t *testing.T) {
 	})
 
 	t.Run("--agent drives the agent it starts on its stdin and stdout", func(t *testing.T) {
-		legion := buildLegion(t)
+		harness := harnessExecutable(t)
 		dsnFile := writeFile(t, "dsn", dsn+"\n")
 		models := writeFile(t, "models.yaml", "providers: {}\nroles: {}\n")
-		agent := shellprefix.Literal(legion) + " harness gateway --stdio --stdio-actor person:client@example.com --postgres-dsn-file " +
+		agent := testMainEnv + "=1 " + shellprefix.Literal(harness) + " harness gateway --stdio --stdio-actor person:client@example.com --postgres-dsn-file " +
 			shellprefix.Literal(dsnFile) + " --models-file " + shellprefix.Literal(models) + " --agents-dir " + shellprefix.Literal(t.TempDir())
 		code, stdout, stderr := legionRun(t, "harness", "client", "--agent", agent, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)
 		if code != 0 || strings.Contains(stderr, "legion harness client:") {

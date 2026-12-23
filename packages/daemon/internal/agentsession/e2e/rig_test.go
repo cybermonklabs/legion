@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -33,8 +34,9 @@ import (
 const legionPackage = "github.com/sjawhar/legion/daemon/cmd/legion"
 
 // The binaries a run starts. A Bazel test names each by its runfile path in the variable;
-// a run outside Bazel builds each once with go build. A control run names a mutant legion here.
+// a run outside Bazel builds each once with go build. A control run can name a mutant.
 var binaries = map[string]struct{ env, pkg string }{
+	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/sjawhar/legion/daemon/cmd/legion-harness"},
 	"legion":          {"LEGION_HARNESS_E2E_LEGION", legionPackage},
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
@@ -43,6 +45,7 @@ var binaries = map[string]struct{ env, pkg string }{
 
 var builds struct {
 	mu    sync.Mutex
+	pair  string
 	dir   string
 	paths map[string]string
 }
@@ -73,13 +76,7 @@ func binary(t *testing.T, name string) string {
 	if path, ok := builds.paths[name]; ok {
 		return path
 	}
-	if builds.dir == "" {
-		dir, err := os.MkdirTemp("", "harness-e2e-bin-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		builds.dir, builds.paths = dir, map[string]string{}
-	}
+	initBuildDir(t)
 	path := filepath.Join(builds.dir, name)
 	var cmd *exec.Cmd
 	if b.pkg == legionPackage {
@@ -92,6 +89,56 @@ func binary(t *testing.T, name string) string {
 	}
 	builds.paths[name] = path
 	return path
+}
+
+// initBuildDir runs with builds.mu held.
+func initBuildDir(t *testing.T) {
+	t.Helper()
+	if builds.dir == "" {
+		dir, err := os.MkdirTemp("", "harness-e2e-bin-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds.dir, builds.paths = dir, map[string]string{}
+	}
+}
+
+// legionBinary gives Legion and its companion real adjacent paths. Bazel's
+// runfiles live in separate directories, and a symlink would not change
+// what os.Executable reports after launching it.
+func legionBinary(t *testing.T) string {
+	t.Helper()
+	legion, harness := binary(t, "legion"), binary(t, "legion-harness")
+	if filepath.Dir(legion) == filepath.Dir(harness) &&
+		filepath.Base(legion) == "legion" && filepath.Base(harness) == "legion-harness" {
+		return legion
+	}
+	builds.mu.Lock()
+	defer builds.mu.Unlock()
+	if builds.pair == "" {
+		initBuildDir(t)
+		dir, err := os.MkdirTemp(builds.dir, "pair-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []struct{ from, name string }{{legion, "legion"}, {harness, "legion-harness"}} {
+			to := filepath.Join(dir, file.name)
+			if err := copyExecutable(file.from, to); err != nil {
+				t.Fatalf("stage %s: %v", file.name, err)
+			}
+		}
+		builds.pair = filepath.Join(dir, "legion")
+	}
+	return builds.pair
+}
+
+func copyExecutable(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return programfile.Write(to, os.O_EXCL, 0o700, src)
 }
 
 // mode is how the harness runs: every part in one `legion harness run`, or the gateway, the driver
@@ -201,7 +248,7 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	r.dbRead = dbRead
 	r.proxyDSNFile = r.file("proxy-dsn", proxyDSN+"\n")
 	// The schema comes from the binary under test, as a deployment brings it forward.
-	if out, err := exec.CommandContext(r.ctx, binary(t, "legion"), "harness", "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(r.ctx, legionBinary(t), "harness", "migrate", "--postgres-dsn-file", r.dsnFile).CombinedOutput(); err != nil {
 		t.Fatalf("legion harness migrate: %v\n%s", err, out)
 	}
 	log, err := sessionlog.Open(r.ctx, r.dsn, sessionlog.Config{})
@@ -410,7 +457,7 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(binary(r.t, "legion"), args...)
+	cmd := exec.Command(legionBinary(r.t), args...)
 	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out

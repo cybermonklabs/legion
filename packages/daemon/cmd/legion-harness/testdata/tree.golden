@@ -1,0 +1,7 @@
+legion harness
+legion harness client	--agent string	--connect string	--legion bool	--token-file string
+legion harness driver	--agents-dir string	--compact-at int	--config string	--cost-limit float64	--executor-call-timeout duration	--lease duration	--models-file string	--output-tokens int	--owner string	--postgres-dsn-file string	--renew duration	--skills-dir stringArray	--stop duration	--tool-env stringArray	--tool-user string
+legion harness executor	--config string	--executor-id string	--executor-listen string	--executor-token-file string	--executor-url string	--output-dir string	--postgres-dsn-file string	--record-dir string	--tool-user string	--toolwrap string	--workdir string
+legion harness gateway	--agent string	--agents-dir string	--caller stringArray	--config string	--executor-id string	--listen string	--models-file string	--operator stringArray	--postgres-dsn-file string	--skills-dir stringArray	--stdio bool	--stdio-actor string
+legion harness migrate	--config string	--postgres-dsn-file string
+legion harness run	--agent string	--agents-dir string	--caller stringArray	--compact-at int	--config string	--cost-limit float64	--executor-call-timeout duration	--executor-id string	--lease duration	--listen string	--models-file string	--operator stringArray	--output-dir string	--output-tokens int	--owner string	--postgres-dsn-file string	--record-dir string	--renew duration	--skills-dir stringArray	--stdio bool	--stdio-actor string	--stop duration	--tool-env stringArray	--tool-user string	--toolwrap string	--workdir string
