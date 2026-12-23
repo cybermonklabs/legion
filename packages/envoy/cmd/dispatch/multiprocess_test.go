@@ -6215,7 +6215,6 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 			resumeSession.SessionID), http.StatusCreated)
 		broadcast := sends.next(t, "the broadcast recipient's send")
 
-		// The holder's relay made the three sends the listener holds, so its kill abandons them.
 		holder.kill(t)
 		requireAbandoned(t, direct, mention, broadcast)
 		sends.Release()
@@ -6233,7 +6232,6 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
-		// The holder's relay resolves the message's session: its registry read is the one held.
 		lookup := lookups.next(t, "the direct message's registry read")
 		holder.kill(t)
 		requireAbandoned(t, lookup)
@@ -6443,10 +6441,6 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 			t.Fatalf("deliveries = %#v, want attempt 1 for never-known queued or still pending, with no error",
 				message.Deliveries)
 		}
-		// The create commits the attempt and its delivery intent and waits a second for the
-		// relay's outcome (dispatch://INFRA-7343, R5), and the relay waits the take-over window
-		// out before it settles: the answer is `pending` where that window outlasts the wait, and
-		// the row reads queued, naming its envelope, once the relay has settled it.
 		gone := messageDelivery("the message to nobody", message.ID+":steer")
 		type attemptRead struct{ state, envelope string }
 		var read attemptRead

@@ -923,7 +923,6 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}

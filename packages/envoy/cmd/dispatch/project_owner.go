@@ -49,8 +49,6 @@ func giveProject(ctx context.Context, args []string, databaseURL string, stdout,
 		return 2
 	}
 	if errors.Is(err, access.ErrOwnerNotAllowed) {
-		// The refusal names nobody, since an access route sends its text to a caller who may not
-		// read the person's name; the operator here typed the login, so the command names it.
 		fmt.Fprintf(stderr, "project-owner: %v: %s\n", err, owner)
 		return 2
 	}

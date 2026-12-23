@@ -98,8 +98,6 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
-// busGitHubRate is client's github_rate publish (bus.Client.PublishGithubRate) as a
-// githubRateStore, the store of Dispatch's github_rate messages.
 func busGitHubRate(client *bus.Client) githubRateStore {
 	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
 		ack, err := client.PublishGithubRate(ctx, envelope)
@@ -107,9 +105,6 @@ func busGitHubRate(client *bus.Client) githubRateStore {
 	}
 }
 
-// busGitHubRateReady is client's check that ClickHouse's durable reads the github_rate lane
-// (bus.Client.ClickHouseDurableReads), which each pass of Dispatch's github_rate messages waits
-// for (githubrateevents.Config.Ready).
 func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
 	return client.ClickHouseDurableReads
 }

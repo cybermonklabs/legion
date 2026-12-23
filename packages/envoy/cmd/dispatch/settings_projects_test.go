@@ -18,17 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// subjectVerifier is a service-token verifier that takes every token as one its subject signed,
-// under the one bare issuer URL, for a case whose reader is a route that admits service accounts by
-// subject.
 type subjectVerifier string
 
 func (subject subjectVerifier) Verify(context.Context, string) (string, oidc.Claims, error) {
 	return "", oidc.Claims{Subject: string(subject)}, nil
 }
 
-// accessAccountsHeld is the answer of GET /api/v1/access/person to a service token of subject on
-// the router boot builds, which admits the entries DISPATCH_ACCESS_ACCOUNTS names alone.
 func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
@@ -40,7 +35,6 @@ func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ADMINS": func(t *testing.T) {
-		// Lowercase emails, each trimmed and named once; unset, nobody.
 		boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
 			"DISPATCH_ADMINS": " admin@example.com, ,admin@example.com,other@example.com ",
 		})))
@@ -50,7 +44,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if unset := resolveWith(t, nil); unset.Admins != nil {
 			t.Errorf("unset: Admins = %v, want nobody", unset.Admins)
 		}
-		// A refusal names the entry by its place and never by its text, which can be an email.
 		for value, place := range map[string]string{"Carol@example.com": "entry 1", "admin@example.com,carol": "entry 2"} {
 			_, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_ADMINS": value}))
 			if err == nil || !strings.Contains(err.Error(), "DISPATCH_ADMINS must be a comma-separated list of lowercase emails; "+place) ||
@@ -58,7 +51,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_ADMINS=%q: err = %v, want a refusal naming %s and no value", value, err, place)
 			}
 		}
-		// Its reader: the members route admits a person it names and refuses any other.
 		handler := routerFor(t, boot, routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
 		for login, status := range map[string]int{"admin@example.com": http.StatusOK, "member@example.com": http.StatusForbidden} {
 			request := httptest.NewRequest(http.MethodGet, "/api/v2/members", nil)
@@ -71,7 +63,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
-		// Subjects, each trimmed; unset, none.
 		boot := resolveWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": " system:serviceaccount:secrets:broker ,, other "})
 		if !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
 			t.Errorf("AccessAccounts = %v, want each comma-separated subject, of no named issuer", boot.AccessAccounts)
@@ -79,8 +70,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if unset := resolveWith(t, nil); unset.AccessAccounts != nil {
 			t.Errorf("unset: AccessAccounts = %v, want none", unset.AccessAccounts)
 		}
-		// Beside named issuers each entry names its issuer, as DISPATCH_PROJECT_REPOSITORY_READERS's
-		// do (serviceSubjects), and a token matches it only from that issuer.
 		const broker, named = "system:serviceaccount:secrets:broker", "cipher=https://first.example/id/CLUSTER,dispatch=https://second.example/id/CLUSTER"
 		withIssuers := func(accounts string) map[string]string {
 			return map[string]string{"DISPATCH_OIDC_ISSUER": named, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": accounts}
@@ -90,9 +79,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, withIssuers(broker), `DISPATCH_ACCESS_ACCOUNTS gives the entry "`+broker+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
 		refusedWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": broker + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
-		// Its reader: the access answers admit a service token whose subject it names, and refuse
-		// one it does not: while it names an entry, a token no entry names is a bearer Dispatch does
-		// not know there, as on every route.
 		if response := accessAccountsHeld(t, boot, broker); response.Code != http.StatusOK {
 			t.Errorf("the access answer to a named subject: %d %s, want 200", response.Code, response.Body.String())
 		}

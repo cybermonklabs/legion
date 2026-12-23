@@ -13,17 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// decisionConfig is the decision model the command bar asks before it answers, as
-// resolveDecisionModel checked it: the model's name (DISPATCH_DECISION_MODEL), the base URL of
-// its System One endpoint (DISPATCH_DECISION_MODEL_ENDPOINT) and the file holding the endpoint's
-// bearer (DISPATCH_DECISION_MODEL_TOKEN_FILE). Each is empty where the deployment set none.
 type decisionConfig struct {
 	Model     string
 	Endpoint  string
 	TokenFile string
 }
 
-// The endpoint and bearer file must be configured together. Boot does not open the file or contact the provider.
 func resolveDecisionModel(env settingValues, problems *settingProblems) decisionConfig {
 	cfg := decisionConfig{
 		Model:     strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL")),
@@ -52,15 +47,6 @@ func resolveDecisionModel(env settingValues, problems *settingProblems) decision
 	return cfg
 }
 
-// newDecider builds the decision model cfg names, or nil where there is none to build, which is
-// a server that boots and decides nothing rather than one that refuses to boot: no endpoint, no
-// model named, or a model the committed measurement does not hold (going.DecisionRecord), since
-// a model nobody measured is no decision model (R13). Each of those logs one line saying why. The
-// decider's token is the file's contents at the moment of each call (going.FileTokenSource), so a
-// file that is absent or empty fails that call as the decision model that cannot be reached
-// (api.ErrDecisionModelUnreachable) and never the boot. The line it logs for a decider names the
-// model, the endpoint's host and whether the record chose that model (going.Record.Chosen),
-// never a credential.
 func newDecider(cfg decisionConfig) *api.Decider {
 	switch {
 	case cfg.Endpoint == "" && cfg.Model == "":

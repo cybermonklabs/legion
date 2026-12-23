@@ -39,7 +39,6 @@ import (
 const receiverMigration = "20261211035406"
 
 // If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
 	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {

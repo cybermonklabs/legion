@@ -147,18 +147,8 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 	return difference, append(additions, members...)
 }
 
-// queryKeyUnknownCode is the code of a route's refusal of a query key it does not declare: its
-// body lists every key the route declares (declared), sorted, and its message names them (error).
-// A read at the cut of a route that answers no as_of reads this refusal.
 const queryKeyUnknownCode = "QUERY_KEY_UNKNOWN"
 
-// declaredKeysAdded holds other, this build's refusal of a query key its route does not declare,
-// to base, the previous release's refusal of the same read: other declares every key base
-// declares, in base's order, and each key it declares beside them is an addition, a key this
-// build's route reads that a deployed client may leave out, named by its JSON pointer. It then
-// writes base's keys in place of other's in other's list and in its message, so the comparison
-// holds every other member, the rest of the message among them, equal. It changes nothing where
-// either answer is not that refusal with a list of keys.
 func declaredKeysAdded(base, other any) (string, []string) {
 	baseRefusal, baseKeys, baseRefused := queryKeyRefusal(base)
 	otherRefusal, otherKeys, otherRefused := queryKeyRefusal(other)
@@ -184,9 +174,6 @@ func declaredKeysAdded(base, other any) (string, []string) {
 	return "", additions
 }
 
-// queryKeyRefusal is answer, decoded as JSON, as a refusal of an undeclared query key, with the
-// keys it declares, and false where it is no such refusal or its declared member is no list of
-// strings.
 func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 	refusal, isObject := answer.(map[string]any)
 	if !isObject || refusal["code"] != queryKeyUnknownCode {
@@ -457,7 +444,6 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			return questions
 		}(),
 		reads[6].key(): func() versionAnswer {
-			// A route that answers no as_of refuses it, naming every key it declares.
 			refusal := answer("application/json", `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session","key":"as_of","declared":["download","include","session"]}`)
 			refusal.status = http.StatusBadRequest
 			return refusal

@@ -64,7 +64,6 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
-	// Read once the process is gone: what it wrote before it exited is all there is.
 	attempt := func(commentID string) (state, intent string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -300,7 +299,6 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 }
 
 // If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
@@ -365,8 +363,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 
-	// The send SIGTERM cut off is made again by the successor, under the key the old process
-	// used, which the listener answers as a duplicate and hands over no second time.
 	sends := listener.sendCounts()
 	t.Logf("the sends the listener took: %v", sends)
 	for send, count := range sends {

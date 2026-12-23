@@ -891,8 +891,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "2s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
-		// Its reader is the seam main hands the router (api.Deps.BeforeDeliveryCommit), which
-		// every write that makes a delivery runs before it commits.
 		seamOf := func(t *testing.T, values map[string]string) func(context.Context, string, string) error {
 			t.Helper()
 			return appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).BeforeDeliveryCommit
@@ -917,12 +915,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			`DISPATCH_TEST_DELIVERY_COMMIT="1" (expected hold, rollback or unset)`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
 			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
-		// The rollback fails the write it is given, so that write rolls back.
 		rollback := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "rollback"})
 		if err := rollback(context.Background(), "comment", "c-1"); err == nil {
 			t.Error("rollback: the seam answered no error, so the write would commit")
 		}
-		// The hold returns once the request ends, with the request's own error.
 		hold := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "hold"})
 		ended, endRequest := context.WithCancel(context.Background())
 		endRequest()

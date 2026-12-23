@@ -588,8 +588,6 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	if got := migrateRead[int](t, db, receipt); got != 1 {
 		t.Fatalf("parent status repair receipts = %d after migrate, want 1", got)
 	}
-	// Wait for the release state, not a single database probe. The test
-	// context still bounds the command if the repair never becomes ready.
 	releaseResult(t, env, 0, "", "migrate", "wait")
 
 	migrateSQL(t, db, `

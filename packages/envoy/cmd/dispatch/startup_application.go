@@ -55,13 +55,6 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}
-	// This process's one shared LISTEN connection (configureWakes registers the loops' wakes and
-	// startStoreLoops the document rooms' room sync on it). It is built here, before the app
-	// context, because the server hears the relay's settle notices on it (api.Deps.Notices,
-	// through appContextOptions): a message create's and a Retry's wait for the relay's outcome
-	// answers within the second spec R5 asks (dispatch://INFRA-7343). The API registers its
-	// handler as routes.New builds the server, so prepareServer runs the hub after that line - a
-	// hub takes no registration once it runs.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {

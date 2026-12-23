@@ -112,8 +112,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		pathsMu.Unlock()
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}, seen: map[string]bool{}}
-	// Every kind a row records is one Dispatch's github_rate messages list (dispatchGitHubCallers),
-	// so no caller's calls ride under a kind the messages do not name.
 	t.Cleanup(func() {
 		for kind := range kinds.seen {
 			if !slices.Contains(dispatchGitHubCallers, kind) {

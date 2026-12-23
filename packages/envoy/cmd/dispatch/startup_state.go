@@ -78,21 +78,19 @@ type startupState struct {
 	fileStore                 files.Store
 	searchIndexesInBackground bool
 
-	signIn          *oidc.CodeFlow
-	people          *peoplestore.PgPeopleStore
-	signingKey      auth.SigningKeys
-	sessions        *peoplestore.PgSessionStore
-	requestIdentity identity.Identity
-	identityCache   *identity.Cache
-	broker          *events.Broker
-	documentService *docs.Service
-	specForm        api.SpecForm
-	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.VerifierSet
-	embedder        embed.Embedder
-	gitHubCalls     *githubrate.Counter
-	// githubRatePublications counts the github_rate messages the process publishes
-	// (githubRatePass).
+	signIn                 *oidc.CodeFlow
+	people                 *peoplestore.PgPeopleStore
+	signingKey             auth.SigningKeys
+	sessions               *peoplestore.PgSessionStore
+	requestIdentity        identity.Identity
+	identityCache          *identity.Cache
+	broker                 *events.Broker
+	documentService        *docs.Service
+	specForm               api.SpecForm
+	decisionStep           *docs.DecisionStep
+	serviceTokens          *oidc.VerifierSet
+	embedder               embed.Embedder
+	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions

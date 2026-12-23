@@ -49,8 +49,7 @@ type rateReading struct {
 	installations map[int64]readingHeld
 	listed        int
 	suspended     map[int64]struct{}
-	// scopes takes the installations of each answered list (githubRateScopes.listed); nil takes none.
-	scopes *githubRateScopes
+	scopes        *githubRateScopes
 }
 
 type readingHeld struct {

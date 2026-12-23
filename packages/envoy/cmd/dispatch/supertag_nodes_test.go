@@ -74,7 +74,6 @@ var closedSupertags = []string{
 }
 
 // If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	database := storetest.Open(t)

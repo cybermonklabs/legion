@@ -72,8 +72,6 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 			return err
 		}
 		defer db.Pool.Close()
-		// Finish unrelated concurrent index builds before taking the old
-		// snapshot. Only the deferred indexes should wait behind it.
 		if err := db.MigrateForServing(ctx); err != nil {
 			return err
 		}

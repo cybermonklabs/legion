@@ -182,12 +182,6 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
 	}
-	// The process's GitHub API use: every minute, one github_rate message for each scope of its
-	// set, quiet minutes included, on the notification stream (githubRatePass). It needs NATS and
-	// calls no GitHub. It runs past the process context, so the calls the HTTP drain and the
-	// intakes' stop make after the signal are in its final messages: main stops it once serving has
-	// stopped (stopGitHubRate), and its stop ends by the serving exit deadline (exitDeadline, zero
-	// on a boot return, which leaves githubrateevents.ShutdownGrace as the bound).
 	gitHubRateStopped := make(chan struct{})
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {
@@ -199,7 +193,6 @@ func (startup *startupState) startGitHubLoops() {
 				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).Run(rates)
 		}()
 	} else {
-		// No message takes what the counter's accumulator holds, so it takes nothing.
 		gitHubCalls.SetAccumulator(nil, false)
 		close(gitHubRateStopped)
 	}

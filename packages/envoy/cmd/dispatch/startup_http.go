@@ -125,7 +125,6 @@ func (state *startupState) prepareServer() {
 		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 		cancel()
 		waitIntakes()
-		// exitBoot's os.Exit skips main's deferred stop of the rate publisher.
 		state.stopGitHubRate()
 		state.exitBoot()
 	}
@@ -310,8 +309,6 @@ func (state *startupState) serve() {
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
-		// os.Exit skips main's deferred stop of the rate publisher: stop it here, within the exit
-		// deadline, so the calls of the drain and the last minute reach their messages.
 		state.stopGitHubRate()
 		os.Exit(1)
 	}

@@ -121,10 +121,6 @@ func (startup *startupState) configureRuntime() {
 		startup.exitBoot()
 	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
-	// What the process's github_rate messages carry (githubRatePass): every call the counter counts
-	// and every 304 it leaves out, by installation, caller kind, resource and status class, set
-	// before the first GitHub client is built so no call escapes it. Dispatch's holds come from its
-	// ledger of limits (ratelimit.Store), not from the counter's secondary-limit notes.
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
