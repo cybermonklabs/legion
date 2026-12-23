@@ -147,4 +147,48 @@ theorem transferWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n owe
 
 #print axioms transferWritesExactDrainRecord
 
+private theorem readCompletion {s next : NativeDrain.State} {f g : TimedFleet.State}
+    {p issue address} (step : NativeDrain.Step s f p (.complete issue address) next g) :
+    p = .dispatch ∧ g = f ∧ NativeDrain.InDrain s f issue ∧
+      ∃ effect receipt, NativeDrain.Open s issue address effect ∧
+        (s.rows issue).receipts address = some receipt ∧ receipt < (s.ledger f issue).epoch ∧
+        next = s.setRows issue ((s.rows issue).dispose address .completed) := by
+  cases step
+  exact ⟨rfl, rfl, by assumption, _, _, by assumption, by assumption, by assumption, rfl⟩
+
+/-- The first actual completion writes the same source's disposition and
+retains its earlier native receipt. This does not equate a start send with
+the user-visible worker turn. -/
+theorem completionWritesExactDrainRecord {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (stamp : OpaqueModeDrain.Effect) (row : Issue)
+    (label : r.event n = .drain (.complete key.issue (NativeDrain.address stamp)))
+    (known : (world (r.state n)).dispatch.issues key.issue = some row)
+    (sameKey : row.key key.issue = key)
+    (sameEpoch : row.modeEpoch = ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch)
+    (source : ((r.state n).native.drain.rows key.issue).effects (NativeDrain.address stamp) = some stamp)
+    (old : stamp.epoch < ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch) :
+    NativeRecoveryDrainAt r n key stamp .completed := by
+  let s := r.state n
+  let t := r.state (n+1)
+  let address := NativeDrain.address stamp
+  have step := r.nativeStepAt n _ label (by intro action impossible; cases impossible)
+  obtain ⟨owner, fleetEq, ⟨_, oldMode, target, phase⟩, effect, receipt, pending, actual, beforeFence, changed⟩ :=
+    readCompletion step.drainEffect
+  have exactEffect : stamp = effect := Option.some.inj (source.symm.trans pending.1)
+  subst effect
+  have afterEpoch : (t.native.drain.ledger t.fleet key.issue).epoch =
+      (s.native.drain.ledger s.fleet key.issue).epoch := by rw [fleetEq, changed]; rfl
+  have afterPhase : (t.native.drain.ledger t.fleet key.issue).phase =
+      (s.native.drain.ledger s.fleet key.issue).phase := by rw [fleetEq, changed]; rfl
+  have saved : (t.native.drain.rows key.issue).effects address = some stamp := by
+    rw [changed]
+    simpa [address, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put] using source
+  have written : (t.native.drain.rows key.issue).dispositions address = some .completed := by
+    rw [changed]
+    simp [address, NativeDrain.State.setRows, NativeDrain.Rows.dispose, put]
+  exact ⟨⟨owner, label⟩, row, oldMode, target, known, sameKey, sameEpoch, phase, old, source,
+    pending.2.2.1, afterEpoch, afterPhase, saved, written, receipt, actual, beforeFence⟩
+
+#print axioms completionWritesExactDrainRecord
+
 end Engine.V7.Contracts.Proofs.R9ARecovery

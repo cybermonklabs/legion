@@ -236,18 +236,35 @@ private theorem historyAt (r : Runner Original) (n : Nat) : ActionHistory (world
     rw [((r.senderMoveAt n a).mp tag).2.1]
     exact unchanged rfl rfl rfl
 
+private theorem rowPersistsBetween {α : Type} {table : Nat → Table Nat α}
+    (history : ∀ n, RowPersists (table n) (table (n+1))) (n m id : Nat)
+    (order : n ≤ m) (value : α) (stored : table n id = some value) : table m id = some value := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le order
+  clear order
+  induction k with
+  | zero => simpa only [Nat.add_zero] using stored
+  | succ k ih => exact history (n+k) id value ih
+
+/-- A drain consumes the typed action, not the exact authored payload. -/
+theorem authoredDecisionPersists (r : Runner Original) (n m id : Nat) (later : n ≤ m)
+    (decision : AuthoredDecision) (saved : (world (r.state n)).agents.decisions id = some decision) :
+    (world (r.state m)).agents.decisions id = some decision :=
+  rowPersistsBetween (fun k => (historyAt r k).1) n m id later decision saved
+
+theorem authoredAskPersists (r : Runner Original) (n m id : Nat) (later : n ≤ m)
+    (ask : PersonAsk) (saved : (world (r.state n)).agents.personAskIntents id = some ask) :
+    (world (r.state m)).agents.personAskIntents id = some ask :=
+  rowPersistsBetween (fun k => (historyAt r k).2.1) n m id later ask saved
+
+#print axioms authoredDecisionPersists
+#print axioms authoredAskPersists
+
 private theorem authoredAtBoth {α : Type} {table : Nat → Table Nat α}
     (history : ∀ n, RowPersists (table n) (table (n+1))) (n m id : Nat) {a b : α}
     (first : table n id = some a) (second : table m id = some b) : a = b := by
-  have later (j l : Nat) (after : j ≤ l) (v : α) (known : table j id = some v) : table l id = some v := by
-    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
-    clear after
-    induction k with
-    | zero => simpa only [Nat.add_zero] using known
-    | succ k ih => exact history (j+k) id v ih
   rcases Nat.le_total n m with order | order
-  · exact Option.some.inj ((later n m order a first).symm.trans second)
-  · exact Option.some.inj (first.symm.trans (later m n order b second))
+  · exact Option.some.inj ((rowPersistsBetween history n m id order a first).symm.trans second)
+  · exact Option.some.inj (first.symm.trans (rowPersistsBetween history m n id order b second))
 
 /-- Replay and unrelated engine work preserve both the exact authored payload
 and the Dispatch record of its accepted decision. -/

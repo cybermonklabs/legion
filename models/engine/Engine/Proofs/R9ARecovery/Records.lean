@@ -14,6 +14,7 @@ import Engine.Proofs.R9ARecovery.AskService
 import Engine.Proofs.R9ARecovery.WorkerOutcome
 import Engine.Proofs.R9ARecovery.DrainOutcome
 import Engine.Proofs.R9ARecovery.DecisionAuthority
+import Engine.Proofs.R9ARecovery.ReleaseExit
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
