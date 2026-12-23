@@ -177,7 +177,7 @@ private theorem configuredAt (r : Runner Original) (limits : Limits)
     (initial : (r.state 0).native.limits = some limits) (n : Nat) : (r.state n).native.limits = some limits :=
   (r.configurationIsImmutable n).trans initial
 
-private theorem composedWindow {r : Runner Original} {n i : Nat} {limits : Limits}
+theorem composedWindow {r : Runner Original} {n i : Nat} {limits : Limits}
     (initial : (r.state 0).native.limits = some limits) (address : NativeDrain.Addr) (mode : OpaqueModeDrain.Mode)
     (notGrant : ∀ generation, address.1 ≠ .admissionGrant generation)
     (active : ((r.state n).native.drain.ledger (timed (r.state n)) i).phase = .active mode)
@@ -272,5 +272,6 @@ theorem pendingReadyTerminalKeepsStamp (r : Runner Original) (boot : Boots r) (l
     (pendingTerminalHasNoNativeReceipt r boot configured n id req sent pending) disposition
 
 #print axioms pendingReadyTerminalKeepsStamp
+#print axioms composedWindow
 
 end Engine.V7.Contracts.Proofs.R9
