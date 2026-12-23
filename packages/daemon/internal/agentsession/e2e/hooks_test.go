@@ -28,6 +28,7 @@ type hookCommand struct {
 	Type          string   `json:"type"`
 	Command       string   `json:"command"`
 	Args          []string `json:"args,omitempty"`
+	Timeout       float64  `json:"timeout,omitempty"`
 	Placement     string   `json:"legionPlacement,omitempty"`
 	ToolProcesses bool     `json:"legionToolProcesses,omitempty"`
 }
@@ -57,6 +58,7 @@ func (r *rig) hookConfig(groups hookGroups, extra string) {
 }
 
 func TestHookBlocks(t *testing.T) {
+	const timeout = time.Second
 	forEachMode(t, func(t *testing.T, m mode) {
 		for _, kind := range []string{"deny-path", "crash", "badjson", "json-exit1", "sleep", "missing"} {
 			t.Run(kind, func(t *testing.T) {
@@ -75,8 +77,11 @@ func TestHookBlocks(t *testing.T) {
 				case "json-exit1":
 					want = "failed: it exited 1"
 				case "sleep":
-					cmd.Args = append(cmd.Args, "40")
-					want = "timed out after 30s"
+					// The hooks package checks the default 30-second cap. Here the
+					// live driver and executor must honor a shorter configured budget.
+					cmd.Args = append(cmd.Args, "5")
+					cmd.Timeout = timeout.Seconds()
+					want = "timed out after " + timeout.String()
 				case "missing":
 					cmd.Command = filepath.Join(r.dir, "not-installed")
 					want = "failed: it did not start: fork/exec " + cmd.Command
@@ -88,13 +93,17 @@ func TestHookBlocks(t *testing.T) {
 				if end := c.prompt(sid, "hook-write", "").wait(t, time.Minute); end.Code != string(event.CodeDone) {
 					t.Fatalf("turn ended %s, want done", end.Code)
 				}
-				checkHookDenied(t, r, sid, "x.txt", want, kind == "sleep")
+				var budget time.Duration
+				if kind == "sleep" {
+					budget = timeout
+				}
+				checkHookDenied(t, r, sid, "x.txt", want, budget)
 			})
 		}
 	})
 }
 
-func checkHookDenied(t *testing.T, r *rig, sid uuid.UUID, name, want string, timeout bool) {
+func checkHookDenied(t *testing.T, r *rig, sid uuid.UUID, name, want string, timeout time.Duration) {
 	t.Helper()
 	if _, err := os.Stat(filepath.Join(r.workDir, "guarded", name)); !os.IsNotExist(err) {
 		t.Fatalf("guarded/%s exists or stat failed: %v", name, err)
@@ -131,10 +140,10 @@ func checkHookDenied(t *testing.T, r *rig, sid uuid.UUID, name, want string, tim
 		if err := conn.QueryRow(r.ctx, `SELECT count(DISTINCT xmin::text) FROM events WHERE session_id=$1 AND seq IN ($2,$3)`, sid, fact.Seq, result.Seq).Scan(&transactions); err != nil || transactions != 1 {
 			t.Fatalf("hook and refusal occupied %d transactions: %v", transactions, err)
 		}
-		if timeout {
+		if timeout != 0 {
 			reply := ofKind(evs, event.KindModelReply)[0]
-			if elapsed := result.At.Sub(reply.At); elapsed < 30*time.Second || elapsed > 33*time.Second {
-				t.Errorf("refusal committed %s after model reply; want 30–33s", elapsed)
+			if elapsed := result.At.Sub(reply.At); elapsed < timeout || elapsed > timeout+3*time.Second {
+				t.Errorf("refusal committed %s after model reply; want %s–%s", elapsed, timeout, timeout+3*time.Second)
 			}
 		}
 		for _, req := range r.model.requests(t) {
@@ -294,7 +303,7 @@ func TestHookWorkspaceBinding(t *testing.T) {
 
 		sid := r.session(c)
 		c.prompt(sid, "hook-write", "").wait(t, time.Minute)
-		checkHookDenied(t, r, sid, "x.txt", "which this hook guards", false)
+		checkHookDenied(t, r, sid, "x.txt", "which this hook guards", 0)
 		_, err = c.conn.CallExtension(c.ctx, legionacp.MethodWorkspace, legionacp.WorkspaceParams{
 			SessionID: sid.String(), DeliveryID: "wrong-workspace", Reason: legionacp.WorkspacePause,
 			Workspace: &legionacp.WorkspaceRef{ExecutorID: executorID, Dir: claimed},
@@ -379,7 +388,7 @@ func TestChildKeepsParentHooks(t *testing.T) {
 		r.start(r.driverRole())
 		r.waitTurnEnd(child, 1)
 		for _, file := range []string{"x.txt", "y.txt"} {
-			checkHookDenied(t, r, child, file, "which this hook guards", false)
+			checkHookDenied(t, r, child, file, "which this hook guards", 0)
 		}
 		for _, ev := range ofKind(r.events(child), event.KindHookRan) {
 			h := decode[event.HookRan](t, ev)
