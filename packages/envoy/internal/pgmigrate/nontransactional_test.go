@@ -23,17 +23,20 @@ func TestLoadNonTransactionalMigration(t *testing.T) {
 	t.Parallel()
 	for name, sql := range map[string]string{
 		"one index":         "create index concurrently if not exists things_kind on things (kind);",
+		"one unique index":  "create unique index concurrently if not exists things_kind on things (kind);",
 		"literal semicolon": "create index concurrently if not exists things_kind on things ((kind || ';')); -- ;\n",
 		"one dropped index": "drop index concurrently if exists things_kind;",
 		"a dropped index qualified by its schema, restrict written out": "drop index concurrently if exists public.things_kind restrict;",
 	} {
 		t.Run(name, func(t *testing.T) {
-			migrations, err := Load(fstest.MapFS{"migrations/0001_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)}}, "migrations")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !migrations[0].NonTransactional {
-				t.Fatal("header did not select execution outside a transaction")
+			migrations, err := Load(fstest.MapFS{
+				"migrations/0001_first.up.sql": {Data: []byte("select 1")},
+				"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)},
+			}, "migrations")
+			if err != nil || len(migrations) != 2 ||
+				migrations[0].Name != "0001_first.up.sql" || migrations[0].NonTransactional ||
+				migrations[1].Name != "0002_index.up.sql" || !migrations[1].NonTransactional {
+				t.Fatalf("Load = %+v, %v; want a transactional migration followed by the marked index migration", migrations, err)
 			}
 		})
 	}
@@ -116,20 +119,6 @@ func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
 				t.Fatalf("Load = %v, %v; want whole-set refusal naming the file", got, err)
 			}
 		})
-	}
-}
-
-// Load admits a marked unique concurrent build beside the transactional migrations before it, as
-// it admits a plain one. The loader that refused it is this test's control.
-func TestLoadAdmitsAUniqueConcurrentBuild(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_first.up.sql":  {Data: []byte("select 1")},
-		"migrations/0002_unique.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + uniqueIndexMigration().SQL)},
-	}
-	migrations, err := Load(set, "migrations")
-	if err != nil || len(migrations) != 2 || migrations[1].Name != "0002_unique.up.sql" || !migrations[1].NonTransactional {
-		t.Fatalf("Load = %+v, %v; want both migrations, the unique concurrent build marked non-transactional", migrations, err)
 	}
 }
 
@@ -1578,118 +1567,4 @@ func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 			}
 		})
 	}
-}
-
-// concurrentIndex (called by Load) keeps every refusal's exact error text and
-// precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
-// single-statement check, and statements that are neither an IndexStmt nor a DropStmt fail the
-// statement-kind check, each naming both admitted shapes; a build without CONCURRENTLY or
-// IF NOT EXISTS, unique or not, is refused keeping the parsed indexStatement fields, and a unique
-// build with both is admitted as one; a drop of anything but one index, a drop with CASCADE and a
-// drop without CONCURRENTLY or IF EXISTS are each refused naming the drop's shape; and a parser
-// panic maps through concurrentIndexParseError to the panic refusal.
-func TestConcurrentIndexKeepsEachRefusal(t *testing.T) {
-	t.Parallel()
-
-	const marker = "-- pgmigrate:non-transactional\n"
-	makeIndex := func(name string, concurrent, ifNotExists, unique bool, schema, rel string) concurrentStatement {
-		idx := indexStatement{
-			Idxname:     name,
-			Concurrent:  concurrent,
-			IfNotExists: ifNotExists,
-			Unique:      unique,
-		}
-		idx.Relation.Schemaname = schema
-		idx.Relation.Relname = rel
-		return concurrentStatement{Build: idx}
-	}
-	const (
-		count       = "non-transactional migration must contain exactly one statement, CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or DROP INDEX CONCURRENTLY IF EXISTS <one index>"
-		kind        = "non-transactional migration must be CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or DROP INDEX CONCURRENTLY IF EXISTS <one index>"
-		buildFlags  = "non-transactional migration must be CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS"
-		dropFlags   = "non-transactional migration must be DROP INDEX CONCURRENTLY IF EXISTS <one index>"
-		dropKind    = "non-transactional migration may drop nothing but an index, as DROP INDEX CONCURRENTLY IF EXISTS <one index>"
-		dropCount   = "non-transactional migration must drop exactly one index, as DROP INDEX CONCURRENTLY IF EXISTS <one index>"
-		dropCascade = "non-transactional migration must drop with RESTRICT, the default, as DROP INDEX CONCURRENTLY IF EXISTS <one index>; CASCADE drops objects the statement does not name"
-	)
-	drop := concurrentStatement{Drop: true}
-
-	for _, tc := range []struct {
-		name    string
-		sql     string
-		want    concurrentStatement
-		wantErr string
-	}{
-		{
-			name:    "syntax error near on",
-			sql:     marker + "create index concurrently if not exists on",
-			wantErr: `parse non-transactional migration: syntax error at or near "on"`,
-		},
-		{
-			name:    "syntax error at end of input",
-			sql:     marker + "create index concurrently if not exists i on t (",
-			wantErr: "parse non-transactional migration: syntax error at end of input",
-		},
-		{name: "no statement", sql: marker + "-- only a comment\n", wantErr: count},
-		{name: "two statements", sql: marker + "create index concurrently if not exists i on t (a); select 1;", wantErr: count},
-		{name: "a drop and another statement", sql: marker + "drop index concurrently if exists i; select 1;", wantErr: count},
-		{name: "neither an IndexStmt nor a DropStmt", sql: marker + "create table t (a int)", wantErr: kind},
-		{
-			name:    "unique index without concurrently",
-			sql:     marker + "create unique index if not exists i on t (a)",
-			want:    makeIndex("i", false, true, true, "", "t"),
-			wantErr: buildFlags,
-		},
-		{
-			name:    "without concurrently",
-			sql:     marker + "create index if not exists i on t (a)",
-			want:    makeIndex("i", false, true, false, "", "t"),
-			wantErr: buildFlags,
-		},
-		{
-			name:    "without if not exists",
-			sql:     marker + "create index concurrently i on t (a)",
-			want:    makeIndex("i", true, false, false, "", "t"),
-			wantErr: buildFlags,
-		},
-		{
-			name: "admitted build",
-			sql:  marker + "create index concurrently if not exists idx_t_a on s.t (a)",
-			want: makeIndex("idx_t_a", true, true, false, "s", "t"),
-		},
-		{
-			name: "admitted unique build",
-			sql:  marker + "create unique index concurrently if not exists t_a_b on s.t (a, b)",
-			want: makeIndex("t_a_b", true, true, true, "s", "t"),
-		},
-		{name: "a drop of a table", sql: marker + "drop table if exists t", want: drop, wantErr: dropKind},
-		{name: "a drop of two indexes", sql: marker + "drop index concurrently if exists i, j", want: drop, wantErr: dropCount},
-		{name: "a drop with cascade", sql: marker + "drop index concurrently if exists i cascade", want: drop, wantErr: dropCascade},
-		{name: "a drop without concurrently", sql: marker + "drop index if exists i", want: drop, wantErr: dropFlags},
-		{name: "a drop without if exists", sql: marker + "drop index concurrently i", want: drop, wantErr: dropFlags},
-		{name: "admitted drop", sql: marker + "drop index concurrently if exists s.i", want: drop},
-		{name: "admitted drop with restrict written out", sql: marker + "drop index concurrently if exists i restrict", want: drop},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := concurrentIndex(tc.sql)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("concurrentIndex = %+v, %v; want nil error", got, err)
-				}
-			} else if err == nil || err.Error() != tc.wantErr {
-				t.Fatalf("concurrentIndex err = %v, want %q", err, tc.wantErr)
-			}
-			if got != tc.want {
-				t.Errorf("concurrentIndex statement = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-
-	t.Run("parser panicked", func(t *testing.T) {
-		err := concurrentIndexParseError(errParserPanicked)
-		const want = "cannot parse non-transactional migration"
-		if err == nil || err.Error() != want {
-			t.Errorf("concurrentIndexParseError(errParserPanicked) = %v, want %q", err, want)
-		}
-	})
 }

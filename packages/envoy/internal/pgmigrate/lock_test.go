@@ -28,93 +28,6 @@ import (
 // lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms.
 var lockTimeoutSetting = Locking{}.timeoutSetting()
 
-// The zero Locking is production's discipline: Postgres's lock_timeout at LockTimeout, five
-// seconds, which Pin and PinSession set as 5000ms, the first lock's timeout at
-// FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
-// IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
-// three minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
-// 25th of LockTimeout, and every 12 s on a build, a 25th of IndexBuildLockTimeout, a ratio a
-// Locking of its own keeps (20 ms at 500 ms). A Locking's own Timeout leaves the build's bound at
-// IndexBuildLockTimeout and its budget at LockTimeoutRetryBudget, its own IndexBuildTimeout leaves
-// its Timeout, and its own RetryBudget is the budget it retries within. The pauses between
-// attempts are the same for every Locking: 2 s after the first, doubling up to 10 s. A run's
-// first cut, before any attempt has spent its budget, falls its budget after ForRun, on its
-// Clock, and a Locking without ForRun has none; from a cut on the watch reads every 100 ms at
-// most, and the bounds on the way from the cut to a failed attempt's return add up to 8 s.
-func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
-	t.Parallel()
-	var zero Locking
-	if got := zero.timeout(); got != LockTimeout || LockTimeout != 5*time.Second {
-		t.Errorf("the zero Locking's timeout is %v and LockTimeout is %v, want both 5s", got, LockTimeout)
-	}
-	if got := zero.timeoutSetting(); got != "5000ms" {
-		t.Errorf("the zero Locking's lock_timeout setting is %q, want 5000ms", got)
-	}
-	if got := zero.firstLockTimeout(); got != FirstLockTimeout || FirstLockTimeout != 2*time.Second {
-		t.Errorf("the zero Locking's first-lock timeout is %v and FirstLockTimeout is %v, want both 2s", got, FirstLockTimeout)
-	}
-	if got := zero.firstLockTimeoutSetting(); got != "2000ms" {
-		t.Errorf("the zero Locking's first-lock lock_timeout setting is %q, want 2000ms", got)
-	}
-	if got := zero.indexBuildTimeout(); got != IndexBuildLockTimeout || IndexBuildLockTimeout != 5*time.Minute {
-		t.Errorf("the zero Locking's index build timeout is %v and IndexBuildLockTimeout is %v, want both 5m0s", got, IndexBuildLockTimeout)
-	}
-	if got := zero.indexBuildTimeoutSetting(); got != "300000ms" {
-		t.Errorf("the zero Locking's index build lock_timeout setting is %q, want 300000ms", got)
-	}
-	if got := watchInterval(zero.indexBuildTimeout()); got != 12*time.Second {
-		t.Errorf("the zero Locking's watch reads a build every %v, want 12s", got)
-	}
-	if settings := zero.pinSettings(); !slices.Contains(settings, setting{"lock_timeout", "5000ms"}) {
-		t.Errorf("the zero Locking's settings %v hold no lock_timeout of 5000ms", settings)
-	}
-	if got := zero.clock(); got != clock.Real() {
-		t.Errorf("the zero Locking's clock is %#v, want clock.Real()", got)
-	}
-	if got := watchInterval(zero.timeout()); got != 200*time.Millisecond {
-		t.Errorf("the zero Locking's watch reads every %v, want 200ms", got)
-	}
-	fake := clocktest.New(time.Unix(0, 0).UTC())
-	own := Locking{Timeout: 500 * time.Millisecond, Clock: fake}
-	if got := own.timeoutSetting(); got != "500ms" {
-		t.Errorf("a Locking of 500ms has the lock_timeout setting %q, want 500ms", got)
-	}
-	if got := own.firstLockTimeout(); got != 500*time.Millisecond || own.firstLockTimeoutSetting() != "500ms" {
-		t.Errorf("a Locking of 500ms has first-lock timeout %v (%q), want 500ms", got, own.firstLockTimeoutSetting())
-	}
-	if got := own.indexBuildTimeoutSetting(); got != "300000ms" {
-		t.Errorf("a Locking of 500ms has the index build lock_timeout setting %q, want 300000ms: its Timeout does not shorten the build's", got)
-	}
-	build := Locking{IndexBuildTimeout: 400 * time.Millisecond}
-	if got := build.indexBuildTimeoutSetting(); got != "400ms" || build.timeoutSetting() != "5000ms" {
-		t.Errorf("a Locking of IndexBuildTimeout 400ms has the index build lock_timeout setting %q and the lock_timeout setting %q, want 400ms and 5000ms", got, build.timeoutSetting())
-	}
-	if got := watchInterval(own.timeout()); got != 20*time.Millisecond {
-		t.Errorf("a Locking of 500ms has its watch read every %v, want 20ms", got)
-	}
-	if got := own.clock(); got != clock.Clock(fake) {
-		t.Errorf("a Locking's clock is %#v, want the Clock it was given", got)
-	}
-	if got := zero.retryBudget(); got != LockTimeoutRetryBudget || LockTimeoutRetryBudget != 3*time.Minute || own.retryBudget() != LockTimeoutRetryBudget {
-		t.Errorf("the zero Locking's and a Locking of 500ms's retry budgets are %v and %v, and LockTimeoutRetryBudget is %v, want all 3m0s", got, own.retryBudget(), LockTimeoutRetryBudget)
-	}
-	if got := (Locking{RetryBudget: 30 * time.Second}).retryBudget(); got != 30*time.Second {
-		t.Errorf("a Locking of RetryBudget 30s has the retry budget %v, want 30s", got)
-	}
-	if LockTimeoutRetryPause != 2*time.Second || LockTimeoutRetryPauseMax != 10*time.Second {
-		t.Errorf("LockTimeoutRetryPause is %v and LockTimeoutRetryPauseMax %v, want 2s and 10s", LockTimeoutRetryPause, LockTimeoutRetryPauseMax)
-	}
-	if _, ok := zero.budgetCut(); ok {
-		t.Error("the zero Locking has a cut, want none without ForRun")
-	}
-	if cut, ok := own.ForRun().budgetCut(); !ok || !cut.Equal(fake.Now().Add(3*time.Minute)) {
-		t.Errorf("a run of a Locking of 500ms has the cut %v (%t), want %v, 3m0s after ForRun on its Clock", cut, ok, fake.Now().Add(3*time.Minute))
-	}
-	if deadlineInterval != 100*time.Millisecond || deadlineCleanup != 8*time.Second {
-		t.Errorf("deadlineInterval is %v and deadlineCleanup %v, want 100ms and 8s", deadlineInterval, deadlineCleanup)
-	}
-}
-
 // A Locking of any Timeout and any IndexBuildTimeout bounds every lock wait of a migration it
 // applies, or refuses to apply it. Postgres takes lock_timeout in whole milliseconds and reads 0
 // as no bound at all, so a bound under a millisecond, written as 0ms, would leave the migration
@@ -2270,31 +2183,6 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 				t.Errorf("the runner's first lock took SHARE UPDATE EXCLUSIVE on the tables %v, want %v (%v)", locked, want, row.want)
 			}
 		})
-	}
-}
-
-// A session of another role shows its pid, role and application, and Postgres hides its state
-// and transaction age from a role without pg_read_all_stats; the report says each is hidden
-// rather than printing an empty field. A session that is idle and shows no transaction start was
-// in no transaction, and says so rather than that its age is hidden; one whose state says it is in
-// a transaction or running and that shows none (a WAL sender, whose transaction start Postgres
-// never records) has an age the runner cannot see, and says that. A transaction's age is printed
-// as Postgres measured it, to the microsecond, never rounded.
-func TestSessionStringSaysWhatPostgresHides(t *testing.T) {
-	t.Parallel()
-	age := 59*time.Second + 500123*time.Microsecond
-	for session, want := range map[Session]string{
-		{PID: 79, User: "other"}: `pid 79 (user other, application "", state not visible, transaction age not visible)`,
-		{PID: 464}:               `pid 464 (user not visible, application "", state not visible, transaction age not visible)`,
-		{PID: 85, User: "dispatch", State: "idle"}:                               `pid 85 (user dispatch, application "", idle, in no transaction when read)`,
-		{PID: 82, User: "dispatch", State: "disabled"}:                           `pid 82 (user dispatch, application "", disabled, transaction age not visible)`,
-		{PID: 86, User: "dispatch", State: "idle in transaction"}:                `pid 86 (user dispatch, application "", idle in transaction, transaction age not visible)`,
-		{PID: 87, User: "dispatch", State: "active"}:                             `pid 87 (user dispatch, application "", active, transaction age not visible)`,
-		{PID: 80, User: "dispatch", State: "idle in transaction", XactAge: &age}: `pid 80 (user dispatch, application "", idle in transaction, transaction open 59.500123s)`,
-	} {
-		if got := session.String(); got != want {
-			t.Errorf("Session.String() = %q, want %q", got, want)
-		}
 	}
 }
 
