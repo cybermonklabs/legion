@@ -162,9 +162,11 @@ function checkout(
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
     "lib/daemon-go-job-run.sh",
+    "lib/daemon-go-job-envoy.py",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
     "lib/report-port.sh",
+    "lib/daemon-go-skip-report.jq",
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
   }
@@ -174,8 +176,12 @@ function checkout(
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/fetch-ci-tool.sh",
+    ".github/scripts/go_name_lists.py",
+    ".github/scripts/go_build_tags.py",
     ".github/scripts/postgres-service-settings.sh",
     "bazel/postgres/BUILD.bazel",
+    "bazel/bazel_patterns.py",
+    "packages/envoy/scripts/database-skips.sh",
   ]) {
     mkdirSync(dirname(join(repo, file)), { recursive: true });
     copyFileSync(join(root, file), join(repo, file));
@@ -3055,9 +3061,9 @@ esac
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
 });
 
-function artifactJob(guardSeconds?: string) {
+function artifactJob(files: Record<string, string> = {}, guardSeconds?: string) {
   const dir = scratch();
-  const repo = checkout(dir);
+  const repo = checkout(dir, files);
   const bin = join(dir, "bin");
   const fixture = join(dir, "remote");
   mkdirSync(bin);
@@ -3112,14 +3118,19 @@ esac
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
-  const step = (out: string, env: Record<string, string> = {}, tests = "TestArtifact") =>
+  const step = (
+    out: string,
+    env: Record<string, string> = {},
+    tests = "TestArtifact",
+    selection = "packages/daemon:./internal/intake"
+  ) =>
     client(
       repo,
       [
         "--ref",
         "HEAD",
         "--step",
-        `packages/daemon:./internal/intake:${tests}`,
+        `${selection}:${tests}`,
         "--session",
         "abc",
         "--session-title",
@@ -3135,7 +3146,7 @@ esac
       },
       guardSeconds
     );
-  return { dir, bin, fixture, step };
+  return { dir, bin, fixture, repo, step };
 }
 
 test("the client downloads the verdict once when the first Job read is Complete", () => {
@@ -3148,7 +3159,7 @@ test("the client downloads the verdict once when the first Job read is Complete"
 });
 
 test("a gcloud download that ignores TERM times out as a missing verdict", () => {
-  const { dir, step } = artifactJob("45");
+  const { dir, step } = artifactJob({}, "45");
   const out = join(dir, "out");
   const blocked = join(dir, "blocked-log");
   expect(Bun.spawnSync(["mkfifo", blocked]).exitCode).toBe(0);
@@ -3327,6 +3338,316 @@ test("the client fails a step whose exit code is nonzero though its test passed"
   expect(broken.exitCode).toBe(1);
   expect(broken.stdout.toString()).toContain("VERDICT fail");
 });
+
+test.each([
+  ["unallowed subtest", "TestArtifact/database", 4, false],
+  ["allowed test", "TestPrioritiesReadTimeOnTheClock", 0, false],
+  ["allowed test in a whole package", "TestPrioritiesReadTimeOnTheClock", 0, true],
+  ["opt-in test", "TestOptInCorpus", 4, false],
+  ["tested-tree allowance", "TestAllowedOnlyByTheTestedTree", 0, false],
+  ["test also selected by CI", "TestOptInCorpus", 4, false],
+  ["missing skip detail", "TestPrioritiesReadTimeOnTheClock", 3, false],
+  ["skip before a repeated pass", "TestArtifact/database", 4, false],
+  ["evaluated opt-in selector", "TestOptInCorpus", 4, false],
+  ["skip-only report with different wording", "TestPrioritiesReadTimeOnTheClock", 4, false],
+  ["missing disposition", "TestPrioritiesReadTimeOnTheClock", 3, false],
+  ["substituted subtest", "TestArtifact/database", 3, false],
+  ["stale whole-package allowance", "TestPrioritiesReadTimeOnTheClock", 1, true],
+  ["allowance outside a race build", "TestPrioritiesReadTimeOnTheClock", 0, true],
+  ["stale allowance in a race build", "TestPrioritiesReadTimeOnTheClock", 1, true],
+  ["whole-package opt-in", "TestOptInCorpus", 0, true],
+  ["normalized Envoy directory", "TestArtifact/database", 4, false],
+] as const)(
+  "the client judges an Envoy %s using CI's database skip rule",
+  (scenario, skipped, code, whole) => {
+    const packageDir = "./internal/dispatch/api";
+    const Package = "github.com/sjawhar/envoy/internal/dispatch/api";
+    const checker = "packages/envoy/scripts/database-skips.sh";
+    const policy = readFileSync(join(root, checker), "utf8");
+    const skipOnly = scenario === "skip-only report with different wording";
+    const race =
+      scenario === "allowance outside a race build" ||
+      scenario === "stale allowance in a race build";
+    const fixturePolicy =
+      scenario === "allowed test in a whole package" ||
+      scenario === "whole-package opt-in" ||
+      scenario === "allowance outside a race build"
+        ? policy.replace(/^EXPECTED_SKIPS='([^']*)'/m, (_, rows: string) => {
+            const selected = rows
+              .split("\n")
+              .filter(
+                (row) =>
+                  !row.startsWith(`${Package} `) ||
+                  row.startsWith(`${Package} ${skipped} `) ||
+                  row.startsWith(`${Package} TestSearchLatencyOnCorpus `) ||
+                  (race &&
+                    row.startsWith(
+                      `${Package} TestAnAppendWaitsAtMostOneFillBatchWithThePairStored `
+                    ))
+              );
+            return `EXPECTED_SKIPS='${selected.join("\n")}'`;
+          })
+        : policy;
+    const { dir, fixture, repo, step } = artifactJob({
+      "packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.24\n",
+      "packages/envoy/internal/dispatch/api/ordinary_only_test.go":
+        '//go:build !race\n\npackage api\nimport "testing"\nfunc TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {}\n',
+      "packages/envoy/internal/dispatch/api/bench.bzl": `${scenario === "evaluated opt-in selector" ? 'BENCH_ARGS = ["-test.run"] + ["^$$"]' : 'BENCH_ARGS = ["-test.run", "^$$"]'}\nOPT_IN_TAGS = ["manual", "ci-excluded"]\n`,
+      "packages/envoy/internal/dispatch/api/BUILD.bazel": `
+load(":bench.bzl", "BENCH_ARGS", "OPT_IN_TAGS")
+
+OPT_IN = ["TestOptInCorpus", "TestSearchLatencyOnCorpus"]
+go_test(name = "api_test", args = ["-test.skip", anchored(OPT_IN)])
+go_test_part(name = "api_bench", of = "api_test", args = BENCH_ARGS)
+go_test_part(
+    name = "api_corpus_measurement_test",
+    of = "api_test",
+    args = ["-test.run", anchored(OPT_IN)],
+    tags = OPT_IN_TAGS,
+)
+${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", of = "api_test", args = ["-test.run", anchored(OPT_IN)])' : ""}
+`,
+      [checker]:
+        scenario === "tested-tree allowance"
+          ? fixturePolicy.replace("TestPrioritiesReadTimeOnTheClock", skipped)
+          : fixturePolicy,
+    });
+    const goLog = join(dir, "go.log");
+    const tests = skipOnly
+      ? [skipped]
+      : skipped.includes("/")
+        ? ["TestArtifact"]
+        : ["TestArtifact", skipped];
+    const events = [
+      { Action: "start" },
+      ...(skipOnly ? [] : [{ Action: "run", Test: "TestArtifact" }]),
+      { Action: "run", Test: skipped },
+      { Action: "output", Test: skipped, Output: "    api_test.go:7: fixture is unavailable\n" },
+      { Action: "skip", Test: skipped },
+      ...(scenario === "skip before a repeated pass"
+        ? [
+            { Action: "run", Test: skipped },
+            { Action: "output", Test: skipped, Output: "    api_test.go:7: fixture came back\n" },
+            { Action: "pass", Test: skipped },
+          ]
+        : []),
+      ...(skipOnly ? [] : [{ Action: "pass", Test: "TestArtifact" }]),
+      { Action: "pass" },
+    ];
+    const listing = join(dir, "list.log");
+    const inventory = [
+      { Action: "start" },
+      ...tests.map((name) => ({ Action: "output", Output: `${name}\n` })),
+      { Action: "pass" },
+    ];
+    for (const [file, records] of [
+      [goLog, events],
+      [listing, inventory],
+    ] as const) {
+      writeFileSync(
+        file,
+        `${records.map((event) => JSON.stringify({ Package, ...event })).join("\n")}\n`
+      );
+    }
+    const runnerBin = join(dir, "runner-bin");
+    mkdirSync(runnerBin);
+    fakePostgres(runnerBin);
+    const bazelRules = join(dir, "bazel-rules.jsonl");
+    const target = "//packages/envoy/internal/dispatch/api";
+    const rule = (
+      name: string,
+      kind: string,
+      args: string[],
+      tags: string[] = [],
+      data: string[] = [],
+      srcs: string[] = []
+    ) => ({
+      type: "RULE",
+      rule: {
+        name: `${target}:${name}`,
+        ruleClass: kind,
+        attribute: [
+          { name: "args", stringListValue: args },
+          { name: "tags", stringListValue: tags },
+          { name: "data", stringListValue: data },
+          { name: "srcs", stringListValue: srcs },
+        ],
+      },
+    });
+    const optIn = "^(TestOptInCorpus|TestSearchLatencyOnCorpus)$$";
+    const rules = [
+      rule("api_test", "go_test", ["-test.skip", optIn]),
+      rule("api_bench", "go_test", ["-test.run", "^$$"]),
+      rule("api_inner", "go_test", [], ["ci-inner"]),
+      rule(
+        "api_test_shards_test",
+        "sh_test",
+        ["$(rootpath :api_inner)", "8"],
+        [],
+        [`${target}:api_inner`],
+        ["//bazel/go:shard-partition-check.sh"]
+      ),
+      rule(
+        "api_corpus_measurement_test",
+        "sh_test",
+        ["$(rootpath :api_inner)", "-test.run", optIn],
+        ["manual", "ci-excluded"],
+        [`${target}:api_inner`]
+      ),
+      ...(scenario === "test also selected by CI"
+        ? [rule("api_ci_test", "go_test", ["-test.run", "^(TestOptInCorpus)$$"])]
+        : []),
+    ];
+    writeFileSync(bazelRules, `${rules.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+    const bazel = join(runnerBin, "bazel");
+    writeFileSync(
+      bazel,
+      `#!/bin/bash
+set -eu
+[[ "$1 $2" == "--batch query" ]] || exit 3
+for arg; do
+  if [[ $arg == --query_file=* ]]; then
+    IFS= read -r query < "\${arg#*=}"
+    [[ $query == '//packages/envoy/internal/dispatch/api:*' ]] || exit 3
+    exec cat "$BAZEL_RULES"
+  fi
+done
+exit 3
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(runnerBin, "go"),
+      `#!/bin/bash
+case " $* " in
+  *" mod edit "*) echo '{"Module":{"Path":"github.com/sjawhar/envoy"}}';;
+  *" list "*) printf '{"Dir":"%s/internal/dispatch/api","TestGoFiles":["ordinary_only_test.go"]}\\n' "$PWD";;
+  *" -list "*) cat "$GO_LIST";;
+  *) cat "$GO_LOG";;
+esac
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(join(runnerBin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', {
+      mode: 0o755,
+    });
+    const config = join(dir, "runner-config.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        ...postgresConfig,
+        nats: false,
+        timeout: "1m",
+        race,
+        steps: [
+          {
+            dir: "packages/envoy",
+            packages: [packageDir],
+            ...(whole ? { whole_package: true, pg_stat_tests: [], tests: [] } : { tests }),
+          },
+        ],
+      })
+    );
+    const staged = stagedRunner(dir);
+    const stagedChecker = join(dirname(staged), checker);
+    if (skipOnly) {
+      const script = readFileSync(stagedChecker, "utf8");
+      writeFileSync(
+        stagedChecker,
+        script.replace(
+          "holds no test of $package that passed or failed",
+          "has no completed test of $package"
+        )
+      );
+    }
+    const ran = Bun.spawnSync(
+      ["bash", staged, config, join(dir, "job-out"), fixture, join(dir, "job-work")],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          BAZEL: bazel,
+          BAZEL_RULES: bazelRules,
+          GO_LOG: goLog,
+          GO_LIST: listing,
+          PATH: `${runnerBin}:${process.env.PATH}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+    if (
+      scenario === "missing skip detail" ||
+      scenario === "missing disposition" ||
+      scenario === "substituted subtest"
+    ) {
+      const path = join(fixture, "run.json");
+      const run = JSON.parse(readFileSync(path, "utf8"));
+      if (scenario === "missing skip detail") {
+        run.database_skip_checks[0].tests = [];
+      } else if (scenario === "substituted subtest") {
+        run.database_skip_checks[0].tests[0].test = "TestArtifact/different";
+      } else {
+        const row = run.database_skip_checks[0].tests[0];
+        delete row.disposition;
+      }
+      writeFileSync(path, JSON.stringify(run));
+    }
+    const selection = `${scenario === "normalized Envoy directory" ? "./packages/envoy/" : "packages/envoy"}:${packageDir}`;
+    const result = step(join(dir, "out"), {}, whole ? "*" : tests.join(","), selection);
+    const stdout = result.stdout.toString();
+    expect({ code: result.exitCode, stdout }).toMatchObject({ code });
+    if (scenario === "missing skip detail" || scenario === "substituted subtest") {
+      expect(result.stderr.toString()).toContain("no Envoy skip detail");
+      expect(stdout).not.toContain("VERDICT pass\n");
+      return;
+    }
+    if (scenario === "missing disposition") {
+      expect(result.stderr.toString()).toContain("malformed Envoy skip detail");
+      expect(stdout).not.toContain("VERDICT pass\n");
+      return;
+    }
+    if (
+      scenario === "stale whole-package allowance" ||
+      scenario === "stale allowance in a race build"
+    ) {
+      expect(result.stderr.toString()).toContain("which the report");
+      expect(result.stderr.toString()).toContain("does not hold");
+      expect(stdout).toContain("VERDICT fail\n");
+      return;
+    }
+    expect(stdout).toContain(code === 0 ? "VERDICT pass\n" : `VERDICT skip tests=${skipped}\n`);
+    if (
+      scenario === "opt-in test" ||
+      scenario === "evaluated opt-in selector" ||
+      scenario === "whole-package opt-in"
+    ) {
+      expect(stdout).toContain(
+        `NOT RUN BY CI ${skipped} (opt-in target //packages/envoy/internal/dispatch/api:api_corpus_measurement_test)`
+      );
+      expect(readFileSync(join(fixture, "step-1.stderr.log"), "utf8")).toContain(
+        "database_skips=0"
+      );
+    } else if (skipOnly) {
+      expect(stdout).toContain(`UNVERIFIED SKIP ${skipped}`);
+    } else if (scenario === "test also selected by CI") {
+      expect(stdout).not.toContain(`NOT RUN BY CI ${skipped}`);
+      expect(stdout).toContain(`SKIP ${skipped} packages=${Package}: fixture is unavailable`);
+      expect(readFileSync(join(fixture, "step-1.stderr.log"), "utf8")).toContain(
+        "database_skips=1"
+      );
+    } else if (skipped.includes("/")) {
+      expect(stdout).toContain(
+        `RESULT TestArtifact pass packages=${packageDir} skipped_subtests=1`
+      );
+      expect(stdout + result.stderr.toString()).toContain("fixture is unavailable");
+      expect(stdout).not.toContain("fixture came back");
+    } else {
+      expect(stdout).toContain(`RESULT ${skipped} skip`);
+    }
+  }
+);
 
 test("the client refuses a remote artifact archive over 1 GiB without downloading it", () => {
   const { dir, step } = artifactJob();
