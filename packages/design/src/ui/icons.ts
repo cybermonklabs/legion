@@ -16,6 +16,10 @@ export const ICONS = {
   ],
   decline: [RING_5_5, "m4.25 11.75 7.5-7.5"],
   "close-issue": [RING_5_5, "m5.5 8.25 1.75 1.75 3.25-3.5"],
+  copy: [
+    "M6.4 5.6h4.8a.8.8 0 0 1 .8.8v6.4a.8.8 0 0 1-.8.8H6.4a.8.8 0 0 1-.8-.8V6.4a.8.8 0 0 1 .8-.8Z",
+    "M4 10.4h-.8a.8.8 0 0 1-.8-.8V3.2a.8.8 0 0 1 .8-.8h6.4a.8.8 0 0 1 .8.8V4",
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type IconName = keyof typeof ICONS;

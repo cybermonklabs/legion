@@ -249,6 +249,4 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
-`dispatch-openapi-document.sh` takes no evidence variable either.
-If it fails after it creates a work directory, `output.log` names that directory on the runner; the workflow does not upload it.
 `consumer-lag-judge-fixtures.sh` and `trees-in-flight-judge-fixtures.sh` take no evidence variable and keep nothing else: `output.log` is their whole result.

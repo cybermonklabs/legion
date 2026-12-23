@@ -308,9 +308,8 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	testwait.Until(t, "the server's log line of a publish violation naming "+subject, func() (string, bool) {
 		logs, err := server.Logs(context.Background())
 		require.NoError(t, err)
-		defer logs.Close()
 		logged, err := io.ReadAll(logs)
-		require.NoError(t, err)
+		require.NoError(t, errors.Join(err, logs.Close()))
 		return string(logged), strings.Contains(string(logged), `Publish Violation`) && strings.Contains(string(logged), `Subject "`+subject+`"`)
 	})
 }

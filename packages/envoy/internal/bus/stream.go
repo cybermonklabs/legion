@@ -488,8 +488,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // DeliverSubject is the relay subject of session sessionID: the subject the listener that owns the
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
-// from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape").
+// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -1460,6 +1459,18 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
 	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
+		if !cfg.AllowMsgTTL {
+			return nil
+		}
+		if current.Config.Retention != nats.LimitsPolicy {
+			return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
+		}
+		if mustBeEnabled && !current.Config.AllowMsgTTL {
+			return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
+		}
+		return nil
+	}
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
@@ -1470,12 +1481,16 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
-		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
+		var made *nats.StreamInfo
+		made, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
 				err = awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
 			}
 			if err != nil {
+				return nil, err
+			}
+			if err := checkMessageTTL(made, true); err != nil {
 				return nil, err
 			}
 			return created.Subjects, nil
@@ -1495,6 +1510,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMessageTTL(info, false); err != nil {
+		return nil, err
+	}
 	if leaderless(info) && at == atStart {
 		// The stream another start created or raised a moment ago has no leader that takes writes
 		// yet: that start's own wait does not reach this one, and a write sent now draws no answer.
@@ -1503,6 +1521,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	if newerBuild(info) {
+		if err := checkMessageTTL(info, true); err != nil {
+			return nil, err
+		}
 		logLeftToNewerBuild(logger, info)
 		return info.Config.Subjects, nil
 	}
@@ -1533,7 +1554,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
 	// onto a stream this client leaves as it is (leavesStreamAsItIs).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if leavesStreamAsItIs(ctx, current) {
+		if leavesStreamAsItIs(ctx, current) || checkMessageTTL(current, false) != nil {
 			return nats.StreamConfig{}, false
 		}
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
@@ -1550,6 +1571,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined:
+		if err := checkMessageTTL(update.from, true); err != nil {
+			return nil, err
+		}
 		// Another writer left the stream one this client leaves as it is: a newer build's
 		// generation, or interest retention at a lower generation before this client confirmed its
 		// retention durable. Its settings stand, as on a first read that finds them, and so does its
@@ -1570,6 +1594,15 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	reconciliation.log(logger)
 	if update.sent.Replicas > info.Config.Replicas {
 		if err := awaitStreamLeader(ctx, logger, js, afterRaise, Stream); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.AllowMsgTTL && !update.from.Config.AllowMsgTTL {
+		applied, err := readStream()
+		if err != nil {
+			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
+		}
+		if err := checkMessageTTL(applied, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1703,6 +1736,8 @@ func keptStream(info *nats.StreamInfo, cfg *nats.StreamConfig, defaultsAnUnsetCa
 // that already exists (refusedSettings).
 func ownedStream(info *nats.StreamInfo, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) nats.StreamConfig {
 	owned := info.Config
+	// JetStream rejects true-to-false updates, including updates from owners with the setting off.
+	owned.AllowMsgTTL = owned.AllowMsgTTL || (cfg.AllowMsgTTL && owned.Retention == nats.LimitsPolicy)
 	owned.Replicas = max(info.Config.Replicas, cfg.Replicas)
 	if cfg.MaxBytes > 0 {
 		owned.MaxBytes = max(info.Config.MaxBytes, cfg.MaxBytes)
@@ -1906,6 +1941,9 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 	}
 	if request.MaxBytes > 0 && (deployed == nil || request.MaxBytes != deployed.MaxBytes) {
 		settings = append(settings, fmt.Sprintf("%s=%d", StreamMaxBytesEnvVar, request.MaxBytes))
+	}
+	if request.Name == Stream && request.AllowMsgTTL && (deployed == nil || !deployed.AllowMsgTTL) {
+		settings = append(settings, NotificationsAllowMsgTTLEnvVar+"=true")
 	}
 	if deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
 		named := fmt.Sprintf("max_consumers %d", request.MaxConsumers)

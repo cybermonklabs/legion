@@ -5,6 +5,7 @@ depends_on: [dispatch-lib, clock, contracts, dispatch-web, envoy-client, envoy-l
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes
+  - packages/envoy/internal/dispatch/readiness
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config

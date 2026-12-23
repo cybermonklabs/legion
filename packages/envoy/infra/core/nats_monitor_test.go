@@ -70,7 +70,9 @@ func monitorHealthz(host net.IP, port int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
+	// The answer is its status alone: the body is drained and dropped, so neither its read nor its
+	// close says anything of it.
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode == http.StatusOK, nil
 }

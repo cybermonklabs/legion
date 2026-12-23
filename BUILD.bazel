@@ -14,6 +14,10 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
+# go_deps gives the v2 Go module to the gazelle Bazel module, but the repository config omits
+# its nested go.mod, so resolve this package through that module rather than a go_repository.
+# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
+#
 # A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the

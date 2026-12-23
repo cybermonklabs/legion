@@ -716,7 +716,8 @@ instance : Wire Tell where
 
 instance : Wire LateReview where
   put x rest := Wire.put x.claim <| Wire.put x.role <| Wire.put x.task <| Wire.put x.reviewed <|
-    Wire.put x.report <| Wire.put x.reviewHead <| Wire.put x.reviewBody rest
+    Wire.put x.report <| Wire.put x.reviewHead <| Wire.put x.reviewBody <|
+    Wire.put x.reworkHead <| Wire.put x.reworkPlace rest
   get bs := do
     let (claim, bs) ← Wire.get (α := String) bs
     let (role, bs) ← Wire.get (α := String) bs
@@ -725,7 +726,9 @@ instance : Wire LateReview where
     let (report, bs) ← Wire.get (α := Handoff) bs
     let (reviewHead, bs) ← Wire.get (α := String) bs
     let (reviewBody, bs) ← Wire.get (α := String) bs
-    pure (⟨claim, role, task, reviewed, report, reviewHead, reviewBody⟩, bs)
+    let (reworkHead, bs) ← Wire.get (α := String) bs
+    let (reworkPlace, bs) ← Wire.get (α := Int64) bs
+    pure (⟨claim, role, task, reviewed, report, reviewHead, reviewBody, reworkHead, reworkPlace⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReadInputs where
@@ -1181,7 +1184,7 @@ instance : Mark Tell where
 instance : Mark LateReview where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.task,
     Mark.mark (p + 4) x.reviewed, Mark.mark (p + 5) x.report, Mark.mark (p + 6) x.reviewHead,
-    Mark.mark (p + 7) x.reviewBody⟩
+    Mark.mark (p + 7) x.reviewBody, Mark.mark (p + 8) x.reworkHead, Mark.mark (p + 9) x.reworkPlace⟩
 
 instance : Mark ReadInputs where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attempt, Mark.mark (p + 3) x.position,

@@ -546,7 +546,9 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	if err != nil {
 		return fmt.Errorf("oidc: revoke: %w", err)
 	}
-	defer response.Body.Close()
+	// The answer is the status and the error code read before the body closes: a close error
+	// cannot change it.
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		return nil
 	}

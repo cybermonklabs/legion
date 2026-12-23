@@ -2979,28 +2979,9 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // the work that runs on it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
-	awaitQuiet(t, database, settled, nil)
-}
-
-// quietRead is what a read of the quiet wait tells the one hearing it (awaitQuiet): joining names a
-// writer the read is about to join, before a join that blocks for as long as that writer runs, and
-// busy is what the read found busy, told as the read ends and empty for a read that found nothing.
-type quietRead struct {
-	joining string
-	busy    string
-}
-
-// awaitQuiet is awaitQuietDatabase on any testing.TB, telling heard, when it is set, of each join
-// a read is about to block on and of each read's end: the quiet wait's state table
-// (quiet_wait_test.go) reads that the wait found its held writer busy through it.
-func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
-	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
 	if len(quietServersOn(name)) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
-	}
-	if heard == nil {
-		heard = func(quietRead) {}
 	}
 	ctx := testwait.Context(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
@@ -3008,8 +2989,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 		what = "every document to settle, " + what
 	}
 	testwait.Until(t, what, func() (string, bool) {
-		busy := quietBusy(t, ctx, database, name, settled, heard)
-		heard(quietRead{busy: busy})
+		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
 	})
 }
@@ -3018,7 +2998,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 // what it found busy, the first in the wait's order, or "" when it found nothing. A join of a
 // statistics refresh that found one running reads busy too, once that refresh has ended, so the
 // next read asks every server again.
-func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool, heard func(quietRead)) string {
+func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
 	t.Helper()
 	servers := quietServersOn(name)
 	for index, quiet := range servers {
@@ -3046,7 +3026,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
 		for _, project := range projects {
 			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			heard(quietRead{joining: refresh})
 			select {
 			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
 				if result.Shared {
@@ -3060,7 +3039,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		heard(quietRead{joining: at + ": its document service's work"})
 		if err := quiet.documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}

@@ -257,7 +257,7 @@ Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exac
   unchanged. A process changes mode only by a restart with a new value. A reconnect never changes
   it, and nothing a store holds selects it. A creator in the fixed mode reads its store's cutover
   marker and refuses to run fixed names over a store the cutover converted. The listener does
-  this per NATS connection; see `packages/envoy/README.md`.
+  this per NATS connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
 - **`fresh`**: the protocol above. Every call is refused (`ErrCutoverNotRun`) until the store's
   sentinel says `cutover = done` (`Admit`).
 - Any other value, a padded one or another case among them, refuses the start, naming the

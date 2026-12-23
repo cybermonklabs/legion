@@ -552,7 +552,7 @@ func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn,
 	}
 	if conn != nil {
 		err := sub.bind(conn)
-		if err != nil && !(requestSubject == "" && errors.Is(err, nats.ErrConnectionClosed)) {
+		if err != nil && (requestSubject != "" || !errors.Is(err, nats.ErrConnectionClosed)) {
 			return nil, err
 		}
 	}

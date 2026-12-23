@@ -7,9 +7,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type gateCase struct {
@@ -40,6 +47,11 @@ func gatedLandingRig(t *testing.T, gc gateCase, number int) *stagingRig {
 
 func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 	t.Helper()
+	linkGateToPullRequest(t, r, gc, number, number)
+}
+
+func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, daemonPR int) {
+	t.Helper()
 	for _, query := range []string{
 		`insert into projects(key,name,default_assignee,visibility,owner) values('GATE','Gate','alice','public','alice')`,
 		`insert into issues(key,project_key,number,title,status,created_by,rank) values('GATE-1','GATE',1,'Gate','todo','{"kind":"user","id":"alice"}','U')`,
@@ -50,6 +62,25 @@ func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 	}
 	if gc.published {
 		if _, err := r.p.Exec(t.Context(), `insert into design_gate_publications(issue,published_at,open,open_present) values('GATE-1',now(),$1,$2)`, gc.open, gc.openPresent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if daemonPR != 0 {
+		ctx := t.Context()
+		tx, err := r.p.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		step := workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: "GATE-1", Task: new("build"), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)),
+			StartedAt: new(botPassAt), PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: daemonPR},
+		}
+		if _, _, err := workflowstore.PutStep(ctx, tx, step, model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}, botPassAt); err != nil {
+			t.Fatalf("record the daemon's step of #%d: %v", daemonPR, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -78,12 +109,12 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 	}
 }
 
-func requireLegionVerification(r *stagingRig) {
-	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), checknames.LegionVerificationCheck)
+func requireDesignGateCheck(r *stagingRig, check string) {
+	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), check)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), checknames.LegionVerificationCheck)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), checknames.LegionVerificationCheck)
+		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), check)
+		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), check)
 	}
 }
 
@@ -122,6 +153,131 @@ func TestMergeBotReadyLeavesOutAMemberWhoseDesignGateIsNotOpen(t *testing.T) {
 	}
 }
 
+func TestMergeBotReadySkipsTheDesignGateForNonLegionPullRequests(t *testing.T) {
+	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
+		for _, row := range []struct {
+			name     string
+			daemonPR int
+		}{
+			{name: "no daemon step"},
+			{name: "daemon runs the issue but names another pull request", daemonPR: 3},
+		} {
+			t.Run(gc.name+"/"+row.name, func(t *testing.T) {
+				r := newStagingRig(t)
+				r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
+				linkGateToPullRequest(t, r, gc, 2, row.daemonPR)
+				recheckGroup(t, r)
+				group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
+				if err != nil || !found {
+					t.Fatalf("last group = %v %v", found, err)
+				}
+				if !slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 }) {
+					t.Fatalf("group = %+v; want #2 admitted without reading its design gate", group)
+				}
+			})
+		}
+	}
+}
+
+func TestMergeBotReadyReadsTheDesignGateOnALegionBranchBeforeAnyDaemonRun(t *testing.T) {
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
+	linkGateToPullRequest(t, r, gateCase{"closed", true, true, new(false)}, 2, 0)
+	pulls := r.readiness.Snapshot.PullRequests
+	index := slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == 2 })
+	pulls[index].StoredHeadRef = "legion/GATE-1"
+
+	recheckGroup(t, r)
+	group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil || !found {
+		t.Fatalf("last group = %v %v", found, err)
+	}
+	if !slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool {
+		return l.Number == 2 && l.Reason == mergebot.LeftOutDesignGateNotOpen
+	}) {
+		t.Fatalf("group = %+v; want #2 left out for its closed design gate before any daemon run", group)
+	}
+}
+
+func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		open, pass bool
+		reason     mergebot.LeftOutReason
+	}{
+		{name: "neither", reason: mergebot.LeftOutDesignGateNotOpen},
+		{name: "open gate only", open: true, reason: mergebot.LeftOutIssueAcceptanceNotPassed},
+		{name: "acceptance only", pass: true, reason: mergebot.LeftOutDesignGateNotOpen},
+		{name: "both", open: true, pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
+			const issue, branch = "GATE-1", "legion/GATE-1"
+			const number = 2
+			linkGateToPullRequest(t, r, gateCase{tc.name, true, true, new(tc.open)}, number, 0)
+			pulls := r.readiness.Snapshot.PullRequests
+			index := slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == number })
+			pr := &pulls[index]
+			head := strings.Repeat("a", 40)
+			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
+			pr.HeadRef, pr.StoredHeadRef = branch, branch
+			for i := range pr.Approvals {
+				pr.Approvals[i].Commit = head
+			}
+			for i := range r.readiness.Evaluation.Admissions {
+				if r.readiness.Evaluation.Admissions[i].Number == number {
+					r.readiness.Evaluation.Admissions[i].Head = head
+				}
+			}
+			ctx := t.Context()
+			if err := delivery.UpsertPullRequestHead(ctx, r.p, nil, delivery.PullRequestHead{
+				Repo: stagingRepo, Number: number, HeadRef: branch, HeadSHA: head, BaseRef: pr.BaseRef, State: "open",
+				IssueKey: new(issue), AttributionSource: "title", AttributionComplete: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.b.Results = api.NewGateReader(api.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+			if tc.pass {
+				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
+				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
+					if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+						ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+						Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"acceptance:owner"}}},
+					}, actor, botPassAt); err != nil {
+						return err
+					}
+					_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+						ID: uuid.NewString(), Issue: issue, Task: new("build"), Place: new(1),
+						Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+						StartedAt: new(botPassAt), EndedAt: new(botPassAt), Result: new(workflowstore.ResultPassed), EndCommit: new(head),
+						PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: number},
+					}, actor, botPassAt)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			recheckGroup(t, r)
+			group, found, err := r.s.LastGroup(ctx, stagingRepo)
+			if err != nil || !found {
+				t.Fatalf("last group = %v %v", found, err)
+			}
+			member := slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == number })
+			left := slices.IndexFunc(group.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == number })
+			if tc.reason == "" {
+				if !member || left != -1 {
+					t.Fatalf("group = %+v; want #2 admitted with both its acceptance and its gate", group)
+				}
+			} else if member || left < 0 || group.LeftOut[left].Reason != tc.reason {
+				t.Fatalf("group = %+v; want #2 left out for %s", group, tc.reason)
+			}
+		})
+	}
+}
+
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.step(t)
@@ -136,35 +292,33 @@ func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	}
 }
 
-// Once the base's ruleset requires Legion verification, that check carries the design gate, and
-// the bot reads no gate row: a closed or absent publication holds no head when the group is built
-// or when a staging concludes. Without the requirement the same publication holds the head (the
-// control, beside the cases above).
-func TestMergeBotReadyReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(t *testing.T) {
+func TestMergeBotReadyStillReadsTheDesignGateWhenTheRulesetRequiresTheDispatchCheck(t *testing.T) {
 	for _, gc := range []gateCase{{"closed", true, true, new(false)}, {"absent", false, false, nil}} {
-		for _, required := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/required=%t/group", gc.name, required), func(t *testing.T) {
+		for _, check := range []string{"", "Legion verification", "Dispatch verification"} {
+			t.Run(fmt.Sprintf("%s/check=%s/group", gc.name, check), func(t *testing.T) {
 				r := gatedLandingRig(t, gc, 2)
-				if required {
-					requireLegionVerification(r)
+				if check != "" {
+					requireDesignGateCheck(r, check)
 				}
 				recheckGroup(t, r)
 				group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
 				if err != nil || !found {
 					t.Fatalf("last group = %v %v", found, err)
 				}
-				if member := slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 }); member != required {
-					t.Fatalf("group = %+v; want #2 a member %t", group, required)
+				if slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 }) ||
+					!slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool {
+						return l.Number == 2 && l.Reason == mergebot.LeftOutDesignGateNotOpen
+					}) {
+					t.Fatalf("group = %+v; want #2 left out for its closed design gate", group)
 				}
 			})
-			t.Run(fmt.Sprintf("%s/required=%t/conclusion", gc.name, required), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/check=%s/conclusion", gc.name, check), func(t *testing.T) {
 				r := gatedLandingRig(t, gc, 1)
-				if required {
-					requireLegionVerification(r)
+				if check != "" {
+					requireDesignGateCheck(r, check)
 				}
 				r.step(t)
-				want := map[bool]mergebot.StagingVerdict{false: mergebot.StagingNotReady, true: mergebot.StagingPassed}[required]
-				if got := r.first(t).Verdict; got != want {
+				if got, want := r.first(t).Verdict, mergebot.StagingNotReady; got != want {
 					t.Fatalf("staging verdict = %s, want %s", got, want)
 				}
 			})
@@ -172,25 +326,25 @@ func TestMergeBotReadyReadsNoDesignGateOnceTheRulesetRequiresLegionVerification(
 	}
 }
 
-// The landing reads the design gate again just before it merges a member: a gate that closed after
-// the staging passed leaves every member unmerged, and an unreadable one does too, until the
-// ruleset requires Legion verification, which carries the gate in its place.
+// The bot rereads the design gate before merging, so a gate that closes after staging prevents
+// the merge even when the required Dispatch check still passes.
 func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 	for _, row := range []struct {
-		gc       gateCase
-		required bool
-		merged   bool
+		gc     gateCase
+		check  string
+		merged bool
 	}{
-		{gateCase{"open", true, true, new(true)}, false, true},
-		{gateCase{"closed", true, true, new(false)}, false, false},
-		{gateCase{"absent", false, false, nil}, false, false},
-		{gateCase{"closed", true, true, new(false)}, true, true},
+		{gateCase{"open", true, true, new(true)}, "", true},
+		{gateCase{"closed", true, true, new(false)}, "", false},
+		{gateCase{"absent", false, false, nil}, "", false},
+		{gateCase{"closed", true, true, new(false)}, "Legion verification", false},
+		{gateCase{"closed", true, true, new(false)}, "Dispatch verification", false},
 	} {
-		t.Run(fmt.Sprintf("%s/required=%t", row.gc.name, row.required), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/check=%s", row.gc.name, row.check), func(t *testing.T) {
 			r, g := newLandingRig(t)
 			linkGate(t, r, row.gc, 2)
-			if row.required {
-				requireLegionVerification(r)
+			if row.check != "" {
+				requireDesignGateCheck(r, row.check)
 			}
 			r.step(t)
 			merged := len(g.merges()) == len(r.group.Members)

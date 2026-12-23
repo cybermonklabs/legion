@@ -880,11 +880,12 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }
 
-// lateReview sends l's worker the report of the review whose request for changes returned its
-// input before the reviewer completed, as the engine tells a reviewer's row (Engine.AttestationReport):
-// the row of the report l carries (carriedRow) and the review's head and body. It reads no row back:
-// the step that emitted l may have joined the reviewed task again since (the core's rejoinAttester),
-// which leaves the reviewer's row its completion alone (rejoinedRow), and Save wrote that row.
+// lateReview sends l's worker the report l carries, as the engine tells a reviewer's row
+// (Engine.AttestationReport): the row of that report (carriedRow) and the review's head and body;
+// a report for an input under rework (l.ReworkHead) is shared with that rework (queueSharedReturn).
+// It reads no row back: the step that emitted l may have joined the reviewed task again since (the
+// core's rejoinAttester), which leaves the reviewer's row its completion alone (rejoinedRow), and
+// Save wrote that row.
 func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
@@ -892,8 +893,21 @@ func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workf
 	}
 	row := carriedRow(issue.Key, l.Report)
 	row.Decision = &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: l.ReviewHead, Body: l.ReviewBody}
+	report := c.flow.AttestationReport(issue, row)
+	if l.ReworkHead != "" {
+		return c.queueSharedReturn(ctx, tx, issue, l, row, report)
+	}
 	return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(l.Role), Claim: claim.Token(l.Claim),
-		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
+		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, report)})
+}
+
+func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, target workflow.LateReview, row record.PhaseRow, report string) error {
+	body := fmt.Sprintf("Task %s failed task %s at head %s and shares the return already under way.%s", target.Reviewed, target.Task, target.ReworkHead, report)
+	added, err := c.store.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, target.Task, target.ReworkHead, target.ReworkPlace, row.HandoffRecord, row.HandoffVersion, body)
+	if err != nil || !added {
+		return err
+	}
+	return c.flow.Enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: claim.Role(target.Role), Claim: claim.Token(target.Claim), Body: body})
 }
 
 // carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the

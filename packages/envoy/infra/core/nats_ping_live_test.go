@@ -216,7 +216,11 @@ func connection(t *testing.T, ctx context.Context, monitor, state, name string) 
 	require.NoError(t, err)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close the monitoring response: %v", err)
+		}
+	}()
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	var page struct {

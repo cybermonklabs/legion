@@ -3,16 +3,12 @@ import { fileURLToPath } from "node:url";
 import { withoutHarnessPort } from "../harness-ports";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// One bounded child owns the fake and exits with it; no browser or Dispatch stack is started.
-test(
-  "GitHub attribution reads page commits and return complete consistent pull requests",
-  async () => {
-    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
-    const run = await runBounded({
-      argv: [
-        process.execPath,
-        "--eval",
-        `import { strict as assert } from "node:assert";
+const fakeModule = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+
+/** The source one bounded child evaluates: it boots the fake, sets `origin` to the address the
+ *  fake reports, and then runs `body`, whose last line exits. */
+function againstFake(body: string): string {
+  return `import { strict as assert } from "node:assert";
 let origin = "";
 const log = console.log;
 console.log = (line) => {
@@ -21,9 +17,20 @@ console.log = (line) => {
   log(line);
 };
 // Static import would boot the side-effectful listener before its ready-line capture is installed.
-await import(${JSON.stringify(module)});
+await import(${JSON.stringify(fakeModule)});
 assert.ok(origin, "fake GitHub did not report its address");
-const sha = "1".repeat(40);
+${body}`;
+}
+
+// One bounded child owns the fake and exits with it; no browser or Dispatch stack is started.
+test(
+  "GitHub attribution reads page commits and return complete consistent pull requests",
+  async () => {
+    const run = await runBounded({
+      argv: [
+        process.execPath,
+        "--eval",
+        againstFake(`const sha = "1".repeat(40);
 const date = "2026-01-02T03:04:05Z";
 const messages = Array.from({length: 101}, (_, i) => "Commit " + i + "\\n\\nDispatch: PROOF-1");
 const seed = {"acme/widgets": {
@@ -112,7 +119,7 @@ const checkRuns = (await get("/repos/acme/widgets/commits/" + sha + "/check-runs
 assert.deepEqual(checkRuns.map((run) => [run.name, run.app]),
   [["no-app", null], ["actions", {id: 15368, slug: "github-actions"}]]);
 console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters, check-run Apps");
-process.exit(0);`,
+process.exit(0);`),
       ],
       bound: "short",
       env: withoutHarnessPort("fakeGithub"),
@@ -125,30 +132,88 @@ process.exit(0);`,
   rowLimit("short")
 );
 
-// The results read's commit-pulls answer names each pull request's base repository, the repository
-// read says whether it is a fork, and a commit GitHub no longer holds answers 422 on both commit
-// routes, which still count it: what tells Dispatch's held answers apart from the ones that keep
-// their span.
+// A fork's commit read names the parent's pull request whose head it is, answered as in the
+// parent, and the parent, which the App is not installed on, answers its pull request to the
+// fork's installation token while it is public and hides it once it is private. The fork's own
+// read names the parent as GitHub's `parent` does, which Dispatch reads before it takes a pull
+// request of another repository as the parent's.
 test(
-  "a pull request names its base repository, a fork says so, and a gone commit answers 422",
+  "a fork's commit names its parent's pull request, which another installation's token reads",
   async () => {
-    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
     const run = await runBounded({
       argv: [
         process.execPath,
         "--eval",
-        `import { strict as assert } from "node:assert";
-let origin = "";
-const log = console.log;
-console.log = (line) => {
-  const match = /fake github listener on (127\\.0\\.0\\.1:\\d+)/.exec(String(line));
-  if (match) origin = "http://" + match[1];
-  log(line);
-};
-// Static import would boot the side-effectful listener before its ready-line capture is installed.
-await import(${JSON.stringify(module)});
-assert.ok(origin, "fake GitHub did not report its address");
-const sha = "7".repeat(40);
+        againstFake(`const head = "2".repeat(40);
+const seed = (visibility) => ({
+  "acme/fork": {
+    installation_id: 1, contents: "read", pull_requests: "read", visibility: "PUBLIC",
+    commit_pulls: {[head]: ["acme-upstream/widgets#7"]}, parent: "acme-upstream/widgets"
+  },
+  "acme-upstream/widgets": {
+    installation_id: 2, contents: "read", pull_requests: "read", installation_missing: true,
+    visibility,
+    pulls: {7: {head_sha: head, head_repo: "acme/fork", head_ref: "PPR-1-popup", base_ref: "main",
+      state: "open", title: "Fix the popup"}}
+  }
+});
+const put = async (body) => assert.equal((await fetch(origin + "/__fixture/repos", {
+  method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+})).status, 200);
+const asFork = {headers: {Authorization: "Bearer ghs_fake_1"}};
+await put(seed("PUBLIC"));
+const named = await fetch(origin + "/repos/acme/fork/commits/" + head + "/pulls", asFork);
+assert.equal(named.status, 200);
+const pulls = await named.json();
+assert.deepEqual(
+  pulls.map((pull) => [pull.number, pull.base.repo.full_name, pull.head.repo.full_name, pull.html_url]),
+  [[7, "acme-upstream/widgets", "acme/fork", "https://github.com/acme-upstream/widgets/pull/7"]]
+);
+assert.equal((await fetch(origin + "/repos/acme/fork/commits/" + head, asFork)).status, 422,
+  "a commit only another repository's pull request names is no commit the fork is seeded with");
+const read = await fetch(origin + "/repos/acme-upstream/widgets/pulls/7", asFork);
+assert.equal(read.status, 200, "the public parent answers the fork's installation token");
+assert.deepEqual(await read.json(), pulls[0]);
+const fork = await (await fetch(origin + "/repos/acme/fork", asFork)).json();
+assert.deepEqual([fork.fork, fork.parent?.full_name], [true, "acme-upstream/widgets"],
+  "the fork's read names the repository it is a fork of");
+const answered = (await (await fetch(origin + "/__fixture/requests")).json()).log;
+assert.deepEqual(
+  answered.filter((entry) => entry.route === "pull")
+    .map((entry) => [entry.key, entry.installation, entry.status]),
+  [["acme-upstream/widgets#7", 1, 200]],
+  "the request log names the installation the token names"
+);
+await put(seed("PRIVATE"));
+assert.equal((await fetch(origin + "/repos/acme-upstream/widgets/pulls/7", asFork)).status, 404,
+  "a private parent hides its pull request from another installation's token");
+assert.equal((await fetch(origin + "/repos/acme-upstream/widgets/pulls/7/commits", asFork)).status,
+  404, "and its commits");
+console.log("PASS parent pull named by the fork's commit, read with the fork's token while public, hidden once private");
+process.exit(0);`),
+      ],
+      bound: "short",
+      env: withoutHarnessPort("fakeGithub"),
+      from: import.meta.url,
+    });
+    console.log(run.stdout);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("PASS parent pull named by the fork's commit");
+  },
+  rowLimit("short")
+);
+
+// The results read's commit-pulls answer names each pull request's base repository, the repository
+// read says whether it is a fork, and a commit GitHub no longer holds answers 422 on both commit
+// routes, which still count it.
+test(
+  "a pull request names its base repository, a fork says so, and a gone commit answers 422",
+  async () => {
+    const run = await runBounded({
+      argv: [
+        process.execPath,
+        "--eval",
+        againstFake(`const sha = "7".repeat(40);
 const gone = "9".repeat(40);
 // The gone commit is also a bare commit the repository held, so the 422 comes from gone_commits.
 const seed = {
@@ -187,7 +252,7 @@ for (const path of ["/commits/" + gone + "/pulls", "/commits/" + gone]) {
 const counters = await get("/__fixture/requests");
 assert.equal(counters.routes.commit_pulls["acme/widgets@" + gone].requests, 1);
 console.log("PASS base repositories, a fork, and a gone commit's 422 on both commit routes, counted");
-process.exit(0);`,
+process.exit(0);`),
       ],
       bound: "short",
       env: withoutHarnessPort("fakeGithub"),

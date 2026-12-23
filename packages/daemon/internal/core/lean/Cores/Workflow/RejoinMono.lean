@@ -225,7 +225,7 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
 /-- Where the join of `t` is ready, each task it joins passed. -/
 theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or] at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize t.needs ++ implementationInputs tasks t = L
@@ -255,9 +255,9 @@ theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (jo
     joinInputs b t = joinInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_rej h t] at hp
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [implementationInputs_rej h t]
-  dsimp only
+  try dsimp only
   congr 2
   apply forIn_congr_mem
   intro id hid r
@@ -598,9 +598,9 @@ theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
     · rw [h.tasks.taskOf_implements himp id (mem_implementationInputs_implements hm)]
       exact ⟨rfl, Or.inl rfl⟩
   have hj : joinInputs sb.tasks t = joinInputs sa.tasks t := by
-    unfold joinInputs
+    simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
     rw [implementationInputs_rej h.tasks t]
-    dsimp only
+    try dsimp only
     congr 2
     apply forIn_congr_mem
     intro id hid r

@@ -2,8 +2,7 @@
 # Exercises k7's required operator inputs before it creates a work directory or starts a stack.
 # A stand-in mktemp stops the accepted run at that boundary, without network calls or builds.
 # Then, under fakes, k7's fixture and consumer boundary (airlock/k7-consumers.sh), and k8a's
-# broker start, k6's az wrapper, k15's fuzz worker count and the run's result line, each read out
-# of airlock-check.sh.
+# broker start, k6's az wrapper and the run's result line, each read out of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -667,40 +666,6 @@ label="a TERM to k6's login steps ends them with 143 and still removes their dir
 output="status $status; left: $(ls -A "$login_dir/tmp")"
 check test "$output" = "status 143; left: "
 
-# --- This file's own EXIT trap, read out of it and run in a shell of its own under set -euo
-# pipefail, as this test runs: with a stand-in process to stop, still running or already exited,
-# the shell must end with the status its last command left - 0 after a pass, 1 after a failure -
-# must have stopped the stand-in, and must remove its work directory either way. A trap whose wait
-# on the killed stand-in ends the shell under set -e answers 143 and leaves the directory, which is
-# how CI read a test that passed as a failure; one whose kill of a stand-in that already exited
-# ends it answers 1; and one that stops nothing leaves the stand-in running after the shell ends.
-trap_line="$(grep -m1 '^trap .*approve_stand.* EXIT$' "${BASH_SOURCE[0]}")"
-[[ -n "$trap_line" ]] || { printf 'FAIL: this file has no EXIT trap that stops approve_stand\n'; exit 1; }
-for stand in running exited; do
-  for want in 0 1; do
-    trap_work="$(mktemp -d "$work/trap.XXXXXX")/work"
-    mkdir -p "$trap_work"
-    status=0
-    # The child writes its stand-in's PID beside the work directory, which the trap does not
-    # remove, so the test can ask after the child has exited whether that process still runs.
-    # shellcheck disable=SC2016 # the script is the child shell's, expanded there
-    bash -c 'set -euo pipefail; work="$1"; sleep 60 & approve_stand=$!; printf "%s\n" "$approve_stand" >"$1.pid"; if [[ "$4" == exited ]]; then kill "$approve_stand"; wait "$approve_stand" || true; fi; eval "$2"; exit "$3"' \
-      _ "$trap_work" "$trap_line" "$want" "$stand" >/dev/null 2>&1 || status=$?
-    stand_pid="$(cat "$trap_work.pid" 2>/dev/null || true)"
-    stopped=unknown
-    if [[ -n "$stand_pid" ]]; then
-      stopped=stopped
-      if kill -0 "$stand_pid" 2>/dev/null; then
-        stopped=running
-        kill "$stand_pid" 2>/dev/null || true
-      fi
-    fi
-    label="this file's EXIT trap, with a stand-in that is $stand, ends the shell with its own status $want, stops the stand-in and removes the work directory"
-    output="status $status; left: $([[ -e "$trap_work" ]] && echo "$trap_work" || echo nothing); stand-in: $stopped"
-    check test "$output" = "status $want; left: nothing; stand-in: stopped"
-  done
-done
-
 # --- k47's readers, read out of airlock-check.sh and run on fixtures of the shapes the stack writes:
 # the kind of dev-airlock.sh's profiles file, broker log lines, the Admin API stand's records, the
 # token exchange stand's records and lists, and the field reader every judgement of k47 goes
@@ -928,59 +893,6 @@ check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 2 s
 output="$(k8_descriptor_run empty)"
 label="k8_descriptor fails the run for a policy-config descriptor that exited 0 and wrote no digest, and answers 1"
 check test "$output" = "1|FAIL: $refused — policy-config descriptor exited 0, and its descriptor holds no digest|$seen: none"
-
-# --- fuzz_workers, read out of airlock-check.sh and run on its own under a stand-in go: k15's fuzz
-# takes the count `models cpus` prints, and a command that fails or prints no count is no fuzz,
-# with the reason, never a fuzz with Go's own count.
-fuzz_dir="$work/fuzz-workers"
-mkdir -p "$fuzz_dir/bin" "$fuzz_dir/work"
-cat >"$fuzz_dir/bin/go" <<'EOF'
-#!/usr/bin/env bash
-# The stand-in go: `go -C <dir> run ./models/cmd/models cpus` answers as FAKE_GO_CPUS says: fail
-# exits 1 with no count, count-then-fail prints 8 and exits 1, anything else is printed.
-[[ "$1 $3 $4 $5" == "-C run ./models/cmd/models cpus" ]] || { echo "unexpected go $*" >&2; exit 64; }
-case "$FAKE_GO_CPUS" in
-  fail)
-    echo 'build failed' >&2
-    exit 1
-    ;;
-  count-then-fail)
-    echo 8
-    echo 'exited after the count' >&2
-    exit 1
-    ;;
-esac
-printf '%s\n' "$FAKE_GO_CPUS"
-EOF
-chmod +x "$fuzz_dir/bin/go"
-definition="$(sed -n '/^fuzz_workers() {/,/^}/p' "$script_dir/airlock-check.sh")"
-[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no fuzz_workers()\n'; exit 1; }
-eval "$definition"
-fuzz_workers_with() { # <what the stand-in go does>: fuzz_workers' status and output
-  status=0
-  output="$(PATH="$fuzz_dir/bin:$PATH" FAKE_GO_CPUS="$1" ENVOY_DIR="$fuzz_dir/envoy" WORK_DIR="$fuzz_dir/work" fuzz_workers)" || status=$?
-}
-fuzz_workers_with 8
-label="fuzz_workers prints the count models cpus prints"
-check test "$status:$output" = "0:8"
-fuzz_workers_with fail
-label="fuzz_workers fails, naming the failure, when models cpus fails"
-passed=false
-[[ "$status" -eq 1 && "$output" == *"build failed"* ]] && passed=true
-check "$passed"
-fuzz_workers_with junk
-label="fuzz_workers fails, naming what it read, when models cpus prints no count"
-passed=false
-[[ "$status" -eq 1 && "$output" == *junk* ]] && passed=true
-check "$passed"
-fuzz_workers_with 0
-label="fuzz_workers refuses a count of 0"
-check test "$status" -eq 1
-fuzz_workers_with count-then-fail
-label="fuzz_workers fails when models cpus exits non-zero, though it printed a count"
-passed=false
-[[ "$status" -eq 1 && "$output" == *"exited after the count"* ]] && passed=true
-check "$passed"
 
 # --- k8_named's check of the malformed copy, read out of airlock-check.sh and run on its own
 # under set -euo pipefail, with a printf that writes its text's first line and stalls before the

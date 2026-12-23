@@ -75,7 +75,11 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 	if err != nil {
 		t.Fatalf("subscribe the listener's granted reply inbox: %v", err)
 	}
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the listener's reply inbox: %v", err)
+		}
+	}()
 	ctx := testnats.Context(t)
 	if err := listener.FlushWithContext(ctx); err != nil {
 		t.Fatalf("install the listener's reply-inbox subscription: %v", err)

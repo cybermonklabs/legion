@@ -667,6 +667,10 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
+	// login chains. Unset, the broker refuses every slack-login mint.
+	SlackChainKMSKey string
+
 	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES: the App each caller of POST
 	// /v1/github/app-operations makes its operations as, and the repositories each account's
 	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
@@ -1775,6 +1779,8 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 	}
 	return bindings, nil
 }
+
+var slackChainKeyName = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$`)
 
 // parseKMSAppSecrets reads setting's whitespace-separated <SECRET NAME>=<key version> entries, the
 // deployment's binding of each github-app-kms agent secret to the one Cloud KMS key version the
@@ -3590,6 +3596,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
+	}
+	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
+		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")
 	}
 	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
 		return Config{}, err

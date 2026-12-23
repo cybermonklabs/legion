@@ -629,9 +629,9 @@ theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joi
     joinInputs b t = joinInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_low h t] at hp
-  unfold joinInputs
+  simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
   rw [implementationInputs_low h t]
-  dsimp only
+  try dsimp only
   congr 2
   apply forIn_congr_mem
   intro id hid r

@@ -45,9 +45,11 @@
 #
 #   first-read-holds                A reads KEY's results, then FORK's (t0 is when both answered):
 #                                   asks of X1-X5, N1, G1, P1, F1 and F2 are 1 each (asked-once);
-#                                   X1-X5, N1 and G1 are held (held); P1's and F2's spans are 55 to
-#                                   65 min and F1's 4 to 6 min (unheard-spans); each of KEY's eight
-#                                   results stands other_commit (answers)
+#                                   X1-X5, N1 and G1 are held (held); F2's span is 55 to 65 min
+#                                   and F1's 4 to 6 min (unheard-spans). P1's unrelated pull
+#                                   request is stored nowhere and keeps only the 4 to 6 min claim
+#                                   (unrelated-base). Each of KEY's eight results stands
+#                                   other_commit (answers).
 #   other-process-asks-nothing      B reads KEY's results: every ask unchanged (no-asks)
 #   no-pull-request-past-the-claim  at t0 + 310 s, A and then B read KEY's results: asks of N1 and
 #                                   G1 still 1 (held-past-claim); G1's result stands other_commit,
@@ -498,8 +500,11 @@ t0="$(date +%s)"
 read_requests
 want_asks asked-once 1 "${key_commits[@]}" "${fork_commits[@]}"
 want_span held "$held_least" "$held_most" X1 X2 X3 X4 X5 N1 G1
-want_span unheard-spans $((55 * 60)) $((65 * 60)) P1 F2
+want_span unheard-spans $((55 * 60)) $((65 * 60)) F2
 want_span unheard-spans $((4 * 60)) $((6 * 60)) F1
+want_span unrelated-base $((4 * 60)) $((6 * 60)) P1
+got="$(sql_value "select count(*) from pull_request_heads where head_sha = '${sha[Y6]}'")"
+[[ "$got" == 0 ]] || miss unrelated-base "the unrelated pull request produced $got head rows, want 0"
 cp "$work/results-key.json" "$work/results.json"
 for name in "${key_commits[@]}"; do
   got="$(standing "$name")"

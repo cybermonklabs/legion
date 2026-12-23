@@ -119,7 +119,7 @@ type executableIdentity struct {
 }
 
 // A digest is taken the first time a cached call needs it, and again only once the file's size or
-// modification time changes; a tool rewritten with both kept is not seen (packages/envoy/README.md).
+// modification time changes; a tool rewritten with both kept is not seen.
 func executableDigest(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {

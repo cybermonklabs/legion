@@ -113,6 +113,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_9_test": [
         "TestEachVisitNamesItsWorkflowVersion",
+        "TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestIssueFactsKeepARepairCommentWhole",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",

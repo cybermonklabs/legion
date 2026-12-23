@@ -326,6 +326,21 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			t.Fatalf("the series names the method PROPFIND:\n%s", text)
 		}
 	})
+	t.Run("an observer made before its methods are known times under the methods mounted later", func(t *testing.T) {
+		registry := metrics.New()
+		rig := observedRig{registry: registry, clock: clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)), observer: NewObserver(registry, nil)}
+		get := func() {
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(w http.ResponseWriter, _ *http.Request) {
+				rig.clock.Advance(2 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+			})
+		}
+		get()
+		requireObserved(t, registry, OtherMethod, "/r", "2xx", 0.002)
+		rig.observer.Mount([]string{http.MethodGet})
+		get()
+		requireObserved(t, registry, http.MethodGet, "/r", "2xx", 0.002)
+	})
 	t.Run("a route that served nothing has no sample", func(t *testing.T) {
 		rig := newObservedRig()
 		// The idle route's line is written for no request, so the scrape holds the served route's
@@ -413,6 +428,45 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 		if !found || series.count != each {
 			t.Errorf("%s: series found %v with count %d, want %d\n%s", name, found, series.count, each, registry.Text(RequestDurationMetric))
 		}
+	}
+}
+
+// Mount is safe beside concurrent observations: every request is counted once, under OtherMethod
+// or under its own method, and one observed after Mount returns is under its own method. Under
+// -race, a Mount that mutates a published set is reported.
+func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	observer := NewObserver(registry, nil)
+	const workers, each = 8, 200
+	start := make(chan struct{})
+	var observing, done sync.WaitGroup
+	for range workers {
+		observing.Add(1)
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			observing.Done()
+			<-start
+			for range each {
+				observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+			}
+		}()
+	}
+	observing.Wait()
+	close(start)
+	for range each {
+		observer.Mount([]string{http.MethodGet})
+	}
+	testwait.Returns(t, "every goroutine's observations", done.Wait)
+	other, _ := requestSeries(t, registry, OtherMethod, "/r", "2xx")
+	get, _ := requestSeries(t, registry, http.MethodGet, "/r", "2xx")
+	if other.count+get.count != workers*each {
+		t.Fatalf("%d requests under %s and %d under GET, want %d in all\n%s", other.count, OtherMethod, get.count, workers*each, registry.Text(RequestDurationMetric))
+	}
+	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+	if after, _ := requestSeries(t, registry, http.MethodGet, "/r", "2xx"); after.count != get.count+1 {
+		t.Fatalf("a request observed after Mount returned: GET count %d, want %d\n%s", after.count, get.count+1, registry.Text(RequestDurationMetric))
 	}
 }
 

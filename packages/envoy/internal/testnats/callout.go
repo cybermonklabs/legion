@@ -345,7 +345,7 @@ func awaitSeed(t testing.TB, uri, seed string) {
 		t.Fatalf("read the seed's public key: %v", err)
 	}
 	end := boundOf(t)
-	until(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
+	untilErr(t, end, fmt.Sprintf("NATS at %s to admit the nkey user %s", uri, public), func() (error, bool) {
 		conn, err := ConnectSeed(t, uri, seed, endDial(end))
 		if errors.Is(err, natsgo.ErrAuthorization) {
 			t.Fatalf("NATS at %s refused the nkey user %s (%v): the server's configuration refuses that user, so no later try is admitted", uri, public, err)

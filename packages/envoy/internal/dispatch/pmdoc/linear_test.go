@@ -533,26 +533,24 @@ func readAndRenderShape(name, head, repeat, tail string) countedShape {
 }
 
 // A cut fragment of many `<!--` that no `-->` closes is balanced (balanceCutMarkdown), and its tags
-// read (headlineTags), in time linear in its length. A comment runs to the first `-->` past its
+// read (headlineTags), in work linear in its length. A comment runs to the first `-->` past its
 // `<!--`, and the reader searches for that `-->` once over any byte: where a search finds none, a
 // search from a later `<!--` reads nothing (headlineTagReader). Each `<!--` below opens no tag, and
 // each `*` pairs with the next, so the text holds no tag and the balancer keeps every byte of it.
-// The search is one call into the standard library, which no counter sees, so each reader is a
-// timed row (unclosedCommentCutRows), held by its CPU time in a process of its own (runTimedRow).
+// The search is one call into the standard library, and the bytes it reaches are counted in
+// ScanWork (commentCloser), so each reader is a counted leaf: were a failed search not remembered,
+// each `<!--` would search the rest of the text, and the larger size would reach about growthStep²
+// times the bytes.
 func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing.T) {
-	t.Parallel()
-	runTimedRow(t, t.Name())
+	runLinearRow(t)
 }
 
-// commentCloserScan is the call the rows of unclosedCommentCutRows would repeat from each `<!--`
-// were a failed search for a comment's end not remembered (headlineTagReader).
-const commentCloserScan = "headlineTagReader's strings.Index for the `-->` that ends a comment, over the rest of the text"
-
-// unclosedCommentCutRows are TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments's
-// timed rows, one for each reader, each up to timedCommentTarget bytes.
-func unclosedCommentCutRows() []timedRow {
-	const shape = "<!--*"
-	var rows []timedRow
+// unclosedCommentCutShapes are TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments's
+// leaves, one for each reader, each a run of pairs of `<!--*`, an even count of them, so that
+// every `*` has another to pair with.
+func unclosedCommentCutShapes() []countedShape {
+	const pair = "<!--*<!--*"
+	var shapes []countedShape
 	for _, reader := range []struct {
 		name string
 		read func(text string) bool
@@ -560,22 +558,34 @@ func unclosedCommentCutRows() []timedRow {
 		{"balanceCutMarkdown", func(text string) bool { balanced, _ := balanceCutMarkdown(text); return balanced == text }},
 		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
 	} {
-		rows = append(rows, timedRow{
-			shape: shape, operation: reader.name, name: fmt.Sprintf("%s of %q", reader.name, shape),
-			full: timedCommentTarget, walk: commentCloserScan,
-			input: func(size int) func() (string, error) {
-				// An even count of them, so that every `*` has another to pair with.
-				text := strings.Repeat(shape, size/len(shape)/2*2)
-				return func() (string, error) {
-					if !reader.read(text) {
-						return "", fmt.Errorf("%s of %d bytes of %q read a tag or took a byte out", reader.name, size, shape)
-					}
-					return "no tag, every byte kept", nil
+		leaf := linearShape(pair, reader.name, "pair")
+		// 2,560 bytes and growthStep times that. At the larger size a search from each of its
+		// 4,096 `<!--` over the rest of the text would reach about 42 MB, the remembered one 20 KB.
+		leaf.sizes = [2]int{256, 256 * growthStep}
+		leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+			text := strings.Repeat(pair, size)
+			return size, len(text), func() countedResult {
+				if !reader.read(text) {
+					t.Fatalf("%s of %d pairs of %q read a tag or took a byte out", reader.name, size, pair)
 				}
-			},
-		})
+				// The answer is a fresh string of fixed length: headlineTags of a text with no tag
+				// allocates nothing of its own, and measureCountedOperation reads no window that
+				// allocated nothing. The same few bytes at both sizes add nothing per added pair.
+				return countedResult{text: strings.Clone("no tag, every byte kept")}
+			}
+		}
+		shapes = append(shapes, leaf)
 	}
-	return rows
+	return withLinearReadings(shapes, unclosedCommentCutReadings)
+}
+
+// unclosedCommentCutReadings are the recorded readings of unclosedCommentCutShapes. Each replaces
+// a timed row, so its targets are u/2 with u = 10 characters in a pair (countedReading).
+// headlineTags allocates nothing per added pair (bytesPast 0, where the rule's formula gives no
+// ceiling), so its byte ceiling is one byte per added pair: the first allocation a pair adds fails it.
+var unclosedCommentCutReadings = map[string]linearReading{
+	"<!--*<!--*/balanceCutMarkdown": {256, countedReading{past: 171, most: 171.3984375, scanMost: 9.998046875, pastMost: 684, bytesPastMost: 4339.714285714285, targetC: 5, bytesTargetC: 5}},
+	"<!--*<!--*/headlineTags":       {256, countedReading{past: 32, most: 32.1171875, scanMost: 9.998046875, pastMost: 128, bytesPastMost: 1, targetC: 5, bytesTargetC: 5}},
 }
 
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
@@ -750,7 +760,7 @@ func updateShapes() []countedShape {
 
 // Update readings (Go 1.27.3, ygo v1.55.1-legion.20). The rows but "replacing every other block"
 // were read again on .20 with the writer's shared buffers, from five clean runs (b their median).
-// Schema 20 stages attributes, so refuseUncreatableIn walks the blocks. The
+// Schema 22 stages attributes, so refuseUncreatableIn walks the blocks. The
 // 128- and 1,024-block readings give a slope of 890 statements per block; the maximum is 892.46875.
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 865.875, most: 864.57421875, pastMost: 1107.47420625, bytesPastMost: 2934.9083946428577, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},

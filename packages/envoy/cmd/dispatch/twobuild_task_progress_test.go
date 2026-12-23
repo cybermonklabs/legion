@@ -233,7 +233,7 @@ func taskProgressRoll(t *testing.T) (*twoBuilds, previousBuild) {
 	current := head.executable()
 	database := laneDatabase(t, "task progress roll from "+old.dir+" to "+head.dir, old.executable(), current)
 	roll := &twoBuilds{dispatchPair: newPairOn(t, database), build: old, executable: current}
-	requireEarlierBuildFirst(t, roll)
+	requireEarlierBuildFirst(t, roll.database, old.commit)
 	return roll, head
 }
 

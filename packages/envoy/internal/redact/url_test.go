@@ -156,7 +156,7 @@ func (leakyTimeout) Temporary() bool { return true }
 // Timeout through the *url.Error.
 func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 	const raw = "http://tokuser9f3:hunter2pw@127.0.0.1:1"
-	_, parseErr := url.Parse(raw + "%zz/v1")
+	parseErr := &url.Error{Op: "parse", URL: raw + "%zz/v1", Err: errors.New(`invalid port ":1%zz" after host`)}
 	urlErr := func(cause error) error { return &url.Error{Op: "Get", URL: raw + "/v1/enrollments/self", Err: cause} }
 	dns := &net.DNSError{Err: "no such host", Name: "tokuser9f3", IsNotFound: true}
 	refused := &net.OpError{Op: "dial", Net: "tcp", Err: &net.AddrError{Err: "x", Addr: "tokuser9f3"}}
@@ -244,7 +244,9 @@ func closingServer(t *testing.T) string {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
-			conn.Close()
+			// The client reads the close as the connection's end without an answer, which a close
+			// that reports an error has made all the same: the descriptor is released either way.
+			_ = conn.Close()
 		}
 	}))
 	t.Cleanup(s.Close)
@@ -432,22 +434,23 @@ func contextEnds(t *testing.T) map[string]struct {
 		}
 		response, err := client.Do(request)
 		if err == nil {
-			response.Body.Close()
-			t.Fatal("the server that never answers answered")
+			t.Fatalf("the server that never answers answered %s (closing its body: %v)", response.Status, response.Body.Close())
 		}
 		return err
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	deadline, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	deadline, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
 	ends := map[string]struct {
 		err  error
 		want string
 		is   error
 	}{
-		"a canceled context":       {get(canceled, &http.Client{}), "context canceled", context.Canceled},
-		"a context's deadline":     {get(deadline, &http.Client{}), "context deadline exceeded", context.DeadlineExceeded},
+		"a canceled context":   {get(canceled, &http.Client{}), "context canceled", context.Canceled},
+		"a context's deadline": {get(deadline, &http.Client{}), "context deadline exceeded", context.DeadlineExceeded},
+		// net/http's own Client.Timeout timer writes this row's text; it runs on the wall clock,
+		// which no clock of the test's reaches.
 		"the client's own timeout": {get(t.Context(), &http.Client{Timeout: 50 * time.Millisecond}), "context deadline exceeded (Client.Timeout exceeded while awaiting headers)", context.DeadlineExceeded},
 	}
 	for name, end := range ends {
@@ -512,18 +515,17 @@ func TestCausePrintsAContextsOwnCauseByWhatItWraps(t *testing.T) {
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err == nil {
-			response.Body.Close()
-			t.Fatal("the server that never answers answered")
+			t.Fatalf("the server that never answers answered %s (closing its body: %v)", response.Status, response.Body.Close())
 		}
 		return err
 	}
 	wrapsCanceled, cancel := context.WithCancelCause(t.Context())
 	cancel(fmt.Errorf("made-up shutdown: %w", context.Canceled))
-	wrapsDeadline, stopDeadline := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, fmt.Errorf("made-up bound: %w", context.DeadlineExceeded))
+	wrapsDeadline, stopDeadline := context.WithDeadlineCause(t.Context(), time.Now().Add(-time.Second), fmt.Errorf("made-up bound: %w", context.DeadlineExceeded))
 	defer stopDeadline()
 	ownCancel, cancelOwn := context.WithCancelCause(t.Context())
 	cancelOwn(errors.New("made-up shutdown"))
-	ownDeadline, stopOwn := context.WithTimeoutCause(t.Context(), 50*time.Millisecond, errors.New("made-up allowance ended"))
+	ownDeadline, stopOwn := context.WithDeadlineCause(t.Context(), time.Now().Add(-time.Second), errors.New("made-up allowance ended"))
 	defer stopOwn()
 	for _, row := range []struct {
 		name string
