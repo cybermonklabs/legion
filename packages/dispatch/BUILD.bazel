@@ -288,7 +288,14 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/") and pa
 bun_build(
     name = "build",
     srcs = _BUILD_DATA,
-    command = ["bun", "--bun", "run", "build:web", "--", "--manifest"],
+    command = [
+        "bun",
+        "--bun",
+        "run",
+        "build:web",
+        "--",
+        "--manifest",
+    ],
     env = {"DISPATCH_BUILD": "bazel"},
     memory = 5600,
     out_dir = "web/dist",
@@ -297,11 +304,14 @@ bun_build(
 bun_script_test(
     name = "route_budget_test",
     size = "small",
-    command = ["bun", "web/scripts/check-route-chunks.ts"],
+    command = [
+        "bun",
+        "web/scripts/check-route-chunks.ts",
+    ],
     data = _ROUTE_BUDGET_DATA + [
-        ":build",
         "web/scripts/route-chunks.ts",
         "web/src/route-data.ts",
+        ":build",
     ],
     env = {"BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :build)"},
     install = False,
