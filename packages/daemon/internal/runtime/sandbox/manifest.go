@@ -90,6 +90,9 @@ const podUser = 1000
 // session the daemon recorded.
 var runtimeOwned = func() map[string]bool {
 	owned := map[string]bool{
+		workspace.CheckoutLaunchEnv:    true,
+		runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
+		runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
 		"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true, "LEGION_CONTROLLER": true,
 		"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
 		"LEGION_STATE_DIR": true, "LEGION_WORKSPACE": true, "ENVOY_NATS_URL": true, "ENVOY_URL": true,
@@ -286,9 +289,11 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
 type launch struct {
-	spec runtime.SpawnSpec
-	name string
-	kind podKind
+	spec     runtime.SpawnSpec
+	checkout workspace.Checkout
+	podKey   string
+	name     string
+	kind     podKind
 	// Nil for a gVisor pod; ignored when starting a role in a kept pod.
 	microVM *MicroVM
 	// Nil for a checkout pod: an issue pod that runs in a microVM where the virtual block names its
@@ -575,6 +580,13 @@ type ompInputs struct {
 	resume bool
 }
 
+func reservedFreshSession(spec runtime.SpawnSpec) string {
+	if spec.ResumeSession != "" || spec.ResumeSessionFile != "" {
+		return ""
+	}
+	return spec.Session.SessionID
+}
+
 // Uses supervise.RecordedHolds so the resumed ID matches the hold already recorded on the claim.
 // Invalid IDs are refused later in ompResumeRefusal once relaunch knows whether the kept pod
 // trades.
@@ -583,6 +595,9 @@ func ompSessionOf(spec runtime.SpawnSpec) (ompInputs, error) {
 		return ompInputs{session: spec.ResumeSession}, nil
 	}
 	if spec.ResumeSessionFile == "" {
+		if reserved := reservedFreshSession(spec); reserved != "" {
+			return ompInputs{session: reserved}, nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return ompInputs{}, fmt.Errorf("choose its Oh My Pi session id: %w", err)
@@ -654,6 +669,10 @@ func (l launch) slot() claim.Agent {
 // the git cache at its virtual block's base URL (Virtual.GitCache, gitCacheRepository) and no
 // repository cache.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
+	return r.prepareCheckout(spec, workspace.Checkout{}, "")
+}
+
+func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Checkout, podKey string) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -663,15 +682,19 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
-	if !spec.PhaseCommits.Known {
+	if spec.Session.Mode != "a2" && !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, checkout: checkout, podKey: podKey, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+		keptDisk := where == SandboxMicroVM && r.sandboxConfig.MicroVM != nil && r.sandboxConfig.MicroVM.KeepVolume
+		if podKey != "" && !keptDisk && !r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+			l.name = keyedPodName(spec.Claim, podKey)
+		}
+		if checkout.Ref == "" && r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
@@ -702,8 +725,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			l.claude.session, l.claude.resume = session, true
 		}
 	}
-	// Based on current config; relaunch clears l.omp if it keeps a pod that does not trade.
-	if !l.runsClaude() && l.trades(r) {
+	if !l.runsClaude() && (l.trades(r) || reservedFreshSession(spec) != "") {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
@@ -774,27 +796,6 @@ func SessionFromVolume(file, root string) (string, error) {
 // the Envoy plugin first, `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says
 // why every launch names one), the session, then RPC mode and `--append-system-prompt` naming the
 // file the launcher writes the launch's system prompt to (systemPromptPath), never the text.
-//
-// The session: a launch that resumes a claim's session that records no file names the session's
-// id as one `--resume=<id>` (ResumeSession), which the launcher replaces with the file it looks up
-// where it was told the id (launcherCommand) and which Oh My Pi resolves itself where the launch
-// has the agent resolve it (ResumeByAgent); a launch that trades runs under that same id
-// (ompSessionOf). Otherwise the session is the one prepare chose where the launch trades an
-// exchange identity (ompInputs, which is zero for a launch that trades nothing): `--session-id
-// <id>` for a launch that starts a session and `--resume <id>` for one that resumes, and no path,
-// while the start command still names the recorded file (launcherCommand's ResumeFile), by which
-// the launcher looks the session up. A launch that trades nothing names no chosen id:
-// `--resume=<file>` on the recorded session when it resumes, and nothing when it starts one.
-//
-// Each of the three resume forms is followed by `--resume-in-cwd`, so the resumed session runs in
-// the directory the launcher starts it in, an issue pod role's issue workspace, and not in the
-// directory it was saved in while that directory still exists: Oh My Pi enters a resumed
-// session's saved directory otherwise, by file and by id alike. Nothing reaches this argv for a
-// resume into a pod whose Oh My Pi is not known to take the flag (relaunch's
-// resumeDirectoryUnknown): the pod a launch makes runs the image the boot probe held to the flag.
-// `--session-id <id>` starts a session under an id prepare chose just now (ompSessionOf), which no
-// stored session holds, so it resumes nothing and carries no such flag. The flag picks the
-// directory alone, and grants or withholds nothing.
 //
 // Oh My Pi 18.16.0 reads an `--append-system-prompt` value with no newline as a path and appends
 // that file's contents, so the prompt meets no argv bound however long the deployment's
@@ -1529,6 +1530,11 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
+	runtime.SessionVariables(spec.Session, add)
+	if l.checkout.Ref != "" {
+		wire, _ := json.Marshal(l.checkout)
+		add(workspace.CheckoutLaunchEnv, string(wire))
+	}
 	add("LEGION_ROLE", string(spec.Role))
 	add("LEGION_GENERATION", strconv.FormatUint(spec.Generation, 10))
 	add("LEGION_PROJECT", spec.Project)

@@ -1930,6 +1930,7 @@ type Observation struct {
 	Kind    ObservationKind
 	At      time.Time
 	Detail  string
+	CheckoutMismatch bool
 	// Displaced is a Gone or NotRecordedProcess of a process that ended through no fault of its
 	// own. The Sandbox runtime reports it when the daemon itself replaced the process's pod while
 	// the process ran, to launch another role there — a replacement of a live issue or controller

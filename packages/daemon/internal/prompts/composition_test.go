@@ -208,8 +208,8 @@ func TestWorkerA2Composed(t *testing.T) {
 		{"merger", claim.RoleMerger, false, []string{"merger-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
 		{"retro", "retro", false, []string{"retro-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
 		{"planner", claim.RolePlanner, false, []string{"planner-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
-		{"tester", claim.RoleTester, false, []string{"core/tester.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
-		{"reviewer", claim.RoleReviewer, false, []string{"core/reviewer.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"tester", claim.RoleTester, false, []string{"core/tester.md", "tester-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
+		{"reviewer", claim.RoleReviewer, false, []string{"core/reviewer.md", "reviewer-a2.md", "worker-a2.md", "pod-a2.md", "core/common.md"}},
 	})
 }
 

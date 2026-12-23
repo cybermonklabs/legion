@@ -12,12 +12,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type SessionWork struct {
 	Resolver *Resolver
 	Prompts  *prompts.Composer
 	ReadRole RoleReader
+}
+
+func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer) SessionWork {
+	return SessionWork{Resolver: New(dispatchURL, tokenFile), Prompts: composer}
 }
 
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
@@ -39,6 +44,20 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 		spec.Repository = repo
 	}
 	return work, nil
+}
+
+func Checkout(work Work) workspace.Checkout {
+	if work.Checkout == nil {
+		return workspace.Checkout{}
+	}
+	value := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	c := work.Checkout
+	return workspace.Checkout{Ref: c.Ref, Commit: value(c.Commit), Base: value(c.Base), CopyKey: value(c.CopyKey), RequestID: work.RequestID}
 }
 
 func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work Work) error {

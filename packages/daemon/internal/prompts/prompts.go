@@ -299,7 +299,7 @@ func a2Parts(role claim.Role) []string {
 		parts = append(parts, "core/"+string(role)+".md")
 	}
 	switch role {
-	case claim.RoleImplementer, claim.RoleMerger, claim.RolePlanner, claim.RoleRetro:
+	case claim.RoleImplementer, claim.RoleMerger, claim.RolePlanner, claim.RoleRetro, claim.RoleReviewer, claim.RoleTester:
 		parts = append(parts, string(role)+"-a2.md")
 	}
 	return append(parts, workerA2Part, podA2Part, commonPart)

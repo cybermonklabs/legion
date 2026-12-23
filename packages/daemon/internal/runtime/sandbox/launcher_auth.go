@@ -194,7 +194,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
 		token, err := kind.claimToken(project, credential.issue, claim.Agent(role))
-		if err != nil || SandboxName(token) != hello.Sandbox {
+		if err != nil || !sandboxNameForClaim(token, hello.Sandbox) {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
 		// The pod the connection is accepted for carries the instant the API server created its

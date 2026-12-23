@@ -563,7 +563,11 @@ export function createWorkReporter() {
     parameters: Record<string, unknown>
   ) {
     const { op: _op, ...report } = ReportArguments.parse(parameters);
-    const { LEGION_SESSION_REQUEST_ID: request, LEGION_SESSION_ATTEMPT: attempt } = env;
+    const {
+      LEGION_SESSION_REQUEST_ID: request,
+      LEGION_SESSION_ATTEMPT: attempt,
+      LEGION_REVIEW_ROUND_ID: round,
+    } = env;
     const runEpoch = Number(env.LEGION_RUN_EPOCH);
     const modeEpoch = Number(env.LEGION_MODE_EPOCH);
     if (
@@ -592,7 +596,7 @@ export function createWorkReporter() {
           session_attempt: attempt,
           outcome: report.outcome,
           work_round: 1,
-          round_id: null,
+          round_id: round ?? null,
           summary: report.summary,
           evidence: {
             start_commit: report.evidence.start_commit ?? null,

@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -81,6 +82,7 @@ const recheckInterval = 500 * time.Millisecond
 // Runtime is the Agent Sandbox runtime. Build one with New.
 type Runtime struct {
 	namespace, project, image, storageClass string
+	sessionWork                             handle.SessionWork
 	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
 	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
 	dispatchProject string
@@ -631,7 +633,8 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
-		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
+		sessionWork: opts.SessionWork,
+		volumeSize:  opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
@@ -1160,6 +1163,12 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 	}
 }
 
+func (r *Runtime) locatorForPod(l launch, uid types.UID) runtime.Locator {
+	loc := r.locatorFor(l.spec.Claim, l.spec.Role, uid, l.spec.Generation)
+	loc.Sandbox.Name = l.name
+	return loc
+}
+
 // launcherOf is the launcher that serves slot, named as a role in the pod template.
 func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
 
@@ -1185,7 +1194,7 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != SandboxName(loc.Claim):
+	case !sandboxNameForClaim(loc.Claim, loc.Sandbox.Name):
 		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, SandboxName(loc.Claim))
 	}
 	return nil

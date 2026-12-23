@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // newLauncherCommand has no workflow policy.
@@ -108,9 +110,6 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
 
-// A failure before the shim started exits launcher.RoleInitSetupFailedExit, the one status the
-// launcher reports as a setup failure. Role-init's own lines pass the URL rule; stderr itself goes
-// to the role's shim as that child's own stream.
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
 }
@@ -152,6 +151,9 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
 		}); err != nil {
 			fmt.Fprintln(own, err)
+			if errors.Is(err, runtime.ErrCheckoutMismatch) {
+				return launcher.RoleInitCheckoutMismatchExit
+			}
 			return launcher.RoleInitSetupFailedExit
 		}
 		return 0

@@ -21,12 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]] [--checkout-ref <ref> --request-id <id> [--checkout-commit <commit>] [--checkout-base <base>] [--copy-key <key>]]"
 
 // provisionTokenFileEnv points `workspace-init provision` at the mounted provisioning token.
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
@@ -92,9 +93,16 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
 	virtual := cmd.Flags().Bool("virtual", false, "have vwsd mount the issue's workspace as a virtual working copy, checking it out instead where vwsd cannot")
 	listing := cmd.Flags().String("listing", "", "how vwsd lists the mounted commit's tree with --virtual: whole (the default) or lazy")
+	var checkout workspace.Checkout
+	cmd.Flags().StringVar(&checkout.Ref, "checkout-ref", "", "remote ref containing the requested revision")
+	cmd.Flags().StringVar(&checkout.Commit, "checkout-commit", "", "exact commit to use instead of the tip of the ref")
+	cmd.Flags().StringVar(&checkout.Base, "checkout-base", "", "base ref or exact base commit for review")
+	cmd.Flags().StringVar(&checkout.CopyKey, "copy-key", "", "name a separate working copy; omit to share the issue's copy")
+	cmd.Flags().StringVar(&checkout.RequestID, "request-id", "", "session request ID for the local checkout ref")
+	cmd.MarkFlagsRequiredTogether("checkout-ref", "request-id")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		mode := provisionMode{virtual: *virtual, listing: *listing}
+		mode := provisionMode{virtual: *virtual, listing: *listing, checkout: checkout}
 		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, mode, stdout), stderr)
 	})
 	return cmd
@@ -118,6 +126,9 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 	code := workspaceInitExit(cmd, err, stderr)
 	if code != 0 && errors.Is(err, workspace.ErrOutsideVolume) {
 		return workspace.InitExitOutsideVolume
+	}
+	if errors.Is(err, runtime.ErrCheckoutMismatch) {
+		return workspace.InitExitCheckoutMismatch
 	}
 	return code
 }
@@ -194,8 +205,9 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 // or with --virtual vwsd's mount of it (workspace.ProvisionVirtual), whose tree vwsd lists as
 // --listing says.
 type provisionMode struct {
-	virtual bool
-	listing string
+	virtual  bool
+	listing  string
+	checkout workspace.Checkout
 }
 
 // check refuses a --listing that is neither whole nor lazy and a --listing without --virtual.
@@ -213,6 +225,12 @@ func (m provisionMode) check() error {
 // provisioner is workspace.Provision, or for --virtual workspace.ProvisionVirtual through vwsd's
 // client in ws's vwsd run directory, mounting under ws's virtual root with the mode's listing.
 func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
+	if m.checkout.Ref != "" {
+		return func(ctx context.Context, run workspace.Runner, req workspace.Request) (workspace.Workspace, error) {
+			copy, err := (workspace.Runtime{Runner: run, Request: req}).Provision(ctx, m.checkout)
+			return copy.Workspace, err
+		}
+	}
 	if !m.virtual {
 		return workspace.Provision
 	}

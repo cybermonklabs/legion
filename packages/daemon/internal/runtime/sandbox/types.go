@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -265,6 +266,7 @@ type Options struct {
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).
 	Namespace, Project, DispatchProject string
+	SessionWork                         handle.SessionWork
 	// RetireProjectRulesConfigMap selects the ConfigMap for previewing removal of the
 	// legacy rules.md projection from stored Sandbox templates. Empty disables retirement.
 	RetireProjectRulesConfigMap string
