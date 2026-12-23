@@ -1,11 +1,13 @@
+load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load(":defs.bzl", "postgres_server")
+load(":cluster_template.bzl", "postgres_cluster_template")
+load(":defs.bzl", "postgres_server", "postgres_server_for_test")
 
-# The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
-# cluster on a port svcinit assigns, from the tree extensions.bzl merges for the host's CPU type;
-# and the pinned trees a test that starts its own servers takes into its runfiles (PostgreSQL 18,
-# PostgreSQL 16 and PgBouncer), each with the program whose runfiles path the test's env names.
+# The PostgreSQL 18 services (rules_itest) copy a cluster template to a private directory and
+# listen on a port svcinit assigns. This package also supplies pinned PostgreSQL 18, PostgreSQL 16
+# and PgBouncer trees for tests that start their own servers.
 
 # The tree of the host's CPU type, which pg_server.sh runs and a test that starts a server itself
 # takes into its runfiles; and the two programs of it whose runfiles paths the scripts and such a
@@ -119,6 +121,20 @@ sh_binary(
     visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
+# The default and pg_stat services share their initdb settings. Only the Bun client needs a
+# different password verifier. The porttaker fixture uses the default template.
+postgres_cluster_template(
+    name = "cluster_template",
+    scram_iterations = 1,
+    visibility = ["//tools/testservices/porttaker:__pkg__"],
+)
+
+postgres_cluster_template(
+    name = "cluster_template_bun",
+    scram_iterations = 4096,
+    visibility = ["//visibility:private"],
+)
+
 # The server of a target's services (bazel/go/services.bzl), with CI's job services' settings
 # (postgres_server in defs.bzl).
 postgres_server(
@@ -147,6 +163,77 @@ postgres_server(
     name = "server_bun",
     scram_iterations = 4096,
     visibility = ["//visibility:public"],
+)
+
+postgres_server_for_test(
+    name = "cluster_test_fresh",
+    scram_iterations = 1,
+)
+
+postgres_server_for_test(
+    name = "cluster_test_fresh_bun",
+    scram_iterations = 4096,
+)
+
+# Keep the usable Bun payload so a launcher without the libc check would copy it.
+genrule(
+    name = "mismatched_cluster_template",
+    srcs = [":cluster_template_bun"],
+    outs = ["mismatched_cluster_template.tar"],
+    cmd = """d=$$(mktemp -d) && trap 'rm -rf -- "$$d"' EXIT &&
+printf 'v1\\nwrong libc version\\ndefault\\n' >"$$d/template.meta" &&
+TAR_OPTIONS='' tar -cf "$(OUTS)" -C "$$d" template.meta &&
+cp "$(location :cluster_template_bun)" "$$d/payload.tar" &&
+chmod u+w "$$d/payload.tar" &&
+TAR_OPTIONS='' tar --delete -f "$$d/payload.tar" template.meta &&
+TAR_OPTIONS='' tar --concatenate -f "$(OUTS)" "$$d/payload.tar"
+""",
+)
+
+postgres_server_for_test(
+    name = "cluster_test_mismatch",
+    scram_iterations = 4096,
+    template = ":mismatched_cluster_template",
+)
+
+sh_test(
+    name = "cluster_template_check",
+    size = "medium",
+    srcs = ["cluster_template_test.sh"],
+    data = ["//:bazel_pins"],
+    tags = [
+        "ci-service-inner",
+        "manual",
+    ],
+)
+
+service_test(
+    name = "cluster_template_test",
+    size = "medium",
+    data = [
+        ":bin_postgres",
+        ":postgres",
+        "//:bazel_pins",
+    ],
+    env = {
+        "PG_COPY": "$${@@//bazel/postgres:server}",
+        "PG_COPY_BUN": "$${@@//bazel/postgres:server_bun}",
+        "PG_COPY_STAT": "$${@@//bazel/postgres:server_pg_stat}",
+        "PG_FRESH": "$${@@//bazel/postgres:cluster_test_fresh}",
+        "PG_FRESH_BUN": "$${@@//bazel/postgres:cluster_test_fresh_bun}",
+        "PG_MISMATCH": "$${@@//bazel/postgres:cluster_test_mismatch}",
+        "POSTGRES": "$(rlocationpath :bin_postgres)",
+    },
+    services = [
+        ":cluster_test_fresh",
+        ":cluster_test_fresh_bun",
+        ":cluster_test_mismatch",
+        ":server",
+        ":server_bun",
+        ":server_pg_stat",
+    ],
+    tags = ["block-network"],
+    test = ":cluster_template_check",
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

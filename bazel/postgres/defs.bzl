@@ -2,6 +2,11 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
+_CLUSTER_TEMPLATES = {
+    1: "//bazel/postgres:cluster_template",
+    4096: "//bazel/postgres:cluster_template_bun",
+}
+
 def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility = None):
     """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
 
@@ -17,11 +22,24 @@ def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility
       name: the service's name.
       args: options for postgres' command line after pg_server.sh's settings; a later -c wins.
       deps: the services svcinit starts, and waits on, before this one.
-      scram_iterations: the iterations of the SCRAM verifier initdb stores for postgres's password:
-        1, where every client authenticates by one HMAC (pg_server.sh says why), or 4096 for a
-        server whose clients include Bun's SQL client, which refuses fewer.
+      scram_iterations: the iterations of the SCRAM verifier initdb stores for postgres's password.
+        1 and 4096 select prebuilt clusters; other values initialize a new cluster at startup.
       visibility: the service's visibility.
     """
+    _postgres_service(name, args, deps, scram_iterations, visibility, _CLUSTER_TEMPLATES.get(scram_iterations))
+
+def postgres_server_for_test(name, scram_iterations, template = None):
+    """Start a fresh or deliberately incompatible server in the template test."""
+    _postgres_service(name, [], [], scram_iterations, ["//visibility:private"], template)
+
+def _postgres_service(name, args, deps, scram_iterations, visibility, template):
+    env = {
+        "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+        "PG_CLUSTER_TEMPLATE": "$(rlocationpath %s)" % template if template else "",
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "SCRAM_ITERATIONS": str(scram_iterations),
+    }
     itest_service(
         name = name,
         args = args,
@@ -30,14 +48,9 @@ def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility
             "//bazel/postgres:bin_pg_isready",
             "//bazel/postgres:bin_postgres",
             "//bazel/postgres:locale_ctype",
-        ],
+        ] + ([template] if template else []),
         deps = deps,
-        env = {
-            "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
-            "PORT": "$${PORT}",
-            "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-            "SCRAM_ITERATIONS": str(scram_iterations),
-        },
+        env = env,
         exe = "//bazel/postgres:pg_server",
         health_check = "//bazel/postgres:pg_ready",
         health_check_args = [
