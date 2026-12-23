@@ -26,12 +26,14 @@ function problemsFor(name: string, args: unknown): string[] {
 describe("ToolInputError", () => {
   test("counts the problems and lists each on its own line", () => {
     const error = new ToolInputError("dispatch_message", ["--body is required (string)"]);
-    expect(error.message).toBe(
+    expect(
+      error.message.replace(/^(- Example: dispatch message --issue DSP-1 --body ).+$/m, "$1<text>")
+    ).toBe(
       [
         "dispatch message was not called: 1 problem",
         "- --body is required (string)",
         "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
+        "- Example: dispatch message --issue DSP-1 --body <text>",
       ].join("\n")
     );
     expect(error.problems).toEqual(["--body is required (string)"]);

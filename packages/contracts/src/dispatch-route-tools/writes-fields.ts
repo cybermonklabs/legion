@@ -469,14 +469,15 @@ export const askFollowerWrites = ({
       name: "dispatch_follow",
       example: { ask: "01234567-0000-4000-8000-000000000001" },
       description:
-        "Follow an ask or a comment thread, so what is written in it reaches this session directly. " +
-        "Every session that opens or replies to an ask follows it: its answer, edits, resolution and replies reach that session. " +
-        "Every session that writes a comment in a thread follows that thread: its later replies, and their edits and deletes, " +
-        "reach that session; the thread's resolution and reopening reach the author of its first comment, and a person's also reach " +
-        "the issue's claim holder and the session the issue is routed to, as every comment event a person writes does. " +
-        "Follow to rejoin an ask or a thread this session left with dispatch unfollow, or to hear one it never wrote in. " +
-        "A comment in an ask's thread is refused with 409 ASK_THREAD: follow that ask instead, naming it with ask. " +
-        `${FOLLOW_TARGET_RULE} Whole-issue subscription is separate: envoy_subscribe notifications.dispatch.issue.<KEY>.>`,
+        `Follow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +
+        "Opening or replying to an ask also follows it. You get answers, replies, and edits or resolutions that notify followers. " +
+        "Silent edits include later version changes while approval already waits on an agent. " +
+        "Posting in a comment thread also follows it. You receive a person's replies and their edits and deletions. " +
+        "Comment followers get no resolution or reopening notice just for following. " +
+        "When a person resolves or reopens the thread, Dispatch notifies the session that wrote the first comment unless it left. " +
+        "The issue's claim holder and routed session also get the notice. " +
+        "On ASK_THREAD, pass the ask ID to --ask instead. " +
+        "Subscribe to the issue with envoy_subscribe notifications.dispatch.issue.<KEY>.>",
       arguments: followTargetArguments,
       validation: followTargetValidation,
       strict: true,
@@ -485,16 +486,14 @@ export const askFollowerWrites = ({
       name: "dispatch_unfollow",
       example: { comment: "01234567-0000-4000-8000-000000000001" },
       description:
-        "Unfollow an ask, or leave a comment thread. " +
-        "Leaving a comment thread stops its later replies, their edits and deletes, and its resolution and reopening from reaching this session, " +
-        "including what reached it as a writer of the thread's document or of the issue's spec. " +
-        "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it. " +
-        "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, " +
-        "until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it. " +
-        "Unfollowing an ask stops what reached this session as the ask's follower; the issue's claim holder and the session the issue is routed to " +
-        "still get a person's answer and replies on it, and so does a writer of the issue's spec on an issue nobody routes or claims. " +
-        "A comment in an ask's thread is refused with 409 ASK_THREAD: unfollow that ask instead, naming it with ask. " +
-        `${FOLLOW_TARGET_RULE} dispatch follow rejoins either.`,
+        `Unfollow an ask or comment thread from this session. ${FOLLOW_TARGET_RULE} ` +
+        "This stops updates you receive as a follower. " +
+        "For a comment thread, it also stops updates you receive as a document or spec writer. " +
+        "Mentions of this session still reach it. Posting in the thread rejoins it. " +
+        "If you hold the claim or the issue's route names you, a person's comment replies, resolutions, and reopenings still reach you. " +
+        "If you hold the issue's session claim or route, you also receive a person's answer or reply to an ask. " +
+        "An issue with no route or session claim sends a person's ask replies, but not answers, to its spec writers. " +
+        "On ASK_THREAD, pass the ask ID to --ask instead. Use dispatch follow to rejoin.",
       arguments: followTargetArguments,
       validation: followTargetValidation,
       strict: true,
