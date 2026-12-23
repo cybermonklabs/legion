@@ -32,6 +32,10 @@ var (
 	ErrSlackChannelsFull     = fmt.Errorf("a project names at most %d Slack channels", MaxSlackChannels)
 	ErrGroupsPerOwnerFull    = fmt.Errorf("an owner holds at most %d groups", model.MaxGroupsPerOwner)
 	ErrSlackChannelShared    = errors.New("a Slack channel belongs to one private project")
+
+	// ErrProjectVisibilityStateMissing is a project that project_visibility_states holds no row
+	// of: a fault, which a read answers rather than a project that is not closing at revision 0.
+	ErrProjectVisibilityStateMissing = errors.New("the project has no visibility state")
 )
 
 // The bounds of an access list and of a group.
@@ -197,9 +201,12 @@ func readProjectWritten(ctx context.Context, q store.Queryer, key string) (model
 	return readProject(ctx, q, key, `p.key = $1`, key)
 }
 
-// readProject reads the access of the one project where names, with args, or ErrProjectNotFound.
+// readProject reads the access of the one project where names, with args, or ErrProjectNotFound,
+// and ErrProjectVisibilityStateMissing where the project has no state row.
 func readProject(ctx context.Context, q store.Queryer, key, where string, args ...any) (model.ProjectAccess, error) {
 	var access model.ProjectAccess
+	var closing *bool
+	var revision *int64
 	err := q.QueryRow(ctx, `
 		select p.key, coalesce(p.owner, ''), p.visibility,
 			array(select principal from project_access where project_key = p.key and principal_kind = 'person' order by principal collate "C"),
@@ -208,16 +215,22 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 			array(select listed.principal from project_access listed
 				where listed.project_key = p.key and listed.principal_kind = 'person'
 					and not exists (select 1 from people where email = listed.principal)
-				order by listed.principal collate "C")
+				order by listed.principal collate "C"),
+			s.closing, s.visibility_revision
 		from projects p
+		left join project_visibility_states s on s.project_key = p.key
 		where `+where, args...).Scan(&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
-		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn)
+		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn, &closing, &revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	if err != nil {
 		return model.ProjectAccess{}, fmt.Errorf("read the access of project %s: %w", key, err)
 	}
+	if closing == nil || revision == nil {
+		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectVisibilityStateMissing, key)
+	}
+	access.Closing, access.VisibilityRevision = *closing, *revision
 	return access, nil
 }
 

@@ -661,6 +661,13 @@ type ProjectAccess struct {
 	// NotSignedIn are the people of People nobody has signed in as yet, sorted and never null: the
 	// rule admits each of them once they sign in.
 	NotSignedIn []string `json:"not_signed_in"`
+	// Closing is true while the project's switch to private is closing: Visibility still reads
+	// public, and every Envoy delivery path treats the project as private.
+	Closing bool `json:"closing"`
+	// VisibilityRevision is the revision of the project's visibility. It rises at each write of
+	// the visibility or the closing mark and at each Dispatch process's start, and no Dispatch
+	// process answers below one it answered, also after a restore of the database.
+	VisibilityRevision int64 `json:"visibility_revision"`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -703,6 +710,9 @@ type AccessAnswer struct {
 	// SlackChannelsChangedAt is when that list last changed, as ProjectAccess carries it: null
 	// until a write changes the list.
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
+	// Closing and VisibilityRevision are the project's, as ProjectAccess carries them.
+	Closing            bool  `json:"closing"`
+	VisibilityRevision int64 `json:"visibility_revision"`
 	// Holder is to say whether the credential a question describes holds the person's address.
 	// access.Answer leaves it absent; the later slice that records a person's Google account sets
 	// it, and Visible is then false whenever it is false.

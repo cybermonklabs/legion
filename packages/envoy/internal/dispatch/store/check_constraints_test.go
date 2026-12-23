@@ -358,6 +358,7 @@ var checkKinds = map[string]checkClass{
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,
+	"project_visibility_states.project_visibility_states_closing_since_check":         rowInvariant,
 	"projects.projects_default_assignee_check":                                        canonicalText,
 	"projects.projects_default_repo_check":                                            canonicalText,
 	"projects.projects_owner_check":                                                   canonicalText,

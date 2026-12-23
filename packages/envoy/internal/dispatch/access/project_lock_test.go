@@ -68,6 +68,18 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := RemovePrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
+		// The holder writes PUB's state row itself, as a write of PUB's visibility does after the
+		// lock, so a raise that took the state row first deadlocks with it.
+		{"RaiseVisibilityRevision", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, err := RaiseVisibilityRevision(ctx, tx, "PUB", 0)
+			return err
+		}, func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '3s'`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update project_visibility_states set visibility_revision = visibility_revision where project_key = $1`, key)
+			return err
+		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			ctx := context.Background()

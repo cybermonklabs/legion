@@ -1,5 +1,8 @@
 {
   "properties": {
+    "closing": {
+      "type": "boolean"
+    },
     "holder": {
       "type": "boolean"
     },
@@ -43,6 +46,10 @@
       ],
       "type": "string"
     },
+    "visibility_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
     "visible": {
       "type": "boolean"
     }
@@ -55,7 +62,9 @@
     "member_kind",
     "visible",
     "slack_channels",
-    "slack_channels_changed_at"
+    "slack_channels_changed_at",
+    "closing",
+    "visibility_revision"
   ],
   "type": "object"
 }

@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "closing": {
+      "type": "boolean"
+    },
     "groups": {
       "items": {
         "type": "string"
@@ -57,6 +60,10 @@
       ],
       "type": "string"
     },
+    "visibility_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }
@@ -69,7 +76,9 @@
     "groups",
     "slack_channels",
     "slack_channels_changed_at",
-    "not_signed_in"
+    "not_signed_in",
+    "closing",
+    "visibility_revision"
   ],
   "type": "object"
 }
