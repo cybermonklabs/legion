@@ -102,13 +102,13 @@ theorem nativeGrantChecksCurrentBasis {s : Admission.State} {reservation : Admis
   | none => cases committed
   | some x =>
     by_cases current : s.eligibility reservation.key.issue = some ⟨x.row.basis, true⟩
-    · rw [ite_eq_left current] at committed
+    · simp [current] at committed
       cases checked : V3.grantAdmission x.row reservation.basis true with
       | none => simp [checked] at committed
       | some result =>
         unfold V3.grantAdmission at checked
         split at checked
-        next correct => exact ⟨x, found, correct.2.1, correct.1, correct.2.2.1, current⟩
+        next correct => exact ⟨x, rfl, correct.2.1, correct.1, correct.2.2.1, current⟩
         next _ => cases checked
     · simp [current] at committed
 
