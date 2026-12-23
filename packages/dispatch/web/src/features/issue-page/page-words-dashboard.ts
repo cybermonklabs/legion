@@ -29,6 +29,7 @@ import {
   ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
+  REWRITE_INSTRUCTIONS_WORDS,
 } from "../ask-body/ask-body-words";
 import {
   DECISION_ACT_WORDS,
@@ -162,7 +163,8 @@ export const ASK_BODY_WORDS = freeze({
   urgency: { ...ASK_SHARED_WORDS.urgency },
 } as const);
 
-/** The ask body's words that answer the reader's own act, and that it never draws on load. */
+/** The ask body's words that answer the reader's own act, and that it never draws on load: the
+ *  box a Rewrite's instructions are typed in among them, which Rewrite with instructions… opens. */
 export const ASK_BODY_ANSWERS = freeze({
   approval: { diff_failed, diff_loading },
   card: { unsent_answer },
@@ -177,6 +179,7 @@ export const ASK_BODY_ANSWERS = freeze({
     stopped: answerStopped,
   },
   hand_on: { failed: handOnFailed, handing_on },
+  instructions: REWRITE_INSTRUCTIONS_WORDS,
   menu: { hand_on_refused, rewrite_refused },
 } as const);
 

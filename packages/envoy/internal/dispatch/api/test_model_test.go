@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -24,16 +23,11 @@ import (
 // group speaks OpenAI chat, so a request tells the two apart by its protocol and its model.
 const testModelName = "candidate-x"
 
-// testModelRequest is dispatchRequest with the Dispatch-Test-Model header naming model.
+// testModelRequest is dispatchRequest with the Dispatch-Test-Model header naming model: nil sends
+// no body, as POST /asks/{id}/rewrites takes none.
 func testModelRequest(t *testing.T, handler http.Handler, method, target string, body any, login, model string) *httptest.ResponseRecorder {
 	t.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
+	request := newDispatchRequest(t, method, target, body, login)
 	request.Header.Set(TestModelHeader, model)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

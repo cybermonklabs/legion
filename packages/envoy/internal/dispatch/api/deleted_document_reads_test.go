@@ -497,6 +497,14 @@ var deletedRoutes = map[string]deletedRoute{
 	// A Rewrite is refused for the deleted document before its run starts (startAskRewrite).
 	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
+	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
+	},
+		fixed(map[string]any{"instructions": "Make it shorter."})),
+	"POST /api/v2/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
+	},
+		fixed(map[string]any{"instructions": "Make it shorter."})),
 	// A Define is refused for the deleted document before its model call (defineSubject): of the
 	// document named by its id at /api/v1, and of its block ask at /api/v2.
 	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {

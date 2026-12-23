@@ -23,7 +23,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -197,7 +196,7 @@ func probeAs(t *testing.T, route apiRoute, path, login string) *http.Request {
 	t.Helper()
 	var body any
 	if route.Method != http.MethodGet {
-		body = json.RawMessage(routeProbeBody(route))
+		body = routeProbePayload(route)
 	}
 	request := newDispatchRequest(t, route.Method, path, body, login)
 	request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("document-probe-%d", documentProbes.Add(1)))

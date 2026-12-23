@@ -152,7 +152,8 @@ function startedRun(ask: Ask): AskRewriteAnswer {
 
 /** Draws the body of `ask` with Rewrite's write `rewrite`, with the page's clock and RUM in the
  *  row's hands: `clock.now` is what `performance.now()` answers, and `marks()` the page's
- *  `dispatch.model-aid` actions so far. */
+ *  `dispatch.model-aid` actions so far. `press` presses Rewrite in the card's menu, or, given
+ *  `instructions`, Rewrite with instructions… and Enter on them typed in its box. */
 function drawRewrite(ask: Ask, rewrite: (id: string) => Promise<AskRewriteAnswer>) {
   const clock = { now: 1_000 };
   const now = spyOn(performance, "now").mockImplementation(() => clock.now);
@@ -174,10 +175,17 @@ function drawRewrite(ask: Ask, rewrite: (id: string) => Promise<AskRewriteAnswer
       mark.mock.calls
         .filter(([name]) => name === TIMING_MARK.modelAid)
         .map(([, context]) => context),
-    press: async () => {
+    press: async (instructions?: string) => {
       const body = bodyOf(drawn.view.container);
       await user.click(within(body).getByRole("button", { name: "More actions" }));
-      await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+      const page = within(document.body);
+      if (instructions === undefined) {
+        await user.click(page.getByRole("menuitem", { name: "Rewrite" }));
+        return;
+      }
+      await user.click(page.getByRole("menuitem", { name: "Rewrite with instructions…" }));
+      await within(body).findByRole("textbox", { name: "Rewrite with instructions" });
+      await user.keyboard(`${instructions}{Enter}`);
     },
     restore: () => {
       mark.mockRestore();
@@ -211,7 +219,32 @@ test("a press of Rewrite sends one model-aid action, shown, timed from the press
     );
     await within(card.view.container).findByText("Clearer still?");
     expect(card.marks()).toEqual([
-      { aid: "rewrite", first_word_ms: 640, outcome: "shown", whole_ms: 640 },
+      { aid: "rewrite", first_word_ms: 640, instructions: false, outcome: "shown", whole_ms: 640 },
+    ]);
+  } finally {
+    card.view.unmount();
+    card.restore();
+  }
+});
+
+// A press of Rewrite with instructions is measured as Rewrite's are, from the send, and says so,
+// so that the after window can be split by whether a press gave instructions (check c-speed).
+test("a press of Rewrite with instructions sends its model-aid action marked as one with instructions", async () => {
+  const ask = openAsk();
+  const card = drawRewrite(ask, () => Promise.resolve(startedRun(ask)));
+  try {
+    await card.press("Make it shorter.");
+    await within(card.view.container).findByRole("status");
+    card.clock.now = 1_520;
+    card.rerender(
+      <Body
+        ask={rewrittenRead(ask, "rewritten", "Shorter?")}
+        rewrite={() => Promise.resolve(startedRun(ask))}
+      />
+    );
+    await within(card.view.container).findByText("Shorter?");
+    expect(card.marks()).toEqual([
+      { aid: "rewrite", first_word_ms: 520, instructions: true, outcome: "shown", whole_ms: 520 },
     ]);
   } finally {
     card.view.unmount();
@@ -239,7 +272,13 @@ test("a press of Rewrite whose draft shows sends its first word at the draft's r
     );
     await within(card.view.container).findByText("Clearer?");
     expect(card.marks()).toEqual([
-      { aid: "rewrite", first_word_ms: 400, outcome: "shown", whole_ms: 1_100 },
+      {
+        aid: "rewrite",
+        first_word_ms: 400,
+        instructions: false,
+        outcome: "shown",
+        whole_ms: 1_100,
+      },
     ]);
   } finally {
     card.view.unmount();
@@ -261,7 +300,7 @@ test("a press of Rewrite whose draft shows and then fails sends one model-aid ac
       <Body ask={rewrittenRead(ask, "failed")} rewrite={() => Promise.resolve(startedRun(ask))} />
     );
     await within(card.view.container).findByRole("button", { name: "Rewrite failed" });
-    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "failed" }]);
+    expect(card.marks()).toEqual([{ aid: "rewrite", instructions: false, outcome: "failed" }]);
   } finally {
     card.view.unmount();
     card.restore();
@@ -313,8 +352,14 @@ test("the press after a refused rewrite times its first word from its own run's 
     card.rerender(<Body ask={read(4, "rewritten", "Plainer?")} rewrite={rewrite} />);
     await within(card.view.container).findByText("Plainer?");
     expect(card.marks()).toEqual([
-      { aid: "rewrite", outcome: "failed" },
-      { aid: "rewrite", first_word_ms: 700, outcome: "shown", whole_ms: 1_200 },
+      { aid: "rewrite", instructions: false, outcome: "failed" },
+      {
+        aid: "rewrite",
+        first_word_ms: 700,
+        instructions: false,
+        outcome: "shown",
+        whole_ms: 1_200,
+      },
     ]);
   } finally {
     card.view.unmount();
@@ -329,7 +374,7 @@ test("a refused press of Rewrite sends one model-aid action, failed, with no tim
   try {
     await card.press();
     await within(card.view.container).findByRole("button", { name: "Rewrite failed" });
-    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "failed" }]);
+    expect(card.marks()).toEqual([{ aid: "rewrite", instructions: false, outcome: "failed" }]);
   } finally {
     card.view.unmount();
     card.restore();
@@ -345,7 +390,7 @@ test("a press of Rewrite whose card goes before the rewrite is drawn sends one m
     await within(card.view.container).findByRole("status");
     card.view.unmount();
     await act(async () => {});
-    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "abandoned" }]);
+    expect(card.marks()).toEqual([{ aid: "rewrite", instructions: false, outcome: "abandoned" }]);
   } finally {
     card.restore();
   }
@@ -370,7 +415,7 @@ test("a rewrite of another ask drawn in the card after a press sends nothing for
     // The card draws the first ask again, its rewrite in place by now: that press has ended.
     card.rerender(<Body ask={rewrittenRead(ask, "rewritten", "Clearer?")} rewrite={rewrite} />);
     await within(card.view.container).findByText("Clearer?");
-    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "abandoned" }]);
+    expect(card.marks()).toEqual([{ aid: "rewrite", instructions: false, outcome: "abandoned" }]);
   } finally {
     card.view.unmount();
     card.restore();

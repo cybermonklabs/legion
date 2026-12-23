@@ -6,7 +6,11 @@ export type AskAnswered = (askId: string) => void;
 
 /** The rewrite and the read an ask's form makes, which every host of the ask body hands it
  *  (`inbox/AskCard.tsx`, Dashboard's items): each calls the client when it runs, so the client a
- *  test stands in for is the one called. */
-export const rewriteAsk = (id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> =>
-  api.rewriteAsk(id, bounds);
+ *  test stands in for is the one called. A Rewrite of the person's own instructions passes them;
+ *  the client sends a body only where they are given. */
+export const rewriteAsk = (
+  id: string,
+  bounds: WriteBounds,
+  instructions?: string
+): Promise<AskRewriteAnswer> => api.rewriteAsk(id, bounds, instructions);
 export const getAskThread = (id: string): Promise<AskRead> => api.getAsk(id);

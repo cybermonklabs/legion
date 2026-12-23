@@ -58,24 +58,37 @@ var (
 	booleanSchema = map[string]any{"type": "boolean"}
 )
 
-// textSchema is a text of kind as a reply writes it: an ask's or a decision block's question,
-// options and choice, an issue's title and spec, and any other kind's body. An option is its
-// label and its description, with no id: an option's id is the server's (OptionWords).
-func textSchema(kind Kind) map[string]any {
+// textProperties are the properties of a text of kind as a reply writes it, in their order: an
+// ask's or a decision block's question, options and choice, an issue's title and spec, and any
+// other kind's body. An option is its label and its description, with no id: an option's id is
+// the server's (OptionWords).
+func textProperties(kind Kind) []property {
 	switch {
 	case kind.asks():
 		option := object(property{"label", stringSchema}, property{"description", stringSchema})
-		return object(property{"body", stringSchema}, property{"options", arrayOf(option)}, property{"multiple", booleanSchema})
+		return []property{{"body", stringSchema}, {"options", arrayOf(option)}, {"multiple", booleanSchema}}
 	case kind == KindIssue:
-		return object(property{"title", stringSchema}, property{"body", stringSchema})
+		return []property{{"title", stringSchema}, {"body", stringSchema}}
 	default:
-		return object(property{"body", stringSchema})
+		return []property{{"body", stringSchema}}
 	}
 }
 
-// rewriteSchema is a rewrite's reply: the text.
-func rewriteSchema(kind Kind) json.RawMessage {
-	return mustJSON(textSchema(kind))
+// rewriteSchema is a rewrite's reply: the text, and, for a call with the reader's instructions,
+// after it, "kept": the rules of a text of its kind (keptRules) that an instruction asked the
+// rewrite to break and it kept, each by its name. A call with no instructions has the text's
+// schema alone.
+func rewriteSchema(kind Kind, instructions bool) json.RawMessage {
+	props := textProperties(kind)
+	if instructions {
+		rules := keptRules(kind)
+		names := make([]string, 0, len(rules))
+		for _, keep := range rules {
+			names = append(names, string(keep))
+		}
+		props = append(props, property{"kept", arrayOf(map[string]any{"type": "string", "enum": names})})
+	}
+	return mustJSON(object(props...))
 }
 
 // defineSchema is a definition's reply: one definition for each item of the words.

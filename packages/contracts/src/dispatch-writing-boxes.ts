@@ -40,6 +40,7 @@ export type DispatchWritingBox =
   | "ask-answer"
   | "ask-decline-note"
   | "ask-thread-reply"
+  | "rewrite-instructions"
   | "decisions-change"
   | "create-issue-spec"
   | "approval-reason"
@@ -82,6 +83,8 @@ export type DispatchWritingBox =
  * - `priority-title`: a priority's title.
  * - `issue-title`: an issue's title.
  * - `delivery-settings`: the delivery settings of this Dispatch.
+ * - `rewrite-instructions`: a person's instructions for one Rewrite of an ask, which the run
+ *   follows and Dispatch keeps on the run; sent to nobody.
  */
 export type DispatchWriting =
   | "comment"
@@ -102,7 +105,8 @@ export type DispatchWriting =
   | "priority-description"
   | "priority-title"
   | "issue-title"
-  | "delivery-settings";
+  | "delivery-settings"
+  | "rewrite-instructions";
 
 /** One row of DISPATCH_WRITING_BOXES: one write of one box. */
 export interface DispatchWritingBoxRow {
@@ -460,6 +464,18 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     files: ["packages/dispatch/web/src/features/inbox/AskThread.tsx"],
     reach: "Reply",
     write: "comment",
+  },
+  // An ask card's box for a Rewrite's instructions (Rewrite with instructions…), between the
+  // card's header and its question, on every surface that draws the card.
+  {
+    box: "rewrite-instructions",
+    covered: false,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/ask-body/RewriteInstructionsBox.tsx"],
+    reach: "Rewrite with instructions",
+    reason:
+      "Instructions tell the model how to rewrite the question for its reader and are sent to nobody, so the box takes no picker.",
+    write: "rewrite-instructions",
   },
   // The issue's Decisions panel and the margin, which draw a change through the decision card,
   // and a decision's row on the new issue page: a change is a comment anchored to the decision
