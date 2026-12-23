@@ -98,6 +98,7 @@ theorem permanentDrainSettlesStart (r : Runner Original) (input : InputTrace) (b
   let begin := fence+1
   have dispatchAll := dispatch
   obtain ⟨_, _, _, _, _, _, _, _, _, authorize, _, dispose⟩ := dispatch
+  have daemonAll := daemon
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, cancel, _⟩ := daemon
   by_cases done : ∃ n ≥ begin, ∃ d, ((r.state n).native.drain.rows i).dispositions (.start, id) = some d
   · obtain ⟨n, later, d, stored⟩ := done
@@ -133,7 +134,7 @@ theorem permanentDrainSettlesStart (r : Runner Original) (input : InputTrace) (b
           have ticketAt : (timed (r.state n)).starts effect.id = some ticket := by
             rw [exactId]
             exact R9A.startTicketPersists r oldSend id ticket pending.1 n (Nat.le_of_lt prior)
-          exact todoTicketEventuallyNonpending r boot daemon limits configured n effect.id ticket ticketAt
+          exact todoTicketEventuallyNonpending r boot daemonAll limits configured n effect.id ticket ticketAt
             (fun m after => by simpa only [scope] using drain.todo m (Nat.le_trans later after))
         obtain ⟨ready, readyAfter, mayComplete⟩ := sentDrainReceiptEventuallyCompletable r input boot causal limits
           (configured 0) n i effect stamp (by rw [exactId]; exact receipt) (by rw [exactId]; exact queued) nonpending
