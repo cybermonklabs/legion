@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -33,8 +34,8 @@ func TestLimitsAnswersTheConstantsTheServerEnforces(t *testing.T) {
 		{"item_blocks", int64(limits.ItemBlocks), contracts.DispatchItemBlocks},
 		{"ask_options", int64(limits.AskOptions), maxAskOptions},
 		{"ask_units", int64(limits.AskUnits), contracts.DispatchEventBodyMax},
-		{"ask_question_units", int64(limits.AskQuestionUnits), maxAskInputUnits},
-		{"approval_summary_units", int64(limits.ApprovalSummaryUnits), maxAskInputUnits},
+		{"ask_question_units", int64(limits.AskQuestionUnits), asks.InputUnits},
+		{"approval_summary_units", int64(limits.ApprovalSummaryUnits), asks.InputUnits},
 		{"event_body_units", int64(limits.EventBodyUnits), contracts.DispatchEventBodyMax},
 		{"request_bytes", limits.RequestBytes, maxJSONRequestBytes},
 		{"document_bytes", int64(limits.DocumentBytes), maxDocumentMarkdownBytes},

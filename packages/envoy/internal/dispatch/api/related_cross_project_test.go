@@ -148,7 +148,7 @@ func seedAnsweredQuestion(
 	issueKey, question, answer string, similarity float64, axis int,
 ) string {
 	t.Helper()
-	creationQuestion, legacy := text.HeadUnits16(question, maxAskInputUnits)
+	creationQuestion, legacy := text.HeadUnits16(question, asks.InputUnits)
 	id := createSearchAsk(t, handler, issueKey, creationQuestion, "Yes", "No")
 	if legacy {
 		// Keep the full wording of a question stored before the creation limit.

@@ -31,7 +31,6 @@ import (
 )
 
 const maxAskOptions = 8
-const maxAskInputUnits = 1000
 
 const (
 	askHintLimit         = 8
@@ -77,11 +76,11 @@ func validateAskQuestion(question string) error {
 }
 
 func validateAskInputLength(value, field string) error {
-	if len(value) <= maxAskInputUnits {
+	if len(value) <= asks.InputUnits {
 		return nil
 	}
-	if units := text.Units16(value); units > maxAskInputUnits {
-		err := capExceededError(field, units, maxAskInputUnits)
+	if units := text.Units16(value); units > asks.InputUnits {
+		err := capExceededError(field, units, asks.InputUnits)
 		err.message += fmt.Sprintf(". Shorten the %s to 1,000 characters or fewer (UTF-16 code units). Put supporting facts in the issue or in a document it links to.", field)
 		return err
 	}

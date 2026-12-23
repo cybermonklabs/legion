@@ -147,7 +147,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					t.Fatal(err)
 				}
 			}
-			question, truncated := text.HeadUnits16(initial.Question, maxAskInputUnits)
+			question, truncated := text.HeadUnits16(initial.Question, asks.InputUnits)
 			opened := asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 				"question": question, "options": initial.Options,
 			}, "alice")

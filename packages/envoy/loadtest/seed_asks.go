@@ -7,13 +7,18 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func runSeedAsks(args []string) error {
@@ -47,15 +52,15 @@ func runSeedAsks(args []string) error {
 	dir := filepath.Dir(*seedPath)
 	idsPath := filepath.Join(dir, routeSeedIDsFile)
 	ctx := context.Background()
-	openAPI := func() (*api, error) {
+	openAPI := func() (*api, endpoints, error) {
 		ep, err := ef.resolve()
 		if err != nil {
-			return nil, err
+			return nil, endpoints{}, err
 		}
 		if err := checkStack(ctx, ep); err != nil {
-			return nil, err
+			return nil, endpoints{}, err
 		}
-		return refsAPI(ep), nil
+		return refsAPI(ep), ep, nil
 	}
 	if *verify {
 		ids, err := readRouteSeedIDs(idsPath)
@@ -65,7 +70,7 @@ func runSeedAsks(args []string) error {
 		if len(ids.Checks) == 0 {
 			return fmt.Errorf("%s: no seed-asks verification expectations", idsPath)
 		}
-		a, err := openAPI()
+		a, _, err := openAPI()
 		if err != nil {
 			return err
 		}
@@ -96,11 +101,16 @@ func runSeedAsks(args []string) error {
 	if *preview {
 		return nil
 	}
-	a, err := openAPI()
+	a, ep, err := openAPI()
 	if err != nil {
 		return err
 	}
-	ids, err := writeAskSeed(ctx, a, sf, c, plan)
+	pg, err := workerPool(ctx, ep.pg, refWorkers)
+	if err != nil {
+		return err
+	}
+	defer pg.Close()
+	ids, err := writeAskSeed(ctx, askSeedWriter{api: a, pg: pg}, sf, c, plan)
 	if err != nil {
 		return err
 	}
@@ -114,7 +124,12 @@ func runSeedAsks(args []string) error {
 	return os.WriteFile(idsPath, append(b, '\n'), 0o644)
 }
 
-type askSeedWriter struct{ api *api }
+// askSeedWriter writes the seed through Dispatch's routes, and through pg, the dispatch database,
+// the questions over the cap a route takes (storeQuestion).
+type askSeedWriter struct {
+	api *api
+	pg  *pgxpool.Pool
+}
 
 var askSeedActor = sessionActor("ses-ask-seed")
 
@@ -161,8 +176,7 @@ type seedWrittenAsk struct {
 	largest bool
 }
 
-func writeAskSeed(ctx context.Context, a *api, sf seedFile, c asksCensus, p askSeedPlan) (routeSeedIDs, error) {
-	s := askSeedWriter{a}
+func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensus, p askSeedPlan) (routeSeedIDs, error) {
 	for _, r := range p.readers[len(p.readers)-c.Open.People:] {
 		// The stack's identity header signs the reader in before handAskOn checks that login.
 		if err := s.request(ctx, "GET", "/api/v1/me/replies?state=inbox", who{person: r.login}, nil, nil); err != nil {
@@ -327,13 +341,20 @@ type seedAskWrite struct {
 
 func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk) (seedWrittenAsk, error) {
 	var opened seedAskWrite
-	if err := s.request(ctx, "POST", owner+"/asks", who{}, map[string]any{"question": seedText(p.question, 0), "options": []map[string]string{{"label": seedAnswerOption}}}, &opened); err != nil {
+	question := seedText(p.question, 0)
+	created, overCap := dispatchtext.HeadUnits16(question, asks.InputUnits)
+	if err := s.request(ctx, "POST", owner+"/asks", who{}, map[string]any{"question": created, "options": []map[string]string{{"label": seedAnswerOption}}}, &opened); err != nil {
 		return seedWrittenAsk{}, err
 	}
 	if opened.ID == "" {
 		return seedWrittenAsk{}, fmt.Errorf("%s/asks: no ask id", owner)
 	}
 	id := opened.ID
+	if overCap {
+		if err := s.storeQuestion(ctx, id, question); err != nil {
+			return seedWrittenAsk{}, err
+		}
+	}
 	path := "/api/v1/asks/" + id
 	if p.askedOf != "" {
 		if err := s.request(ctx, "PUT", path+"/asked-of", who{person: seedPerson}, map[string]any{"asked_of": p.askedOf}, nil); err != nil {
@@ -379,6 +400,29 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 		}
 	}
 	return seedWrittenAsk{id: id, links: p.links.count, largest: p.largest}, nil
+}
+
+// storeQuestion writes question, longer than a create takes, into the ask's row and its ask.opened
+// event, as an ask written before the server capped questions holds it. Production still serves
+// such questions, and the census's question sizes include them; the rewordings after it are
+// writes of the route, which takes them at any length. A read with display trees then stores the
+// question's tree, which production holds for each question, written with it or by the fill.
+func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) error {
+	tag, err := s.pg.Exec(ctx, `
+		with stored as (update asks set question = $2 where id = $1::text::uuid returning id)
+		update events set payload = jsonb_set(payload, '{question}', to_jsonb($2::text))
+		where type = 'ask.opened' and payload->>'id' = $1::text and exists (select from stored)`, id, question)
+	if err != nil {
+		return fmt.Errorf("store the %d-byte question of ask %s: %w", len(question), id, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store the %d-byte question of ask %s: %d ask.opened events took it, want 1", len(question), id, tag.RowsAffected())
+	}
+	path := "/api/v1/asks/" + id
+	if res := s.api.callRawRequest(ctx, "GET", path, who{}, "", nil, requestHeaders{trees: true}); res.err != nil || res.status != http.StatusOK {
+		return fmt.Errorf("GET %s with display trees: status %d: %v", path, res.status, res.err)
+	}
+	return nil
 }
 
 func seedText(n, variation int) string {
