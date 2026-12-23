@@ -26,8 +26,6 @@ const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier gener
 // The closing sentence of each shape: what starts the tree's next work, and whether more is coming
 // to the architect, as each holds of the root its shape is written for. A carried root's depends on
 // the phase it stands in, so it has one for a phase a worker works, one for accepting, which is the
-// architect's own, one for held, which no worker works, and one for merging once its pull request
-// has merged, whatever base it merged into, which the merge itself ended. The
 // closing of a root whose design gate is open is not here: it is held to its place and its form
 // alone (openGateClosing), not to its words.
 const (

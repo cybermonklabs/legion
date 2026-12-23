@@ -317,7 +317,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 
 // openCheckOfMerge opens child's production checks as the leave of a child does (Engine.leave): on
 // each merge of its run (mergesOfRun), whose own pull request is the one of its task that merges,
-// read as its row alone (record.Store.MergePullRequestRow).
 func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
 	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
 	if err != nil {

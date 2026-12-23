@@ -217,8 +217,6 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 // It judges whose merge the production check's pull request is (MergeEvidenceCheck.OtherMerge)
 // from the pull_requests rows of the check's repository, compared without case, and number, and,
 // where none stands, from the cleared_pull_requests rows of the same: the check is the issue's own
-// merge where every such row names the issue. Each is a scalar subquery that aggregates, so the
-// judgment adds no row, and a table the catalog shows absent is read as holding no row.
 //
 // The issue's own pull request row is its own row on the issue's branch (legion/<KEY>) in its own
 // repository, joined laterally so an issue with several pull requests is always read once, and
@@ -336,11 +334,6 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 
 // mergeEvidenceOf is the evidence of an issue's rows: its snapshot, its pull request row, its
 // production check row and its clocks, each nil or empty where it holds none. Positive evidence is
-// the snapshot, a merged row, onto whatever base it merged, or a check of a nonzero pull request
-// whose merge the record does not hold as another issue's (MergeEvidenceCheck.OtherMerge), and the
-// known merge is the first of them that holds. Every other row bears on the merge and proves none
-// (OtherRows): another issue's merge, the carrier's an earlier release opened a stacked issue's
-// check on included, is a candidate of a merge read and never the issue's merge.
 func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, check *MergeEvidenceCheck, clocks []MergeEvidenceClock) MergeEvidence {
 	e := MergeEvidence{PullRequest: pullRequest, Check: check, Clocks: clocks, OtherRows: len(clocks) > 0}
 	if snapshot != nil {
@@ -370,9 +363,6 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 }
 
 // mergeSchema is what the catalog shows of the parts of the record the projection reads that a
-// release before this one can lack: the merge snapshot's columns of issues (snapshot), the column
-// pull_requests.merged_as_own (mergedAsOwn), and the tables cleared_pull_requests (cleared) and
-// production_checks (checks).
 type mergeSchema struct {
 	snapshot, mergedAsOwn, cleared, checks bool
 }

@@ -123,7 +123,6 @@ import (
 // The leave decides those as it does for an issue with no check.
 //
 // A queued read with no reader can still fail and retry. A lane that already holds such a read
-// checks again before it calls out whether anything still reads it (ChecksReadUsed).
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
 		return err
@@ -242,14 +241,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// The close spares the claims that still work the issue after it: the retro agents it keeps
 	// (keptRetroAgents), which are the agent of the retro the close starts or keeps and the agent of
 	// a retro after an earlier close that is still open, and the claim the looks of a merged child's
-	// production check run on, where its close opens that check (checkWorker of the check openCheck
-	// opens now: the claim of the run of the checking role on the task that merges, else that role's
-	// own claim, which the check's start runs under; none for a key that names no claim). A spared
-	// retro agent holds the pod.
 	// The checking role's claim holds it while the child's check of this generation of any of its
-	// merges is still to open or open; checks that closed already, as ones that closed while the
-	// child waited in verifying, closed the checking role's claim and deleted nothing of the pod, so
-	// the close writes the one IssueSuspend (podFree).
 	retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
 	if err != nil {
 		return err
@@ -283,7 +275,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// and the pod only while a check of the issue is open, whatever the recorded merges say, and
 	// that claim is the checking one the kept turns are told of (tellKeptTurns). A child is merged
 	// where a pull request of its set merged, its task's own (pr) or one it links (pullRequestSet),
-	// since each merge of the set opens a check of its own. As at a close, only a checking claim
 	// holds the pod: an issue whose key names no claim has no checking worker (checkWorker), so
 	// nothing of it is spared.
 	if status != "done" && e.checkRole() != "" {
@@ -398,8 +389,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.openChecksIfMerged(ctx, tx, issue, merges, lingers)
 }
 
-// Admission records the observed status after the workflow. Deleting a leased row would not stop a
-// call already on the wire; its lane would log it as a row another lane finished.
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -629,9 +618,6 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 // (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
 // of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
 // merged own row the clear leaves is this generation's. A merge of another pull request of the set
-// counts only where it is no other task's. Where none counts, the merge the snapshot names, while
-// the record holds its row merged, is the run's one merge (heldSnapshotMerge), whose reader names
-// the caller in its log line. Each merge it answers opens a production check of its own (the leave,
 // openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
@@ -801,8 +787,6 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 }
 
 // openChecksIfMerged opens, for each merge of merges, the merged pull requests of issue's run
-// (mergesOfRun), a production check of its own on that merge (mergeOf) when the project checks
-// production (openCheck).
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, wake bool) error {
 	for _, pr := range merges {
 		if err := e.openCheck(ctx, tx, issue, e.mergeOf(issue, *pr), wake); err != nil {
@@ -816,7 +800,6 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 // On done, it keeps such a check open for replacement where the same leave opens the check of a
 // merge of its run (mergesOfRun: a merge GitHub made in the new run, or the issue's own in a run
 // with no recorded start) on a merge that is not the earlier check's: that opening closes it and
-// names the merge that replaced it (openCheck, closeEarlierChecks).
 // A root whose tree an operator holds leaves through leaveUnderOperator, which skips
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 //

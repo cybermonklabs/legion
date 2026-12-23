@@ -316,8 +316,6 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and
-// head of its own pull request.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -832,7 +830,6 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
-// branch, the working copy a task names for it, its
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
 // the check runs on its head, the review decision it holds of its own, and the project's
 // review_on_github.

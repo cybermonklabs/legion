@@ -433,7 +433,6 @@ type Store interface {
 	// (PullRequest.Task, PullRequest.Linked). Draft, DraftAt and DraftChangedAt belong to
 	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. A record that does
 	// not say merged, written onto a row that merged, writes nothing: GitHub merges a pull request
-	// once, so it was read before the merge. It refuses a record that a list read or a row read
 	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal

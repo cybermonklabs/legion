@@ -107,7 +107,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// moves it to another. No task and no link is written: a row's task is the task whose branch it
 	// is on and its link the link its issue holds, each read at each read. A write that does not say
 	// merged, onto a row that merged, writes nothing: GitHub merges a pull request once, so every
-	// column of such a write was read before the merge.
 	var issue string
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,

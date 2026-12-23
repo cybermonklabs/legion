@@ -870,8 +870,6 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // close would wait for an opening that nothing makes. The merges are its merge snapshot
 // (Issue.Merge), whose check the term waits for, and each other merge its record admits as its
 // run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a linked one
-// included, has a check of its own and none replaces another. The read in verifying
-// (openCheckAtRead) and the end of a next change with no
 // pull request (endChange) open the checks of an issue in verifying here. No check opens here while
 // this process's boot has still to take the links of the running issues (awaitsBoot): until then
 // the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
@@ -1936,7 +1934,6 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // whatever its date. A merged own row a release before this one wrote counts by it too: migration
 // 20261204192929 set merged_as_own on every merged row not into another issue's branch. Where the
 // rule does not count the row, it counts only if the record still holds the merged row named by
-// its snapshot (heldSnapshotMerge).
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || !record.IssueMerged(row) {

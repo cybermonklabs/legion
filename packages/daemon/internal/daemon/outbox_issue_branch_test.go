@@ -432,9 +432,6 @@ func TestARowWithNoFromCreatesAsToday(t *testing.T) {
 
 // A branch row of a generation that is no next change, run while the record holds the issue's own
 // merge (record.IssueMerged), calls GitHub for nothing and makes no branch: the merged pull
-// request's branch is no branch any role pushes to, regardless of the merge destination. An open
-// pull request is work still on its way, a next change is new work after the merge, and a pull
-// request on another repository is no merge on the repository the row writes the branch in.
 
 func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 	t.Parallel()

@@ -486,9 +486,6 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 
 // rejectionTell is what a rejection of t's round that returns nothing tells t's reviewer, other the
 // round's linked pull request (round.other, 0 for t's own): the kind of its told record, the tasks
-// whose work counts as merged, and whether it tells at all. The task's own merge, or the own merge
-// of every failed input, tells the reviewer that no work was sent back. A linked pull request's
-// rejection where t's own row holds no decision tells that it names
 // no task; anything else tells nothing.
 func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool) {
 	if onMain(t) {

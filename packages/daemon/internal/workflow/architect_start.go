@@ -412,8 +412,6 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // has already ended (PhaseFinished: merging, its pull request merged) starts no worker: the
 // promotion that opens the root's tree passes it over (admit's startMidPhaseMembers) and the merge
 // ended the work, and the root moves into verifying, where it waits for its checks and the rest of
-// its tree (closeMerged, judgeClose).
-// Otherwise it turns on the role that works the root at that phase
 // (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at
 // step the role of the open run of the root's step there, else of the step its plan names there):
 // the worker of a step a worker works is started by the daemon — by that promotion where the

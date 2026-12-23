@@ -469,7 +469,6 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",
 				"effect owe_task task=m place=2", "effect open", "effect notice", "effect end_step task=m result=passed returnedTo=0"}},
-		// A completion at another head is refused. A completion at the merged head applies.
 		{name: "site_i_go_only_merged_other_head_refused", start: msImplementer(msOwnPull(PullRequestMerged, "m", "m0"), ""),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",

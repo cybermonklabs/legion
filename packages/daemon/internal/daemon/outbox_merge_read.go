@@ -142,8 +142,6 @@ type mergeReader struct {
 // and returns. Its candidates are the issue's cleared clocks, its retained pull request and the
 // pull request of its production check, the pull requests its external links name, and those
 // GitHub lists for each merge commit Dispatch's results compare a check with. Each candidate is read
-// from GitHub. The newest merged candidate that names no other issue answers the read. The turn
-// applies one intake.MergeRead fact of the row's issue and generation, and the row finishes. A search that ends
 // with no answering candidate posts nothing: an unread merge is no merge. It saves its progress as
 // unread, and the row waits for a door's refresh. An ANSWERED issue's read of its known merge's
 // pull request (stage metadata) is judged the same way. A read that does not confirm that merge
@@ -387,10 +385,6 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 //
 // An issue whose evidence is ANSWERED takes no candidate read: its known merge answers it, after
 // one ordinary read of its pull request where the merge lacks the base or the final head (stage
-// metadata). A merged answer that names the issue (record.MergeReadAnswer.Names) gives the merge
-// its base and final head. Any other end of that read leaves the known merge unconfirmed: GitHub
-// answered that the pull request did not merge, that it names another issue, or that it holds no
-// such pull request (a 404, send), or the stage stopped after its third
 // failed attempt. The known merge then never answers the read, and the read goes on as the search
 // of an issue with no proof of its merge does from its candidates: another row of the record that
 // answers ends it, and else it ends unread, so the workflow tells the controller what the record

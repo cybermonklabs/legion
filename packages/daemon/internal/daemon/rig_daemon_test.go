@@ -130,8 +130,6 @@ func TestRigDaemon(t *testing.T) {
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
 
-	// ACME-1's own pull request merges into the branch of ACME-0's open pull request. The
-	// resulting issue merge survives redelivery and restart without a branch-specific notice.
 	t.Run("the stacked merge", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -150,8 +148,6 @@ func TestRigDaemon(t *testing.T) {
 		r.wantOwnMergeRecorded(commit)
 	})
 
-	// The merge does not end ACME-1's review. Once its only task passes the remaining steps and
-	// completes retro, the issue takes its recorded merge and moves to verifying.
 	t.Run("the stacked merge before merging", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -235,9 +231,6 @@ func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	}, rigWorldFile{})
 }
 
-// newStackedRigDaemon is newRigDaemon on rigDaemonSteps with ACME-1's pull request based on
-// the branch of its parent's open pull request. The store and GitHub both have the parent
-// pull request before boot.
 func newStackedRigDaemon(t *testing.T) *rigDaemon {
 	t.Helper()
 	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)

@@ -391,14 +391,7 @@ type PullRequest struct {
 	MergedAt time.Time
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
 	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
-	// written merged), onto whatever base it merged, so for the task that merges it is the issue's
-	// merge. It is decided when the merge is recorded, not from the rows recorded later: such a row
-	// stays its task's own pull request, whatever base a pull request of its branch that opens or
-	// reopens after it targets (pickOwnRow). It is false on every other row: one not merged, and the
-	// merge of another pull request of the branch while the task's own stood open.
 	// The migration that adds it (20261204192929) sets it on each merge the release before
-	// recorded, but a merge that release recorded into another issue's branch: that release kept
-	// one row of a branch, its task's pull request, and took each such merge as its task's own.
 	MergedAsOwn bool
 }
 

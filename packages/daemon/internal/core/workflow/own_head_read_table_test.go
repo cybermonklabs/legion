@@ -53,8 +53,6 @@ func effectKindsOf(effects []Effect) []EffectKind {
 
 func TestOwnHeadReadTable(t *testing.T) {
 	t.Parallel()
-	// m's pull request open: the merge's gate waits for the read of its head; a task whose own pull
-	// request merged stands as merged at the gate instead (TestMergedGateTable).
 	gateOpen := State{Attests: true,
 		Tasks: []Task{
 			{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, PassedHead: "h", JoinedHead: "h",

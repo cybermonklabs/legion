@@ -160,16 +160,6 @@ func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 }
 
 // followsMerge says whether row, an open pull request, opened or reopened after the issue's merge
-// among the rows that match: a row of its repository, its branch and its base that merged
-// (IssueMerged). GitHub holds one open pull request of a branch onto a base at a time and reopens
-// no merged one, so row stood closed, or was not yet opened, while that one stood open, and stands
-// open only since its merge. It is what keeps a merge that carries no PullRequest.MergedAsOwn flag
-// in its place; a merge that flag records takes its place before any ranking (pickOwnRow). Nothing
-// else the record holds says which of two rows of different bases opened first, so a merged row
-// passes over no open row of another base here: the merge of a second pull request of the branch,
-// onto a base of its own, while the task's own stands open is no merge of the task (workflow's
-// mergedNotOwn). A row whose base the record does not hold follows none, since nothing says the
-// two share a base.
 func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *pullRequestRow) bool {
 	if row.State != PullRequestOpen || row.Base == "" {
 		return false

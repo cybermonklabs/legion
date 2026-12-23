@@ -329,10 +329,6 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // handRetroTask hands the agent of the retro plan names its task, on rs, the scope of the retro's
-// run (openRetroOn): either after the close (retroAfterCloseTask) or beside the merge
-// (retroBesideMergeTask). The scope's walk stands at the retro without changing the stored task
-// or the issue's phase. If the move into merging took a recorded merge, the issue waits in
-// verifying without a merger (retroMergedTask). A start
 // names the run and no phase, at the issue's generation, as a production check's look names its
 // check, the claim of the retro's agent where it is not the role's own token
 // (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
@@ -500,7 +496,6 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 // rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
 // prefix and that architect's claim token, as the daemon spells every role topic it publishes to.
 // A retro sends its findings there (R2), whichever architect owns the issue, after the issue's
-// close (findingsClause).
 func rootArchitectTopic(issue record.Issue) (string, error) {
 	token, err := stepClaim(issue, issue.Tree, claim.RoleArchitect)
 	if err != nil {
@@ -513,9 +508,6 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 // the same parent carries stays pending and goes to no one.
 const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
 
-// findingsClause is what the task of a retro says of its findings (R2) after its issue's close: an
-// unmet requirement goes to the tree's root architect on its role topic, which puts it to the
-// person as one decision. The task also includes pendingSiblingClause.
 func findingsClause(topic string) string {
 	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
 		", and that architect puts it to the person as one decision." + pendingSiblingClause
@@ -542,7 +534,6 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 		"The retro moves the issue nowhere and holds neither the merge nor the close.")
 }
 
-// retroMergedTask is the task of the retro beside a merge taken at entry.
 // The retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing, linked bool) string {
 	pullRequest := "its pull request"
@@ -559,8 +550,6 @@ func retroMergedTask(stood record.Issue, at Standing, linked bool) string {
 // run's retro (for a run with plan rows its task and its `Steps:` line), the pull requests of its
 // task where it has any (Standing.pull: its own and, for the task that works the issue's links,
 // each it links), then where the issue stands and that the retro moves it nowhere (stands), and
-// where a finding goes (findings, selected by its caller: the root architect's for a closed issue,
-// report_defect's otherwise), then how the retro is reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."

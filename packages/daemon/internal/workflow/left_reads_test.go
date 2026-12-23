@@ -118,8 +118,6 @@ const (
 // but projectKeyedKinds.
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// Once the issue left, the read of its checks has a reader only in an open production check's
-	// next look, and the read of an ancestor's approval request only in a step that still waits on
-	// that request (dropUnreadRows).
 	record.OutboxKindCloseRead:        droppedWhereUnread,
 	record.OutboxKindPendingBasisSeed: droppedWhereUnread,
 	// The move is the issue's status now, so no status write queued before it may land over it:

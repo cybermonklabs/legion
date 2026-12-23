@@ -386,7 +386,6 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // childrenHoldingStart is R9's guard on a start of to whatever issue stands in: the open Dispatch
 // children of issue that hold it, none where to is no phase of planning through accepting or the
-// pull request has merged. The guard of a move between phases reads it after the phase the issue
 // leaves (childrenHolding); a start of a task's step reads it alone (childrenHoldingTaskStart),
 // since that start is raised whatever place the task stood at.
 //
@@ -993,7 +992,6 @@ type childrenBack struct {
 }
 
 // prMerged says whether the pull request of c's task, as the return read it (pr), merged during
-// the wait.
 func (c childrenBack) prMerged() bool {
 	return record.IssueMerged(c.pr)
 }
@@ -1137,8 +1135,6 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 // (record.ChildrenWait.Children), whose record stands at done with its pull request recorded
 // merged, each with that pull request, in the order the wait recorded them: the words with which a
 // task the return starts names the children that merged during the wait, "" where none did. A
-// child the daemon holds no record of, one that left the workflow another way and one whose pull
-// request did not merge is no child that merged.
 func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, children []string) (string, error) {
 	if len(children) == 0 {
 		return "", nil
@@ -1321,7 +1317,6 @@ func (w Walk) startAt(place record.TaskPlace, at phase.Phase) waitStart {
 	return start
 }
 
-// returnClause names the step where the issue resumes after it has waited for its children.
 func returnClause(r childrenReturn) string {
 	if !r.moves() {
 		return ""

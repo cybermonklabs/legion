@@ -41,9 +41,6 @@ const (
 	dropOutboxKindsMigration       = 20261207062440
 )
 
-// mergedIntoBaseRowsRemovedMigration is 20261223090502_merged_into_base_rows_removed, which reads
-// pull_requests.merged_as_own, a column pullRequestRekeyMigration adds, so it cannot apply before
-// the rekey. migrateBeforePullRequestRekey withholds it too, and the boot applies it after the rekey.
 const mergedIntoBaseRowsRemovedMigration = 20261223090502
 
 // migrateBeforePullRequestRekey migrates st as main's daemon left it: through every embedded
@@ -56,8 +53,6 @@ const mergedIntoBaseRowsRemovedMigration = 20261223090502
 // generation bounds, sign-off time, round-count cleanup, owner-plan backfill and the block
 // identities' step backfill depend on the step runs. Skip the tree fence too: it protects tables
 // those migrations create; and sharedReturnReportsFenceMigration, blockerMergeReadsMigration and
-// workerEventsFenceMigration, whose triggers call the fence's function; and
-// mergedIntoBaseRowsRemovedMigration, which reads a column the rekey adds. The daemon's boot applies
 // the missing migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a

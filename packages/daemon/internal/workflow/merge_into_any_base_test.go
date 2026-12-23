@@ -17,21 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// closesOf42 is the one row that closes the open pull requests of b and c, #45 and #46, which the
-// merge of a's own #42 queues (closeOtherTaskPullRequests).
 var closesOf42 = []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
 
-// mergeCase is the merge of a's own #42 that mergedInto makes: the base it merges into, whether
-// LEGION-300 holds its open pull request #50 on that base (otherPull), and whether LEGION-208 is a
-// child of LEGION-300 (child).
 type mergeCase struct {
 	base      string
 	otherPull bool
 	child     bool
 }
 
-// mergedInto is mergesAfterTwo with LEGION-300 recorded as c says, after the merge of a's own #42
-// into c.base.
 func mergedInto(t *testing.T, c mergeCase) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool, apply := mergesAfterTwo(t)
@@ -198,8 +191,6 @@ func TestAChildsMergeIntoAnyBaseIsItsMerge(t *testing.T) {
 			pool, engine := childInMergingOn(t, tc.base)
 			if tc.name == "own_branch" {
 				// Under the (repo, number) key, an issue's plan names the branch its own pull
-				// request sits on, so another unlinked row of the same issue on a different branch
-				// is not the issue's own pull request.
 				givenBy, err := claim.NewToken("acme", root, claim.RoleArchitect)
 				if err != nil {
 					t.Fatal(err)
@@ -236,10 +227,6 @@ func TestAChildsMergeIntoAnyBaseIsItsMerge(t *testing.T) {
 	}
 }
 
-// movedOn is where an issue stands after the move that took a merge made before merging: its phase
-// and status, how many times its retro beside the merge started, and whether that retro's tasks
-// send findings to report_defect (openMergedFindingsClause) or to the root architect
-// (findingsClause).
 type movedOn struct {
 	phase                phase.Phase
 	status               string
@@ -285,8 +272,6 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 		}
 		return pool, engine
 	}
-	// mergesInto merges #42 into base and fails unless the record holds it merged there as the
-	// task's own merge.
 	mergesInto := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, base string) {
 		t.Helper()
 		merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: base,
@@ -298,7 +283,6 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 			t.Fatalf("the pull request of %s after its merge into %s = %+v, want it merged there as the task's own merge", key, base, pr)
 		}
 	}
-	// standing reads where key stands after the move, and the retros started since mark.
 	standing := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) movedOn {
 		t.Helper()
 		after := issueOf(t, pool, engine, key)

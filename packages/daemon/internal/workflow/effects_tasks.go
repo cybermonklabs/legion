@@ -181,7 +181,6 @@ const (
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
 // tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
-// retro reports unmet requirements with report_defect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -257,8 +256,6 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-// pullRequestNotes is what a start of a task at phase at is told of its own pull request after the
-// line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
 func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
 		return ""

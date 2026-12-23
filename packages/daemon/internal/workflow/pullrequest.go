@@ -962,11 +962,6 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // the merge is taken once the issue reaches merging
 // (transition, through startMove). So is a merge while a parent is held from merging for its
 // children, which awaits no merge (it stands at its retro): the release of that hold moves it into
-// merging, which takes the merge (StartHeldRetro, through startMove). A merge is judged by its
-// pull request alone, its number, its state and its head, whatever base it merged into: the merge
-// of the task's own pull request is the task's merge. A task's own pull request that the issue
-// also links is the task's own (D2), so its merge is read as the task's merge with no link. A
-// merge of another pull request of the issue's set is mergedNotOwn's. No merge opens a
 // production check while its issue runs (dispatch://INFRA-5910 D6): the move into verifying writes
 // the newest merge of the set as the snapshot, at which the close reads the checks (closeMerged,
 // keepMergeOfRun), and each merge of the run opens its own check in verifying or at the leave. A
@@ -1081,8 +1076,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if own {
 		pr.Linked = false
 	}
-	// The merge of the task's own pull request is the task's own merge, whatever base it merged
-	// into, and its row records so (record.PullRequest.MergedAsOwn). own is read here, over the
 	// row written merged above, and never again: a pull request of the branch that opens or reopens
 	// after this merge, onto any base, takes its place in nothing (record's pickOwnRow).
 	if own {
@@ -1104,7 +1097,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	// The task's own pull request merged while its issue is held for its plan's tasks that no task
 	// needs, the task at its merge (record.SinksHold): the merge is that task's alone, and the issue
-	// stays held for the version its architect registers (takeHeldTaskMerge).
 	if _, held := record.SinksHold(*issue, s.plan); held && s.walk.Place.Kind == record.PlaceMerge {
 		return intake.Result{}, e.takeHeldTaskMerge(ctx, tx, s, *pr)
 	}
@@ -1120,7 +1112,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// read. The take of a merge (closeMerged) fills the fields the snapshot lacks too, the whole
 	// merge where the issue holds none, for a merge a release before recorded on the pull request's
 	// row alone, which the move into merging and the boot's sweep (sweepMerged) take: it fills them
-	// from the merged row of the task that merges (completeSnapshotFromRow).
 	if s.walk.Merges {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)
@@ -1179,7 +1170,6 @@ func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 // the one that task's run names where its place has one, ended or not, and before it the one the
 // record ranks (record.Store.MergeRunPullRequestRow); pull requests that no current task holds are
 // left as they are. The close GitHub reports for each is no close without a merge, and tells
-// nobody (closed, closedAfterMerge).
 func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
 	if err != nil {
@@ -1298,7 +1288,6 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 // The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
-// The take itself is takeMerge's, which the owning architect's done on a child held
 // with its task stopped also makes (stoppedMergeVerifies): such a child does not await its merge,
 // so its merge moved it nowhere.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
@@ -1436,7 +1425,6 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // architect, as a close of the run does.
 //
 // The close of another task's pull request after the own pull request of the task that merges has
-// merged is the close that merge queued, which Legion makes itself
 // (closeOtherTaskPullRequests, closingMerge): no close without a merge, so it tells nobody and
 // reads no branch (closedAfterMerge).
 //
@@ -1584,7 +1572,6 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 // closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
 // merge queued the close of closed, the pull request of another task of the plan
 // (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, belongs to the merging task itself, or that pull request has not merged.
 func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
 	if closed.Task == "" {
 		return nil, nil

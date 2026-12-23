@@ -374,7 +374,6 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			// A merged pull request holds no completion; at its merged head the completion applies.
 			name:    "the implementer's completion at the head of a merged pull request moves on to testing",
 			control: "a merged pull request holds the completion forever; or the completion is refused",
 			start:   atPullRequest(heldAt("h2"), mergedAtCommit),

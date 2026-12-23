@@ -764,11 +764,6 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // recordUpgradedMerge writes, at the boot, the record of step, the merge of issue that GitHub made
 // before any merger started (upgradedStart's ""), where the release before left issue in merging:
-// a merged pull request (record.MergedInMerging) at a place with no run of issue's generation. This
-// release moves such an issue out of merging in the transaction that moves it into merging
-// (startMove, closeMerged) or that records the merge (merged), so none of its own stands there at
-// a boot. The record is written whole (recordMadeMerge), its end at the head of task's own pull
-// request, no run is opened, and the next fact moves the issue on (sweepMerged).
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
 	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
 	if err != nil || !record.MergedInMerging(pr, phase.Merging) {
@@ -874,8 +869,6 @@ func reviewedCommitOf(trigger TriggerKind, handoff record.PhaseRow) string {
 
 // headOf is where a task stands on pr, its own pull request: pr's head while it is open, and once
 // the issue's own merge merged it (record.IssueMerged), the head the merge step's run ends at,
-// since the merge's move names no commit (closeMerged). It is "" for no pull request and for one
-// that closed without a merge.
 func headOf(pr *record.PullRequest) string {
 	if pr == nil || (pr.State != record.PullRequestOpen && !record.IssueMerged(pr)) {
 		return ""

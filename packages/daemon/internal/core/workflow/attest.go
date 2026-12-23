@@ -257,8 +257,6 @@ func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
 
-// onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged,
-// whoever merged it (PullState merged): the merge of the task's own pull request is its merge. It is
 // one of the two ways work reaches main (onMain), and the one the move into a merge reads
 // (takesMergeAtMove), since that move takes the task's own pull request's merge.
 func onMainByOwnPullRequest(t Task) bool {
@@ -266,7 +264,6 @@ func onMainByOwnPullRequest(t Task) bool {
 }
 
 // onMain says whether t's work is already on main, by either way R7 names ("it merged by itself, or
-// a person merged it outside Legion's merge"): its own pull request merged
 // (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of the issue's base
 // branch (PassedHeadOnMain, the fact the loader reads with each task). Every rule of merged work
 // reads this one fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z,
@@ -276,7 +273,6 @@ func onMain(t Task) bool {
 }
 
 // revocable says whether a failure sends input t back to its last implementation step: its steps
-// passed and its work is not on main (onMain).
 func revocable(t Task) bool {
 	return stepsPassed(t) && !onMain(t)
 }
@@ -332,8 +328,6 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
 // implementation while t's own pull request, as the state holds it, can change no more and does not
-// hold r's commit: it is closed without merging (PullRequestClosed), or merged at another head than
-// r.Commit. Such a completion is refused, with its reason, and the issue stays in
 // implementing (LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its progress decision of
 // 2026-12-17 23:07Z, INFRA-3570). A completion is held only while its pull request can still change:
 // with no pull request known yet, the implementer's row records it, t stays in implementing, and the

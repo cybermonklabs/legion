@@ -117,9 +117,7 @@ type moveStart struct {
 //     next or where an ask made at the implementation step no longer covers the step the task
 //     stands at. It comes after the start, so the worker of the phase entered is started before
 //     the hold that tells it to wait for the merge.
-//   - The take of a merge already made where the move takes it (record.MergedInMerging, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
-//     for nothing. The issues beneath the issue are a term of what its close waits for
 //     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
 //     its close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {

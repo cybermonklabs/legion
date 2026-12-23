@@ -396,8 +396,6 @@ func (g *wfGen) issue(key string) workflow.State {
 
 // wfOnMain draws, on p, what the loader reads of work on main: issue LEG-6 (wfMergeIssue), whose task x
 // has passed or still runs, and for each task of every issue its own pull request and on-main facts.
-// Two tasks in three get a pull request open, merged or closed at one of the heads. Each task with
-// a pull request names one of two repositories and numbers;
 // and one task in four has its passed head on main by another route (PassedHeadOnMain).
 func wfOnMain(s daemon.WorkflowState, p *rand.Rand) daemon.WorkflowState {
 	gate := wfMergeIssue()

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedArchitectClaims seeds the working architect claim of each of keys, in project ACME's tree
-// root.
 func seedArchitectClaims(t *testing.T, pool *pgxpool.Pool, root string, keys ...string) {
 	t.Helper()
 	for _, key := range keys {

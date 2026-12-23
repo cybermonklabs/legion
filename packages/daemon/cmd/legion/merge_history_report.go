@@ -148,8 +148,6 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 // (daemon.ReadMergeCandidates), with the configuration's Dispatch and GitHub Apps, resuming from
 // and saving to the progress file, which it keeps private (0600). The file carries a header of what
 // it was read against (censusHeaderOf), and a resume refuses a file of another project, database or
-// selection (loadCensusProgress). It writes nothing to the database: the reads take the database's
-// one merge read slot, and none applies a fact.
 func readMergeCandidates(ctx context.Context, cfg config.Config, project string, repos []string, pool *store.Pool, rows []record.MergeHistoryRow, flags mergeCandidateFlags) (mergeCandidateReport, error) {
 	report := mergeCandidateReport{}
 	for _, row := range rows {
@@ -212,7 +210,6 @@ type censusHeader struct {
 	Repos   []string `json:"repos"`
 }
 
-// The unversioned format kept answers rejected by destination as if they belonged to another issue.
 const censusProgressVersion = 1
 
 // censusProgressFile is the private file the candidate reads save and resume from: the header of
@@ -278,7 +275,6 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 	if err := json.Unmarshal(data, &file); err != nil {
 		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
 	}
-	// Check the header before using or upgrading any saved answers.
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
 	}
@@ -300,8 +296,6 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 			}
 		}
 	default:
-		// The reader cannot interpret saved answers of an unknown version.
-		// Read the selected issues again rather than using that progress.
 		return daemon.CensusProgress{}, nil
 	}
 	return file.Progress, nil

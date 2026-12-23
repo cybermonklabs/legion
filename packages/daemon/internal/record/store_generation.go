@@ -529,8 +529,6 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 //
 // Before the delete it locks those rows and saves, of each issue among them, the merge of one
 // merged row as the issue's snapshot (putMergeSnapshot): the row's number, repository, merge
-// commit, base, final head and merged_at, onto whatever base the row merged. Every row of the
-// issue stands until the delete, and PutMergeSnapshot lets any merged row's
 // merge replace a snapshot of another, so a save of each would keep whichever the read gave last,
 // in an order nothing fixes. The one row saved is the same in any order (clearedMerge): the newest
 // merge of the issue's set, as the move into verifying takes the merge snapshot (workflow's

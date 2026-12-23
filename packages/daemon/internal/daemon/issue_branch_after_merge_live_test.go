@@ -139,7 +139,6 @@ func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
 //     own merge;
 //   - the second: its pull request merged into the fourth issue's branch, its own branch kept at
 //     the pull request's head (mergedInto), and the record of that pull request merged into the
-//     fourth's branch as the second issue's own merge;
 //   - the third: as the first on origin, and in the store as the start of a next change leaves it
 //     (workflow's StartNextChange): generation 2, its next change open at it, the merge its branch
 //     starts from (Issue.NextChangeStart) and the merge snapshot (Issue.Merge) naming its pull
@@ -236,7 +235,6 @@ func changeOf(issue string) map[string]string {
 }
 
 // mergedRow is the record of issue's pull request as the daemon keeps it once GitHub merged it
-// (priorMerge): merged onto its base at its head, as the issue's own merge regardless of base.
 func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
 	m := l.merges[issue.key]
 	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
@@ -292,9 +290,6 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	}
 }
 
-// mergeIntoAnotherIssue is arm two: the issue's own pull request merged into a different issue's
-// branch while keeping its head branch. The implementer completes the recorded merged head and
-// the daemon takes it, as it does for a pull request merged into main.
 func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	t := l.t
 	issue, carrier := l.issues[1], l.issues[3]

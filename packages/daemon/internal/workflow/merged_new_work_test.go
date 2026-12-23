@@ -904,7 +904,6 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 
 	// A merged child parked while its check runs keeps its checking role and its pod, in
 	// verifying as at done (leave): the look finishes in the kept pod, and the check's close then
-	// retires the claim and frees the pod. The other claims are suspended as at any park.
 	t.Run("a merged child parked in verifying while its check runs keeps its checking role and its pod", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, claim.RoleTester)

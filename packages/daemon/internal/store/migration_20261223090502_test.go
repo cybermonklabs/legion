@@ -5,17 +5,10 @@ import (
 	"testing"
 )
 
-// retiredMergeRowsVersion is the version of the migration this file tests, which deletes the
-// queued outbox rows of the merged-into-base notice and the stacked carry read.
 const retiredMergeRowsVersion = 20261223090502
 
-// retiredMergeRowsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const retiredMergeRowsRelease = "the release that judges no merge by its base"
 
-// retiredMergeRowsQueued is a row of each kind the release before queues that this release decodes
-// no more, with a control beside each: a notice of a kind this release still decodes, and a row of
-// another kind whose payload names the retired notice kind.
 var retiredMergeRowsQueued = []string{
 	`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('notice', 'LEGION-2', '{"kind":"pr-merged-into-base","role":"architect","reason":"pull request #42 merged into legion/LEGION-1"}', 0, now(), ''),
@@ -24,10 +17,8 @@ var retiredMergeRowsQueued = []string{
 	('dispatch_message', 'LEGION-2', '{"kind":"pr-merged-into-base"}', 0, now(), '')`,
 }
 
-// retiredMergeRowsKept is the outbox after the migration: the two controls alone.
 var retiredMergeRowsKept = []string{"notice pr-merged", "dispatch_message pr-merged-into-base"}
 
-// queuedKinds is each outbox row's kind and payload kind, in queue order.
 const queuedKinds = `select kind || ' ' || coalesce(payload->>'kind', '') from outbox order by id`
 
 // This migration deletes each queued notice of kind pr-merged-into-base and each queued
@@ -114,7 +105,7 @@ func TestTheCutoverOpensPendingProductionChecksForDoneIssues(t *testing.T) {
 		t.Fatalf("before migration: open production checks = %q, want only %q", got, want)
 	}
 	migrateThrough(t, store, retiredMergeRowsVersion)
-	const opened = "LEGION-2 42 merge-42 tester 1 t 4 4 no-id finish 1209600" // 336 hours
+	const opened = "LEGION-2 42 merge-42 tester 1 t 4 4 no-id finish 1209600"
 	if got, want := rowsAsText(t, store, checks), []string{opened, existing}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after migration: open production checks = %q, want %q", got, want)
 	}

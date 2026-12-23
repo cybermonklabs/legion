@@ -228,8 +228,6 @@ func newMergeReadRig(t *testing.T) *mergeReadRig {
 }
 
 // restart is a new runner over the same record and stand-ins: a daemon that started again, whose
-// pass begins empty and whose only memory of the read is the row's progress. Tests that exercise
-// the workflow append the engine to the fact handlers.
 func (r *mergeReadRig) restart() {
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: r.board, handlers: []intake.Handler{r.handler},
 		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock,
