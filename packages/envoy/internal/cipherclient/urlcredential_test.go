@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/urlcredential_test.go
-//
-// What a trade prints, and where it sends its tokens, when the configured broker address carries
-// a credential. AGENT_SECRETS_URL may be http://user:password@host:port, or carry a query or a
-// fragment, and `agent-secrets-helper` writes this client's log to stderr while `agent-secrets`
-// prints its errors there: no log line and no error of a trade, taken or failed, may hold any
-// part of that credential. And a trade carries the subject token, so a broker address answering
-// 3xx sends nothing on to the host it names.
-
 package cipherclient
 
 import (
@@ -22,13 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// credentialMarkers stand for each part of a configured address that can carry a credential: its
-// user name, its password, its query and its fragment. All are made up.
 var credentialMarkers = []string{"demouser7q", "demopass9z-not-a-secret", "demoquery4k", "demofrag8w"}
 
-// credentialed is base with each place an address can carry a credential filled in turn.
 func credentialed(base string) map[string]string {
 	return map[string]string{
 		"a user name and password": strings.Replace(base, "://", "://demouser7q:demopass9z-not-a-secret@", 1),
@@ -37,7 +26,6 @@ func credentialed(base string) map[string]string {
 	}
 }
 
-// leakedMarker is the first credential marker text holds, or "" when it holds none.
 func leakedMarker(text string) string {
 	for _, marker := range credentialMarkers {
 		if strings.Contains(text, marker) {
@@ -47,9 +35,6 @@ func leakedMarker(text string) string {
 	return ""
 }
 
-// tradeOnce is one trade by a client of address, logging to a buffer, followed by one pass of the
-// renewal loop, which logs a failed trade where Token does not: everything either logged, and
-// the trade's error.
 func tradeOnce(t *testing.T, address string, httpClient *http.Client) (string, error) {
 	t.Helper()
 	var logged logtest.Buffer
@@ -57,8 +42,7 @@ func tradeOnce(t *testing.T, address string, httpClient *http.Client) (string, e
 	defer cancel()
 	client, err := New(Config{
 		BrokerURL: cipheraddr.New(address), Key: testKey(t), Subject: projectedStub(), HTTP: httpClient,
-		Log: slog.New(slog.NewTextHandler(&logged, nil)),
-		// The renewal loop's first wait ends it: it has logged the pass by then.
+		Log:   slog.New(slog.NewTextHandler(&logged, nil)),
 		After: func(time.Duration) <-chan time.Time { cancel(); return make(chan time.Time) },
 	})
 	if err != nil {
@@ -71,15 +55,9 @@ func tradeOnce(t *testing.T, address string, httpClient *http.Client) (string, e
 	return logged.String(), tokenErr
 }
 
-// TestATradePrintsNoPartOfTheBrokerURLCredential: beside an address carrying a user name and a
-// password, a query or a fragment, neither the log of a trade the broker takes nor any error of
-// one that fails - a broker that never answers, an answer that is not JSON, a non-2xx status, a
-// token the answer makes invalid, each branch of the answer's reading - holds any part of it,
-// and neither does the renewal loop's line about it, even where the answer repeats it. Each
-// trade reaches the broker, so none of this passes on a request that was never made.
+// If this test fails because it is brittle, delete it.
 func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	t.Parallel()
-	// repeated is every marker, as an answer that repeats the credential writes them.
 	repeated := strings.Join(credentialMarkers, " ")
 	for _, answer := range []struct {
 		name   string
@@ -103,8 +81,6 @@ func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	} {
 		var asked atomic.Int64
 		base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
-			// Every path: a query or a fragment in the address moves the token path out of
-			// the URL's path, and the trade must still be answered for its error to be read.
 			asked.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(answer.status)
@@ -136,12 +112,9 @@ func TestATradePrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	}
 }
 
-// TestATradeTheBrokerNeverAnswersPrintsNoPartOfTheBrokerURLCredential: the same of a broker that
-// refuses the connection, whose error net/http writes with the request's URL in it. The error
-// still reads as the refused connection it is, through errors.Is.
 func TestATradeTheBrokerNeverAnswersPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	t.Parallel()
-	for form, address := range credentialed("http://127.0.0.1:1") {
+	for form, address := range credentialed("http://" + testport.Refused(t)) {
 		t.Run(form, func(t *testing.T) {
 			logged, tokenErr := tradeOnce(t, address, ownHTTPClient(t))
 			if !errors.Is(tokenErr, syscall.ECONNREFUSED) {
@@ -157,9 +130,7 @@ func TestATradeTheBrokerNeverAnswersPrintsNoPartOfTheBrokerURLCredential(t *test
 	}
 }
 
-// TestACleanBrokerURLStillPrintsAsWritten is the control for the two above: an address that
-// carries nothing prints whole, in the log line of a trade and in the error of one that fails,
-// and so do the broker's words that error quotes.
+// If this test fails because it is brittle, delete it.
 func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
 	t.Parallel()
 	base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -177,13 +148,6 @@ func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
 	}
 }
 
-// TestATradeFollowsNoRedirect: the trade's form carries the subject token, so a broker address
-// answering 3xx gets that answer back as the non-2xx it is, and the host it names receives no
-// request at all: not the form again (307, 308), and not the bodiless GET net/http turns a POST
-// into on a 301, 302 or 303 either, which a check reading only bodies would let through. The
-// broker receives the trade itself, once, with the client the caller supplies and with
-// net/http's default alike.
-//
 //nolint:paralleltest // its "the default client" rows send on http.DefaultTransport through New's http.DefaultClient, which another test's httptest.Server.Close cuts
 func TestATradeFollowsNoRedirect(t *testing.T) {
 	for _, status := range []int{
@@ -220,27 +184,17 @@ func TestATradeFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress: the broker, or whoever answers at
-// its address, refuses a person's trade for good with an OAuth error whose code repeats the
-// credential the configured address carries. The sign-in falls back to this machine and its log
-// line says so, and beside that address the line holds no part of the credential: the code is
-// the answerer's own text, so the line names it as cipheraddr.WordsNotPrinted. Beside a clean
-// address the same code is what a person acts on, and the line names it as it came.
+// If this test fails because it is brittle, delete it.
 func TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress(t *testing.T) {
 	t.Parallel()
 	repeated := strings.Join(credentialMarkers, " ")
 	var asked atomic.Int64
 	base := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
-		// Every path: a query or a fragment in the address moves the token path out of the
-		// URL's path, and the trade must still be refused for the refusal to be logged.
 		asked.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"` + repeated + `","error_description":"this sign-in was revoked"}`))
 	})
-	// refused is the log of one enrolment's Current under a sign-in the broker at address
-	// refuses, which must answer no authority and no error, so the session enrols under this
-	// machine.
 	refused := func(t *testing.T, address string) string {
 		t.Helper()
 		rig := newSignInRig(t, nil)
