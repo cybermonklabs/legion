@@ -337,7 +337,7 @@ private theorem quietAuthoredRetryTail (merge : OpaqueMerge.State) (n : Nat) :
     rw [← fleetSame]
   have quiet : QuietFleet base := ⟨rfl, rfl, rfl, rfl, rfl, rfl, noParents,
     fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
-    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
   change QuietFleet f
   rw [← same]
   exact quiet
@@ -348,11 +348,10 @@ private theorem retryTailNoTimeout (merge : OpaqueMerge.State) (n : Nat) {p t}
   have pending := retryTailPendingExact merge n
   cases move
   expose_names
-  have guard : Original.permitsNativeGap ((retryTail merge).state n) (.fleet (.timeout 4)) _ := by assumption
   have reduced : Original.allowsNormal ((retryTail merge).state n).native ∧
       ((retryTail merge).state n).fleet.sent 4 = some () ∧
       ¬ ((retryTail merge).state n).protectedReady 4 := by
-    simpa only [RuleRunner.Rules.permitsNativeGap, cfg, RuleRunner.Rules.permitsNativeFleet] using guard
+    simpa only [RuleRunner.Rules.permitsNativeGap, cfg, RuleRunner.Rules.permitsNativeFleet] using native
   have sent := reduced.2.1
   cases pending.2.1.symm.trans sent
 
@@ -384,7 +383,9 @@ private theorem retryTimedFamily (merge : OpaqueMerge.State) {part : Part} {sele
     subst id
     obtain ⟨cursor, tracked⟩ := retryTailHasGap merge m
     rcases fleetServiceLabel known tag with rfl | rfl
-    · cases step <;> exact Option.noConfusion (tracked.symm.trans (by assumption : _ = none))
+    · cases step <;>
+        (have absent : ((retryTail merge).state m).gap = none := by assumption
+         cases tracked.symm.trans absent)
     · rcases cause with rfl | rfl | rfl
       · exact retryTailNoExactSend merge m step
       · exact retryTailNoTimeout merge m step
