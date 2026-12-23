@@ -117,7 +117,7 @@ exports_files(
         "bun_test_reports.py",
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
-        # It and proof-sdk-offline.sh: the action of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
+        # Inputs of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
         "ci-fault-proxy.py",
         "ci-file-command.sh",
         "ci-graph.sh",
