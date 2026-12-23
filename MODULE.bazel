@@ -57,6 +57,7 @@ image_tar = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
 use_repo(image_tar, "bsd_tar_toolchains")
 
 include("//bazel/images:images.MODULE.bazel")
+
 include("//bazel/tools:tools.MODULE.bazel")
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
@@ -170,7 +171,6 @@ use_repo(
     "com_github_blang_semver",
     "com_github_coreos_go_oidc_v3",
     "com_github_docker_docker",
-    "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",

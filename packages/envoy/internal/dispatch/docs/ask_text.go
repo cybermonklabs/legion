@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -149,10 +148,9 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	if err != nil {
 		return s.storedAskedText(ctx, artifactID, *held.stored, held.token, err, kept)
 	}
-	var text *renderedDocument
+	text := read
 	switch {
 	case read != nil:
-		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}
 		if tree == nil {
 			tree = read.tree
 		}
@@ -188,13 +186,13 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 		if err != nil {
 			return AskedText{}, err
 		}
-		answer.Markdown, answer.Token, answer.Blocks = rendered.markdown, rendered.token, rendered.blocks
+		answer.Markdown, answer.Token, answer.Blocks = rendered.markdown, rendered.token, rendered.modelBlocks()
 	case text == nil:
 		if answer.Markdown, answer.Token, err = renderTokenTree(tree); err != nil {
 			return AskedText{}, err
 		}
 	case withBlocks:
-		answer.Markdown, answer.Token, answer.Blocks = text.markdown, text.token, slices.Clone(text.blocks)
+		answer.Markdown, answer.Token, answer.Blocks = text.markdown, text.token, modelArtifactBlocks(text.blocks)
 	default:
 		answer.Markdown, answer.Token = text.markdown, text.token
 	}
@@ -206,7 +204,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 }
 
 // kept for one release: stored-ask-state
-func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) {
+func keptMarkdown(tree *pmdoc.Node, rendered *documentRead) (string, error) {
 	keptTree, took := servedAskTree(tree, true)
 	if !took && rendered != nil {
 		return rendered.markdown, nil

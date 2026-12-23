@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -926,7 +925,7 @@ func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown 
 	case err != nil:
 		return "", nil, nil, false, err
 	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), tree, true, nil
+		return read.markdown, modelArtifactBlocks(read.blocks), tree, true, nil
 	case tree == nil:
 		return "", nil, nil, false, nil
 	}

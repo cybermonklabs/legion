@@ -24,6 +24,10 @@ body: |-
   A live write's update rows take the time of their commit, not of their transaction's start, and
   compaction's tail rule no longer folds away a document update younger than the tail.
 
+  Cold and resident document-read caches retain compact block data rather than API-only response
+  fields. Reads that request blocks allocate their own response array, and cache weights count
+  the retained representation.
+
   `envoy-dispatch agent-edit-share` reads request-log lines on stdin and the stored document
   histories, and reports the share of a window's agent edits whose document held verbatim text
   that does not read back at its place, with a verdict; it writes no data and prints no document

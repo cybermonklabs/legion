@@ -66,7 +66,7 @@ type documentRead struct {
 	stamp      DocumentStamp
 	markdown   string
 	token      string
-	blocks     []model.ArtifactBlock
+	blocks     []renderedBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
 	holdsAsk   bool
@@ -136,7 +136,7 @@ const (
 
 func (read *documentRead) measure() int64 {
 	weight := readEntryOverhead + int64(len(read.artifactID)+len(read.stamp.Row)+len(read.markdown)+len(read.token))
-	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(model.ArtifactBlock{}))
+	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(renderedBlock{}))
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
 		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
@@ -255,7 +255,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		return nil, content.tokenErr
 	}
 	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks(), paths: paths, holdsAsk: holdsAsk}, nil
 }
 
 type coldFold struct {

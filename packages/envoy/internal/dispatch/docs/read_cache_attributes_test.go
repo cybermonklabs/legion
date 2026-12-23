@@ -32,7 +32,7 @@ func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			read := &documentRead{
 				artifactID: "large",
-				blocks:     []model.ArtifactBlock{{Attributes: tc.attributes}},
+				blocks:     []renderedBlock{{Attributes: tc.attributes}},
 			}
 			read.weight = read.measure()
 			cache := newDocumentReads(8 * tc.heldBytes)

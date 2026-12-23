@@ -1547,7 +1547,7 @@ func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string)
 	case err != nil:
 		return "", nil, false, err
 	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), true, nil
+		return read.markdown, modelArtifactBlocks(read.blocks), true, nil
 	case tree == nil:
 		return "", nil, false, nil
 	}
@@ -1561,7 +1561,7 @@ func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string)
 	case err != nil:
 		return "", "", nil, err
 	case read != nil:
-		return read.markdown, read.token, slices.Clone(read.blocks), nil
+		return read.markdown, read.token, modelArtifactBlocks(read.blocks), nil
 	case tree == nil:
 		return "", "", nil, nil
 	}
@@ -1572,7 +1572,7 @@ func (s *Service) TextWithTokenAndBlocks(ctx context.Context, artifactID string)
 	if rendered.tokenErr != nil {
 		return "", "", nil, rendered.tokenErr
 	}
-	return rendered.markdown, rendered.token, rendered.blocks, nil
+	return rendered.markdown, rendered.token, rendered.modelBlocks(), nil
 }
 
 func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
@@ -1580,7 +1580,7 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return rendered.markdown, rendered.blocks, nil
+	return rendered.markdown, rendered.modelBlocks(), nil
 }
 
 func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
@@ -1641,11 +1641,90 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	return assembleRenderedBlocks(valid, rows, nil)
 }
 
+// API-only fields must not enlarge the block array retained by document reads.
+type renderedBlock struct {
+	ID            string
+	Type          string
+	From          int
+	To            int
+	Token         string
+	Attributes    []model.BlockAttributeValue
+	Table         *model.BlockTable
+	DescendantIDs []string
+}
+
+func (block *renderedBlock) modelBlock() model.ArtifactBlock {
+	return model.ArtifactBlock{
+		ID:            block.ID,
+		Type:          block.Type,
+		From:          block.From,
+		To:            block.To,
+		Token:         block.Token,
+		Attributes:    block.Attributes,
+		Table:         block.Table,
+		DescendantIDs: block.DescendantIDs,
+	}
+}
+
+func modelArtifactBlocks(blocks []renderedBlock) []model.ArtifactBlock {
+	if blocks == nil {
+		return nil
+	}
+	out := make([]model.ArtifactBlock, len(blocks))
+	for index := range blocks {
+		out[index] = blocks[index].modelBlock()
+	}
+	return out
+}
+
 type renderedDocument struct {
-	markdown string
-	blocks   []model.ArtifactBlock
-	token    string
-	tokenErr error
+	markdown      string
+	offsets       []pmdoc.BlockOffset
+	blockTokens   map[string]string
+	tableRows     map[string][]pmdoc.TableRow
+	descendantIDs map[string][]string
+	token         string
+	tokenErr      error
+}
+
+func (rendered *renderedDocument) blocks() []renderedBlock {
+	tables := make(map[string]*model.BlockTable, len(rendered.tableRows))
+	blocks := make([]renderedBlock, len(rendered.offsets))
+	for index := range rendered.offsets {
+		blocks[index] = rendered.block(&rendered.offsets[index], tables)
+	}
+	return blocks
+}
+
+func (rendered *renderedDocument) modelBlocks() []model.ArtifactBlock {
+	tables := make(map[string]*model.BlockTable, len(rendered.tableRows))
+	blocks := make([]model.ArtifactBlock, len(rendered.offsets))
+	for index := range rendered.offsets {
+		block := rendered.block(&rendered.offsets[index], tables)
+		blocks[index] = block.modelBlock()
+	}
+	return blocks
+}
+
+func (rendered *renderedDocument) block(offset *pmdoc.BlockOffset, tables map[string]*model.BlockTable) renderedBlock {
+	block := renderedBlock{
+		ID:            offset.ID,
+		Type:          offset.Type,
+		From:          offset.From,
+		To:            offset.To,
+		Token:         rendered.blockTokens[offset.ID],
+		Attributes:    offset.Attributes,
+		DescendantIDs: rendered.descendantIDs[offset.ID],
+	}
+	if offset.Type == "table" {
+		table, listed := tables[offset.ID]
+		if !listed {
+			table = blockTable(rendered.tableRows[offset.ID])
+			tables[offset.ID] = table
+		}
+		block.Table = table
+	}
+	return block
 }
 
 func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (renderedDocument, error) {
@@ -1667,29 +1746,15 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 			return renderedDocument{}, err
 		}
 	}
-	tables := make(map[string]*model.BlockTable, len(rows))
-	blocks := make([]model.ArtifactBlock, len(offsets))
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{
-			ID:            offset.ID,
-			Type:          offset.Type,
-			From:          offset.From,
-			To:            offset.To,
-			Token:         tokens.blocks[offset.ID],
-			Attributes:    offset.Attributes,
-			DescendantIDs: tableDescendants[offset.ID],
-		}
-		if offset.Type != "table" {
-			continue
-		}
-		table, listed := tables[offset.ID]
-		if !listed {
-			table = blockTable(rows[offset.ID])
-			tables[offset.ID] = table
-		}
-		blocks[index].Table = table
-	}
-	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{
+		markdown:      markdown,
+		offsets:       offsets,
+		blockTokens:   tokens.blocks,
+		tableRows:     rows,
+		descendantIDs: tableDescendants,
+		token:         tokens.document,
+		tokenErr:      tokens.documentErr,
+	}, nil
 }
 
 func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
