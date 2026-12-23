@@ -1,22 +1,3 @@
-// packages/envoy/cmd/cipherd/ordering_test.go
-//
-// The broker's boot and its stop are two orders, and each step of each one is where it is
-// because the step before it has to have happened first. boot.go holds both as functions whose
-// collaborators are fields (brokerBoot, brokerStop), so every row here drives the real sequence
-// against collaborators of its own and reads back the order the sequence ran them in. The five
-// stop rows need nothing real at all. The six boot rows bind 127.0.0.1:0 for each port they take,
-// since the binds are among the steps they order, and the two that refuse a boot, one given no
-// metrics port and one whose first load fails, take none. The first boot row needs a real Postgres
-// besides, because the race it pins is one Postgres itself decides. Each row's comment names the
-// one edit to boot.go that turns that row red, which is how each of the eleven is measured.
-//
-// No row waits on the clock to decide an order: the sequences call each collaborator on one
-// goroutine, so a step recorded as it runs is the order itself, and the one row that does read a
-// duration to decide anything (the drain) reads it one way only - a timer never fires early,
-// however loaded the machine is. The two durations beside it are hang guards, read only where a
-// wait on an event would otherwise hang: the bound the other boot rows hand boot for a wait that
-// is already over when it begins (bootListenWait), and the one the catch-up row hands it for a
-// wait that is real but reachable by nothing a Postgres that answers at all does (listenHangGuard).
 package main
 
 import (

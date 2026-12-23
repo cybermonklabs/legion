@@ -33,9 +33,6 @@ go_analysis_test(
         "passless_test.go",
         "textreaders_test.go",
     ],
-    # The census test, which stats each file or directory of the module that messages.txt names as a
-    # writer: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryWriterOfAMessageIsInTheModule"],  # keep
     data = glob(["testdata/**"]),
     embed = [":textreaders"],
     deps = [

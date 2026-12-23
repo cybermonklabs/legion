@@ -83,17 +83,6 @@ func requireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMes
 	t.Errorf("%s holds no %q, want %s:\n\t%s", what, bodyTreeFooter, want, tree)
 }
 
-// A comment, a message and a reply a person reads on the Answers page, each ending in Legion's
-// footer as a block of its own, are answered with a body tree that holds no HTML comment - the
-// body reading, which draws the footer as nothing, as the browser draws a body it parses itself -
-// by the read of each one, by the write's own answer, and by the event log's tree of the post's
-// payload. The comment's tree is read back from text_trees too: the write stored the body reading
-// (mode 2) and no latest-mode row, so a read after a restart serves those bytes.
-//
-// A document is the control. It keeps an HTML comment byte for byte and writes it back as written,
-// so its tree - the latest reading, which documents are read in - keeps the comment's node. A
-// document's write refuses a block of HTML (pmdoc.ErrBlockHTML), so the document holds the same
-// footer inline, the one place a document can hold it.
 func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -203,10 +192,6 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	})
 }
 
-// A title cut from a comment's or a message's body - an Inbox row's subject (GET /api/v1/me/replies)
-// and an ambiguous id prefix's candidate first line (writeAmbiguousID) - is read in the body mode,
-// so an HTML comment on that first line draws as nothing. An ask's question keeps the latest mode,
-// so its HTML comment stays.
 func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -303,9 +288,6 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 	})
 }
 
-// A first line after a blank line is a piece of its body, so its display tree keeps the U+FEFF
-// it starts with. The same line at the body's first byte drops that mark. Readers need the
-// same extent beside the tree, but a caller that asked for no trees keeps its old response.
 func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
@@ -384,12 +366,6 @@ func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 	}
 }
 
-// A first line is chosen after the one U+FEFF its whole text starts with is dropped, as the browser
-// reads the text. A body of the mark, a blank line and "Ship it" shows "Ship it", a piece of its
-// body, whose tree is one paragraph of those words. A second mark is the first line's text, so a
-// body of two marks, a blank line and "Ship it" shows the two marks, read as the whole text they
-// start: its tree drops the one ahead and is one paragraph of the other. The Inbox's Reply and Agent
-// subjects, the person page's title and an ambiguous id prefix's candidate line each draw that tree.
 func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _, _ := directConversationFrom(t, "alice")
@@ -459,9 +435,6 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 	}
 }
 
-// An ambiguous candidate's first-line tree uses the extent returned with the cut, not its kind:
-// a comment's first line after a blank line keeps its mark as text, a comment's line at byte zero
-// drops it, and a document block's line keeps it even at the block's first byte.
 func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
 	t.Parallel()
 	const line = "\ufeff# Heading"
@@ -509,11 +482,6 @@ func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
 	}
 }
 
-// A comment hit and a message hit whose bodies end in Legion's footer answer a snippet_tree in
-// DisplayBody - no string holding `<!--` or `legion:`, formatted words and search highlight
-// intact - while the raw snippet field of the comment hit still holds the footer's text. A
-// document hit whose paragraph holds the same comment inline keeps it in its snippet_tree
-// (DisplayLatest).
 func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -621,14 +589,6 @@ func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id stri
 	return nil
 }
 
-// Every text of a comment that a reference read draws - an edge's excerpt of the comment's block,
-// the block's own text and the text a pin to it recorded, the name an issue's references give the
-// comment, the batched reference read's text of the block and the block a reply quotes - is read
-// in the body mode, so the Legion footer the comment ends in draws as nothing there. A document's
-// paragraph that ends in the same footer keeps it in every one of those reads that draws a
-// document's text, since a document is read in the latest mode. An issue's references name a
-// document by its name and a reply quotes a block of a comment, a message or an ask, so there an
-// ask's question that ends in the footer keeps it instead: an ask is read in the latest mode too.
 func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -724,14 +684,6 @@ func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 	}
 }
 
-// A U+FEFF that opens a later block of a comment is the comment's text: it does not stand at the
-// body's start, so the body's read keeps it, and so does each read of that block alone, where a
-// read of a whole text drops such a character as a byte order mark (pmdoc.PieceMarkdown). A reply
-// that quotes the block's words from that character on is accepted and stores its quote, and the
-// block's own text in the reference graph, the batched reference read's tree of the block and the
-// reply's quoted block each draw one paragraph whose text starts with the character. A part of an
-// ask is its question whole, a whole text, so its tree drops the mark the question starts with,
-// as every read of the question does.
 func TestALaterBlockKeepsTheUFEFFItOpensWith(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)

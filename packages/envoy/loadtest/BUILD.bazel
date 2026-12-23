@@ -395,7 +395,10 @@ tool_harness_test(
     parts = "--parts",
     shard_count = 7,
     tags = ["x86_64"],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "tar",
+    ],
 )
 
 # gazelle:exclude xactsampler_test.go
@@ -409,7 +412,7 @@ go_test(
 
 # If this test fails because it is brittle, delete it.
 # keep
-harness_test(
+tool_harness_test(
     name = "vm_test",
     size = "small",
     src = "vm/vm.test.sh",
@@ -421,6 +424,7 @@ harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # gazelle:exclude fence_cases_test.go

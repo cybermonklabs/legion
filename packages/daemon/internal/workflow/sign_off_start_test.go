@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The sign-off mark follows the owner's latest sign-off across later steps and a held parent,
-// on both supported lines. Unsigned re-entry and later merger starts must not receive it. The
-// sign-off is owed to the first move into merging of its own run: no clock decides it, a legacy
-// acceptance with no start time owes it as any other, a merge GitHub already made takes it, a
-// move that rolls back leaves it, and an earlier run's marks nothing in the next.
 func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testing.T) {
 	t.Parallel()
 	retroDone := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,

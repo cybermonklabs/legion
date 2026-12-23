@@ -212,14 +212,6 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
       reads: 1,
     },
   },
-  "packages/dispatch/e2e/acceptance/writes-production.test.sh": {
-    'textPayload:"msg=\\"dispatch: request\\""': {
-      class: CLASSES.olderBuilds,
-      evidence:
-        "read_back asserts that the acceptance driver's read of the access log names access_term (lib.sh, this class), the filter of both forms over production's container logs",
-      reads: 1,
-    },
-  },
   "packages/dispatch/scripts/expert-path/expert-path-sources.ts": {
     'textPayload:"msg=\\\\"dispatch: request\\\\""': {
       class: CLASSES.olderBuilds,

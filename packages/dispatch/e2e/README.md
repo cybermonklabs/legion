@@ -257,22 +257,9 @@ read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks ove
 modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
 resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
 program it references. A spec you add, remove or rename, or a module whose imports you change,
-needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build (a
-test file is not in it), and so does an import whose path is computed, unless it is inside a
-callback Playwright runs in the browser (`page.evaluate`,
-`evaluateHandle`), whose module the served web build offers.
-
-`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index of this
-suite in the graph: each target that runs a browser spec with its identity tags, its stack, the
-Playwright projects it runs and the spec files it runs, and each `e2e/**/*.e2e.ts` file with the
-targets that run it or the reason no CI target does.
-Every check that counts targets reads it, and `//packages/dispatch:e2e_all` runs every target in
-it.
-`//packages/dispatch:population_test` fails a spec file that no target runs and no reason covers,
-a target that runs no spec, and a target whose projects are not the ones its own runner selects;
-the projects come from `_LANE_PROJECTS` and `_STEP_PROJECTS` in `e2e/population.bzl`.
-Run `bazel test //packages/dispatch:population_test` to run these checks. `bun run test` does not
-run them because only the Bazel target supplies the index.
+needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build, as
+does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
+`evaluateHandle`). The served web build provides modules for those callbacks.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -353,12 +340,15 @@ It attaches both by path, so a passing row keeps them as a failing one does; the
 The rows use their own timeout and `SLOW(>=2s)` comments because their real fault intervals and observation windows are the behavior under test.
 
 `e2e/model-aid-latency.e2e.ts` measures how soon Rewrite and Define show a person their words, from the key that pressed to the first frame that shows them, on fresh asks whose record is about 13,000 tokens.
-Its rows are never retried: three controls, Rewrite with a live asking session that answers its side question once the card shows the rewrite, Rewrite with a session the fake Envoy reads unresponsive, and Define.
-One control holds every read that can carry the words back by the bar and 5 s more, and passes only when its press shows its words and misses that bar; one draws words into a hidden element and shows them 400 ms later, and passes only when the measure counts them from the frame that shows them; one runs the live-session row with a first Rewrite whose stand-in answer stalls past its 2 s limit, and passes only when that press is recorded as timed out and the row measures the next one (it needs the stand-in, so it is skipped with a model group of the caller's own).
+It runs three cases without retries: Rewrite with a live asking session, Rewrite with an unresponsive asking session, and Define.
+With the stand-in model, each call and each first visible answer must arrive within 1,000 ms of the press and reply respectively.
+With a caller-supplied model, Rewrite's first-word p90 is at most 5 s and both aids' whole-answer p90 is at most 20 s.
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
-With the stand-in model the stand-in must get each press's call within 1,000 ms of the press, and the page draw its words within 1,000 ms of the stand-in's reply, so a run that waits before its model call fails as one that draws late does; with a model group of the caller's own (`DISPATCH_REWRITE_DEFINE_MODEL_*`, which `e2e/run-server.sh` passes to the server) each row must meet its aid's bars, a first-word p90 of at most 15 s for Rewrite and a whole-answer p90 of at most 20 s for both.
-Run it from this package with `bun run build:contracts && bun run build:web:test && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
-`e2e/model-aid-latency-lib.ts` holds the parts another latency file of a model aid reuses: the page's stamps of one press (`armPress`, `pressEnded`), read at each animation frame from before the press, where text in a hidden element or one of no size is not shown; the p50 and p90 of the shown presses (`figuresOf`); the table it prints (`reportFigures`); the bars a row missed (`barsMissed`); and the control's hold (`delayWordReads`).
+Run it against an already built dashboard from `packages/dispatch`:
+
+```bash
+bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 e2e/model-aid-latency.e2e.ts
+```
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
@@ -510,7 +500,7 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
-`e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
+`e2e/concurrent-witness.multiprocess.e2e.ts` runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`; the Bazel witness target sets it.
 The same-build dashboard shards run `e2e/newer-content.multiprocess.e2e.ts` and `e2e/rum.multiprocess.e2e.ts` against each process.
 The first checks that a page refuses to replace a document containing a newer element and leaves its stored tree and update head unchanged. The second checks that each server forwards the Inbox view to the loopback browser-monitoring intake and returns its receipt.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
@@ -549,11 +539,9 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR
 
 `e2e/live-socket.e2e.ts` also exercises a real historical web bundle that predates build attribution.
 The pinned commit, `03f954138111f057bddf7dec881eeadbc4a57966`, opens `/ws/live` without `web_build`.
-Set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web` (with sibling `COMMIT` holding that commit SHA) to reuse a prebuilt web dist built with `packages/envoy/scripts/build-dispatch-build.sh --web-only --commit 03f954138111f057bddf7dec881eeadbc4a57966 --out <dir>`.
-For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch bare repository with `git -C <git-dir> fetch --depth=1 --no-tags https://github.com/cybermonklabs/legion.git 03f954138111f057bddf7dec881eeadbc4a57966`, then add `--repo <git-dir>` to the build command.
-`--repo` requires `--web-only` and bypasses the ancestor-of-`HEAD` check.
-`COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
-When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
+By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a temporary directory. It does not fetch or build the old app during a test.
+To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
+`packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
 To run one build's page against another build's server, give B the whole build, as e2e/cross-build-run.sh does for //packages/dispatch:e2e_cross_build_previous in ci.yaml's test-x86_64 legs:
 
@@ -609,13 +597,7 @@ The Inbox tests compute their expected order with `sortedIds` (`e2e/inbox-view.t
 It compares server timestamps with `newestTimeFirst` (`web/src/lib/timestamps.ts`), not as text.
 The server writes them through Go's `time.RFC3339Nano`, which drops a fraction's trailing zeros, so as text `…00.12Z` sorts after the later `…00.123456Z`.
 
-The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
-`k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a table or a page of its own: both choose the priorities page's two fault tabs in that page, as a press on a tab does, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
-A narrowing a page keeps in its address goes on in the page the row holds (`navigateInApp`), as the page's own picks write it, and the Inbox drawer's six are picked at one opening of its Filter panel.
-`e2e/fixtures/table-controls-base-inventory.tsv` lists the checks those rows ran in `stub` and `stub-phone` at the commit its header names, read from that commit's code, with a fork wherever the page decides which checks follow: the bar's layout, narrow under 640 px, and whether its chips line draws a `+N more`.
-Where that code read a page in two passes, the row reads it once and makes the checks of both: on a page read once, a base check of the second pass that reads what a check of the first just read is kept with its message and its tuple, and it passes whenever that check passes.
-`bun e2e/tools/check-table-controls-coverage.ts <report.json>`, run from this package, compares the records of a Playwright JSON report of those rows in both projects with the inventory, prints each problem, each tuple a record lacks among them, and exits 1, and exits 0 once each record holds one way of each fork it reaches and every base check of the ways it took.
-A check added to one of those rows records itself through the row's `CoverageSpot`, and its name joins `CHECKS` in `e2e/table-controls-coverage.ts`: the tool refuses a record that names a check `CHECKS` does not hold, and it requires no check that the inventory, frozen at its commit, does not list.
+`table-controls.stub.e2e.ts` checks that opening an Inbox item opens its reading pane and that filtering, opening menus, or selecting rows does not move the first row out of the reader's place.
 
 `e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
 While the trial click waits, the helper asks the page to answer `page.evaluate(() => 1 + 1)` after each second.
@@ -674,8 +656,8 @@ An isolated pair changes only the URL's database name (including any query `dbna
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
 `//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
 It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
-The UI and account rows run beside the cache rows. They have separate stacks and one Chromium worker each. Only the cache stack starts JetStream and the PostgreSQL notification relay (`DISPATCH_E2E_GITHUB_EVENTS=1`). The script lists both sets with `--list` before it runs them.
-Both runs keep separate traces and Playwright reports under the target's undeclared outputs (`test.outputs` beside `test.log`).
+The script runs five UI and account shards and three cache shards. Each has a separate stack and one Chromium worker. Only the cache shards start JetStream and the PostgreSQL notification relay (`DISPATCH_E2E_GITHUB_EVENTS=1`).
+The script merges the reports and keeps each shard's log and traces in the target's undeclared outputs.
 Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64. Bazel supplies Chromium, its libraries and fonts, and PostgreSQL, so the machine needs no browser or database install. Playwright uses the machine's Node, and Chromium uses its glibc runtime:
 
 ```bash
@@ -686,7 +668,6 @@ Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_
 CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`.
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
-`e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
 
 ### The alone and embedder targets
 
@@ -938,132 +919,17 @@ Browser resource timing is not server time; a one-stack run writes the server's 
 
 ## The concurrent-edit witness
 
-`e2e/witness/` drives a concurrent edit of a document on the real stack and records what each surface a person reads keeps.
-`runWitness` (`e2e/witness/run.ts`) takes a case of the table in `e2e/witness/cases.ts`, its topology (`topologyOf`, `e2e/witness/run-plan.ts`), one of the case's orders (`ordersOf`) and each writer's step prepared with a producer, a gesture on the writer's page or a write through the API.
-It seeds the case's corpus fixture as an agent and opens a raw room observer on each process (`e2e/witness/room-probe.ts`).
-It opens each writer's page in a context pinned to the writer's process, with its document socket on a wire that holds and logs both directions (`e2e/witness/doc-wire.ts`).
-It holds every writer's frames, makes each step, and requires the writer's own tree to show it.
-Before releasing a writer, the harness waits for a content-changing update relative to the stored seed, not merely any queued sync reply or derived-attribute update.
-Yjs formatting cleanup can emit further empty transactions after that update; those transactions do not erase the update's content classification.
-A derived prerequisite is retained when later content depends on its client clocks.
-It then releases the frames in the order the case names.
-A run that reaches the end judges every surface by the fixture's words, marks and box states, less what each writer deleted on purpose (`e2e/witness/judge.ts`).
-It writes the record under the row's `testInfo.outputPath()` and attaches it before it returns (`e2e/witness/record.ts`).
-Every read is made inside the row, before the next row's reset quiesces the rooms.
-A run that met an error, such as a producer that did not make its step, an order whose precondition failed, a malformed frame or a surface it could not read, throws `WitnessError` once its record is attached, so an error never reads as a loss or as no loss.
-`e2e/witness/run-plan.ts` defines the prepared steps, writer placement and release orders.
-`e2e/witness/known-losses.ts` lists the measured baseline losses that skip outside witness mode.
+`e2e/concurrent-witness.multiprocess.e2e.ts` runs two signed-in editors on separate Dispatch processes while a PostgreSQL document lock prevents their changes from reaching storage. Each process's room sees its own editor's change before release. After release, both edits and the held API write must reach both rooms, storage and a fresh reader of each process.
 
-The witness reads the routes, test hooks and tables the server under test has, so it measures a build's server and web unchanged.
-One hook it reads is there for it: each process counts the passes of its schema-admission re-check and the writable document sockets they closed (`GET /api/v1/artifacts/_test/schema-rechecks`).
-After the run settles it reads the room's verdict, waits until the count has risen on every process, within three live windows of the registry, and reads the verdict again (`awaitRecheck`, `e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
-Where the passes closed sockets, the wait then takes each close, the server's admission-revoked close `4412` or the `1006` or code-less end a page too slow for that close frame reads, and each writer whose connection from before the wait was closed so must have its replacement admitted and sent the initial state, or refused, before the second verdict is read; a close the page made, whatever its code, is not the re-check's.
-The witness targets run their servers with a one-second registry heartbeat (`DISPATCH_TEST_PROCESS_HEARTBEAT`, `packages/dispatch/BUILD.bazel`), so a pass runs every 3 s; without it the window is 15 s.
-A process of a build before the count answers the hook 404, which fails the row: a two-build run's Dispatch B, and the source of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), must be a build that counts its passes.
-A settle (`e2e/witness/settle.ts`) waits until, for 1.5 s, no sync frame, close or navigation moved on a writer's wire and no sync frame or close on a room observer, and the store, each process's live text, each room and each writer's admission read the same twice in a row.
-Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker, seed and process (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
-Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
-The stored state is read as a document load reads it (`e2e/witness/shadow.ts`).
-The order that holds storage at the seed takes the document's advisory lock on a psql of its own (`e2e/witness/store-gate.ts`).
-
-A later check uses it in one of three ways:
-
-- With one process, the default run, every writer and the API are on Dispatch A, and a case runs in the orders `ordersOf(case, 1)` gives.
-  `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 <spec>`
-
-- With two processes, page A is on Dispatch A, page B on Dispatch B and the API on Dispatch A, and a two-page case also runs `both-local`, both rooms applying before either stores.
-  `DISPATCH_E2E_PROCESSES=2 bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
-
-- With two builds, Dispatch B serves a previous release that `packages/envoy/scripts/build-dispatch-build.sh` built, so page B runs that build's page against that build's server.
-  `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B=<build>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<build>/web bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
-  Each record names the commit each process reports on its `/healthz` and the dashboard build it serves, so a record across two builds says which build served which page.
-
-Every command runs from this package, after `bun run build:contracts` and a built `web/dist`.
-The rows need Chromium: a writer's tree is read through its ProseMirror view over Chromium's DevTools protocol (`keepDocumentView`, `e2e/unread-caret.ts`).
-
-A record names the commits it ran from.
-`DISPATCH_E2E_WITNESS_SOURCE_COMMIT` names the commit the server and web were built from; unset, the record takes `git rev-parse HEAD` of this checkout, and a run that can read neither records the error.
-`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` names the commit whose `e2e/witness/` the run laid over that source, where the two differ; unset, the record takes the source commit.
-`bun e2e/witness/report.ts --records <dir> --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>` turns a run's records into Markdown documents and leaves each record on disk whole.
-The first, `witness-summary.md`, has a table for each class and topology (one process, two processes, two processes on two builds) with a row for each record: its case, its order, its verdict (`loss`, `no loss`, `not producible` or `error`), and a link to the document that holds the record, beside the record's heading there.
-The link is `--link-base`, such as `dispatch://LINUX-3300/artifact/`, followed by the slug Dispatch gives the document's file name (`ArtifactSlug`, `packages/envoy/internal/dispatch/model/model.go`).
-The row also names each word, mark and box state of the class's fixture that the record lost, and each text it duplicated, as its judgement names them, with the surfaces that lost or duplicated it, or `every surface`; a schema result gives its explanation, and an error its errors.
-After those it names what the record observed beside its verdict, which counts no block.
-Each block of the fixture that a surface lacks is named by its type, the words it held and its place, with the surfaces that lack it, the merged tree before any cleanup among them (`e2e/witness/blocks.ts`).
-A block is labelled as deleted on purpose only where steps deleted every word it held and every block inside it, so an item whose paragraphs went on purpose but which also held a rule carries no such label.
-A block whose kept words the surface holds in a block of another type names that block, such as a body row a repair promoted into the header.
-An agent's inserted paragraph names where each of its words landed in the stored tree, and a step that left a table with no header row names the promotion table repair made on its writer's view.
-Then `witness-<class>-one-process.md` and `witness-<class>-two-processes.md` hold each class's records on each process count, and `witness-cross-build.md` holds the runs whose two processes served two commits or two dashboard builds.
-Every document opens with the source, harness and serving commits, the Job, the command and the `--whole-records` text, which names where the whole records are kept: the Jobs' `results.tgz`.
-A record document then has a table of each case, topology and order with its verdict and what its summary row names, and then each record as one line of compact JSON under its heading, with every field but `logs.frames`, every frame of every page's wire, which is replaced by its count, `logs.frameCount`.
-A record document holds its records by case, then topology, then order.
-One past 1 MiB, its final newline counted, is packed into numbered parts, `-1`, `-2` and on, each holding as many whole records as fit after the part before it, so the records take as few documents as hold them in that order; a record whose document of its own would pass 1 MiB is refused, naming its case, order and topology, and no document is written.
-A name whose slug an earlier document's slug is, as two class names read from disk can make it, takes a numeric suffix before its document is made, so each document's title is its final name and no link reaches another document.
-A summary past 1 MiB is split by class, `witness-summary-<class>.md`, and a class whose summary of its own would pass 1 MiB is refused in the same way.
-It exits 1 when any record holds an error.
-
-`concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
-`concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in the full browser lane's multiprocess-witness job and in no other two-process run.
-The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
-Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
-The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
-The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
-Witness mode runs every control, and every case in every order, in both files.
-Each content-measuring row asserts `no loss` after attaching its record.
-Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
-A timeout, refused write, failed order or unexercised producer remains an error, not a baseline loss.
-
-`gestures.ts` tries a step's producers in order, reading each candidate's own settled tree on a fresh document and in a fresh writer context.
-The record keeps each attempted producer's tree and the reason it did not make the step.
-The selected producer then runs from a fresh seed; the single-writer controls use the same step, seed and producer order.
-A programmatic producer is identified in the first line of its record in the generated report.
-`C-programmatic` and its writer-alone controls instead read the mounted editor's cell content match and record `not producible` when its rule is exactly one `paragraph`.
-They attempt no producer step, transaction or raw Yjs frame, and conclude nothing about content loss.
-Their result names the source commit from `record.commits.source`, cites `@milkdown/preset-gfm/src/node/table/schema.ts` and `packages/proof-editor/src/table-editing.ts`, and keeps the observed rule in the order events.
-If a tested schema admits two paragraphs, this assessment fails rather than reporting that the step is still impossible.
-The summary's table and each record document's table distinguish that schema result from `loss`, `no loss` and harness errors.
-An API producer's read-back may already contain another writer's released edit, so its producer check verifies its own target rather than requiring the earlier whole tree unchanged.
-The final judge accounts for both writers' intended deletions and still records every other missing word, mark or box as a loss.
-The header-row menu deletes the row; the separate header drag and Backspace case empties its cells and keeps the row.
-The whole-table control first tries a table-node selection and Delete, then the API's block delete if the click did not select the table.
-`C-drag`'s step is what a person's drag of the paragraph Intro onto the cell B1 does in Chromium, with the drop aimed at a point the view maps back into B1's paragraph.
-Intro leaves its paragraph, which stays empty, for a new cell immediately before B1's cell; B1 stays unchanged in its own cell; and table repair appends one empty cell to every other row.
-`draggedTableShape` (`e2e/witness/step-edits.ts`) is the step's check of the writer's own tree, in a producer trial and in the run alike, and requires exactly that tree: Intro's paragraph kept and empty, the new cell in B1's row right before B1, B1's own paragraph with its block id in the next cell, every row one cell longer, and each other row's added cell holding one empty paragraph.
-Intro inside B1's cell, a cell of two paragraphs, the new cell anywhere else or a row left short is a producer that did not make its step, so an error.
-The record names that change of the table's shape in the drag's producer entry (`tableShape`): each row's cell count before and after, the new cell, B1's cell and each padded cell.
-It is no part of the judgement, which counts words, marks and box states as for every case, never cells.
-
-Before baseline collection, run the observer and store-gate controls alone, on each topology.
-A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:
+From the repository root, run:
 
 ```bash
-DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness-controls/one e2e/concurrent-witness.e2e.ts --grep 'witness control:(observer|store-gate)'
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness-controls/two e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness control:(observer|store-gate)'
+bazel test --config=ci //packages/dispatch:e2e_multiprocess_witness
 ```
-
-Do not collect witnesses if either control fails.
-The observer control proves each raw observer receives new editor words while sending only authentication and SyncStep1, never content.
-The store-gate control proves each local room edit arrives while storage stays at the seed, and that the held API edit completes after release with every word in storage and fresh pages.
-Both use the default settlement delay.
-After those controls pass, collect every case without stopping at the first preservation assertion:
-
-```bash
-DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/one e2e/concurrent-witness.e2e.ts
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --output=e2e/test-results/witness/two e2e/concurrent-witness.multiprocess.e2e.ts
-```
-
-The report reads both collection runs' records, and none of the controls':
-
-```bash
-bun e2e/witness/report.ts --records e2e/test-results/witness --out <dir> --job <name> --command <text> --whole-records <text> --link-base <text>
-```
-
-Preservation assertions alone may make a baseline run exit nonzero.
-Keep that exit status and every corresponding loss record; any missing record or other error prevents the witness check from passing.
 
 ## The task-comment drawing rows
 
-`e2e/task-comment-drawing.e2e.ts` and `e2e/task-comment-drawing.multiprocess.e2e.ts` drive each production surface that draws a stored text's tree with the task form's comment, `<!-- -->` alone in the first paragraph of a checked or unchecked task.
+`e2e/task-comment-drawing.e2e.ts` checks the surfaces that draw a stored task's `<!-- -->` comment.
 The surfaces are the live editor, a closed issue's current document, a stored version from its tree and from its Markdown, and an ask's card question in one piece and in slices.
 They also include the Inbox short row with its title and control name, the palette's document and ask hits, a reference's hover card and the `[[` picker's ask row.
 They also include the graph excerpts a read of the reference graph answers (`GET /api/v1/references`): a project document's Referenced by list, each long excerpt clamped and then opened, and the `[[` picker's block rows.
@@ -1104,11 +970,11 @@ The helpers are `e2e/task-drawing/`:
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
-- `builds.ts`, `keys.ts`: the two contexts pinned to Dispatch A, the reference answers and the page opener, and the caret placement and the reading after each step.
+- `builds.ts`, `keys.ts`: sign-in pinned to Dispatch A, caret placement, and the reading after each step.
 
 - `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads, including the pending and failed fallbacks, and graph-excerpt reads.
 
-- `reference-rows.ts`, `transitions.ts`: the multiprocess file's shared row drivers, and its keyboard, input-method and selection steps.
+- `transitions.ts`: the multiprocess file's keyboard, input-method and selection steps.
 
 - `transitions-hiding-off.ts`, `transitions-hiding-off.json`, `capture-transitions-hiding-off.sh`, `hiding-off.patch`: the expected document and selection after each transition step, what the step does when the comment is shown. The script re-records the file from this tree with `hiding-off.patch` applied (comment hiding switched off in the browser and the server), asserting every html node of every step drawn shown: `bash packages/dispatch/e2e/task-drawing/capture-transitions-hiding-off.sh` from the repository root.
 
@@ -1124,9 +990,6 @@ bunx playwright test --config=e2e/playwright.config.ts --project=iphone --worker
 ```
 
 The multiprocess file runs when both processes serve this tree, as in CI's dashboard run; its contexts are pinned to Dispatch A, and its seeding writes go through the round-robin proxy, so either process may take them.
-A compact surface's words must equal the head's drawing of a copy of its own answer with exactly one identified comment atom removed, and that atom's ordinal taken out of a cut's eligible ordinals beside it (`serveReference`, `e2e/task-drawing/builds.ts`), so the copy hides nothing: the card question in one piece and in slices, the Inbox short row and its title and control name, the palette's document and ask hits with an answer's start, a reference's hover card and the `[[` picker's ask row.
-A negative shape or a control, of which the reference takes nothing out, must draw as the reference does and show each of its comments.
-The editor, version, source-fallback, body and graph-excerpt reads run in the one-process file; the server leaves a graph excerpt's hidden comment out of its tree, so a reference copy would take nothing out of it.
 Each transition seeds the fixture's own tree and block ids through Dispatch A's stored-version hook, which refuses a tree the head does not accept and records the task count.
 A fresh reader of the document's socket holds no editor and sends an empty state vector.
 It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree before the first key.
@@ -1152,8 +1015,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
-The three stub projects run that layer.
+In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
@@ -1162,7 +1024,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They run only in `chromium-layout`.
+Both specs run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
@@ -1216,12 +1078,7 @@ above the composer can trigger native scroll anchoring at the narrow layout.
 Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
-A deployed run (`bun run e2e:deployed`) uses the
-same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
-`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. A deployed
-run holds every row of its projects but the wall-clock ones, which are a run of their own, under
-the same base URL:
+`bun run e2e:deployed` leaves out the recorded-response projects and the non-default clock and bus projects. To select the clock projects against the same deployed base URL, run:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
 no use for. `bunx` and not a bare `playwright`, which is on no PATH here (`command -v
@@ -1254,9 +1111,8 @@ pages in.
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
 forwards to the dev sign-in server at its loopback origin. The project proves a document takes a
-new paragraph and a comment renders formatted there, where `crypto.randomUUID` does not exist, and
-that the proxy refuses any other `Host` as the server's own fence does and keeps no request open
-upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-out rows of
+new paragraph and a comment renders formatted there, where `crypto.randomUUID` does not exist.
+`chromium-plain-http-sign-out` runs the sign-out rows of
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
@@ -1268,17 +1124,13 @@ back inside half a second on the fastest of up to five fresh wakes, a sleeping v
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
-`chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
-subscription budget and times a sleeping conversation's wake.
+`chromium-alone` also runs the workspace subscription and wake checks in `e2e/agent-workspace-budget.e2e.ts`.
 
-Three specs on large data read no clock and run in the full lane's parallel projects.
-`e2e/selection-in-view-boxes.e2e.ts` holds a Mod+A selection over a 1804-block document while another reader types, and asserts that no box y-prosemirror's in-view test reads reaches beyond the focus's own node.
-`e2e/block-places.e2e.ts` uses that same document and two-reader surface.
-It seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
-It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
-The placement report hook exists only when an init script opts in.
-Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
-`e2e/inbox-dismissed-scale.e2e.ts` opens the Dismissed view over 5,000 dismissed threads and holds that it draws a window of at most 200 rows, pages by its cursor and restores a row.
+Three clockless checks run in the regular `chromium` project:
+
+- `e2e/selection-in-view-boxes.e2e.ts` checks that another reader's typing leaves the full-document selection focused and that the in-view check measures no box beyond its focus node.
+- `e2e/block-places.e2e.ts` compares the margin's placement reports with a full read after a remote character, wrapped text and a new block.
+- `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
@@ -1323,10 +1175,7 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
-`e2e/deep-documents.e2e.ts`, `e2e/conversation-large.e2e.ts` and
-`e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and
-take the one worker from the command that runs them.
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -1430,7 +1279,7 @@ No target inherits them, since a per-run value in a test's environment is in its
 Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
 Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
-`//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
+The two-process witness uses the same run identity as the other browser jobs.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
@@ -1519,17 +1368,7 @@ sign-in spec, and every other project ignores them, so none of their rows runs, 
 in an ordinary profile.
 
 `twoProcessWitnessSpecs`:
-The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
-Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
-Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, and in ci.yaml's test-x86_64 legs, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
-The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
-`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand, from a checkout, whose `git rev-parse HEAD` each record names.
-The Bazel target runs in a copy of its declared files, which holds no git history, so its records name `DISPATCH_E2E_WITNESS_SOURCE_COMMIT`, else the `GITHUB_SHA` the run identity reader exports from a CI job's identity file; a run of it outside CI names the commit itself, or its rows fail with "no source commit":
-
-```bash
-bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
-```
+The two-process witness file runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, which `//packages/dispatch:e2e_multiprocess_witness` sets. A generic multiprocess run leaves it out.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -1559,17 +1398,7 @@ start nothing. That module says why each question is asked and why the third tra
 workers in an environment variable.
 
 `timingFile`:
-A command that names a wall-clock spec file as a filter and names no project
-(`timingFileWithoutProject`, e2e/configurations.ts): the three wall-clock projects
-(`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
-names no project holds a row of the file such a command named, whatever Playwright then does
-with the rest of the line - for example, answer "No tests found", or run the whole default
-selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts).
-No such answer names a cure; this says the command that does run the file. Its first line is
-`bun run e2e -- --project=chromium-alone <filter> --workers=1`. Throwing as this
-module evaluates is what puts the message on standard error and the run's status above zero,
-and Playwright prints a config error with a stack after it, so the first line is the command
-and nothing else.
+If a command names a wall-clock spec without a project, configuration fails and prints `bun run e2e -- --project=chromium-alone <filter> --workers=1`. The wall-clock projects do not run by default.
 That line names its own worker count. The measurement a timing row makes is a reading only in
 a run one worker wide, and `refuseASharedRun` (e2e/main-thread-hold.ts) fails a measuring
 wall-clock row in any wider run, so the command printed here says `--workers=1` rather than
@@ -1694,10 +1523,6 @@ delivery the outbox makes over a bus is in a file of its own that this project's
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
 `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
-cell: `markdown-table-width`'s wide-places rows.
-Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
@@ -2013,10 +1838,6 @@ fragment is written, and the paragraph of `webkitPhoneDeliveryRow` says why the 
 Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
 `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
 exercises. Every clause here names one engine behaviour and the rows that exercise it.
-Auto table layout over each column's narrowest and one-line widths, and a reference's cap in a
-cell: `markdown-table-width`'s wide-places rows.
-Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
-Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
@@ -2194,10 +2015,8 @@ top of `e2e/playwright.config.ts` (`timingFile`) and prints the command that run
 What gives these rows the quiet machine is no longer the order they run in: it is a run one
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
-letting it report a reading of what the other workers were running, so such a reading survives
-only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
-`agent-workspace-budget.e2e.ts`, `conversation-large.e2e.ts` and `deep-documents.e2e.ts` read
-their own clocks rather than using that guard.
+reporting timing contaminated by those workers.
+`agent-workspace-budget.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -2216,13 +2035,10 @@ Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `fir
 `webkit`, for the reasons written in the paragraphs of `chromium`, `firefox` and `webkit`, and runs here in all three;
 `nested-directive.e2e.ts` ran in `chromium` alone and runs in `chromium-alone` alone, as does
 `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
-engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
-and `iphone`, in `agent-workspace-budget.e2e.ts` and `agents-window.e2e.ts`).
+engine the timed halves are claimed for. `agents-window.e2e.ts` checks the session window without a wall clock.
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
-`selection-in-view-boxes.e2e.ts`, `block-places.e2e.ts` and `inbox-dismissed-scale.e2e.ts` read
-no clock and run in `chromium`; the Dismissed view's focus and row-count proof runs there too, in
-`inbox-dismissed-window.e2e.ts`.
+`model-aid-latency.e2e.ts` runs in `chromium-alone` to measure when Rewrite and Define first show their answer.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
@@ -2308,19 +2124,17 @@ file shows the route and the color scheme.
 
 `stubProjects`:
 The stubbed layer: a real browser against a recording of the API (e2e/stub/).
-It is declared unconditionally, like `visualProjects` in `e2e/playwright.config.ts`.
+The configuration declares these projects only for a local one-process run.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
 Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
 `stubSpecs`, to keep a project that names neither selector from picking these rows up; a
-project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
-rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
-`stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
+project's `testIgnore` replaces this one's, so both `stub` and `stub-phone` use an empty array.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-`retries: 0` on all three, for two reasons of this layer's own. On replay a stubbed row reaches
+Both projects use `retries: 0`. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -2333,31 +2147,8 @@ fixtures at all, so the guard's refusal is raised on the first attempt and never
 retry, and the run reports the row flaky and exits 0.
 
 `stub-phone`:
-The phone half, which `iphone` is to `chromium`, and exactly that: `stub` runs every stub row,
-`stub-layout`'s apart, as `chromium` runs every row of the suite, and this one greps `@phone` as
-`iphone` does. `stub` does **not** invert the tag, which it did until a review read the
-three rows that cost: a `@phone` row that `chromium` ran at the desktop width lost that
-case in the move, and a moved row has to assert what it asserted before. A row that is a
-phone row alone carries ` @phone-only` beside its `@phone`, which this project greps and
-`stub` inverts - the second tag, and not the first, is the one a desktop project may
-invert. Those rows used to say it in their own bodies instead, with a `test.skip` against
-`testInfo.project.name`, so `stub` scheduled a row it was never going to run.
+`stub-phone` selects `@phone` and `@phone-only`; `stub` excludes only `@phone-only`.
 
-`stub-layout`:
-The layout rows of the stubbed layer (`layout-rule.stub.e2e.ts`, which `layoutRuleSpecs`
-names), with `stub`'s browser, origin, `grepInvert` and `retries: 0`, plus `workers: 1`.
-`stub` ignores that file and this project selects no other, so its rows run here alone; none
-of them carries `@phone`, so `stub-phone` runs none of them either. `layoutRowTimeoutMs`
-(e2e/layout-check.ts) gives a row 6 s for each reading it takes, and never less than 60 s.
-Measured in build Jobs with a 4-CPU limit and four Playwright workers, a layout row run alone
-read in a median of 1.1 to 2.0 s and at most 3.7 s. Four heavy layout rows run at once on the
-four workers, as one CI shard leg ran them, read in medians of 3.3 to 5.2 s and at most
-15.9 s, and one of them failed. With the cap a run takes its layout rows one at a time while
-its other workers run its other rows: Playwright takes `workers` per project, as the paragraph
-of `aloneProjects` says, and the run's own `workers` stays what it was given. The cap is the
-project's one remedy: a row's time budget is `layoutRowTimeoutMs`'s, `retries: 0` is `stub`'s,
-and no row skips. The rows' recordings are under `e2e/__recordings__/stub-layout/`, since a
-recording's directory is named for its project (e2e/stub/recordings.ts).
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is
@@ -2383,8 +2174,7 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`,
-`chromium-layout`, the two `visual` ones, the three stubbed ones and the multiprocess one each set
+none of its own: the three `-alone` projects, `chromium-bus`, `chromium-layout`, the two `visual` projects, the two stubbed projects and the multiprocess project each set
 `retries: 0`, each for a reason its own paragraph gives.
 
 `reporter`:

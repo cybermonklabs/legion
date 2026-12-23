@@ -53,7 +53,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		step, _ := taskStepOf(starts[id].prompt)
 		r.workStep(starts[id].agent, step)
 		if id == "a" && control == "early-start" {
-			// Capture the early start, then work B before the shared behavioral assertion.
 			tester, tested = r.nextStep("C's early tester")
 		}
 	}
@@ -112,8 +111,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("B's passing evidence was not retained at the original read: %q, %v", bHead, err)
 	}
 	r.requirePublishedFirstTesterPass("b", bHead)
-	// Replaying the report across a real daemon restart cannot return A a second time, create a
-	// new tester session, or lose C's wait. The pod and every working copy survive that restart.
 	r.restartAttestation()
 	if status, _ := r.complete(tester, failed); status == http.StatusOK {
 		t.Fatal("a suspended tester accepted its old completion")
@@ -146,8 +143,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("an old read after A's fix = %d %s, want ATTESTATION_OLD_HEAD", status, body)
 	}
 	if control == "old-test-pass" {
-		// Count the pre-fix read as the corrected tester's report at the report/decision
-		// boundary. Only the read head is wrong; the current entry and source fence stay fixed.
 		stale := api.HandoffCompleteRequest{Summary: "the pre-fix tester pass is reused", Commit: oldHead, Verdict: "pass"}
 		stale.Report = r.report(rereader.session, "test")
 		r.countOldTesterPass(rereader, stale, fixedHead, corrected)
@@ -247,8 +242,6 @@ func (r *tasksRig) restartAttestation() {
 	}
 }
 
-// countOldTesterPass disables just the source-to-read ancestry fence for this control's
-// completion. The real handoff route, report write, review decision and merge barrier still run.
 func (r *tasksRig) countOldTesterPass(c *stepClaimant, req api.HandoffCompleteRequest, fixed, corrected string) {
 	r.t.Helper()
 	r.githubMu.Lock()
@@ -295,8 +288,6 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	tester.endTurn()
 	r.awaitInputHead(dependent, "failed", old)
 	r.assertDependentUnchanged("d", dependent, session, unchanged)
-	// D can continue in its own working copy while A is being repaired. No completion,
-	// phase start or new implementation pass is manufactured by the informational message.
 	if err := os.WriteFile(filepath.Join(r.local(r.key, work.dir), "d-during-repair.txt"), []byte("D continues its own work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

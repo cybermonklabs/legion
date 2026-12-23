@@ -1,10 +1,3 @@
-// Envoy GitHub App credentials, loaded from disk at startup.
-//
-// The App itself is created once at github.com/settings/apps/new (see
-// docs/site/src/content/docs/legion/running-legion.md, "The GitHub Apps", for its registration). The
-// resulting client ID and private key (PEM)
-// are written by hand into ~/.local/share/dispatch/app.json — dispatch only
-// reads this file, never creates or modifies it.
 package auth
 
 import (
@@ -19,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
-// AppConfig is the persisted Envoy App credentials. The client ID names the App in its JWT and
-// the private key signs it; Dispatch signs nobody in through the App, so it holds no client secret.
 type AppConfig struct {
 	ID          int64    `json:"id,omitempty"`
 	Slug        string   `json:"slug,omitempty"`
@@ -32,20 +23,6 @@ type AppConfig struct {
 	Permissions AppPerms `json:"permissions,omitempty"`
 }
 
-// AppPerms mirrors the GitHub Apps permissions object. We surface only the
-// fields dispatch actually inspects; unknown perms round-trip via the JSON
-// blob if callers re-serialize. GitHub's installation-permissions response uses
-// snake_case keys (confirmed directly against a real installation response,
-// e.g. `{"contents":"read","actions":"read","pull_requests":"read"}`) --
-// PullRequests' tag previously read `pullRequests`, which never matched a real
-// response and left the field permanently empty; nothing read it before
-// LEGION-567's delivery package needed a working Actions/Pull-requests check.
-//
-// Statuses is Commit statuses. Dispatch's CI reconcile reads the commit statuses of a head only
-// where the token it holds names Commit statuses at read, and a minted token's own
-// permissions come in this shape too: githubapp's unexported Client.token decodes them from the
-// access_tokens answer and keeps them beside the token, and
-// githubapp.Client.RepositoryTokenWithStatuses answers from them.
 type AppPerms struct {
 	Issues       string `json:"issues,omitempty"`
 	PullRequests string `json:"pull_requests,omitempty"`
@@ -55,9 +32,6 @@ type AppPerms struct {
 	Statuses     string `json:"statuses,omitempty"`
 }
 
-// ReadApp returns (nil, nil) when the file does not exist so callers can
-// degrade gracefully (e.g. respond 503 with a "configure your Envoy App"
-// hint).
 func ReadApp(path string) (*AppConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -76,32 +50,6 @@ func ReadApp(path string) (*AppConfig, error) {
 	return &cfg, nil
 }
 
-// LoadAppFromEnv assembles an AppConfig from the environment getenv reads (cmd/dispatch hands it
-// its settings table's) and appID, the App's numeric ID, which the caller has read already:
-// cmd/dispatch reads DISPATCH_APP_ID by its settings table's integer rule, and hands 0 when it is
-// unset. Used by production deployments where credentials come from a secrets manager via the
-// container task definition; the filesystem app.json is the dev path.
-//
-// Required:
-//
-//	DISPATCH_APP_CLIENT_ID
-//
-// Optional:
-//
-//	DISPATCH_APP_PEM_B64           (the App's PEM private key, or the base64 of
-//	                                 that PEM: a value holding "-----BEGIN" is
-//	                                 the PEM as is, so GKE Secret Sync's copy of
-//	                                 a Secret Manager PEM works unchanged, and
-//	                                 any other is base64-decoded. The key is
-//	                                 parsed here, and a key that does not parse
-//	                                 is refused naming the form it came in,
-//	                                 never quoting it. Without it the App signs
-//	                                 no App call)
-//	DISPATCH_APP_SLUG
-//	DISPATCH_APP_NAME
-//
-// Returns (nil, nil) when DISPATCH_APP_CLIENT_ID is unset so callers can
-// fall through to the file-based path.
 func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error) {
 	clientID := getenv("DISPATCH_APP_CLIENT_ID")
 	if clientID == "" {
@@ -124,11 +72,6 @@ func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error)
 	}, nil
 }
 
-// AppKey is the PEM of the App private key value, the value of variable: a value holding
-// "-----BEGIN" is the PEM as is, so GKE Secret Sync's copy of a Secret Manager PEM works unchanged,
-// and any other is base64-decoded. The key must parse (githubappjwt.ParseKey); a refusal names
-// variable and the form the value came in, never quoting it. LoadAppFromEnv reads
-// DISPATCH_APP_PEM_B64 through it, and cmd/dispatch the merge-group cancel App's key.
 func AppKey(variable, value string) (string, error) {
 	form, pem := "plain PEM", value
 	if !strings.Contains(value, "-----BEGIN") {

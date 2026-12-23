@@ -25,64 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// xidBurstLogs is how many trace events the burst of TestTheTracersEventsInAWindowTouchNoFreshPage
-// writes: each empty log is a few bytes of the thread's buffer, so these fill more than three of
-// the runtime's 64 KiB trace buffers, and the thread takes a buffer from the pool at least three
-// times.
 const xidBurstLogs = 1 << 15
 
-// A window's thread writes trace events inside its gaps, and the first write to a page is a page
-// fault that waits for the page table's lock, on a loaded machine for milliseconds of the thread's
-// CPU (xidTrace.warm). So the rig leaves the runtime's pool of trace buffers used and full
-// (xidTrace.warm), and makes every page of the tracer's memory present at each BEGIN
-// (xidHoldWindowMemory). This test does what a BEGIN does and then writes more than three buffers of
-// events from the same thread: every page of the tracer's memory must be present at the burst's
-// start, the thread must take no page fault in the burst, and the runtime must map no new trace
-// buffer for it. The thread's faults are read with a raw system call, which writes no trace event.
-// With the warm-up planted out, the runtime maps fresh buffers for the burst and the thread faults
-// on them; with the populate planted out, the tracer's pages are not present when the burst
-// starts. The burst runs in the trace's first generation, right after startXidTrace returns, as
-// every window of Measure does: the runtime begins the next generation a second after the trace
-// started, and the burst takes 2 to 18 ms, so no generation begins inside it and remakes the
-// trace's tables on blocks the runtime maps then. The test used to wait for the second generation
-// to begin, about a second of its time: a generation boundary no window of the rig waits for. The
-// test runs once; a burst that a generation still begins inside fails, since it proves nothing
-// about the hold.
-//
-// The hold finds the tracer's memory by the runtime's names where the kernel keeps them, and by
-// what was mapped since the trace started where it keeps none (xidTracerRanges). A hold that found
-// none leaves the two page checks nothing to read, so the test fails as UNKNOWN rather than pass
-// over an empty list; on a kernel that keeps no names the hold before this rule found none, and the
-// burst faulted on buffers it never made present (19 to 76 of 100 runs on such a kernel: 56 and 200
-// of 300 on two machines, 229 of 300 under load). The fault count is the third check, and it holds
-// only where the kernel counts a thread's faults: where it does not (gVisor's counter stays still
-// when a thread writes a fresh page), the test stops by the repository's rule for a machine that
-// cannot run it (xidRequireFaultCounter).
-//
-// The two page checks read the ranges the hold itself found and made present, kept as the hold
-// read them (xidFindTracerMemory), and not a read of the mappings taken after it. Found as what
-// was mapped since the trace started, the tracer's memory is every anonymous writable mapping the
-// process did not have when the trace began, so a read taken after the hold counts what the
-// runtime mapped in between as well - a block of the runtime's own memory, which the kernel joins
-// to the mapping it lies against - and the hold was never asked to make those pages present. Read
-// after the hold, this test failed once in 180 forced runs at e51bb632 (2026-11-24): 62 pages were
-// absent, all of them in the lowest 256 KiB of one range of that read, the pages above them were
-// present, and the burst that followed took no page fault at all. The case is rare: in 1,600
-// forced runs that kept both reads, the hold's and a later one, the two gave the same ranges every
-// time and every populate answered 0. A plant that maps 256 KiB between the hold and the read
-// after it fails the test the way that run failed. What the hold did not hold is still checked, by
-// the two checks that can see it: by name, a mapping the hold's own read did not have is one the
-// runtime made for the burst, which the comparison below fails on; without names, a page of it the
-// burst writes to is a page fault, which the count fails on.
-//
-// Nothing but the tracer's writes may fault in the burst. The runtime preempts a goroutine that has
-// run for 10 ms (sysmon's forcePreemptNS) with a signal, and the kernel writes the signal's frame
-// onto the thread's signal stack, which a thread that never took a signal has not touched: that was
-// the fault left once the tracer's pages were present, in 1 of 2,000 runs, and in 1 of 400 under
-// load. So, after the hold and its checks, the goroutine yields, and the burst starts a whole time
-// slice of its own, which it takes 2 to 18 ms of; and before the hold the thread takes one signal
-// (xidTouchSignalStack), so a preemption of a burst that runs past its slice lands on pages already
-// touched.
 func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 	if trace.IsEnabled() {
 		t.Fatal("an execution trace is already running - go test -trace takes one - and this test takes its own; run it without go test -trace")
@@ -97,26 +41,18 @@ func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 	var absent []string
 	var held, grown []xidTracerRange
 	var named bool
-	// The page checks read the pages the hold made present, so this test keeps the hold's own
-	// read of the mappings (xidFindTracerMemory) and takes none of its own for them.
 	search := xidFindTracerMemory
 	xidFindTracerMemory = func(maps []byte) []xidTracerRange {
 		held, named = search(maps), xidRuntimeNamesMappings(maps)
 		return held
 	}
 	testcleanup.Add(t, func() { xidFindTracerMemory = search })
-	// As Measure does, with the collector held off, so none of its workers writes events.
 	runWithoutCollector(func() {
 		var err error
 		if traced, err = startXidTrace(); err != nil {
 			t.Fatalf("start the execution tracer: %v", err)
 		}
 		defer traced.stop()
-		// The burst runs in the trace's first generation, as every window of Measure does, and one
-		// call site writes every event, so the first event puts the burst's category and stack in
-		// the generation's tables before the hold, as a window's statements before a gap do. A
-		// generation that begins from that event on remakes the tables, so the check below covers
-		// the event too.
 		warmed = time.Now()
 		for i := range xidBurstLogs + 1 {
 			if i == 1 {
@@ -147,14 +83,10 @@ func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 			to.Sub(warmed), began)
 	}
 	faults := after.Minflt - before.Minflt
-	// By name, a mapping added for the burst is the tracer's. Found as what was mapped since the
-	// trace started, it may be anything another thread mapped meanwhile, so there a buffer mapped
-	// for the burst shows as the fault its header's first write is.
 	if len(absent) > 0 || faults != 0 || (named && !slices.Equal(grown, held)) {
 		t.Fatalf("after the hold %d pages of the tracer's memory were not present (%v); the thread took %d page faults writing %d trace events; the tracer's mappings (%s) were %v when the hold made them present and %v after the events",
 			len(absent), absent, faults, xidBurstLogs, xidTracerFound(named), held, grown)
 	}
-	// The log says only what was checked: the mappings were compared only where found by name.
 	compared := "the same after the events"
 	if !named {
 		compared = fmt.Sprintf("%v after the events, not compared: found that way, they may hold what another thread mapped meanwhile", grown)
@@ -162,7 +94,6 @@ func TestTheTracersEventsInAWindowTouchNoFreshPage(t *testing.T) {
 	t.Logf("%d trace events in %s, begun %s after the trace started: 0 page faults, the tracer's mappings (%s) %v when the hold made them present, %s", xidBurstLogs, to.Sub(from), began, xidTracerFound(named), held, compared)
 }
 
-// xidTracerFound says how the hold found the tracer's memory (xidTracerRanges).
 func xidTracerFound(named bool) string {
 	if named {
 		return "found by the runtime's names"
@@ -170,11 +101,6 @@ func xidTracerFound(named bool) string {
 	return "found as what was mapped since the trace started, no mapping carrying the runtime's names"
 }
 
-// xidRequireFaultCounter stops the calling test where the kernel does not count the calling
-// thread's page faults: it writes one byte to a page it has just mapped, which is a fault on every
-// kernel that counts them, and reads the thread's ru_minflt either side. A count that did not move
-// is a counter that cannot fail a check of none, so the test skips naming it, and fails on GitHub
-// Actions, whose runners count faults (testdb.SkipOutsideCI).
 func xidRequireFaultCounter(t *testing.T) {
 	t.Helper()
 	page, err := unix.Mmap(-1, 0, os.Getpagesize(), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
@@ -191,15 +117,10 @@ func xidRequireFaultCounter(t *testing.T) {
 	}
 }
 
-// xidTouchSignalStack sends the calling thread a SIGURG, which the runtime takes as a preemption
-// request, and, with none made, ignores: the kernel writes the signal's frame onto the thread's
-// signal stack, so the frame of a later preemption lands on pages already present.
 func xidTouchSignalStack() {
 	unix.Tgkill(unix.Getpid(), unix.Gettid(), unix.SIGURG)
 }
 
-// xidTracerMappings lists the execution tracer's memory as the hold finds it (xidTracerRanges), in
-// a read of the mappings this test takes itself: the one after the burst's events.
 func xidTracerMappings(t *testing.T) []xidTracerRange {
 	t.Helper()
 	maps, err := os.ReadFile("/proc/self/maps")
@@ -209,7 +130,6 @@ func xidTracerMappings(t *testing.T) []xidTracerRange {
 	return xidTracerRanges(maps)
 }
 
-// xidAbsentPages names each page of ranges that is not present (mincore).
 func xidAbsentPages(ranges []xidTracerRange) []string {
 	page := uintptr(os.Getpagesize())
 	var absent []string
@@ -228,20 +148,10 @@ func xidAbsentPages(ranges []xidTracerRange) []string {
 	return absent
 }
 
-// xidThreadRusage reads the calling thread's resource usage with a raw system call, which the
-// execution tracer writes no event for.
 func xidThreadRusage(usage *unix.Rusage) {
 	unix.RawSyscall(unix.SYS_GETRUSAGE, uintptr(unix.RUSAGE_THREAD), uintptr(unsafe.Pointer(usage)), 0)
 }
 
-// A BEGIN at which the hold finds none of the execution tracer's memory leaves the tracer's first
-// writes inside the window's gaps free to land on pages never touched, which a gap would read as
-// the code's time: so the window is UNKNOWN, naming that BEGIN's reason in place of its unread
-// gaps, and the run does not pass (xidHoldWindowMemory, XidTracer.lockTransaction,
-// analyzeXidWindows). Here the search is planted to find nothing (xidFindTracerMemory) while the
-// rig's own trace runs, and the window has two gaps. With the hold planted to take an empty search
-// as nothing to hold, as it did before this rule, the window is judged off the clocks of a thread
-// whose tracer pages were never made present, the run passes, and this test fails.
 func TestABeginThatFindsNoTracerMemoryIsUnknown(t *testing.T) {
 	RequireXidGapJudgment(t)
 	database := openEmpty(t)
@@ -284,12 +194,6 @@ func TestABeginThatFindsNoTracerMemoryIsUnknown(t *testing.T) {
 	}
 }
 
-// xidStallTheCalibration plants a 50 ms stall into the trace's calibration (xidTieClocks), once,
-// right after its first read of the process's clock: as a thread switched out there, or a debugger,
-// would stall it. A calibration that took that read would place every moment 50 ms late on the
-// trace. A reviewer planted the same stall into the lone pair of reads the calibration took before
-// it was bracketed, and a gap of 6.020 ms of the code's CPU then read 0.000 ms made: its stretch of
-// the trace fell 60 ms late, where the goroutine was runnable on the runtime.
 func xidStallTheCalibration(t *testing.T) {
 	stalled := false
 	xidTraceNow = func() time.Time {
@@ -303,15 +207,6 @@ func xidStallTheCalibration(t *testing.T) {
 	testcleanup.Add(t, func() { xidTraceNow = time.Now })
 }
 
-// With the trace's calibration stalled 50 ms (xidStallTheCalibration), a window whose gap is 8.5 ms
-// of the code's own CPU still breaks D6: a runtime wait the trace shows later in the operation
-// cannot stand for the gap's time. Right after the COMMIT the operation holds its goroutine
-// runnable on the runtime for 100 ms - one P, and a spinning goroutine it yields to again and
-// again - on the thread that sent the window, which it keeps locked to its goroutine from before
-// the BEGIN. A calibration that took the stalled read would place the gap's stretch of the trace
-// 50 ms late, inside that wait, and read the gap as the runtime's. 8.5 ms is past the widest bound
-// a gap's softirqs can set, 7.4 ms, and under the 10 ms the runtime lets a goroutine run before it
-// preempts it.
 func TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade(t *testing.T) {
 	RequireXidGapJudgment(t)
 	xidStallTheCalibration(t)
@@ -359,8 +254,6 @@ func TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade(t *testing.T) {
 	}
 }
 
-// xidOneGapWindow is a window of two statements and the one gap between them, its statements
-// taking 3 ms, as analyzeXidWindows would build it from gap.
 func xidOneGapWindow(gap XidGap) XidWindow {
 	return XidWindow{
 		Transaction:   XidTransaction{PID: 7},
@@ -371,11 +264,6 @@ func xidOneGapWindow(gap XidGap) XidWindow {
 	}
 }
 
-// A window that keeps D6 only by taking its goroutine's wait on the runtime out is UNKNOWN: the gap
-// is a reviewer's forcing of 145 of the operation's own goroutines at 72 Ps (2026-11-21), whose
-// 49.966 ms runnable on the runtime, taken out, left 0.159 ms made while its thread slept 36 ms. A
-// wait on the runtime the thread spent waiting for a CPU decides nothing, and the window keeps D6
-// with it counted as the code's; a window that breaks D6 anyway is a violation, not UNKNOWN.
 func TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown(t *testing.T) {
 	RequireXidGapJudgment(t)
 	us := func(n int64) time.Duration { return time.Duration(n) * time.Microsecond }
@@ -397,13 +285,6 @@ func TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown(t *testing.T) {
 	}
 }
 
-// An idle P in the trace is no proof that the window's goroutine had a P free: the runtime hands a
-// P to a locked goroutine's thread (Go 1.27.3's startlockedm) by stopping it on the thread that
-// found the goroutine, where it reads as idle until the locked thread starts it. Here goroutine 1,
-// locked to thread 7, is runnable from 1 ms; thread 8 stops P 0 at 1.1 ms and hands it on, and
-// thread 7 starts P 0 and runs the goroutine at 51 ms, while its clocks say it slept 38 ms. P 0 is
-// idle in the trace that whole time, and the window is still UNKNOWN: a reviewer's control that
-// laid such a wait to the machine read 49.966 ms runnable as 159 µs made (2026-11-21).
 func TestAWaitOnAPHandedToALockedThreadDecidesNothing(t *testing.T) {
 	RequireXidGapJudgment(t)
 	base := time.Now()
@@ -445,18 +326,6 @@ func TestAWaitOnAPHandedToALockedThreadDecidesNothing(t *testing.T) {
 	}
 }
 
-// A reviewer's counterexample to the deduction 8a194a509e made and c9d41b9caa withdrew (Review round
-// 14, item 4): the runtime's handoff of a P to a locked thread does not prove the thread slept. Here
-// goroutine 1, locked to thread 7, goes runnable at 0.1 ms; thread 7 stops its P only at 10.1 ms -
-// queued for a CPU till then, which its run_delay counts - thread 8 starts that P and stops it at
-// 10.2 ms, handing it on, and thread 7 starts it and runs the goroutine at 10.3 ms; then the
-// goroutine sleeps 6 ms in a system call. Over the 16.5 ms gap the thread ran 0.3 ms, queued
-// 10.1 ms and slept 6.1 ms. The gap is the code's 6.3 ms, and the window breaks D6. This row checks
-// Made's arithmetic on that shape - no wait on the runtime erases the sleep - not 8a194a509e's rule:
-// that rule deducted only where it knew the process's Ps, which it read from the trace's
-// gomaxprocs metric, and a reading built through transition() has none, so on 8a194a509e this
-// input reads no deduction and the row stays green. Given the Ps, 8a194a509e read 10.1 ms handed
-// off and 0.3 ms made, and the window passed (the reviewer's replay, 2026-11-21).
 func TestASleepAfterARuntimeHandoffIsNotErasedByIt(t *testing.T) {
 	RequireXidGapJudgment(t)
 	base := time.Now()
@@ -498,9 +367,6 @@ func TestASleepAfterARuntimeHandoffIsNotErasedByIt(t *testing.T) {
 	}
 }
 
-// xidLockedRunsFrom is a trace in which goroutine 1, locked to thread 7, is first seen running at
-// from ms, and is runnable on the runtime, its thread asleep, over each of runnable's [start, end]
-// stretches; it runs again after each, until it waits at 14 ms.
 func xidLockedRunsFrom(base time.Time, from float64, runnable ...[2]float64) *xidTraceReading {
 	at := func(ms float64) exptrace.Time { return exptrace.Time(ms * float64(time.Millisecond)) }
 	reading := &xidTraceReading{
@@ -521,16 +387,6 @@ func xidLockedRunsFrom(base time.Time, from float64, runnable ...[2]float64) *xi
 	return reading
 }
 
-// Rule 2 weighs the time the code made in a window's gaps against the time it made in its
-// statements (XidWindow.StatementTime), never against the statements' time on the clock. Here one
-// window, the same code three times: its write's thread ran 1 ms, the gap after it 3 ms of the
-// code's CPU and the COMMIT 0.1 ms, so rule 2 breaks, 3 ms of gaps against 1.1 ms of statements.
-// In the second copy the write's thread also waited 9 ms for a CPU inside the statement, which its
-// run_delay counts; in the third the runtime kept its goroutine runnable 9 ms inside it while its
-// locked thread slept, which the trace shows. Both waits are the machine's, and rule 2 still
-// breaks. With the statements read off the clock, as a tester planted at 15d679ca57, the loaded
-// copies kept rule 2 on 10.1 ms of statements and every other xid row passed (2026-11-22); with the
-// statements read without the trace, the third copy keeps it.
 func TestRuleTwoReadsTheStatementsTheCodeMade(t *testing.T) {
 	RequireXidGapJudgment(t)
 	base := time.Now()
@@ -561,17 +417,6 @@ func TestRuleTwoReadsTheStatementsTheCodeMade(t *testing.T) {
 	}
 }
 
-// A statement of a window that the rig could not read whole is a rig problem: rule 2 would weigh
-// the gaps against its time on the clock, where its clocks were not read at both ends, or with the
-// runtime's wait inside it, where the trace does not show its goroutine by its start - each of
-// which a loaded machine stretches. A gap's own check covers the start of every statement but the
-// first and the end of every statement but the last, so the first statement's start and the last
-// one's end are this check's alone. In the first two cases the write's thread ran 1 ms of its
-// 10 ms and slept the rest; in the third the write ran 1 ms and the COMMIT took 9 ms whose end was
-// not read. The 3 ms gap between them is the code's CPU. Read so, the statements hold at least
-// 10 ms, so the window keeps rule 2 and breaks no rule; the problem is all that stops the run
-// passing on it. A tester's plant at 65c9bcb34f that left the last statement out of the check
-// passed every xid row.
 func TestAStatementTheRigCouldNotReadIsUnknown(t *testing.T) {
 	RequireXidGapJudgment(t)
 	base := time.Now()

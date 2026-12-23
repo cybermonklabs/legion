@@ -91,9 +91,6 @@ func writeAs(tb testing.TB, handler http.Handler, method, target string, body an
 	return response
 }
 
-// An answer is gzipped when the request says the caller takes gzip, and the bytes it decodes to
-// are exactly the bytes the same request is answered without the header. Nothing else about the
-// answer changes: same status, same headers but Content-Encoding.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
@@ -142,11 +139,6 @@ func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	}
 }
 
-// Every answer this layer writes carries X-Content-Type-Options: nosniff and a media type, for
-// the caller that takes gzip and the caller that does not alike: the two paths through
-// compressAnswers are different writers, so a rule that holds on one of them is no evidence
-// about the other. A handler that names no type is the case the table exists for - no route of
-// the table answers that way today, and this says what the layer does when one does.
 func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 	t.Parallel()
 	answers := []struct {
@@ -208,9 +200,6 @@ func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 	}
 }
 
-// Only an Accept-Encoding that takes gzip is answered with gzip: a caller that sends none, one
-// that names other encodings, and one that refuses gzip outright are each written the bytes they
-// were written before this layer existed.
 func TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -256,10 +245,6 @@ func TestOnlyAnAcceptEncodingThatTakesGzipIsAnsweredWithIt(t *testing.T) {
 	}
 }
 
-// AcceptsEncoding reads one coding of an Accept-Encoding header by the same rule for each coding:
-// the coding named with a weight above zero, or `*` with one where the coding is not named. A
-// coding named with `q=0` is refused, and that outranks a `*` beside it. The static handler asks it
-// for br and gzip (routes.serveAsset), this layer for gzip.
 func TestAcceptsEncodingReadsEachCoding(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -288,8 +273,6 @@ func TestAcceptsEncodingReadsEachCoding(t *testing.T) {
 	}
 }
 
-// An answer too small to be worth a compressor - a refusal, a 404, the small writes a page makes
-// while a person types - goes out as it is however the caller asks.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
 	t.Parallel()
@@ -311,8 +294,6 @@ func TestAnAnswerUnderTheThresholdIsNotCompressed(t *testing.T) {
 	}
 }
 
-// A download is the stored bytes themselves, under the type they were stored as - an image, an
-// archive, a PDF - and is never compressed, whatever the caller takes.
 func TestADownloadIsNotCompressed(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -336,8 +317,6 @@ func TestADownloadIsNotCompressed(t *testing.T) {
 	}
 }
 
-// The live socket still upgrades for a caller that takes gzip, and carries its frames: the
-// upgrade hijacks the connection, which a wrapper that swallowed http.Hijacker would break.
 func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -349,11 +328,6 @@ func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	client.snapshot(t, "live")
 }
 
-// BenchmarkCompressingAnAnswer measures what this layer costs on one answer of about 100 KB - an
-// issue's comment list, the largest thing the dashboard reads often - and reports the bytes a
-// caller is written with the header and without it. It drives the real route once to hold a real
-// answer, then times the compression of exactly those bytes, so the figure is this layer's own
-// and not Postgres's.
 func BenchmarkCompressingAnAnswer(b *testing.B) {
 	handler, _, _ := newTestServer(b, testServerOptions{})
 	target := "/api/v1/issues/" + issueWithComments(b, handler, "BENCH", 113) + "/comments"

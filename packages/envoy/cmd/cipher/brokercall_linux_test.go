@@ -1,9 +1,5 @@
 //go:build linux
 
-// `agent-secrets enroll --helper` and `unenroll --helper` when the outcome of the broker call is
-// not known: the helper's op ran past its bound, or the helper gave no answer at all, as a helper
-// from before the bound did. And the one failure after the broker answered OK: the enrollment
-// file cannot be written. Linux-only for the real helper's pidfd pinning.
 package main
 
 import (

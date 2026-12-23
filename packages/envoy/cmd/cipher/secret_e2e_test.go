@@ -1,13 +1,3 @@
-// packages/envoy/cmd/cipher/secret_e2e_test.go
-//
-// The secret forms against the real broker (ciphertest.NewRig: real handlers, real Postgres) on
-// three stores: AWS, over the awstest.Local standing in for Secrets Manager as the CLI's AWS; the
-// memory store, a file the rig's broker follows and the CLI writes; and 1Password, over
-// onepasswordtest's fake client, which the rig's broker reads and the CLI's 1Password writer
-// writes, or, under -tags onepasswordlive, the test vault (secret_e2e_onepassword*_test.go). They
-// skip without BROKER_TEST_DATABASE_URL, as every rig test does, except on the test vault, where a
-// skip would count as a failed live run. Every form runs through runE2E: in-process, or, with
-// CIPHER_E2E_AGENT_SECRETS_BIN, as that binary in a child process.
 package main
 
 import (

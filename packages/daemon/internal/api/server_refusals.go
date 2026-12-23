@@ -25,10 +25,6 @@ func (s *server) stopRefusal(request string) string {
 	return request + " refused: the daemon is stopping; ask again once it is back"
 }
 
-// ProjectReleaseHeldSentence is the sentence every start the daemon's project release refuses is
-// answered with: the routes' 409 (releaseRefused), and the daemon's launch check and outbox wait
-// (internal/daemon's errProjectReleased), so an operator reads the same words wherever a start
-// was held.
 const ProjectReleaseHeldSentence = "the project release holds every start until the daemon's next boot"
 
 const projectReleased = "PROJECT_RELEASED"

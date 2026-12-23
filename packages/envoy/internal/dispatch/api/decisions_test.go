@@ -47,13 +47,6 @@ func decisionEntryTree(t *testing.T, handler http.Handler, key, blockID string) 
 	return nil, ""
 }
 
-// The read answers a decision's `[^label]` as its document reads it, for a caller that asked for
-// trees, as the batched reference read answers a block's: a footnote reference where the
-// document defines the label outside the decision block,
-// right after the words before it, and text where nothing in the document defines it. A
-// decision's text is its block's content, so it holds no definition the document writes outside
-// the block, and that text read alone reads every call as text. The tree holds the words around
-// each call, and no footnote definition or stand-in's `x` that the read resolves the calls with.
 func TestTheDecisionsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -115,13 +108,6 @@ func decisionCardQuote(t *testing.T, tree json.RawMessage) string {
 	return ""
 }
 
-// A Change that a decision card writes of a decision whose words call a note the document defines
-// outside the decision is anchored in the spec. The
-// card quotes the block's words as the Decisions read's tree holds them (changeAnchorQuote), and
-// posts the comment on the spec by its id with no occurrence; the server finds the quote with
-// pmdoc.FindQuote. A tree read from the decision's text alone holds the call as the text `[^1]`,
-// so the card would quote "We chose the table[^1] over the file.", which the document's text does
-// not hold, and the server would refuse the Change.
 func TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -166,15 +152,6 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 	":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"low\" multiple=\"false\"}\nWhich region first?\n\n- East: Near the team\n- West: Near the users\n:::\n"
 
-// The Decisions read's old members answer from the store for one release, for a page of the
-// release before. `decisions` answers each decision node
-// and each answered ask in displaymodel.Decision's shape: kind `agent` for a `decision` block and
-// `person` for an answered ask, links from their `shaped` tuples, waiting_review from the node, and
-// no entry for an open ask. `document` answers null while the issue holds no decisions document.
-// With one an earlier release stored standing, `document` answers its address and the issue's
-// `decisions_artifact_id` its id, found by its slug when its role is null, and none of its
-// sections reaches `decisions`. Once it is retired, `document` answers null and
-// `decisions_artifact_id` "".
 // If this test fails because it is brittle, delete it.
 func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 	t.Parallel()
@@ -265,13 +242,6 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 	}
 }
 
-// The old `decisions` member answers a `decision` block a person decided and nobody kept as kind
-// `person`, for a page of the release before, which lists a decision only where it waits for
-// review, is kind `person` or holds a Keep, or is replaced: the spec's p1, which alice's
-// credential wrote, would otherwise read kind `agent`, waiting for nobody and kept by nobody, and
-// stand in none of that page's lists. Its entry keeps kind `agent`, the node's shape. The agent's
-// decision a1 stays kind `agent` and waits, and once alice keeps her p1 it reads kind `agent`
-// with her Keep, which that page lists as hers.
 func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -312,11 +282,6 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	}
 }
 
-// An issue that holds two decisions documents as decisions_documents() reads them - one an earlier
-// release gave the decisions role under another slug, and one with no role under the decisions
-// document's slug - names the same one in both old members: the oldest, by created_at and then id
-// (refs.DecisionsDocumentOf), in the issue read's decisions_artifact_id as in the Decisions read's
-// document. The younger is given the lower id, so a rule that took the lowest id would name it.
 func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -342,13 +307,6 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 	}
 }
 
-// Until the decisions step retires it, a heading of a decisions document an earlier release stored
-// is kept as the release before kept it: the Keep reads the
-// section through the step's section reader, whose text runs from the heading to its last block, so
-// its sum is the one that release served. A Keep of another sum is 409 DECISION_CHANGED and writes
-// nothing; the Keep of the sum answers 200 and writes the decision_keeps row the conversion carries
-// onto the node. A heading under `## Replaced`, a block that opens no section and a bearer's Keep are
-// refused. Once the document is retired, its heading is 404 TARGET_NOT_FOUND.
 func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -410,8 +368,6 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 	}
 }
 
-// Each person's last read version of a document: null before they read it, the version they
-// recorded after, and a bearer may read neither route.
 func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -460,14 +416,6 @@ const firstIndexingSpec = ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}
 	":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1 dispatch://CORE-1/spec#b-r2\"}\nOne transport for both.\n:::\n\n" +
 	":::decision{#d2 shaped=\"dispatch://CORE-1/spec#b-r2\"}\nThe second ships first.\n:::\n"
 
-// A first indexing of a document holding decisions marks no tie out of date, in both cases of a
-// first indexing: the document's first version, written while it has no block rows, and the
-// backfill over a document no block-aware build indexed. The spec's decisions shape its
-// requirements in the version that writes them all, so no requirement's text changed after a
-// tie and no decision's words did, and a later version that leaves every requirement and
-// decision alone is one more version the backfill walks. Each link is judged on the change the
-// index recorded for its requirement, so it holds text_changed_at, and reads changed_since_tie
-// false and stale false.
 func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -525,12 +473,6 @@ func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 	judge("after the backfill,")
 }
 
-// The open questions are the issue's open asks whose block is in its spec, oldest first, and an
-// issue with no decisions document and no decision answers them with a null document and no
-// decisions. The two asks are written in two versions, so one is older than the other: two that one
-// settlement writes share their created_at and the order between them is their ids'. An open ask
-// whose row names the spec but a block the spec's current blocks do not hold is none of them: a
-// reopen restores such a row with no block to write, which a later settlement retracts.
 func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
@@ -559,11 +501,6 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	}
 }
 
-// One value of an ask's node that does not parse drops that one ask from the Decisions read and
-// never fails the whole read (R4): the open questions and the entries are answered without it, as
-// they are answered for every other ask of the spec. Two asks of the spec hold a value written by
-// hand - an answered_at that is no time, and a selected that is no list of labels - beside one
-// whose node is as the server wrote it.
 func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
@@ -604,11 +541,6 @@ func TestAnAskWhoseNodeHoldsAValueThatDoesNotParseIsLeftOutOfTheDecisionsRead(t 
 	}
 }
 
-// One ask row of the spec whose own stored value does not decode drops that one ask from the open
-// questions and never fails the Decisions read (R4), as a value of its node that does not parse
-// drops it: the read answers 200 with every other open question of the spec, and logs a warning
-// that names the ask it left out, its issue and the value that does not decode, so an operator can
-// find the row. Of two open asks, one row holds an author written by hand that is no actor.
 // If this test fails because it is brittle, delete it.
 func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) {
 	t.Parallel()

@@ -53,9 +53,6 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: meaning search embeds through Azure AI Foundry"`: ownDefaultLogger,
 		`msg="dispatch: meaning search unavailable"`:                     ownDefaultLogger,
 	},
-	"cmd/dispatch/envoy_config_warning_test.go": {
-		`msg="dispatch: a checkout's .opencode/envoy.json is not read"`: ownDefaultLogger,
-	},
 	"cmd/dispatch/extension_log_test.go": {
 		`msg="dispatch: dispatch-test/unavailable"`: {OwnLogger, "logExtensionVersions logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},

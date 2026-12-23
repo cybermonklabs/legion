@@ -10,7 +10,10 @@ load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
 exports_files(
-    ["database-skips.sh"],
+    [
+        "code-rules-vet.sh",
+        "database-skips.sh",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
@@ -470,6 +473,7 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 bun_script_test(

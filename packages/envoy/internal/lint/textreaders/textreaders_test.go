@@ -209,18 +209,3 @@ func TestEveryEntryHasItsClassEvidenceAndCount(t *testing.T) {
 		}
 	}
 }
-
-// Each writer messages.txt names is a file or a directory of the module, so a writer that was
-// moved or deleted fails here rather than leaving a message no writer names. go test runs this in
-// internal/lint/textreaders, and under Bazel a file is there only where the census part's data
-// holds it.
-func TestEveryWriterOfAMessageIsInTheModule(t *testing.T) {
-	t.Parallel()
-	for _, message := range Messages {
-		for _, writer := range message.Writers {
-			if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(writer))); err != nil {
-				t.Errorf("messages.txt's %s names %s, which is no file or directory of the module: %v", message.Text, writer, err)
-			}
-		}
-	}
-}

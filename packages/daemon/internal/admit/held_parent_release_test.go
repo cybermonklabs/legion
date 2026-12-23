@@ -40,19 +40,6 @@ func assertRetroStarted(t *testing.T, pool *pgxpool.Pool, key, why string) {
 	}
 }
 
-// A parent whose plan has no acceptance step is held before its retro while an issue beneath it
-// is in the workflow (record.HoldForChildren), and its retro starts once nothing beneath it is.
-// A leave of the last issue beneath it is one way the set empties; each row here is another,
-// and none of them is a leave beneath the parent in a tree that runs:
-//   - a re-parent in Dispatch moves the last issue beneath it under another issue of the tree
-//     (admission's recordObservation);
-//   - the last issue beneath it leaves while the tree lingers after its root's close, and a person
-//     reopens the root, whose promotion runs the tree again;
-//   - the linger of its closed root ends, the parent is handed over as a root of its own with its
-//     hold and its plan (readmit), and the promotion of that root opens its tree.
-//
-// In each the retro starts in the fact that leaves nothing open beneath the parent in a tree
-// that runs, and not before: the premise of each row is read at the step before it.
 func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *testing.T) {
 	t.Parallel()
 	t.Run("a re-parent in Dispatch moves the last issue beneath it away", func(t *testing.T) {
@@ -150,12 +137,6 @@ func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	}
 }
 
-// A retry of a parent held before its retro for its children is refused, and where nothing
-// beneath the parent is open, the retro waits only for the parent's tree to run (workflow's
-// StartHeldRetro). Then the refusal says why the tree runs nothing, and lists no issue:
-//   - the last issue beneath it left while the tree lingers after its root's close;
-//   - the parent, handed over as a root of its own with its hold and its plan, waits in the line
-//     for its tree to be opened while its project is paused, which promotes nothing.
 func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("its tree lingers with nothing open beneath it", func(t *testing.T) {

@@ -212,8 +212,6 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 	}
 }
 
-// tokenAnswerTransport answers the GraphQL calls made with userToken unpriced and every other one
-// priced at 7 points, and sends every other request on to the fake GitHub.
 type tokenAnswerTransport struct{ userToken string }
 
 func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -227,15 +225,6 @@ func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, 
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"X-Ratelimit-Resource": {"graphql"}}}, nil
 }
 
-// A linked person's user-token reads, sent through the production client into the native receipt
-// stream and read back by githubreceipts.ReadNativeCost, leave an otherwise-complete
-// installation-cost interval complete: the judged caller's installation charges and budget
-// verdicts are those of its installation-token calls alone, and the user-token reads, made by the
-// judged caller and by another caller, the GraphQL ones unpriced, and one sent after more than the
-// counter keeps a registration, are totalled apart with no installation. The same token bytes sent
-// as a credential a fresh counter never registered still make the interval incomplete. The
-// receipts, manifest and membership are the test's artifacts (go test -artifacts), so the
-// github-native-cost command can read them too.
 func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -278,7 +267,6 @@ func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 			if row.user {
 				as = UserCredential(userToken, 77)
 			}
-			// The answers are no repository's; only the receipts the reads leave matter here.
 			for _, caller := range []string{judged, other} {
 				ctx := githubrate.WithCaller(t.Context(), caller)
 				_, _ = client.RepositoryAuthorityREST(ctx, as, "acme", "widgets")

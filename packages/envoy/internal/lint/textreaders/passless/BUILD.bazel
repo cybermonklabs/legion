@@ -1,7 +1,8 @@
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "go_analysis_test")
 
-# A package with no selected source has no nogo pass, so this test needs the complete source tree.
+# A package with no selected source has no nogo pass, and messages.txt names its writers by their
+# paths in the module, so these tests need the complete source tree.
 # keep
 tree_files(
     name = "sources",

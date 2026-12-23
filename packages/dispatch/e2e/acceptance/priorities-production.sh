@@ -1,81 +1,4 @@
 #!/usr/bin/env bash
-# Measures in production the time the server takes to answer the priorities read in each of its two
-# forms (the check c-both-forms-production): the p90 of the access log's `elapsed_ms`, for the full
-# read over three hours of people's own reads of GET /api/v1/priorities, and for the summary over a
-# probe of 200 reads of GET /api/v1/priorities?summary=true that this script sends itself, each
-# read back from the deployment's container logs.
-#
-# Inputs: DISPATCH_URL (the deployed Dispatch), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent
-# bearer, read here and never printed), MERGE_SHA (the merge commit the fleet must carry) and
-# LOGGING_PROJECT (the project that holds the deployment's container logs), all four required. An
-# earlier look's values, each printed on the line that ends that look: FLEET_SINCE, from which the
-# three hours run, and FLEET_COMMIT, the commit they count for; and PROBE_ID, PROBE_AT and
-# PROBE_STOPPED, all three or none, with which the look sends no probe and reads back that probe's
-# lines. WINDOW_START, which only the check's negative control sets, is the start of the three
-# hours: the look then skips the test of the fleet's commit and the wait for it, and sends no probe,
-# since a probe reads the build production serves now and not the build of that window.
-#
-# A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
-# MERGE_SHA by GitHub's compare (`identical` or `ahead`), and with PROBE_ID the commit inside the
-# probe id must too; the three hours from FLEET_SINCE must have passed. Then the full read: `gcloud
-# logging read` gives the access log lines of route /api/v1/priorities in those hours, in either
-# form a build writes them (lib.sh's `entry_fields`), and the look keeps those whose `method` is GET
-# and `status` 200 and whose `user_agent` does not start with
-# `priorities-production/`, a probe's. A line carries no query string, so its `bytes`, the bytes
-# sent after compression, tell the two forms apart: one at or above 2,048 bytes is the full read,
-# and one below it a summary (`?summary=true`, two counts and no row) that a person sent, which the
-# look counts and no verdict reads. Then the summary, from a probe (lib.sh): 200 reads of it, one at
-# a time, each with the User-Agent `priorities-production/<probe id>/summary`, until 21 of them
-# took over 1,000 ms by curl's `time_total`; then the probe's lines from `gcloud logging read`,
-# read again every 30 s for at most 10 minutes. Each form's p90 is the value at rank ceil(0.9 n) of
-# its lines' `elapsed_ms` in ascending order, the summary's over every line of the probe whatever
-# its status.
-#
-# FLEET_SINCE is the start of a look's three hours, which this look reads, and after which it sends
-# its probe. The server writes the line whose message is
-# `dispatch: every live server process serves one build; announced it` once, when every live
-# server process serves one build (packages/envoy/internal/dispatch/startup/started.go), and the
-# look reads the newest such line of the deployment's container logs over the 7 days before now
-# (`fleet_since` of lib.sh). Where that line's `commit` field names the fleet's commit, a look's
-# three hours start at the moment the fleet began to serve it: FLEET_SINCE is the time of that log
-# entry, a fraction of a second counted as a whole one. Where it names another commit, or the log
-# holds no such line, FLEET_SINCE is the earlier look's value where FLEET_COMMIT is the fleet's
-# commit, and now otherwise. A look that found fewer than 200 reads of the full read named the end
-# of the three hours it read, where the next three start, so an earlier look's value for the
-# fleet's commit that is past the announcement stands.
-#
-# Output: `the log from <start> to <end> holds N lines of route /api/v1/priorities, K of them GET
-# answered 200, P of those sent by a probe` and `the three hours hold S summaries that people sent,
-# below 2048 bytes: no verdict reads them`; `the full read: p90 N ms over M reads, at most 200 ms`
-# or `..., over 200 ms` with `the full read: smallest S bytes, largest L bytes`, and `the full
-# read: M reads, fewer than 200` where the three hours hold fewer; then `the summary by curl's
-# clock: p90 N ms over M reads` and `PROBE_ID=<id> PROBE_AT=<time> PROBE_STOPPED=<none or
-# summary:reads>`, or `the summary: not read under WINDOW_START`; then, from the probe's lines,
-# `the summary: p90 N ms over M reads, at most 200 ms` (only with all 200 lines) or `..., over 200
-# ms`, or `the summary: stopped after M reads, K of them over 200 ms on the server`, and `the
-# summary: K of its lines answered a status other than 200 (<statuses>)` where some did. A look
-# that waits for the fleet's three hours ends on `production's fleet serves <commit>, and its three
-# hours start at <FLEET_SINCE>: read again at or after <FLEET_SINCE + 3 h> with
-# FLEET_SINCE=<FLEET_SINCE> FLEET_COMMIT=<commit>`, and one that waits for the full read's 200
-# reads or for the probe's lines on `read again at or after <time> with ...`, naming what the next
-# look takes: `FLEET_SINCE=<time> FLEET_COMMIT=<commit>` for the next three hours
-# (`WINDOW_START=<time>` under WINDOW_START), then the probe's three values where the next look
-# reads its lines back, or `no PROBE_ID` where it sends a new probe. A look that waits for the fleet
-# ends on a line of its own that says which: the fleet serves no one commit, it does not carry
-# MERGE_SHA, GitHub did not answer, or GitHub's compare says neither way. That line names no value:
-# the next look takes the inputs this one took.
-#
-# Exit codes: 0 both forms at most 200 ms, the full read over at least 200 reads and the summary
-# over all 200 lines of the probe; 1 a form over 200 ms, a line of the probe whose status is not
-# 200, or a stopped probe whose lines hold 21 or more over 200 ms; 2 the look cannot measure (an
-# input unset or malformed, no answer from /healthz, a first answer of the probe that is not 200 or
-# does not hold the summary's two counts, a log read that failed, an announcement of the fleet's
-# commit whose entry holds no time as Logging writes one, a line of the route without its fields,
-# no line of the probe after 10 minutes, a probe id of another build, or under WINDOW_START a full
-# read that neither fails nor waits, since the summary is not read); 3 a look that waits (a fleet
-# that does not carry the merge or serves no one commit, a compare GitHub does not answer, three
-# hours still to come, a full read with fewer than 200 reads, lines of the probe the log lacks, or a
-# stopped probe whose lines hold fewer than 21 over 200 ms). Exit 1 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -105,9 +28,7 @@ readonly merge="$MERGE_SHA"
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
 readonly route=/api/v1/priorities full='the full read'
-# The full read's bound is the probe's, lib.sh's `bound_ms`, which probe_numbers sets.
 readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
-# The probe's one form, the summary, as lib.sh's steps of a probe read it, with lib.sh's numbers.
 readonly forms=(summary)
 declare -rA title=([summary]='the summary')
 declare -rA probe_path=([summary]="$route?summary=true")
@@ -117,9 +38,6 @@ work_dir
 trap 'rm -rf "$work"' EXIT
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
-# probe_first_answer FORM: the probe's first answer of the summary, which send_probe has found 200,
-# holds its two counts as numbers (displaymodel.Priorities), else the look cannot measure: an answer that
-# is not the summary times nothing the check measures.
 probe_first_answer() {
   jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_parked.count | type) == "number"' \
     "$work/body" >/dev/null 2>&1 ||
@@ -132,7 +50,6 @@ probe_inputs
   cannot_measure "WINDOW_START sends no probe and reads none back: set it without PROBE_ID, PROBE_AT and PROBE_STOPPED"
 
 if [[ -n "${WINDOW_START:-}" ]]; then
-  # The negative control: the three hours it names, whatever commit the fleet serves.
   epoch WINDOW_START
   start_s="$epoch_s"
   printf "WINDOW_START=%s: this look reads the three hours from that time and skips the test of the fleet's commit\n" \
@@ -144,11 +61,8 @@ if [[ -n "${WINDOW_START:-}" ]]; then
     exit 3
   fi
 else
-  # A FLEET_SINCE this script does not print ends the look before it reads anything.
   [[ -z "${FLEET_SINCE:-}" ]] || epoch FLEET_SINCE
 
-  # First: the commit every live server process serves, and whether it carries the merge; with
-  # PROBE_ID, whether the commit that probe read carries it too.
   fetch "$work/healthz" "$base/healthz"
   fleet_commit "$code"
   readonly fleet
@@ -164,11 +78,8 @@ else
       cannot_measure "probe $probe_id read $probe_commit, which does not carry $merge (GitHub's compare: $compared): it read another build"
   fi
 
-  # Second: the three hours from FLEET_SINCE.
   now_s="$(now)"
   fleet_since "$now_s"
-  # A look that found fewer than 200 reads of the full read named the end of the three hours it
-  # read, where the next three start: that value stands where it is past the announcement.
   if ((earlier_s > since_s)); then since_s="$earlier_s" since="$FLEET_SINCE"; fi
   fleet_waits "$now_s" "$window_s"
   start_s="$since_s"
@@ -181,14 +92,9 @@ start="$(stamp "$start_s")"
 end="$(stamp "$end_s")"
 readonly start end
 
-# Third: the full read, from people's reads: the access log entries of the route in those three
-# hours, in either form a build writes them (access_log).
 access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
   "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-# The lines of GET answered 200 that no probe sent, each form told by its bytes. A user agent is
-# read whole, as its line's own field, so one whose text holds a probe's name or another field
-# after its start is a person's.
 route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
 # shellcheck disable=SC2034 # the read names each value of a record, read or not
@@ -202,7 +108,6 @@ while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes; 
   bytes=$((10#$bytes))
   if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
-  # A probe's own line, this look's or an earlier one's, is no read a person sent.
   if [[ "$agent" == "$agent_prefix/"* ]]; then
     probes=$((probes + 1))
     continue
@@ -221,7 +126,6 @@ printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answere
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \
   "$summaries" "$summary_below"
 
-# The full read's p90 by the server's clock.
 failed=0 short=0
 if ((reads > 0)); then
   value="$(p90 "$work/elapsed-full")"
@@ -239,21 +143,15 @@ if ((reads < reads_wanted)); then
   short=1
 fi
 
-# Fourth: the summary, from a probe, which a look under WINDOW_START does not send: a probe reads
-# the build production serves now, not the build of that window.
 if [[ -n "${WINDOW_START:-}" ]]; then
   printf '%s: not read under WINDOW_START\n' "${title[summary]}"
   ((failed == 0)) || exit 1
   if ((short)); then
-    # The next three hours start where these end.
     printf 'read again at or after %s with WINDOW_START=%s\n' "$(stamp $((end_s + window_s)))" "$end"
     exit 3
   fi
   cannot_measure "WINDOW_START sends no probe: this look measured the full read alone, and not the summary"
 fi
-# The three hours from FLEET_SINCE have run, so the pools hold connections of every age up to the
-# hour after which pgxpool closes one (the store sets no lifetime of its own, store.Open), and not
-# only the deploy's new ones. Each read takes the plan its connection holds then.
 if ((replay)); then
   printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
 else
@@ -263,17 +161,13 @@ readonly probe_id probe_at probe_at_s stopped
 probe_sent
 readonly stopped_form
 
-# Fifth: the probe's lines in the container logs, from PROBE_AT to `log_window_s` after it.
 probe_lines
 
-# Sixth: the summary's p90 by the server's clock, over every line of the probe whatever its status.
 probe_verdicts
 
 ((failed == 0)) || exit 1
 probe_waits
 if ((short)); then
-  # The next three hours start where these end. The next look reads this probe's lines back where
-  # the log holds them all or may still take them in, and sends a new probe where one is owed.
   ((again_s >= end_s + window_s)) || again_s=$((end_s + window_s))
   case "$again_with" in
     '') again_with="PROBE_ID=$probe_id PROBE_AT=$probe_at PROBE_STOPPED=$stopped" ;;

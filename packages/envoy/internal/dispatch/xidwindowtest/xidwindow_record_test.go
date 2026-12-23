@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Record runs in a parallel test, which a Measure refuses
-// (TestAMeasureInAParallelTestStopsBeforeItMeasures), because it claims nothing of the process:
-// while its operation runs, GOMAXPROCS, the GC percent and the memory limit are what they were
-// before it, where a Measure adds idle Ps and holds the collector off (runWithIdlePs,
-// runWithoutCollector); the marked transaction's BEGIN locks no thread
-// (XidTracer.lockTransaction); and no statement is read off a thread's clocks. It answers the
-// marked transaction that committed, with its statements as they ran - BEGIN, the write, COMMIT,
-// in that order - and the write's own result says it wrote. A marked transaction that rolled back
-// is not among what it answers, nor is a transaction of the same pool on an unmarked context. A
-// second Record on the tracer while the first records stops before it records, and leaves the
-// first's capture whole. This test runs in both builds: a Record does the same in each.
 func TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
