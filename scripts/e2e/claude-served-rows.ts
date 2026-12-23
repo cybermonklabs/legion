@@ -1003,6 +1003,7 @@ const CONTROLS: Record<string, string[]> = {
   "stop-runs-started-again": ["two-sends-stop", "two-sends-stop-records"],
   "pending-shows-no-line": ["inbox-never-opens"],
   "connect-error-settles": ["inbox-never-opens"],
+  "records-handoff-unrecorded": ["send-to-handoff-records"],
 };
 
 // The rows a run on main's whole stack runs (claude-served-rows.sh --main-stack): past its anchor,
