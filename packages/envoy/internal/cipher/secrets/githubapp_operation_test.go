@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,6 +42,7 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 		t.Fatalf("an App operation whose upstream echoed its token in the status line = %v; want ErrAppUnanswered", err)
 	}
 	if strings.Contains(err.Error(), jwt) {
+		// The error is not printed: it holds the token.
 		t.Fatal("an App operation's error quotes the App JSON Web Token its upstream echoed")
 	}
 	if !strings.Contains(err.Error(), "GET /app") {
@@ -49,12 +51,14 @@ func TestAppOperationsNeverQuoteWhatGitHubEchoes(t *testing.T) {
 }
 
 // TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt: an App operation's attempt runs under
-// the per-attempt bound a release's calls run under (MintAttemptTimeoutForTest, 5 s), within a
-// caller's context that has no deadline of its own. A GitHub that never begins its answer fails
-// the attempt as ErrAppUnanswered, and one that begins it and never ends its body fails the read
-// of that body, each after the one request. Named revert: send with the caller's context alone,
-// and each row waits on GitHub until the test gives up on it.
-// If this test fails because it is brittle, delete it.
+// the per-attempt bound a release's calls run under (MintAttemptTimeoutForTest, 5 s, armed on the
+// Retry's Bound), within a caller's context that has no deadline of its own. A GitHub that never
+// begins its answer fails the attempt as ErrAppUnanswered once the bound ends, and one that begins
+// it and never ends its body fails the read of that body, each after the one request. The test
+// ends the bound itself, once GitHub holds the request (and, for the second row, the operation
+// holds the answer's head), so the result does not wait on the real 5 s or depend on the machine's
+// load. Named revert: send with the caller's context alone, and each row waits on GitHub after
+// its bound has ended until the test gives up on it.
 func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()
@@ -84,24 +88,43 @@ func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 			}))
 			t.Cleanup(github.Close)
 
+			bound := make(chan func(), 1)
+			retry := &secrets.Retry{Bound: func(d time.Duration, end func()) func() bool {
+				if d != secrets.MintAttemptTimeoutForTest {
+					t.Errorf("an App operation's attempt armed a bound of %v, want %v", d, secrets.MintAttemptTimeoutForTest)
+				}
+				bound <- end
+				return func() bool { return true }
+			}}
+			answered := make(chan struct{}, 1)
+			done := make(chan struct{})
 			var failed error
-			testwait.Returns(t, "an App operation on a stalled GitHub", func() {
-				response, err := (secrets.GitHubApp{Base: github.URL}).AppOperation(context.Background(), app, secrets.AppRequest{Method: http.MethodGet, Path: "/app"})
+			go func() {
+				defer close(done)
+				response, err := (secrets.GitHubApp{Base: github.URL, Retry: retry}).AppOperation(context.Background(), app, secrets.AppRequest{Method: http.MethodGet, Path: "/app"})
 				if err != nil {
 					failed = err
 					return
 				}
 				defer response.Body.Close()
+				answered <- struct{}{}
 				_, failed = io.ReadAll(response.Body)
-			})
+			}()
+			end := testwait.Receive(t, "the attempt's bound to be armed", bound)
+			testwait.Receive(t, "GitHub to hold the operation's request", requests)
+			if row.name == "a body never ended" {
+				testwait.Receive(t, "the operation to hold the answer's head", answered)
+			}
+			end()
+			testwait.Receive(t, "the App operation to give up once its bound ended", done)
 			if !errors.Is(failed, context.DeadlineExceeded) {
 				t.Fatalf("an App operation on a stalled GitHub failed with %v; want its attempt's deadline", failed)
 			}
 			if row.name == "no answer begun" && !errors.Is(failed, secrets.ErrAppUnanswered) {
 				t.Fatalf("an App operation GitHub never began to answer failed with %v; want ErrAppUnanswered", failed)
 			}
-			if sent := len(requests); sent != 1 {
-				t.Fatalf("an App operation on a stalled GitHub sent %d requests, want one", sent)
+			if more := len(requests); more != 0 {
+				t.Fatalf("an App operation on a stalled GitHub sent %d more requests after its first, want one in all", more)
 			}
 		})
 	}
