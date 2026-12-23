@@ -5532,18 +5532,32 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   await page.keyboard.press("Enter");
   await page.keyboard.type("tom");
   await expect(listOf(trigger).getByRole("option")).toHaveText(["Tomorrow"]);
-  await page.keyboard.press("Enter");
+  const [writes] = await Promise.all([
+    Promise.all(
+      [upper, lower].map((id) =>
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "PUT" &&
+            new URL(response.url()).pathname === `/api/v1/me/asks/${id}/snooze`
+        )
+      )
+    ),
+    page.keyboard.press("Enter"),
+  ]);
+  for (const write of writes) {
+    expect(write.ok(), `Snooze succeeded for ${new URL(write.url()).pathname}`).toBe(true);
+  }
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
-  await page.waitForFunction(() => {
-    const w = window as unknown as { __afterLanding?: { first: number[] | null } };
-    return w.__afterLanding?.first != null;
-  });
   await list.evaluate(() => {
     const w = window as unknown as { __travelTimer?: number };
     window.clearInterval(w.__travelTimer);
   });
   await expect(inboxRow(page, upper)).toHaveCount(0, { timeout: 15_000 });
   await expect(inboxRow(page, lower)).toHaveCount(0, { timeout: 15_000 });
+  await page.waitForFunction(() => {
+    const w = window as unknown as { __afterLanding?: { first: number[] | null } };
+    return w.__afterLanding?.first != null;
+  });
   await settledScrollTop(list);
   // One read is the answer: the rows have gone, the pointer rests and the box holds still, so the
   // record's first and last frames on the landed row are final.

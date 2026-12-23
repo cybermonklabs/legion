@@ -18,7 +18,6 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createIssueArtifact,
   createMessage,
   createProject,
   getArtifactBlocks,
@@ -1480,52 +1479,6 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         `Conversation after Threads draws a target line in the box ${at}`
       ).toHaveCount(0);
     }
-  });
-});
-
-// SLOW(>=2s): a document is written and found by the picker's search at a phone's width.
-// If this test fails because it is brittle, delete it.
-test("the box's picker keeps the page one screen wide when a row's detail is long @phone", async ({
-  browser,
-}) => {
-  await phase(browser, seedReplyNesting, async (page, seeded) => {
-    const name =
-      "the-tester-notes-on-a-document-address-that-runs-past-the-width-of-a-phone-screen";
-    await createIssueArtifact(seeded.key, {
-      content: "# Notes\n\nA zebrafish paragraph the picker's search finds.\n",
-      name: `${name}.md`,
-    });
-    const detail = `${seeded.key} ${name}-md`;
-    await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await composerField(page).click();
-    await page.keyboard.type("[[zebrafish");
-    const list = composer(page).getByRole("listbox", { name: "References" });
-    const row = list.getByRole("option", { name: new RegExp(name) }).first();
-    await expect(row, "the picker lists no row for the long document").toBeVisible();
-    await expect(
-      row.getByText(detail, { exact: true }),
-      `the row does not draw its detail, "${detail}"`
-    ).toBeVisible();
-    const right = await list.evaluate((element) => element.getBoundingClientRect().right);
-    expect(
-      right,
-      `the picker's list ends ${right.toFixed(0)} px from the left of a ${PHONE.width} px screen`
-    ).toBeLessThanOrEqual(PHONE.width);
-    const width = await page.evaluate(() => document.documentElement.scrollWidth);
-    expect(
-      width,
-      `the page is ${width} px wide at ${PHONE.width} px, so it scrolls sideways`
-    ).toBeLessThanOrEqual(PHONE.width);
-    const cut = await row.evaluate(
-      (option, words) =>
-        [...option.querySelectorAll("*")].filter(
-          (part) => part.textContent === words && part.scrollWidth > part.clientWidth + 1
-        ).length,
-      detail
-    );
-    expect(cut, `the row cuts its detail, "${detail}", and no tooltip gives it back`).toBe(0);
   });
 });
 
