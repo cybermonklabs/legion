@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -138,9 +139,10 @@ type credentialsRig struct {
 	client    *ciphertest.Client
 	// handler is Dispatch's router, as main builds it from the rig's boot settings, and dispatch
 	// the loopback listener the broker reaches it at.
-	handler  http.Handler
-	dispatch *laterHandler
-	people   testPeople
+	handler       http.Handler
+	dispatch      *laterHandler
+	people        testPeople
+	identityCache *identity.Cache
 	// brokerFront is what Dispatch reaches the broker through.
 	brokerFront         *brokerFront
 	brokerAccessTimeout time.Duration
@@ -246,6 +248,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		t: t, google: google, googleKey: googleKey, broker: broker, client: client, handler: handler, dispatch: dispatch,
 		people: people, brokerFront: front, transport: transport, secrets: map[string]string{},
 		brokerAccessTimeout: brokerAccessTimeout,
+		identityCache:       appCtx.APIDeps().IdentityCache,
 	}
 }
 
@@ -462,6 +465,14 @@ func setConfirmationAge(t *testing.T, pool *store.Pool, email string, age time.D
 	if tag.RowsAffected() != 1 {
 		t.Fatalf("date %s's confirmation %s back: no people row of %s holds a refresh token", email, age, email)
 	}
+}
+
+// dateConfirmationBack simulates the elapsed time of the old confirmation, including expiry
+// of this process's much younger cached answer. It does not perform the refresh or hold.
+func (r *credentialsRig) dateConfirmationBack(email string, age time.Duration) {
+	r.t.Helper()
+	setConfirmationAge(r.t, r.people.pool, email, age)
+	r.identityCache.ForgetLogin(email)
 }
 
 // mintPersonalToken mints p a personal token with p's cookie.

@@ -168,7 +168,7 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 
 func holdClientPerson(t *testing.T, r *credentialsRig, ada *rigPerson) {
 	t.Helper()
-	setConfirmationAge(t, r.people.pool, ada.email, 2*time.Hour)
+	r.dateConfirmationBack(ada.email, 2*time.Hour)
 	if answer := r.personalTokenGet(ada, "/api/v1/whoami"); answer.status != http.StatusUnauthorized || answer.code != "MEMBERSHIP_HELD" {
 		t.Fatalf("force the overdue Dispatch check: %s; want HTTP 401 MEMBERSHIP_HELD", answer)
 	}

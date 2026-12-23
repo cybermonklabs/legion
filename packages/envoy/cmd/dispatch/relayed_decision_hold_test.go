@@ -64,7 +64,7 @@ func TestBrokerChecksRelayedDecisionsAfterDispatchLetsThemGo(t *testing.T) {
 					readBefore := len(r.dispatch.personRouteAsks())
 					if held {
 						r.google.RefuseRefreshOf(a.email)
-						setConfirmationAge(t, r.people.pool, a.email, 2*time.Hour)
+						r.dateConfirmationBack(a.email, 2*time.Hour)
 						if got := r.cookieGet(a, "/api/v1/whoami"); got.status != http.StatusUnauthorized {
 							t.Fatalf("Google refusal did not end the approver's session: %s", got)
 						}

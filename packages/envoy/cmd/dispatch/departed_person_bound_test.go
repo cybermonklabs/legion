@@ -43,7 +43,7 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 			r.google.DelayRefreshOf(p.email, tc.googleWait)
 			r.google.RefuseRefreshOf(p.email)
 
-			setConfirmationAge(t, r.people.pool, p.email, time.Hour-time.Second)
+			r.dateConfirmationBack(p.email, time.Hour-time.Second)
 			before := len(r.google.TokenRequests())
 			for _, read := range reads {
 				if held, err := read.held(t.Context()); held || err != nil {

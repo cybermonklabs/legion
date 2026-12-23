@@ -48,7 +48,7 @@ func TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts(t *testing.T
 				t.Fatalf("%s before B signs in: %s, want 200", name, got)
 			}
 		}
-		setConfirmationAge(t, r.people.pool, a.email, time.Hour)
+		r.dateConfirmationBack(a.email, time.Hour)
 		before := anotherAccountMembership(t, r, a.email)
 		b := &rigPerson{email: a.email, subject: anotherGoogleSubject}
 		signedIn := time.Now()
@@ -211,7 +211,7 @@ func TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts(t *testing.T
 		r := newCredentialsRig(t, earlierAccountRigOptions())
 		a := r.signIn(rigAda)
 		r.google.RefuseRefreshOf(a.email)
-		setConfirmationAge(t, r.people.pool, a.email, 2*time.Hour)
+		r.dateConfirmationBack(a.email, 2*time.Hour)
 		if got := r.cookieGet(a, whoami); got.status != http.StatusUnauthorized {
 			t.Fatalf("A's browser after Google refused the refresh: %s, want 401", got)
 		}

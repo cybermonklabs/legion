@@ -93,7 +93,7 @@ func TestReplacementWhileADecisionRefreshesMembership(t *testing.T) {
 	go func() { result <- rig.serve(req) }()
 	testwait.Receive(t, "A's decision to reach its body after admission", entered)
 
-	setConfirmationAge(t, rig.people.pool, a.email, 2*time.Hour)
+	rig.dateConfirmationBack(a.email, 2*time.Hour)
 	fake := clocktest.New(time.Now())
 	const delay = time.Second
 	rig.google.DelayTokenOn(fake, delay)

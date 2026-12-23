@@ -32,7 +32,7 @@ func TestARefusedSignInHoldsTheDispatchTokens(t *testing.T) {
 		checkDepartedAnswer(t, p.email+"'s dsp_ token before refusal", r.personalTokenGet(p, departedWhoami), 200, "")
 	}
 	refuseDepartedSignIn(r, ada)
-	setConfirmationAge(t, r.people.pool, bob.email, 2*time.Hour)
+	r.dateConfirmationBack(bob.email, 2*time.Hour)
 	before := r.google.Refreshes()
 	checkDepartedAnswer(t, "ada's dsp_ token after Google refused her", r.personalTokenGet(ada, departedWhoami), 401, "MEMBERSHIP_HELD")
 	checkDepartedAnswer(t, "bob's dsp_ token after Google confirmed him", r.personalTokenGet(bob, departedWhoami), 200, "")
@@ -51,7 +51,7 @@ func TestARefusedSignInHoldsTheBrokerCredentials(t *testing.T) {
 	// request nor the membership pass may find the refusal before the broker's own request.
 	waitForDepartedCache(t)
 	refuseDepartedSignIn(r, ada)
-	setConfirmationAge(t, r.people.pool, bob.email, 2*time.Hour)
+	r.dateConfirmationBack(bob.email, 2*time.Hour)
 	refreshes := r.google.Refreshes()
 	for _, p := range []*rigPerson{ada, bob} {
 		token, answer := r.exchange(p)
@@ -132,7 +132,7 @@ func TestAnHourlyEndOfAFullMemberRevokesNothing(t *testing.T) {
 func refuseDepartedSignIn(r *credentialsRig, p *rigPerson) {
 	r.t.Helper()
 	r.google.RefuseRefreshOf(p.email)
-	setConfirmationAge(r.t, r.people.pool, p.email, 2*time.Hour)
+	r.dateConfirmationBack(p.email, 2*time.Hour)
 }
 
 func TestASignInReleasesAHold(t *testing.T) {
@@ -217,7 +217,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 		r.mintMachineLogin(ada)
 		r.mintBrokerToken(ada)
 		waitForDepartedCache(t)
-		setConfirmationAge(t, r.people.pool, ada.email, 25*time.Hour)
+		r.dateConfirmationBack(ada.email, 25*time.Hour)
 		r.google.FailRefreshOf(ada.email, 503)
 		_, held := r.exchange(ada)
 		checkDepartedAnswer(t, "ada's broker token mint after 25 hours without confirmation", held, 400, "membership_held")

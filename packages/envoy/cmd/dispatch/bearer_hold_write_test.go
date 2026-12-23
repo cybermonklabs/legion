@@ -37,7 +37,7 @@ func TestAStandingHoldThatCommitsDuringABearerMint(t *testing.T) {
 			testwait.Receive(t, "mint to read its body after bearer admission", entered)
 			if hold {
 				r.google.RefuseRefreshOf(a.email)
-				setConfirmationAge(t, r.people.pool, a.email, 2*time.Hour)
+				r.dateConfirmationBack(a.email, 2*time.Hour)
 				if got := r.cookieGet(a, "/api/v1/whoami"); got.status != 401 {
 					t.Fatalf("Google refusal did not end the browser: %s", got)
 				}
