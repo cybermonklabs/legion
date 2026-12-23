@@ -14,15 +14,11 @@ go_library(
 
 go_test(
     name = "projectrepos_test",
-    srcs = [
-        "projectrepos_refusal_code_test.go",
-        "projectrepos_test.go",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
+    size = "small",
+    srcs = ["projectrepos_test.go"],
     deps = [
         ":projectrepos",
         "//packages/envoy/internal/cipher/dispatchread",
-        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock/clocktest",

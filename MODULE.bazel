@@ -439,24 +439,6 @@ ci_tools_archive(
     row = "jq-aarch64",
 )
 
-# shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with: the
-# release binary itself, which the shfmt tool of bazel/tools/defs.bzl names to the scan.
-ci_tools_archive(
-    name = "shfmt_linux_amd64",
-    build_file_content = 'exports_files(["shfmt"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "shfmt",
-    row = "shfmt",
-)
-
-ci_tools_archive(
-    name = "shfmt_linux_arm64",
-    build_file_content = 'exports_files(["shfmt"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "shfmt",
-    row = "shfmt-aarch64",
-)
-
 ci_tools_archive(
     name = "quint_linux_amd64",
     build_file_content = 'exports_files(["quint"])',
@@ -1080,12 +1062,15 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
-# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
-# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
+# The cold frozen install behind the fault proxy, its Bun cache, and the proxy log
+# that //.github/scripts:proof_sdk_offline reads.
 proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+
+quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl", "npm_cache")
+
+quality_npm_cache(name = "quality_npm_cache")
 
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
@@ -1097,30 +1082,24 @@ deb_package(
         "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
         "psql": "usr/lib/postgresql/18/bin/psql",
     },
-    package = "postgresql",
+    lock = "//bazel/deb:postgresql.lock.json",
 )
 
 # Bubblewrap for tests that create their own user namespace, without a host install.
 deb_package(
     name = "bubblewrap",
     executables = {"bwrap": "usr/bin/bwrap"},
-    package = "bubblewrap",
+    lock = "//bazel/deb:bubblewrap.lock.json",
 )
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
 # apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
 # //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
 # the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
 # shrink only: at its path, or at the path a base older than that path holds it.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
-
-change_base(
-    name = "dispatch_clone_base",
-    paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
-)
 
 change_base(
     name = "dispatch_migrations_base",
@@ -1149,7 +1128,7 @@ registry_inputs(name = "registry_inputs")
 deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
-    package = "tmux",
+    lock = "//bazel/deb:tmux.lock.json",
 )
 
 # Git, with its pinned libraries and templates.

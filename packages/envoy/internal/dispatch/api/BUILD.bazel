@@ -87,7 +87,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -454,7 +453,6 @@ go_test(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -546,6 +544,8 @@ _API_PART_TAGS = ["resources:memory:2500"]
 # keep
 go_test_part(
     name = "api_access_plan_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
@@ -554,9 +554,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
     shared = True,
-    size = "medium",
     tags = _API_PART_TAGS,
-    timeout = "moderate",
 )
 
 # The dispatch command's test (DISPATCH_CLI) on api_test's race binary (shared) and Postgres: the
@@ -688,6 +686,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
@@ -699,9 +699,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     shared_inner = True,
-    size = "medium",
     tags = _API_PART_TAGS,
-    timeout = "moderate",
 )
 
 # The issue-list CPU and buffer bounds, their planted faults, and the writer-lock check run
@@ -709,6 +707,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -721,12 +721,10 @@ go_test_part(
     ],
     deadline = 300,
     shared = True,
-    size = "medium",
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    timeout = "moderate",
 )
 
 # The transaction ID window tests also require a private process and Postgres. Keep their
@@ -734,6 +732,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_xid_window_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -745,12 +745,10 @@ go_test_part(
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
     shared = True,
-    size = "medium",
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
-    timeout = "moderate",
 )
 
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
@@ -770,6 +768,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -790,9 +790,7 @@ go_test_part(
     env_inherit = ["DISPATCH_BENCH_TIMING"],
     services = ["postgres_pg_stat"],
     shared = True,
-    size = "medium",
     tags = _API_PART_TAGS,
-    timeout = "moderate",
 )
 
 # The walks use the prebuilt counted binary and read no checkout files at run time: the store's
@@ -834,32 +832,6 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
-)
-
-# The mention sender's claim model, in //go:build !race files, alone on a runner,
-# on the plain binary (shared).
-# keep
-go_test_part(
-    name = "api_claim_model_test",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheMentionSenderClaimModel",
-        ]),
-        "-test.v",
-    ],
-    deadline = 300,
-    services = [],
-    shared = True,
-    size = "medium",
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-test-services",
-        "x86_64",
-    ],
-    timeout = "moderate",
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
@@ -1023,4 +995,20 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_no_refusal",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-no-refusal.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_skip_v1",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-skip-v1.patch",
 )

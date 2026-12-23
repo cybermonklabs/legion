@@ -19,7 +19,6 @@ import (
 // less, where Go would set GOMAXPROCS no lower than 2: one worker gets one CPU's worth of threads.
 var CPUs = usableCPUs("/sys/fs/cgroup", "/proc/self/cgroup")
 
-// usableCPUs is CPUs, with root the cgroup mount and self the file of the process's cgroups.
 func usableCPUs(root, self string) int {
 	n := min(runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	membership, _ := os.ReadFile(self)
@@ -29,13 +28,6 @@ func usableCPUs(root, self string) int {
 	return max(1, n)
 }
 
-// cgroupCPUs is the least CPU quota, in whole CPUs rounded up, of the cgroups from the process's
-// own up to root, with membership the text of /proc/self/cgroup, which names the process's cgroup
-// in each hierarchy relative to the mount root: cgroup v2's cpu.max ("<quota> <period>", "max" for
-// none) along the path of the "0::" line, and cgroup v1's cpu.cfs_quota_us over cpu.cfs_period_us
-// (a quota of -1 for none) along the path of the cpu controller's line, under root/cpu; Legion
-// issue pods mount cgroup v1. A hierarchy membership does not name is read at its root alone, and
-// so is a path that leads out of the mount. ok is false when no cgroup holds a quota.
 func cgroupCPUs(root, membership string) (int, bool) {
 	v2, v1 := "/", "/"
 	for line := range strings.Lines(membership) {
@@ -84,16 +76,12 @@ func cgroupCPUs(root, membership string) (int, bool) {
 	return least, found
 }
 
-// wholeCPUs is a quota over its period, both in microseconds, in whole CPUs rounded up; ok is
-// false for no quota ("max", -1) and for text that is not two positive numbers.
 func wholeCPUs(quota, period string) (int, bool) {
 	q, qErr := strconv.ParseInt(quota, 10, 64)
 	p, pErr := strconv.ParseInt(period, 10, 64)
 	if qErr != nil || pErr != nil || q <= 0 || p <= 0 {
 		return 0, false
 	}
-	// q/p rounded up without q+p-1, which overflows int64 for a quota near its limit, and held to
-	// int, which has 32 bits on a 32-bit platform.
 	cpus := q / p
 	if q%p != 0 {
 		cpus++

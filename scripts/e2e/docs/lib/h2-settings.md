@@ -14,4 +14,3 @@ It offers `h2` and `http/1.1` over TLS as a browser does and prints one JSON lin
 It exits 1 when `settings.enableConnectProtocol` is true, naming the origin on stderr;
 0 when it is false or the server speaks no HTTP/2; 2 on a usage error, or when it has no answer: a TLS or certificate failure, or no SETTINGS within 10 s.
 Certificates are verified, so a proxy behind a private CA needs `NODE_EXTRA_CA_CERTS`.
-`h2-settings.test.ts` checks the shared deadline against two silent servers: one selects HTTP/2 but sends no settings, and one never finishes the TLS handshake.

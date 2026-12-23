@@ -21,9 +21,6 @@ import (
 func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 	t.Parallel()
 	published, repaired := []byte("a published write's update"), []byte("a repair's update")
-	// A published write's slot is finished with its update as the room commits it
-	// (onLoadDocument); a repair's commit records its update on the slot, and its writer finishes
-	// the slot once its own transaction holds the update (finishSlots).
 	publish := func(service *Service, slot *suppressSlot) {
 		service.finishSuppressedPersistence(slot, published)
 	}
@@ -32,9 +29,7 @@ func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 		service.finishSuppressedPersistence(slot, repaired)
 	}
 	for _, test := range []struct {
-		name string
-		// queued are the writers in the order they prepared their slots; handed is the order the
-		// room's worker is handed their updates.
+		name   string
 		queued []func(*Service, *suppressSlot)
 		handed [][]byte
 	}{
@@ -99,8 +94,6 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	first, second := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
 	consumed := startParkedConsume(t, service, []byte("a browser's update"), "the browser's update")
 	service.finishSuppressedPersistence(second, secondUpdate)
-	// A call that waited on the second slot, or on any slot, goes by once it is finished; one that
-	// waits on the first does not.
 	if testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return len(consumed) > 0 }) {
 		t.Fatalf("the browser's update went by (took a slot: %t) once the second slot was finished, before the first", <-consumed)
 	}
@@ -117,11 +110,6 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	requireSlotsQueued(t, service, "room", 0)
 }
 
-// startParkedConsume hands update to service's persistence for "room" in a call of its own and
-// returns once that call is parked on a slot's ready channel - a goroutine in
-// consumeSuppressedPersistence whose state is [chan receive] - failing the test if the call returns
-// first. Counting any goroutine in the function would count a call on its way to returning. The
-// call's answer of whether the update took a slot (taken) arrives on the channel returned.
 func startParkedConsume(t *testing.T, service *Service, update []byte, what string) <-chan bool {
 	t.Helper()
 	parked := goroutinesIn("consumeSuppressedPersistence", "[chan receive]")
@@ -192,9 +180,6 @@ func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T
 			return
 		}
 		reached = true
-		// The stamp has committed: its update reaches the room's worker before the settlement
-		// stores the stamp (commitRepairs). A class already gone is the worker's having removed
-		// it, which is the fault this test catches.
 		testwait.Eventually(t, "the stamp's update to reach the room's persistence", func() bool {
 			state := service.lockExistingState(artifactID)
 			if state == nil {
@@ -226,9 +211,6 @@ func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T
 	}
 }
 
-// storedBlocksWithoutID loads artifactID's document from the store and counts the blocks it holds
-// without a block id, once it has found the block "added" there: a load that misses the block
-// would count none, as a store that holds the stamp does.
 func storedBlocksWithoutID(t *testing.T, service *Service, artifactID string) int {
 	t.Helper()
 	stored := loadDocument(t, service.persistence.(*PgVersioned), artifactID)
@@ -242,7 +224,6 @@ func storedBlocksWithoutID(t *testing.T, service *Service, artifactID string) in
 	return pmdoc.BlockIDRepairCount(tree)
 }
 
-// requireSlotsQueued fails the test unless want suppression slots are queued for room.
 func requireSlotsQueued(t *testing.T, service *Service, room string, want int) {
 	t.Helper()
 	service.suppressMu.Lock()
