@@ -74,9 +74,9 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 // once; otherwise it returns wait, closed once the stage can tell whether it still needs the check,
 // and needed, which then tells. Such a check enters the pool once wait is closed, after every check
 // that runs at once, so it holds no task worker while it waits.
-func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) (wait <-chan struct{}, needed func() bool)) map[string]report.Row {
+func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) (wait <-chan struct{}, needed func() bool)) {
 	if interruptErr(ctx) != nil {
-		return nil
+		return
 	}
 	if needs == nil {
 		needs = func(manifest.Property) (<-chan struct{}, func() bool) { return nil, nil }
@@ -225,7 +225,6 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 		q.record(row)
 	}
-	return rows
 }
 
 // holdReruns runs alone each hold that a combined TLC violation left undecided. The reruns share
