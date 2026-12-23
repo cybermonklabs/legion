@@ -363,6 +363,37 @@ func wtobV3TestWB52(t *testing.T) {
 	unseeded.Fixture = identifierWToBFixture{}
 	wtobFxExpect(t, "a definition no seed of the case created", false, wtobFxAnswers(compareWToB, unseeded, wtobWB52Answer))
 
+	t.Run("own-definition", func(t *testing.T) {
+		// refusal-build's POST of a definition, which both builds answer 201: the row is the
+		// request's own, added in its window on each side, and no seed made it.
+		in := func(d time.Duration) string {
+			return wtobTestWindows[1].Start.Add(d).Format("2006-01-02T15:04:05.999999-07:00")
+		}
+		define := func(wStatus int, bRow r4TableRow) identifierWToBCase {
+			side := func(i, status int, row r4TableRow) identifierObservedAnswer {
+				a := wtobTestAnswer(i, status, `{"id":"d-1"}`+"\n", nil)
+				a.RequestEffects = wtobFxDelta(wtobTestWindows[i], map[string][]r4TableRow{"definitions": {row}}, nil, nil)
+				return a
+			}
+			wRow := wtobFxRow("id=d-1", "added", nil, map[string]any{"id": "d-1"})
+			return wtobTestCase(wtobTestUnkeyed(http.MethodPost, "/api/v1/definitions", "/api/v1/definitions"), side(0, wStatus, wRow), side(1, http.StatusCreated, bRow), identifierWToBFixture{})
+		}
+		added := func(started, finished string) r4TableRow {
+			return wtobFxRow("id=d-1", "added", nil, map[string]any{"id": "d-1", "started_at": started, "finished_at": finished})
+		}
+		own := define(http.StatusCreated, added(in(10*time.Millisecond), in(20*time.Millisecond)))
+		wtobFxExpect(t, "the request's own definition", true, wtobFxAnswers(compareWToB, own, wtobWB52Answer))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, own, wtobWB52Answer))
+		wtobV3ExpectNamed(t, "a time outside B's request window", "is outside B's request window",
+			wtobFxAnswers(compareWToB, define(http.StatusCreated, added(in(-time.Second), in(20*time.Millisecond))), wtobWB52Answer))
+		wtobV3ExpectNamed(t, "finished_at before started_at", "is before its started_at",
+			wtobFxAnswers(compareWToB, define(http.StatusCreated, added(in(20*time.Millisecond), in(10*time.Millisecond))), wtobWB52Answer))
+		stamped := map[string]any{"id": "d-1", "started_at": in(10 * time.Millisecond), "finished_at": in(20 * time.Millisecond)}
+		wtobV3ExpectNamed(t, "a row that existed before the window", "existed before the window",
+			wtobFxAnswers(compareWToB, define(http.StatusCreated, wtobFxRow("id=d-1", "changed", stamped, stamped)), wtobWB52Answer))
+		wtobFxExpect(t, "W refusing the definition", false, wtobFxAnswers(compareWToB, define(http.StatusForbidden, added(in(10*time.Millisecond), in(20*time.Millisecond))), wtobWB52Answer))
+	})
+
 	const file = "20261217084804_model_aid_times.up.sql"
 	w, b := wtobV3MigrationSets(t)
 	if unexplained, err := wtobWB52Judge(compareWToB, w, b); err != nil || len(unexplained) != 0 {
