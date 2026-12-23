@@ -896,21 +896,19 @@ func (l *lanes) statement(fn func() error) error {
 // database's clock, and false when neither waits on one. Both are read, because the one timer
 // arms the one wake the holder's scan and its fallback pass run on. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later.
+// A due retry on a held lane cannot yield scan work, so it cannot arm the timer.
 func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true
 	}
 	var micros *int64
-	if err := o.deps.Store.Pool.QueryRow(ctx, `
-		select (extract(epoch from least(
-			(select min(next_attempt_at) from events
-			 where published_at is null
-			   and next_attempt_at is not null
-			   and (payload ->> 'pending') is distinct from 'true'),
-			(select min(next_attempt_at) from comment_fallback_copies
-			 where settled_at is null and next_attempt_at is not null)
-		) - now()) * 1000000)::bigint
-	`).Scan(&micros); err != nil {
+	query := nextRetrySQL
+	var args []any
+	if len(o.deps.HoldPublishTypes) != 0 {
+		query = nextHeldRetrySQL
+		args = []any{o.deps.HoldPublishTypes}
+	}
+	if err := o.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}
@@ -921,3 +919,17 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	}
 	return max(time.Duration(*micros)*time.Microsecond, 0), true
 }
+
+const nextRetrySQL = `
+	select (extract(epoch from least(
+		(select min(next_attempt_at) from events
+		 where published_at is null
+		   and next_attempt_at is not null
+		   and (payload ->> 'pending') is distinct from 'true'
+		   /* test publication hold */),
+		(select min(next_attempt_at) from comment_fallback_copies
+		 where settled_at is null and next_attempt_at is not null)
+	) - now()) * 1000000)::bigint
+`
+
+var nextHeldRetrySQL = withTestPublishHold(nextRetrySQL, "$1")

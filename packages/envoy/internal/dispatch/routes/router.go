@@ -256,6 +256,7 @@ type AppContextOptions struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	EngineAnswerLoss *api.EngineAnswerLoss
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -428,6 +429,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
+		EngineAnswerLoss:         opts.EngineAnswerLoss,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,

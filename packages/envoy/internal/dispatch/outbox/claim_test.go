@@ -183,6 +183,101 @@ func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	}
 }
 
+func TestHeldPublishTypesLeaveRowsUntouchedUntilRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('T-2', 'TT', 2, 'Other issue', '{"kind":"user","id":"alice"}', 'V')
+	`); err != nil {
+		t.Fatalf("create the other issue: %v", err)
+	}
+	write := func(issue, kind string) int64 {
+		return appendEvent(t, database, broker, model.Event{
+			IssueKey: &issue,
+			Type:     kind,
+			Actor:    model.Actor{Kind: "user", ID: "alice"},
+			Payload:  map[string]any{"body": "read me"},
+		}).ID
+	}
+	fresh := write("T-1", "issue.updated")
+	retried := write("T-1", "issue.updated")
+	if _, err := database.Pool.Exec(ctx, `
+		update events set next_attempt_at = now() - interval '1 hour', attempt_count = 2,
+		       publish_error = 'prior failure'
+		where id = $1
+	`, retried); err != nil {
+		t.Fatalf("set the earlier retry state: %v", err)
+	}
+	sameIssue := write("T-1", "message.created")
+	if _, err := database.Pool.Exec(ctx, `
+		update events set next_attempt_at = now() - interval '1 minute' where id = $1
+	`, sameIssue); err != nil {
+		t.Fatalf("set the later row due for retry: %v", err)
+	}
+	otherIssue := write("T-2", "message.created")
+	heldState := func() []string {
+		t.Helper()
+		var state []string
+		if err := database.Pool.QueryRow(ctx, `
+			select array_agg(to_jsonb(e)::text order by id) from events e where id = any($1)
+		`, []int64{fresh, retried, sameIssue}).Scan(&state); err != nil {
+			t.Fatalf("read the held events: %v", err)
+		}
+		if len(state) != 3 {
+			t.Fatalf("found %d held owner rows, want 3", len(state))
+		}
+		return state
+	}
+	before := heldState()
+	assertPublished := func(publisher *recordingPublisher, ids ...int64) {
+		t.Helper()
+		counts := make(map[string]int)
+		for _, sent := range publisher.all() {
+			counts[sent.SourceEventID]++
+		}
+		for _, id := range ids {
+			key := fmt.Sprint(id)
+			if counts[key] != 2 {
+				t.Errorf("event %d reached %d subjects, want both issue subjects", id, counts[key])
+			}
+			delete(counts, key)
+		}
+		if len(counts) != 0 {
+			t.Errorf("unexpected publications: %v", counts)
+		}
+	}
+
+	publisher := &recordingPublisher{}
+	outbox := holding(t, Deps{Store: database, Publisher: publisher, HoldPublishTypes: []string{"issue.updated"}})
+	pending, stopped, _, err := readBatch(ctx, outbox.deps)
+	if err != nil || stopped {
+		t.Fatalf("read the held batch: stopped=%v err=%v", stopped, err)
+	}
+	if ids := pendingIDs(pending); !slices.Equal(ids, []int64{otherIssue}) {
+		t.Errorf("batch read %v, want only the unheld owner event %d", ids, otherIssue)
+	}
+	if end := outbox.scan(ctx, unfenced{}); end != (scanEnd{}) {
+		t.Fatalf("held scan ended with %+v", end)
+	}
+	assertPublished(publisher, otherIssue)
+	if after := heldState(); !slices.Equal(before, after) {
+		t.Errorf("held rows changed:\nbefore: %v\nafter: %v", before, after)
+	}
+	if wait, armed := outbox.nextRetry(ctx, false); armed {
+		t.Errorf("held retry armed a wake in %s", wait)
+	}
+
+	restarted := &recordingPublisher{}
+	if end := holding(t, Deps{Store: database, Publisher: restarted}).scan(ctx, unfenced{}); end != (scanEnd{}) {
+		t.Fatalf("restart scan ended with %+v", end)
+	}
+	assertPublished(restarted, fresh, retried, sameIssue)
+}
+
 func pendingIDs(pending []pendingEvent) []int64 {
 	ids := make([]int64, 0, len(pending))
 	for _, item := range pending {

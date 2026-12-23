@@ -449,7 +449,7 @@ const DispatchItemBlocks = 32768
 // GET /api/v1/limits.
 const DispatchEventBodyMax = 32000
 
-// DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
+// DispatchEventTypes lists the recognized event types, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.

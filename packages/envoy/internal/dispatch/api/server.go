@@ -254,6 +254,7 @@ type Deps struct {
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	EngineAnswerLoss *EngineAnswerLoss
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -630,6 +631,7 @@ type DepsInput struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	EngineAnswerLoss *EngineAnswerLoss
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -804,6 +806,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
+		EngineAnswerLoss:         input.EngineAnswerLoss,
 		CredentialCheck:          check,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
@@ -1419,6 +1422,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
+	}
+	if route.Method != http.MethodGet && s.deps.EngineAnswerLoss != nil {
+		handler = withEngineAnswerLoss(handler)
 	}
 	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
 	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it

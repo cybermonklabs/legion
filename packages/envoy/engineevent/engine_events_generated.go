@@ -18,6 +18,8 @@ type RuntimeHandleKey = string
 
 type RecordKey = string
 
+type ObligationSourceKey = string
+
 type TaskKey = string
 
 type StepKey = string
@@ -35,6 +37,13 @@ type CommitKey = string
 type EngineIssueStatus = string
 
 type EngineMode = string
+
+type EngineSessionState = string
+
+type EngineCloseCondition struct {
+	Condition string    `json:"condition"`
+	Ref       RecordKey `json:"ref"`
+}
 
 type EngineEventPullRequest struct {
 	Repo   RepositoryKey `json:"repo"`
@@ -286,14 +295,11 @@ type IssueCloseBasisArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		Holds         bool  `json:"holds"`
-		BasisRevision int64 `json:"basis_revision"`
-		Unmet         []struct {
-			Condition string    `json:"condition"`
-			Ref       RecordKey `json:"ref"`
-		} `json:"unmet"`
-		WorkRecordRevision  int64 `json:"work_record_revision"`
-		VerificationVersion int64 `json:"verification_version"`
+		Holds               bool                   `json:"holds"`
+		BasisRevision       int64                  `json:"basis_revision"`
+		Unmet               []EngineCloseCondition `json:"unmet"`
+		WorkRecordRevision  int64                  `json:"work_record_revision"`
+		VerificationVersion int64                  `json:"verification_version"`
 	} `json:"payload"`
 }
 
@@ -917,6 +923,11 @@ type PullRequestFinalizedArchitect struct {
 	} `json:"payload"`
 }
 
+type DefectReporter struct {
+	Session  *SessionKey `json:"session"`
+	AgentKey *AgentKey   `json:"agent_key"`
+}
+
 type DefectRecordedEngine struct {
 	EventID     DispatchEventID `json:"event_id"`
 	EventSeq    int64           `json:"event_seq"`
@@ -943,13 +954,10 @@ type DefectRecordedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		DefectID UUID       `json:"defect_id"`
-		TaskID   *TaskKey   `json:"task_id"`
-		CheckID  *RecordKey `json:"check_id"`
-		Reporter struct {
-			Session  *SessionKey `json:"session"`
-			AgentKey *AgentKey   `json:"agent_key"`
-		} `json:"reporter"`
+		DefectID     UUID            `json:"defect_id"`
+		TaskID       *TaskKey        `json:"task_id"`
+		CheckID      *RecordKey      `json:"check_id"`
+		Reporter     DefectReporter  `json:"reporter"`
 		Summary      string          `json:"summary"`
 		EvidenceLink string          `json:"evidence_link"`
 		State        string          `json:"state"`
@@ -983,17 +991,14 @@ type DefectWithdrawnArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		DefectID UUID       `json:"defect_id"`
-		TaskID   *TaskKey   `json:"task_id"`
-		CheckID  *RecordKey `json:"check_id"`
-		Reporter struct {
-			Session  *SessionKey `json:"session"`
-			AgentKey *AgentKey   `json:"agent_key"`
-		} `json:"reporter"`
-		Summary      string `json:"summary"`
-		EvidenceLink string `json:"evidence_link"`
-		State        string `json:"state"`
-		Reason       string `json:"reason"`
+		DefectID     UUID           `json:"defect_id"`
+		TaskID       *TaskKey       `json:"task_id"`
+		CheckID      *RecordKey     `json:"check_id"`
+		Reporter     DefectReporter `json:"reporter"`
+		Summary      string         `json:"summary"`
+		EvidenceLink string         `json:"evidence_link"`
+		State        string         `json:"state"`
+		Reason       string         `json:"reason"`
 	} `json:"payload"`
 }
 
@@ -1057,11 +1062,11 @@ type SessionFactRecordedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		SessionAttempt UUID    `json:"session_attempt"`
-		RequestID      *UUID   `json:"request_id"`
-		Role           RoleKey `json:"role"`
-		State          string  `json:"state"`
-		Cause          string  `json:"cause"`
+		SessionAttempt UUID               `json:"session_attempt"`
+		RequestID      *UUID              `json:"request_id"`
+		Role           RoleKey            `json:"role"`
+		State          EngineSessionState `json:"state"`
+		Cause          string             `json:"cause"`
 	} `json:"payload"`
 }
 
@@ -1304,13 +1309,13 @@ type WorkObligationOpenedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		ObligationID UUID      `json:"obligation_id"`
-		OwedSince    string    `json:"owed_since"`
-		Deadline     string    `json:"deadline"`
-		Kind         string    `json:"kind"`
-		SourceKind   RecordKey `json:"source_kind"`
-		SourceID     RecordKey `json:"source_id"`
-		SubjectIssue *IssueKey `json:"subject_issue"`
+		ObligationID UUID                `json:"obligation_id"`
+		OwedSince    string              `json:"owed_since"`
+		Deadline     string              `json:"deadline"`
+		Kind         string              `json:"kind"`
+		SourceKind   RecordKey           `json:"source_kind"`
+		SourceID     ObligationSourceKey `json:"source_id"`
+		SubjectIssue *IssueKey           `json:"subject_issue"`
 	} `json:"payload"`
 }
 
@@ -1471,6 +1476,10 @@ type EngineRequestModeDrainedResult struct {
 type EngineRequestModeAbortResult struct {
 	Mode      EngineMode `json:"mode"`
 	ModeEpoch int64      `json:"mode_epoch"`
+}
+
+type EngineRequestCloseBasisUnmetResult struct {
+	Unmet []EngineCloseCondition `json:"unmet"`
 }
 
 type EngineRequestPlanCannotRunResult struct {

@@ -13,16 +13,9 @@
 # that failed is read for the processes it left too; the run then exits 1. A failed final process
 # sweep also makes an otherwise successful run fail, at process-sweep.
 #
-#   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
-#                   migrates and runs on, on a loopback host, which nothing here starts or prints
-#                   (live-daemon-proof.sh's require_test_pg_dsn, which live_daemon_proof calls
-#                   too); this checkout's node_modules, which the driver packs the panes' two
-#                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
-#                   runs; the panes' model, which live_rig_model reads from MODEL (below); and the
-#                   nats-server LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin
-#                   (nats_version) built into a directory of the run's own
-#                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
-#                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
+#   prerequisites   go, git, bun, awk, python3 and loopback test PostgreSQL (LEGION_TEST_PG_DSN);
+#                   the named nats-server (LEGION_E2E_NATS_BIN), or the pinned build. Proofs
+#                   that start daemon panes also need node_modules, Oh My Pi and model inputs.
 #   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener
 #                   production runs (PinnedRelease, PinnedRevision, PinnedImage) and the
 #                   envoy-infra release whose grants production's NATS users hold
@@ -41,19 +34,18 @@
 #                   grants.json and still names its path to the driver, which then refuses it.
 #                   Any grants.json an earlier run left in the evidence is removed before the
 #                   build, so the driver reads this run's own or none. Where LIVE_RIG_PREBUILT
-#                   names a directory a build Job filled at the same pins with the same commands
-#                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
-#                   and takes the listener and the grants from it, held to the same pins.
-#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
-#                   or LIVE_RIG_PREBUILT's driver where that is set. LEGION_E2E_RACE=1 requires
-#                   a driver built with -race and records its build information.
+#                   names a directory built at the same pins (envoy-listener, grants.json and
+#                   driver), the run takes those files without fetching or building them.
+#   driver          the daemon package's `-tags e2e` test binary. For a Dispatch case this check
+#                   also prepares engine-tap. LIVE_RIG_PREBUILT supplies both binaries when set.
+#                   LEGION_E2E_RACE=1 requires a driver built with -race.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
 #                   agent's session, and LEGION_E2E_RIG_LEAVE_OUT as the caller set it (empty
-#                   runs every part). It fails when -test.run matched no test or the test skipped;
-#                   with EXPECT `pass` (the default) it holds that the top-level test passed
-#                   (lib/go-tests-passed.sh), and with `fail` only that it ran.
+#                   runs every part). EXPECT `pass` requires the selected test to pass. A
+#                   Dispatch case must also report a passing subtest, unless its entry script
+#                   permits an explicit SKIP. EXPECT `fail` requires that the test ran.
 #   teardown        after the driver exits, whatever its status: no process of the run is left
 #                   (marked_processes, lib/process-tree.sh). It waits up to 10 s for a process the
 #                   driver's own cleanup has just signalled to end; one still there then fails the
@@ -107,6 +99,11 @@ live_rig_repository=https://github.com/cybermonklabs/legion.git
 # control (live-rig-smoke.sh's `--leave-out grants`), which the entry script sets after sourcing
 # this file.
 live_rig_render_grants=yes
+
+# A Dispatch proof names one subtest and needs no panes. Its entry script can permit that
+# subtest to report SKIP when the Dispatch feature it exercises is absent.
+live_rig_dispatch_case=''
+live_rig_allow_case_skip=no
 
 # live_rig_model MODEL prints the model a run of a proof that asks for MODEL takes, `standin` or
 # `gateway`, and refuses with exit 2, the reason on stderr, a MODEL the inputs cannot give: a
@@ -226,7 +223,7 @@ live_rig_cleanup() {
     rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
   fi
   run_verdict "$status" \
-    "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
+    "$proof_label e2e: ${live_rig_verdict:-PASS} in $((SECONDS - started))s (evidence: $evidence)" \
     "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 
@@ -285,12 +282,17 @@ live_rig_subtest_pattern() {
 
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
+  local engine_tap=''
   local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
+  live_rig_verdict=PASS
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
+  if [ -n "$live_rig_dispatch_case" ]; then
+    rm -f -- "$evidence/tap.jsonl" "$evidence/tap-wrapper.jsonl"
+  fi
   transcript_to "$evidence/transcript.log"
   work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
   # Every program the run execs from here on carries its mark, and teardown and the EXIT trap read
@@ -306,19 +308,27 @@ live_rig_proof() {
 
   begin prerequisites
   require_test_pg_dsn go git bun awk python3
-  [ -d "$root/node_modules" ] ||
-    fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the driver packs the panes' two plugins from this checkout, and their bundles import through it"
-  [ -n "${LEGION_OMP_PATH:-}" ] && [ -x "$LEGION_OMP_PATH" ] ||
-    refuse "LEGION_OMP_PATH must name an executable Oh My Pi: every pane of the rig runs it"
-  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed), Oh My Pi $("$LEGION_OMP_PATH" --version 2>&1)"
+  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+  if [ -z "$live_rig_dispatch_case" ]; then
+    [ -d "$root/node_modules" ] ||
+      fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the driver packs the panes' two plugins from this checkout, and their bundles import through it"
+    [ -n "${LEGION_OMP_PATH:-}" ] && [ -x "$LEGION_OMP_PATH" ] ||
+      refuse "LEGION_OMP_PATH must name an executable Oh My Pi: every pane of the rig runs it"
+    note "Oh My Pi $("$LEGION_OMP_PATH" --version 2>&1)"
+  fi
   case $expect in
     pass | fail) ;;
     *) refuse "the proof expects '$expect' of its driver: it expects pass or fail" ;;
   esac
-  if ! choice=$(live_rig_model "$wanted" 2>&1); then
-    refuse "$choice"
+  if [ -n "$live_rig_dispatch_case" ]; then
+    choice=none
+    note 'Dispatch-only proof: no daemon, panes or model'
+  else
+    if ! choice=$(live_rig_model "$wanted" 2>&1); then
+      refuse "$choice"
+    fi
+    export LEGION_E2E_RIG_MODEL="$choice"
   fi
-  export LEGION_E2E_RIG_MODEL="$choice"
   if [ "$choice" = standin ]; then
     unset LEGION_E2E_MODEL_KEY_FILE LEGION_E2E_MODEL_KEY_COMMAND
     {
@@ -326,7 +336,7 @@ live_rig_proof() {
       printf "turns: the driver's scripted stand-in answers every pane; the run names no base URL and no key\n"
     } >"$evidence/model.txt"
     note "the panes' model: the driver's scripted stand-in (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=standin)"
-  else
+  elif [ "$choice" = gateway ]; then
     # The driver takes the command where both are named, so the file is read only where it is
     # the key, and is refused here before anything is built.
     key_from="a command (LEGION_E2E_MODEL_KEY_COMMAND), which Oh My Pi runs at each call"
@@ -452,6 +462,17 @@ EOF
 
   begin driver
   live_rig_prepare_driver "$driver" "$evidence"
+  if [ -n "$live_rig_dispatch_case" ]; then
+    engine_tap=$work/engine-tap
+    if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+      [ -x "$LIVE_RIG_PREBUILT/engine-tap" ] ||
+        refuse "LIVE_RIG_PREBUILT must supply an executable engine-tap for a Dispatch case"
+      cp "$LIVE_RIG_PREBUILT/engine-tap" "$engine_tap" || fail "could not take the prebuilt engine tap"
+    else
+      go -C "$root/packages/envoy" build -o "$engine_tap" "$root/scripts/e2e/lib/engine-tap.go" ||
+        fail "the engine tap did not build"
+    fi
+  fi
   pass
 
   begin proof
@@ -476,6 +497,7 @@ EOF
     LEGION_E2E_NATS_BIN="$nats_bin" \
     LEGION_E2E_ENVOY_LISTENER="$work/envoy-listener" \
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \
+    LEGION_E2E_ENGINE_TAP="$engine_tap" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
@@ -492,6 +514,15 @@ EOF
     live_rig_proof_failed="$test_name did not pass: the driver exited $live_rig_status; see $evidence/proof.log and $evidence/daemon.log"
   elif [ "$expect" = pass ] && ! missing=$(go_tests_passed "$evidence/proof.log" "$test_name"); then
     live_rig_proof_failed="the driver printed no --- PASS line for $missing; see $evidence/proof.log"
+  elif [ -n "$live_rig_dispatch_case" ]; then
+    if grep -qF "    --- PASS: $test_name/$live_rig_dispatch_case (" "$evidence/proof.log"; then
+      :
+    elif [ "$live_rig_allow_case_skip" = yes ] &&
+        grep -qF "    --- SKIP: $test_name/$live_rig_dispatch_case (" "$evidence/proof.log"; then
+      live_rig_verdict=SKIP
+    else
+      live_rig_proof_failed="the driver did not pass $test_name/$live_rig_dispatch_case; see $evidence/proof.log"
+    fi
   fi
   # teardown runs whatever the driver did, so a failed proof is printed here and ends the run
   # only after it.

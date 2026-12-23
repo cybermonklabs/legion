@@ -9,10 +9,11 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, Dispatch engine events, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, Dispatch engine events, requests and reads, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
-  Dispatch and the daemon both import the engine event types from `packages/envoy/engineevent`.
+  Dispatch and the daemon import the engine types from the same Go package, `packages/envoy/engineevent`.
   The ask-answer and check-state Zod schemas own those payload shapes; a test checks their copies in the hand-written engine schema.
+  `src/dispatch-engine-events.generated.ts` is the TypeScript projection of the architect event payloads.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; and `receipt.go` of `envoy-native-receipts.ts`.
@@ -24,7 +25,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
-The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
+The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/dispatch-engine-events.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 
 ## Invariants

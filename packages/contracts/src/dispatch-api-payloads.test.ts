@@ -19,6 +19,29 @@ import {
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
+import type { ArchitectEngineEvent } from "./dispatch-engine-events.generated";
+
+type RequestAnswer = Extract<ArchitectEngineEvent, { type: "request.answered" }>["payload"];
+type Refusal<Kind, Reason, Result> = {
+  request_id: string;
+  request_kind: Kind;
+  answer: "refused";
+  reason: Reason;
+  current_revision: number;
+  result: Result;
+};
+type Accepts<T> = T extends RequestAnswer ? true : false;
+type MustAccept<T extends true> = T;
+type MustReject<T extends false> = T;
+
+export type ArchitectRequestAnswerChecks = [
+  MustAccept<
+    Accepts<Refusal<"delivery_set", "plan_cannot_run", { detail: "pull_request_bound_twice" }>>
+  >,
+  MustReject<Accepts<Refusal<"delivery_set", "plan_cannot_run", { detail: "cycle" }>>>,
+  MustReject<Accepts<Refusal<"work_decision", "plan_cannot_run", null>>>,
+  MustReject<Accepts<Refusal<"work_decision", "close_basis_unmet", null>>>,
+];
 
 const SOURCE = import.meta.dir;
 

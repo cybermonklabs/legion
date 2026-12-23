@@ -1,7 +1,10 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+# gazelle:exclude engine-tap.go
+# gazelle:exclude engine-tap_test.go
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
 # --parallel=4 --timeout 200000 scripts/e2e/lib`) without the worker-tar and unread-proc
@@ -348,4 +351,23 @@ exports_files(
 exports_files(
     ["kind-sandbox.sh"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The proof runner builds the command by its source path; Bazel only needs the tests.
+# keep
+go_test(
+    name = "engine_tap_test",
+    srcs = [
+        "engine-tap.go",
+        "engine-tap_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/engine-events/events.json",
+        "//packages/contracts:schemas/engine-events.schema.json",
+    ],
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_santhosh_tekuri_jsonschema_v6//kind",
+    ],
 )

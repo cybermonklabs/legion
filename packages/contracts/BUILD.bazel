@@ -888,7 +888,6 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 
@@ -929,6 +928,23 @@ exports_files(
 
 exports_files(
     ["fixtures/engine-events/events.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/engineevent:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["schemas/engine-events.schema.json"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "engine_request_fixtures",
+    srcs = glob(["fixtures/engine-requests/*.json"]),
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/engineevent:__pkg__",

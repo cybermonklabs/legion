@@ -1,0 +1,867 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dispatch engine reads",
+  "anyOf": [
+    { "$ref": "#/$defs/EngineSnapshot" },
+    { "$ref": "#/$defs/EngineEventsPage" },
+    { "$ref": "#/$defs/EngineWorkRecord" },
+    { "$ref": "#/$defs/EngineRuntimeHandle" },
+    { "$ref": "#/$defs/EngineAcceptanceStanding" },
+    { "$ref": "#/$defs/EngineReviewStanding" },
+    { "$ref": "#/$defs/EngineFinishedWork" }
+  ],
+  "$defs": {
+    "EngineSnapshotRank": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rank_revision", "ordered_keys"],
+      "properties": {
+        "rank_revision": { "type": "integer", "minimum": 0 },
+        "ordered_keys": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/IssueKey" }
+        }
+      }
+    },
+    "EngineSnapshotIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue_key",
+        "status",
+        "revision",
+        "run_epoch",
+        "mode",
+        "mode_epoch",
+        "mode_state",
+        "legion",
+        "eligible",
+        "eligibility_revision",
+        "close_basis_holds",
+        "basis_revision",
+        "goal_id",
+        "goal_opened_at",
+        "created_at"
+      ],
+      "properties": {
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "status": { "$ref": "engine-events.schema.json#/$defs/EngineIssueStatus" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode": { "$ref": "engine-events.schema.json#/$defs/EngineMode" },
+        "mode_epoch": { "type": "integer", "minimum": 0 },
+        "mode_state": { "enum": ["active", "draining"] },
+        "legion": { "type": "boolean" },
+        "eligible": { "type": "boolean" },
+        "eligibility_revision": { "type": "integer", "minimum": 0 },
+        "close_basis_holds": { "type": "boolean" },
+        "basis_revision": { "type": "integer", "minimum": 0 },
+        "goal_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "goal_opened_at": {
+          "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+        },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "EngineSnapshotObligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["obligation_id", "issue_key", "owed_since", "deadline"],
+      "properties": {
+        "obligation_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "owed_since": { "type": "string", "format": "date-time" },
+        "deadline": { "type": "string", "format": "date-time" }
+      }
+    },
+    "EngineRequestState": { "enum": ["open", "done", "cancelled", "stale"] },
+    "EngineSnapshotSessionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "issue_key",
+        "role",
+        "runtime_handle",
+        "agent_key",
+        "state",
+        "run_epoch",
+        "mode_epoch"
+      ],
+      "properties": {
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
+        "runtime_handle": {
+          "anyOf": [
+            { "$ref": "engine-events.schema.json#/$defs/RuntimeHandleKey" },
+            { "type": "null" }
+          ]
+        },
+        "agent_key": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/AgentKey" }, { "type": "null" }]
+        },
+        "state": { "$ref": "#/$defs/EngineRequestState" },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode_epoch": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EngineSnapshotPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue_key", "plan_revision", "tasks"],
+      "properties": {
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "plan_revision": { "type": "integer", "minimum": 0 },
+        "tasks": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/EnginePlanTask" }
+        }
+      }
+    },
+    "EngineSnapshotAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue_key", "authority_epoch", "session_attempt"],
+      "properties": {
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "authority_epoch": { "type": "integer", "minimum": 0 },
+        "session_attempt": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+      }
+    },
+    "EngineSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "watermark",
+        "rank",
+        "issues",
+        "obligations",
+        "session_requests",
+        "plans",
+        "architect_authority"
+      ],
+      "properties": {
+        "project": { "$ref": "engine-events.schema.json#/$defs/ProjectKey" },
+        "watermark": { "type": "integer", "minimum": 0 },
+        "rank": { "$ref": "#/$defs/EngineSnapshotRank" },
+        "issues": { "type": "array", "items": { "$ref": "#/$defs/EngineSnapshotIssue" } },
+        "obligations": { "type": "array", "items": { "$ref": "#/$defs/EngineSnapshotObligation" } },
+        "session_requests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EngineSnapshotSessionRequest" }
+        },
+        "plans": { "type": "array", "items": { "$ref": "#/$defs/EngineSnapshotPlan" } },
+        "architect_authority": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EngineSnapshotAuthority" }
+        }
+      }
+    },
+    "EngineEventsPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["events", "next_after"],
+      "properties": {
+        "events": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "$ref": "engine-events.schema.json#/$defs/EngineSubjectEvent" }
+        },
+        "next_after": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EngineRuntimeReportInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id", "evidence_link"],
+      "properties": {
+        "report_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "evidence_link": { "anyOf": [{ "type": "string", "format": "uri" }, { "type": "null" }] }
+      }
+    },
+    "EngineRuntimeCheckInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check_id", "failure_link"],
+      "properties": {
+        "check_id": { "$ref": "engine-events.schema.json#/$defs/RecordKey" },
+        "failure_link": { "type": "string", "format": "uri" }
+      }
+    },
+    "EngineRuntimeFixInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id"],
+      "properties": { "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" } }
+    },
+    "EngineRuntimeInput": {
+      "oneOf": [
+        { "$ref": "#/$defs/EngineRuntimeReportInput" },
+        { "$ref": "#/$defs/EngineRuntimeCheckInput" },
+        { "$ref": "#/$defs/EngineRuntimeFixInput" }
+      ]
+    },
+    "EngineRuntimeHandle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_handle",
+        "issue_key",
+        "request_id",
+        "task_id",
+        "step_id",
+        "role",
+        "role_definition",
+        "model",
+        "brief",
+        "task_text",
+        "inputs",
+        "checkout",
+        "run_epoch",
+        "mode_epoch",
+        "state"
+      ],
+      "properties": {
+        "runtime_handle": { "$ref": "engine-events.schema.json#/$defs/RuntimeHandleKey" },
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "step_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
+        },
+        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
+        "role_definition": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EnginePlanRole" },
+            { "type": "null" }
+          ]
+        },
+        "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "brief": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "task_text": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/EngineRuntimeInput" } },
+        "checkout": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EngineCheckout" },
+            { "type": "null" }
+          ]
+        },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode_epoch": { "type": "integer", "minimum": 0 },
+        "state": { "enum": ["open", "cancelled", "stale"] }
+      },
+      "if": { "properties": { "step_id": { "type": "null" } } },
+      "then": { "properties": { "brief": { "type": "string" }, "task_text": { "type": "null" } } },
+      "else": { "properties": { "brief": { "type": "null" }, "task_text": { "type": "string" } } }
+    },
+    "EngineWorkPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan_revision", "source", "document_ref"],
+      "properties": {
+        "plan_revision": { "type": "integer", "minimum": 0 },
+        "source": { "enum": ["architect", "migrated", "default"] },
+        "document_ref": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EnginePlanDocumentRef" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "EngineWorkTaskState": { "enum": ["open", "done", "cancelled"] },
+    "EngineWorkTaskNeed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue_key", "task_id", "needed_state", "needed_delivery"],
+      "properties": {
+        "issue_key": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/IssueKey" }, { "type": "null" }]
+        },
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "needed_state": { "$ref": "#/$defs/EngineWorkTaskState" },
+        "needed_delivery": { "enum": ["merged", "unmerged", "none"] }
+      }
+    },
+    "EngineWorkSubOwner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["child_issue", "request_id"],
+      "properties": {
+        "child_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+      }
+    },
+    "EngineWorkSubOwnerOf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parent_issue", "task_id", "request_id"],
+      "properties": {
+        "parent_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+      }
+    },
+    "EngineWorkLastReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["report_id", "outcome", "late", "recorded_at"],
+      "properties": {
+        "report_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "outcome": { "enum": ["pass", "fail", "done"] },
+        "late": { "type": "boolean" },
+        "recorded_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "EngineWorkStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "step_id",
+        "role",
+        "agent_key",
+        "request_id",
+        "request_state",
+        "current_attempt",
+        "last_session_state",
+        "last_report"
+      ],
+      "properties": {
+        "step_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
+        },
+        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
+        "agent_key": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/AgentKey" }, { "type": "null" }]
+        },
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "request_state": { "$ref": "#/$defs/EngineRequestState" },
+        "current_attempt": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "last_session_state": {
+          "anyOf": [
+            { "$ref": "engine-events.schema.json#/$defs/EngineSessionState" },
+            { "type": "null" }
+          ]
+        },
+        "last_report": { "anyOf": [{ "$ref": "#/$defs/EngineWorkLastReport" }, { "type": "null" }] }
+      }
+    },
+    "EngineWorkOpenRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "step_id", "role", "state", "current_attempt", "session_id"],
+      "properties": {
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "step_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
+        },
+        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
+        "state": { "const": "open" },
+        "current_attempt": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "session_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
+        }
+      }
+    },
+    "EngineWorkTask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "state",
+        "disposition",
+        "needs",
+        "sub_owner",
+        "merges",
+        "steps",
+        "pull_requests",
+        "last_movement_at",
+        "open_requests"
+      ],
+      "properties": {
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "state": { "$ref": "#/$defs/EngineWorkTaskState" },
+        "disposition": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EnginePlanDisposition" },
+            { "type": "null" }
+          ]
+        },
+        "needs": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkTaskNeed" } },
+        "sub_owner": { "anyOf": [{ "$ref": "#/$defs/EngineWorkSubOwner" }, { "type": "null" }] },
+        "merges": { "type": "boolean" },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkStep" } },
+        "pull_requests": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/EngineEventPullRequest" }
+        },
+        "last_movement_at": {
+          "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+        },
+        "open_requests": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkOpenRequest" } }
+      }
+    },
+    "EngineWorkDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision_id", "record_revision", "obligation_ids", "defer", "actions"],
+      "properties": {
+        "decision_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "record_revision": { "type": "integer", "minimum": 0 },
+        "obligation_ids": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+        },
+        "defer": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EngineObligationDeferral" }
+        },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EngineDecisionAction" }
+        }
+      }
+    },
+    "EngineWorkSessionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "task_id",
+        "step_id",
+        "role",
+        "state",
+        "current_attempt",
+        "session_id",
+        "runtime_handle",
+        "agent_key",
+        "run_epoch",
+        "mode_epoch"
+      ],
+      "properties": {
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "step_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/StepKey" }, { "type": "null" }]
+        },
+        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
+        "state": { "$ref": "#/$defs/EngineRequestState" },
+        "current_attempt": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "session_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
+        },
+        "runtime_handle": {
+          "anyOf": [
+            { "$ref": "engine-events.schema.json#/$defs/RuntimeHandleKey" },
+            { "type": "null" }
+          ]
+        },
+        "agent_key": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/AgentKey" }, { "type": "null" }]
+        },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode_epoch": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EngineWorkReportAuthor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "agent_key"],
+      "properties": {
+        "session": { "$ref": "engine-events.schema.json#/$defs/SessionKey" },
+        "agent_key": { "$ref": "engine-events.schema.json#/$defs/AgentKey" }
+      }
+    },
+    "EngineWorkReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "report_id",
+        "task_id",
+        "request_id",
+        "session_attempt",
+        "obligation_id",
+        "outcome",
+        "work_round",
+        "recorded_at",
+        "late",
+        "author",
+        "summary",
+        "evidence",
+        "attests",
+        "failed_tasks",
+        "rating"
+      ],
+      "properties": {
+        "report_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "session_attempt": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "obligation_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "outcome": { "enum": ["pass", "fail", "done"] },
+        "work_round": { "type": "integer", "minimum": 1 },
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "late": { "type": "boolean" },
+        "author": { "$ref": "#/$defs/EngineWorkReportAuthor" },
+        "summary": { "type": "string" },
+        "evidence": { "$ref": "engine-requests.schema.json#/$defs/EngineReportEvidence" },
+        "attests": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/TaskKey" }
+        },
+        "failed_tasks": {
+          "type": "array",
+          "items": { "$ref": "engine-events.schema.json#/$defs/TaskKey" }
+        },
+        "rating": {
+          "anyOf": [
+            { "$ref": "engine-requests.schema.json#/$defs/EngineReportRating" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "EngineWorkObligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "obligation_id",
+        "addressed_issue",
+        "kind",
+        "source_kind",
+        "source_id",
+        "subject_issue",
+        "owed_since",
+        "deadline",
+        "state",
+        "cancel_reason",
+        "record_revision"
+      ],
+      "properties": {
+        "obligation_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "addressed_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "kind": {
+          "enum": [
+            "report",
+            "check_state",
+            "pull_request_finalized",
+            "ask_answer",
+            "defect",
+            "session_state",
+            "worker_exhausted",
+            "worker_stalled",
+            "worker_overrun",
+            "overdue_child",
+            "child_architect_failures",
+            "attester_missing",
+            "pull_request_unbound",
+            "transferred"
+          ]
+        },
+        "source_kind": { "$ref": "engine-events.schema.json#/$defs/RecordKey" },
+        "source_id": { "$ref": "engine-events.schema.json#/$defs/ObligationSourceKey" },
+        "subject_issue": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/IssueKey" }, { "type": "null" }]
+        },
+        "owed_since": { "type": "string", "format": "date-time" },
+        "deadline": { "type": "string", "format": "date-time" },
+        "state": { "enum": ["open", "decided", "cancelled"] },
+        "cancel_reason": {
+          "anyOf": [{ "enum": ["premise_stale", "run_ended", "mode_switched"] }, { "type": "null" }]
+        },
+        "record_revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EngineWorkDeliverySet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_revision", "verification_version", "delivers", "pull_requests"],
+      "properties": {
+        "record_revision": { "type": "integer", "minimum": 0 },
+        "verification_version": { "type": "integer", "minimum": 1 },
+        "delivers": { "enum": ["repository", "no_repository_change"] },
+        "pull_requests": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EngineDeliveryPullRequest" }
+        }
+      }
+    },
+    "EngineWorkFinalized": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "number",
+        "task_id",
+        "outcome",
+        "unread_reason",
+        "merged_commit",
+        "base_ref",
+        "protected_base",
+        "in_delivery_set",
+        "obligation_id"
+      ],
+      "properties": {
+        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
+        "number": { "type": "integer", "minimum": 1 },
+        "task_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/TaskKey" }, { "type": "null" }]
+        },
+        "outcome": { "enum": ["merged", "closed_unmerged", "left_queue", "unread"] },
+        "unread_reason": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "merged_commit": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/CommitKey" }, { "type": "null" }]
+        },
+        "base_ref": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "protected_base": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] },
+        "in_delivery_set": { "type": "boolean" },
+        "obligation_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        }
+      }
+    },
+    "EngineWorkSessionFact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fact_id",
+        "session_attempt",
+        "request_id",
+        "role",
+        "state",
+        "cause",
+        "session_id",
+        "recorded_at"
+      ],
+      "properties": {
+        "fact_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "session_attempt": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "request_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
+        "state": { "$ref": "engine-events.schema.json#/$defs/EngineSessionState" },
+        "cause": {
+          "enum": [
+            "starting",
+            "running",
+            "waiting",
+            "start_timeout",
+            "process_lost",
+            "stale_handle",
+            "role_unavailable",
+            "checkout_mismatch",
+            "voluntary",
+            "cancelled",
+            "epoch_raised",
+            "obligation_overdue",
+            "stalled",
+            "budget_spent",
+            "keyed_session_lost"
+          ]
+        },
+        "session_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
+        },
+        "recorded_at": { "type": "string", "format": "date-time" }
+      },
+      "if": { "properties": { "cause": { "const": "stalled" } } },
+      "then": { "properties": { "state": { "const": "ended" } } }
+    },
+    "EngineEvidenceStanding": { "enum": ["holds", "stale", "unread"] },
+    "EngineAcceptanceStanding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "work_round",
+        "evidence_id",
+        "accepted_commit",
+        "standing",
+        "receipt_revision"
+      ],
+      "properties": {
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "work_round": { "type": "integer", "minimum": 1 },
+        "evidence_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "accepted_commit": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/CommitKey" }, { "type": "null" }]
+        },
+        "standing": { "$ref": "#/$defs/EngineEvidenceStanding" },
+        "receipt_revision": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] }
+      }
+    },
+    "EngineReviewStanding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "round_id",
+        "evidence_id",
+        "round_state",
+        "verdict",
+        "reviewed",
+        "standing",
+        "receipt_revision",
+        "independent"
+      ],
+      "properties": {
+        "round_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "evidence_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "round_state": { "enum": ["ready", "pending", "superseded", "unread"] },
+        "verdict": { "anyOf": [{ "enum": ["approve", "changes"] }, { "type": "null" }] },
+        "reviewed": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePullRequestHead" }
+        },
+        "standing": { "$ref": "#/$defs/EngineEvidenceStanding" },
+        "receipt_revision": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+        "independent": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] }
+      }
+    },
+    "EngineWorkCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check_id",
+        "task_id",
+        "work_round",
+        "repo",
+        "commit",
+        "evidence_id",
+        "state",
+        "standing",
+        "receipt_revision"
+      ],
+      "properties": {
+        "check_id": { "$ref": "engine-events.schema.json#/$defs/RecordKey" },
+        "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
+        "work_round": { "type": "integer", "minimum": 1 },
+        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
+        "commit": { "$ref": "engine-events.schema.json#/$defs/CommitKey" },
+        "evidence_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "state": { "enum": ["yes", "no", "unknown"] },
+        "standing": { "$ref": "#/$defs/EngineEvidenceStanding" },
+        "receipt_revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EngineWorkAskAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ask_id", "asker_session", "obligation_id", "answered_at"],
+      "properties": {
+        "ask_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "asker_session": { "$ref": "engine-events.schema.json#/$defs/SessionKey" },
+        "obligation_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "answered_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "EngineWorkRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue_key",
+        "record_revision",
+        "run_epoch",
+        "mode",
+        "mode_epoch",
+        "authority_epoch",
+        "custodian",
+        "plan",
+        "tasks",
+        "sub_owner_of",
+        "decisions",
+        "session_requests",
+        "reports",
+        "answers",
+        "checks",
+        "obligations",
+        "delivery_set",
+        "finalized",
+        "session_facts",
+        "acceptances",
+        "review_verdicts"
+      ],
+      "properties": {
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "record_revision": { "type": "integer", "minimum": 0 },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode": { "$ref": "engine-events.schema.json#/$defs/EngineMode" },
+        "mode_epoch": { "type": "integer", "minimum": 0 },
+        "authority_epoch": { "type": "integer", "minimum": 0 },
+        "custodian": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
+        },
+        "plan": { "anyOf": [{ "$ref": "#/$defs/EngineWorkPlan" }, { "type": "null" }] },
+        "tasks": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkTask" } },
+        "sub_owner_of": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkSubOwnerOf" } },
+        "decisions": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkDecision" } },
+        "session_requests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EngineWorkSessionRequest" }
+        },
+        "reports": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkReport" } },
+        "answers": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkAskAnswer" } },
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkCheck" } },
+        "obligations": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkObligation" } },
+        "delivery_set": {
+          "anyOf": [{ "$ref": "#/$defs/EngineWorkDeliverySet" }, { "type": "null" }]
+        },
+        "finalized": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkFinalized" } },
+        "session_facts": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkSessionFact" } },
+        "acceptances": { "type": "array", "items": { "$ref": "#/$defs/EngineAcceptanceStanding" } },
+        "review_verdicts": { "type": "array", "items": { "$ref": "#/$defs/EngineReviewStanding" } }
+      }
+    },
+    "EngineFinishedIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue_key",
+        "plan_revision",
+        "ratings",
+        "admitted_at",
+        "closed_at",
+        "failed_reports",
+        "session_requests"
+      ],
+      "properties": {
+        "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "plan_revision": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+        "ratings": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EngineReportRating" }
+        },
+        "admitted_at": {
+          "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }]
+        },
+        "closed_at": { "type": "string", "format": "date-time" },
+        "failed_reports": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkReport" } },
+        "session_requests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EngineWorkSessionRequest" }
+        }
+      }
+    },
+    "EngineFinishedWork": { "type": "array", "items": { "$ref": "#/$defs/EngineFinishedIssue" } }
+  }
+}

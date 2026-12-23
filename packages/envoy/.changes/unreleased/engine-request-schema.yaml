@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch and the Legion daemon share Go types for engine requests, answers and reads. No routes are added.
+time: 2026-12-23T03:53:30Z
+custom:
+    Issue: INFRA-3570

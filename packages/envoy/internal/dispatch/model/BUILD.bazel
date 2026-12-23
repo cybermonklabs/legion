@@ -4,6 +4,7 @@ go_library(
     name = "model",
     srcs = [
         "engine_events.go",
+        "engine_requests.go",
         "kept_delivery.go",
         "model.go",
         "write_recipients.go",

@@ -262,7 +262,8 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
-  | (DispatchEventBase & ArchitectEngineEvent)
+  | (DispatchEventBase &
+      Exclude<ArchitectEngineEvent, { type: "ask.answered" | "check.state_changed" }>)
   | (DispatchEventBase & {
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;

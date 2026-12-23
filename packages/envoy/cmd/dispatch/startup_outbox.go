@@ -46,6 +46,7 @@ func (startup *startupState) startOutbox() {
 		deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 		deps.Publisher = natsClient
 		deps.Broker = broker
+		deps.HoldPublishTypes = startup.boot.HoldPublishTypes
 		deps.Listen = database.Pool.Listener
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {

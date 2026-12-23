@@ -2,12 +2,10 @@ package outbox
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -82,70 +80,13 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 	})
 }
 
-// dispatchEventTypes are the event types of the contract's DispatchEvent union, the one list of
-// what an event's type may be. Reading the TypeScript is reading the source of truth: Go holds no
-// enumeration of its own, and a type added to the union is one the outbox will be handed.
-//
-// The union is looked for in every module of the contract rather than in `dispatch-api.ts`, which
-// is the re-export barrel over the modules the contract is split into: the union lives in
-// `dispatch-api-events.ts` today, and a later split that moves it again must not make this test
-// read an empty list and pass.
+// dispatchEventTypes uses the generated roster, including the architect event types.
 func dispatchEventTypes(t *testing.T) []string {
 	t.Helper()
-	const contractDir = "../../../../contracts/src"
-	modules, err := filepath.Glob(filepath.Join(contractDir, "dispatch-api*.ts"))
-	if err != nil {
-		t.Fatalf("list %s: %v", contractDir, err)
-	}
-	var lines []string
-	start := -1
-	var contract string
-	for _, module := range modules {
-		if strings.HasSuffix(module, ".test.ts") {
-			continue
-		}
-		source, err := os.ReadFile(module)
-		if err != nil {
-			t.Fatalf("read %s: %v", module, err)
-		}
-		moduleLines := strings.Split(string(source), "\n")
-		for index, line := range moduleLines {
-			if strings.HasPrefix(line, "export type DispatchEvent =") {
-				if start >= 0 {
-					t.Fatalf("%s and %s both declare the DispatchEvent union", contract, module)
-				}
-				contract, lines, start = module, moduleLines, index+1
-				break
-			}
-		}
-	}
-	if start < 0 {
-		t.Fatalf("no module of %s declares a DispatchEvent union", contractDir)
-	}
-	pattern := regexp.MustCompile(`readonly type: "([a-z_.]+)"`)
-	seen := map[string]bool{}
-	var types []string
-	for _, line := range lines[start:] {
-		// The next top-level declaration ends the union.
-		if strings.HasPrefix(line, "export ") {
-			break
-		}
-		match := pattern.FindStringSubmatch(line)
-		if match == nil {
-			continue
-		}
-		if seen[match[1]] {
-			continue
-		}
-		seen[match[1]] = true
-		types = append(types, match[1])
-	}
-	// The two types this workaround is about, so a union this stopped reading fails here rather
-	// than passing over an empty list.
 	for _, required := range []string{"ask.answered", "artifact.approved"} {
-		if !seen[required] {
-			t.Fatalf("read %d event types from %s, none of them %s", len(types), contract, required)
+		if !slices.Contains(contracts.DispatchEventTypes, required) {
+			t.Fatalf("contracts.DispatchEventTypes holds no %s", required)
 		}
 	}
-	return types
+	return contracts.DispatchEventTypes
 }

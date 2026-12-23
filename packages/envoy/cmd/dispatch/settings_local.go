@@ -68,6 +68,10 @@ var _ = declareSettingGroup(settingGroup{
 				" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 				"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 				"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
+		{Name: "DISPATCH_TEST_HOLD_PUBLISH_TYPES", Required: "no",
+			Description: "Test-only comma-separated event types, such as `issue.updated`. An unpublished row of a listed type holds its owner's pending rows until Dispatch restarts without the setting. Without `DISPATCH_TEST_HOOKS=1`, Dispatch ignores the setting and warns at boot."},
+		{Name: "DISPATCH_TEST_LOSE_ANSWER_KINDS", Required: "no",
+			Description: "Test-only comma-separated engine request kinds, such as `architect_authority`. A request handler that uses this hook loses its first reply of each listed kind after committing the answer. A stored answer does not consume the hook. Without `DISPATCH_TEST_HOOKS=1`, Dispatch ignores the setting and warns at boot."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 			Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 		{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",

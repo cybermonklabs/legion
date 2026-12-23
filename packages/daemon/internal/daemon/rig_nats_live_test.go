@@ -66,15 +66,21 @@ const (
 	rigNATSBinEnv = "LEGION_E2E_NATS_BIN"
 )
 
-// rigGrants is live-rig-grants.go's answer: the machine the listener's set is scoped to, and the three
-// sets core renders for production's users.
+// rigGrants holds the production user grants at the pin and the engine proof's local fixtures.
 type rigGrants struct {
-	Machine  string    `json:"machine"`
-	Listener natsGrant `json:"listener"`
-	Sessions natsGrant `json:"sessions"`
-	Dispatch natsGrant `json:"dispatch"`
+	Machine           string                         `json:"machine"`
+	Listener          natsGrant                      `json:"listener"`
+	Sessions          natsGrant                      `json:"sessions"`
+	Dispatch          natsGrant                      `json:"dispatch"`
+	EngineMonitor     natsGrant                      `json:"engine_monitor"`
+	EngineCredentials map[string]rigEngineCredential `json:"engine_credentials"`
 	// Revision is the tree it was read from, which lib/live-rig.sh adds beside the printer's answer.
 	Revision string `json:"revision"`
+}
+
+type rigEngineCredential struct {
+	Session string `json:"session"`
+	Scope   string `json:"scope"`
 }
 
 // natsGrant is one user's permissions as nats-server's configuration spells them.
@@ -85,7 +91,7 @@ type natsGrant struct {
 
 // natsRules is one direction of a grant: the subjects it admits, and those it then refuses.
 type natsRules struct {
-	Allow []string `json:"allow"`
+	Allow []string `json:"allow,omitempty"`
 	Deny  []string `json:"deny,omitempty"`
 }
 
@@ -152,13 +158,14 @@ type rigNATS struct {
 	// its own (its environment drops every NATS_ variable).
 	url, dispatchURL string
 
-	listenerSeedFile, daemonSeedFile string
-	adminSeed                        string
-	dispatchPassword                 string
-	fixturePassword                  string
-	sessionPublic                    string
-	listenerPublic, daemonPublic     string
-	adminPublic                      string
+	listenerSeedFile, daemonSeedFile           string
+	adminSeed                                  string
+	dispatchPassword                           string
+	fixturePassword                            string
+	sessionPublic                              string
+	listenerPublic, daemonPublic               string
+	adminPublic                                string
+	engineMonitorSeedFile, engineMonitorPublic string
 
 	log    string
 	cmd    *exec.Cmd
@@ -184,6 +191,12 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
 	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
 	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
+	if len(grants.EngineMonitor.Subscribe.Allow) > 0 {
+		var seed string
+		seed, n.engineMonitorPublic = testnkeys.User(t)
+		n.engineMonitorSeedFile = filepath.Join(n.dir, "engine-monitor.seed")
+		writeProofFile(t, n.engineMonitorSeedFile, seed+"\n")
+	}
 	if err := os.MkdirAll(filepath.Join(n.dir, "store"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -218,6 +231,9 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets), which no process under test is handed",
 		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
+	if n.engineMonitorPublic != "" {
+		b.WriteString(user("the engine tap's read-only monitor", nkey(n.engineMonitorPublic, n.grants.EngineMonitor)))
+	}
 	b.WriteString("  ]\n}\n")
 	fmt.Fprintf(&b, "no_auth_user: %q\n", n.sessionPublic)
 	return b.String()

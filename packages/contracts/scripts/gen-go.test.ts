@@ -145,6 +145,18 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
         await Bun.file(join(root, "packages", dir, "engine_events_generated.go")).exists()
       ).toBe(false);
     }
+    const schemaFile = join(packageDir, "schemas/engine-events.schema.json");
+    const schema = await Bun.file(schemaFile).json();
+    schema.$defs["work.report_recorded.architect"].properties.payload.contains = { type: "string" };
+    await Bun.write(schemaFile, JSON.stringify(schema));
+    const unsupported = Bun.spawnSync([process.execPath, "run", "gen:go"], {
+      cwd: packageDir,
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(unsupported.exitCode).not.toBe(0);
+    expect(unsupported.stderr.toString()).toContain("unsupported keyword contains");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

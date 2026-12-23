@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -175,6 +177,31 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
+	},
+	"DISPATCH_TEST_HOLD_PUBLISH_TYPES": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":              "1",
+			"DISPATCH_TEST_HOLD_PUBLISH_TYPES": " issue.updated, , work.report_recorded ",
+		})
+		if want := []string{"issue.updated", "work.report_recorded"}; !slices.Equal(boot.HoldPublishTypes, want) {
+			t.Errorf("held event types = %v, want %v", boot.HoldPublishTypes, want)
+		}
+	},
+	"DISPATCH_TEST_LOSE_ANSWER_KINDS": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":             "1",
+			"DISPATCH_TEST_LOSE_ANSWER_KINDS": " architect_authority, , session_fact ",
+		})
+		if want := []string{"architect_authority", "session_fact"}; !slices.Equal(boot.LoseAnswerKinds, want) {
+			t.Errorf("lost answer kinds = %v, want %v", boot.LoseAnswerKinds, want)
+		}
+		app, err := appContextFor(t, boot, routes.AppContextOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if app.APIDeps().EngineAnswerLoss == nil {
+			t.Error("the configured lost-answer hook did not reach the API")
+		}
 	},
 	"DISPATCH_TEST_SETTLE_DELAY": func(t *testing.T) {
 		const longDelay = 30 * time.Second
@@ -1180,3 +1207,60 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// whose two process boots run beside the package's other tests.
 	},
 })
+
+//nolint:paralleltest // Each case captures the process's default logger.
+func TestUngatedEngineTestSettingsWarnOnce(t *testing.T) {
+	const hold, lose = "DISPATCH_TEST_HOLD_PUBLISH_TYPES", "DISPATCH_TEST_LOSE_ANSWER_KINDS"
+	const event, kind = "issue.updated", "architect_authority"
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string
+	}{
+		{name: "empty", env: map[string]string{hold: "", lose: ""}},
+		{name: "only hold", env: map[string]string{hold: event}, want: []string{hold}},
+		{name: "only lose", env: map[string]string{lose: kind}, want: []string{lose}},
+		{name: "both", env: map[string]string{hold: event, lose: kind}, want: []string{hold, lose}},
+		{name: "only 1 opens the gate", env: map[string]string{"DISPATCH_TEST_HOOKS": "true", hold: event, lose: kind}, want: []string{hold, lose}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			recorded := &logtest.Recorder{}
+			restore := logtest.Swap(t, recorded)
+			boot := resolveWith(t, row.env)
+			restore()
+			if len(boot.HoldPublishTypes) != 0 || len(boot.LoseAnswerKinds) != 0 {
+				t.Error("an ungated setting configured a hook")
+			}
+			var warnings []string
+			for _, record := range recorded.Records() {
+				if record.Level != slog.LevelWarn || !strings.Contains(record.Message, "DISPATCH_TEST_HOOKS") {
+					continue
+				}
+				line := record.Message
+				record.Attrs(func(attr slog.Attr) bool {
+					line += " " + attr.String()
+					return true
+				})
+				warnings = append(warnings, line)
+			}
+			if len(row.want) == 0 {
+				if len(warnings) != 0 {
+					t.Errorf("unset hooks logged warnings: %v", warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("got %d hook warnings, want one: %v", len(warnings), warnings)
+			}
+			line := warnings[0]
+			for _, name := range []string{hold, lose} {
+				if strings.Contains(line, name) != slices.Contains(row.want, name) {
+					t.Errorf("warning %q did not name exactly the configured settings %v", line, row.want)
+				}
+			}
+			if strings.Contains(line, event) || strings.Contains(line, kind) {
+				t.Error("the warning exposed a setting value")
+			}
+		})
+	}
+}

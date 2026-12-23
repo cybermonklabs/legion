@@ -1049,6 +1049,10 @@
   ],
   "elsewhere": [
     {
+      "script": "engine-contract.sh",
+      "needs": "one CASE argument naming a TestEngineContract subtest; Go, Git, Bun, awk and Python 3; LEGION_TEST_PG_DSN naming loopback PostgreSQL with the Dispatch extensions; network access to fetch the pinned listener and grants, or LIVE_RIG_PREBUILT"
+    },
+    {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },

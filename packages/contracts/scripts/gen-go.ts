@@ -258,7 +258,6 @@ import { engineGoOutputs } from "./gen-go-engine";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
-import { renderArchitectEvents } from "./gen-ts-engine-events";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
@@ -843,7 +842,7 @@ const DispatchItemBlocks = ${DISPATCH_ITEM_BLOCKS}
 // GET /api/v1/limits.
 const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 
-// DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
+// DispatchEventTypes lists the recognized event types, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
@@ -2246,11 +2245,6 @@ const outputs = [
     language: "go",
   },
   ...(await engineGoOutputs()),
-  {
-    path: resolve(import.meta.dir, "../src/dispatch-engine-events.generated.ts"),
-    rendered: await renderArchitectEvents(),
-    language: "ts",
-  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.

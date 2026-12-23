@@ -71,6 +71,7 @@
       "pattern": "^rh_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
     },
     "RecordKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
+    "ObligationSourceKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/#-]*$" },
     "TaskKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
     "StepKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$" },
     "AgentKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$" },
@@ -92,6 +93,20 @@
       ]
     },
     "EngineMode": { "enum": ["a1", "a2"] },
+    "EngineSessionState": {
+      "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted"]
+    },
+    "EngineCloseCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["condition", "ref"],
+      "properties": {
+        "condition": {
+          "enum": ["check", "after_merge", "delivery_set", "delivery", "defect", "request"]
+        },
+        "ref": { "$ref": "#/$defs/RecordKey" }
+      }
+    },
     "EngineEventPullRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -704,27 +719,7 @@
           "properties": {
             "holds": { "type": "boolean" },
             "basis_revision": { "type": "integer", "minimum": 0 },
-            "unmet": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["condition", "ref"],
-                "properties": {
-                  "condition": {
-                    "enum": [
-                      "check",
-                      "after_merge",
-                      "delivery_set",
-                      "delivery",
-                      "defect",
-                      "request"
-                    ]
-                  },
-                  "ref": { "$ref": "#/$defs/RecordKey" }
-                }
-              }
-            },
+            "unmet": { "type": "array", "items": { "$ref": "#/$defs/EngineCloseCondition" } },
             "work_record_revision": { "type": "integer", "minimum": 0 },
             "verification_version": { "type": "integer", "minimum": 1 }
           }
@@ -2622,6 +2617,28 @@
         }
       }
     },
+    "DefectReporter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "agent_key"],
+      "properties": {
+        "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
+        "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "session": { "$ref": "#/$defs/SessionKey" },
+            "agent_key": { "$ref": "#/$defs/AgentKey" }
+          },
+          "required": ["session", "agent_key"]
+        },
+        {
+          "properties": { "session": { "type": "null" }, "agent_key": { "type": "null" } },
+          "required": ["session", "agent_key"]
+        }
+      ]
+    },
     "defect.recorded.engine": {
       "type": "object",
       "additionalProperties": false,
@@ -2701,28 +2718,7 @@
             "defect_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "anyOf": [{ "$ref": "#/$defs/TaskKey" }, { "type": "null" }] },
             "check_id": { "anyOf": [{ "$ref": "#/$defs/RecordKey" }, { "type": "null" }] },
-            "reporter": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["session", "agent_key"],
-              "properties": {
-                "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
-                "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
-              },
-              "oneOf": [
-                {
-                  "properties": {
-                    "session": { "$ref": "#/$defs/SessionKey" },
-                    "agent_key": { "$ref": "#/$defs/AgentKey" }
-                  },
-                  "required": ["session", "agent_key"]
-                },
-                {
-                  "properties": { "session": { "type": "null" }, "agent_key": { "type": "null" } },
-                  "required": ["session", "agent_key"]
-                }
-              ]
-            },
+            "reporter": { "$ref": "#/$defs/DefectReporter" },
             "summary": { "type": "string" },
             "evidence_link": { "type": "string", "format": "uri" },
             "state": { "const": "open" },
@@ -2810,28 +2806,7 @@
             "defect_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "anyOf": [{ "$ref": "#/$defs/TaskKey" }, { "type": "null" }] },
             "check_id": { "anyOf": [{ "$ref": "#/$defs/RecordKey" }, { "type": "null" }] },
-            "reporter": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["session", "agent_key"],
-              "properties": {
-                "session": { "anyOf": [{ "$ref": "#/$defs/SessionKey" }, { "type": "null" }] },
-                "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] }
-              },
-              "oneOf": [
-                {
-                  "properties": {
-                    "session": { "$ref": "#/$defs/SessionKey" },
-                    "agent_key": { "$ref": "#/$defs/AgentKey" }
-                  },
-                  "required": ["session", "agent_key"]
-                },
-                {
-                  "properties": { "session": { "type": "null" }, "agent_key": { "type": "null" } },
-                  "required": ["session", "agent_key"]
-                }
-              ]
-            },
+            "reporter": { "$ref": "#/$defs/DefectReporter" },
             "summary": { "type": "string" },
             "evidence_link": { "type": "string", "format": "uri" },
             "state": { "const": "withdrawn" },
@@ -2986,9 +2961,7 @@
             "session_attempt": { "$ref": "#/$defs/UUID" },
             "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
             "role": { "$ref": "#/$defs/RoleKey" },
-            "state": {
-              "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted", "stalled"]
-            },
+            "state": { "$ref": "#/$defs/EngineSessionState" },
             "cause": {
               "enum": [
                 "starting",
@@ -3008,7 +2981,9 @@
                 "keyed_session_lost"
               ]
             }
-          }
+          },
+          "if": { "properties": { "cause": { "const": "stalled" } } },
+          "then": { "properties": { "state": { "const": "ended" } } }
         }
       }
     },
@@ -3618,7 +3593,7 @@
               ]
             },
             "source_kind": { "$ref": "#/$defs/RecordKey" },
-            "source_id": { "$ref": "#/$defs/RecordKey" },
+            "source_id": { "$ref": "#/$defs/ObligationSourceKey" },
             "subject_issue": { "anyOf": [{ "$ref": "#/$defs/IssueKey" }, { "type": "null" }] }
           }
         }
@@ -3796,7 +3771,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["authority_epoch"],
-      "properties": { "authority_epoch": { "type": "integer", "minimum": 0 } }
+      "properties": { "authority_epoch": { "type": "integer", "minimum": 1 } }
     },
     "EngineRequestAdmissionGrantResult": {
       "type": "object",
@@ -3941,6 +3916,18 @@
       "properties": {
         "mode": { "$ref": "#/$defs/EngineMode" },
         "mode_epoch": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EngineRequestCloseBasisUnmetResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unmet"],
+      "properties": {
+        "unmet": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/EngineCloseCondition" }
+        }
       }
     },
     "EngineRequestPlanCannotRunResult": {
@@ -4351,6 +4338,12 @@
             },
             "current_revision": { "type": "integer", "minimum": 0 },
             "result": { "type": "null" }
+          },
+          "not": {
+            "properties": {
+              "request_kind": { "const": "work_decision" },
+              "reason": { "const": "close_basis_unmet" }
+            }
           }
         },
         {
@@ -4371,6 +4364,26 @@
             "reason": { "const": "plan_cannot_run" },
             "current_revision": { "type": "integer", "minimum": 0 },
             "result": { "$ref": "#/$defs/EngineRequestPlanCannotRunResult" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "request_id",
+            "request_kind",
+            "answer",
+            "reason",
+            "current_revision",
+            "result"
+          ],
+          "properties": {
+            "request_id": { "$ref": "#/$defs/UUID" },
+            "request_kind": { "const": "work_decision" },
+            "answer": { "const": "refused" },
+            "reason": { "const": "close_basis_unmet" },
+            "current_revision": { "type": "integer", "minimum": 0 },
+            "result": { "$ref": "#/$defs/EngineRequestCloseBasisUnmetResult" }
           }
         },
         {
@@ -4480,6 +4493,13 @@
                 "mode_disposition",
                 "mode_drained"
               ]
+            }
+          },
+          "not": {
+            "required": ["request_kind", "reason"],
+            "properties": {
+              "request_kind": { "const": "work_decision" },
+              "reason": { "const": "close_basis_unmet" }
             }
           }
         }

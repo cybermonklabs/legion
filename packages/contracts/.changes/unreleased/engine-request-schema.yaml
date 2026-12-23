@@ -1,0 +1,5 @@
+kind: Added
+body: JSON Schema defines engine requests and read responses. HTTP answers use the same shape as request.answered events.
+time: 2026-12-23T03:53:30Z
+custom:
+    Issue: INFRA-3570
