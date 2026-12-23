@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // The R2 rows of scripts/e2e/upgrade-row.sh: a Send written before a restart (cases T, B0, B1, B2
-// and B3), and a Send no restart decides (cases TW, TC, TG, VB and VG). Subcommands:
+// and B3), and a Send no restart decides (cases TW, TL, TG, VB and VG). Subcommands:
 //   dispatch-proxy  a proxy in front of Dispatch for one case (lib/served-rows-dispatch-proxy.ts),
 //                   which the case's claude-envoy reaches through DISPATCH_URL, with a control port
 //                   that holds a route's posts at the request, and sends on or drops what it holds
@@ -252,24 +252,27 @@ export function untoldVerdict(facts: ReceiptFacts): string {
  *  the run gives its listener and Dispatch short session windows (`session-windows.json`). */
 export const SEND_CASES: Record<string, { readonly endsSession: boolean }> = {
   TW: { endsSession: false },
-  TC: { endsSession: true },
+  TL: { endsSession: false },
   TG: { endsSession: true },
   VB: { endsSession: false },
   VG: { endsSession: true },
 };
 
 /** The gate each judged Send of those cases makes, by `<case>/<label>`. */
-export const SEND_GATES: Record<string, "held-off" | "held-off-gone" | "gone" | "bound"> = {
+export const SEND_GATES: Record<string, "held-off" | "kept" | "late" | "gone" | "bound"> = {
   "TW/W": "held-off",
-  "TC/W": "held-off-gone",
+  "TW/A": "kept",
+  "TL/W": "late",
   "TG/S": "gone",
   "VG/S": "gone",
   "VB/B": "bound",
 };
 
 // The lines the spec's reply table gives an attempt, which the card's rule over Dispatch's stored
-// fields must read: the undecided input's held line, and the taken status whose transcript record
-// is not saved yet.
+// fields must read: the waiting line, the undecided input's held line, and the taken status whose
+// transcript record is not saved yet.
+export const WAITING_LINE =
+  "Waiting for the session to confirm a transcript write or store a reply.";
 export const UNDECIDED_LINE =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
 export const TAKEN_UNSAVED_LINE =
@@ -277,11 +280,17 @@ export const TAKEN_UNSAVED_LINE =
 /** The released bridge's answer of a line whose step ended before Claude Code echoed it (its
  *  `errNotTaken`): the words the run reads off the real bridge, not claude-envoy's copy of them. */
 export const RELEASED_NOT_TAKEN = "Claude Code ended the step without taking the delivery";
-/** claude-envoy's words for a mod request that never left the link's queue
- *  (`ModRequestNotSentError`), which its relay logs with each frame it fails: in a terminal
- *  session the admission's read of the mod's state (`session.state`), which comes before the
- *  accept. */
-const NOT_SENT = / was not sent before its \d+ ms timeout$/;
+/** The cause claude-envoy gives when its terminal admission's read of the mod's state
+ *  (`session.state`), which comes before the accept, never left the mod link's queue
+ *  (`ModRequestNotSentError`): the relay logs it with each offer of a frame that read failed. */
+const ADMISSION_READ_FAILED = /session\.state was not sent/;
+/** The offers a Send of a terminal session must be held off through while its mod polls no more:
+ *  past the third, at which a relay that counts them as failures gives the frame up
+ *  (`RELAY_ATTEMPTS_BEFORE_FAILED`). */
+export const HELD_OFF_OFFERS = 3;
+/** How long after an attempt Dispatch takes its first accept with no late reason
+ *  (`DeliveryAcceptWindow`, packages/contracts). */
+export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
 /** How long the mod's poll is held (`MOD_POLL_HOLD_MS`, packages/claude-envoy/hooks/mod-protocol.ts):
  *  a Send later than this after Claude Code stops finds no poll to go to. */
 export const MOD_POLL_HOLD_MS = 5_000;
@@ -319,7 +328,7 @@ export type SendFacts = {
   /** When each main model request whose newest user text carries the Send came. */
   requests: number[];
   /** The transcript's user rows that carry the Send. */
-  rows: { timestamp?: string; carriedAs: string }[];
+  rows: { timestamp?: string; carriedAs: string; text?: string }[];
   /** What the driver sampled of Claude Code and the claude-envoy server (sample-procs). */
   procs: ProcSample[];
   /** The listener's and Dispatch's session windows as each ran (session-windows.json). */
@@ -342,10 +351,15 @@ function cardOf(facts: SendFacts, read: AttemptRead | undefined): CardRead | str
   return facts.card(read.delivery, !read.listed);
 }
 
-/** The error the servers' relays logged with each frame they failed, in order. */
+/** The cause the servers' relays logged with each offer of a frame that failed, in order: today's
+ *  failure of a frame, or the wait of one for a mod that did not answer the admission read. */
 function failures(stderr: string[]): string[] {
   return stderr.flatMap((line) => {
-    const error = /consumer delivery: frame \d+ failed.*? — (.*)$/.exec(line)?.[1];
+    const error =
+      /consumer delivery: frame \d+ failed.*? — (.*)$/.exec(line)?.[1] ??
+      /frame \d+ waits for Claude Code's mod, which did not answer the admission read; it comes again — (.*)$/.exec(
+        line
+      )?.[1];
     return error === undefined ? [] : [error];
   });
 }
@@ -449,107 +463,222 @@ function takenReason(body: string | undefined): unknown {
   }
 }
 
-/** The Send of a terminal session whose mod polls no more: Claude Code stopped by its pid past the
- *  mod's held poll, then the Send. A terminal session admits a person's Send only once it has read
- *  the mod's state (`admitTerminal`), so each offer fails at that read, before the accept, and the
- *  frame comes again: through the stop Dispatch holds the attempt unaccepted, with no handoff
- *  record, and the card reads it sent. Where Claude Code then continues (`gone` false), the next
- *  offer is accepted once and the Send goes on: one accept, one model request, one row of it and
- *  one receipt. Where the stopped Claude Code is killed instead, by the same pid with the server
- *  below it (`gone`), the session goes, and past Dispatch's gone deadline the attempt is still
- *  one no session accepted, which the card reads sent. */
-function heldOffVerdict(f: SendFacts, gone: boolean): SendJudgement {
+/** Why Claude Code was not held as the terminal cases need between the Send and the continue:
+ *  stopped past the mod's held poll before the Send, stopped throughout, with the server below it
+ *  alive. */
+function stopUnheld(f: SendFacts): string | undefined {
   const stoppedAt = stamp(f.driven.stoppedAt);
   const sentAt = stamp(f.driven.sentAt);
-  const endAt = stamp(gone ? f.driven.killedAt : f.driven.continuedAt);
+  const continuedAt = stamp(f.driven.continuedAt);
+  if (stoppedAt === undefined || sentAt === undefined || continuedAt === undefined)
+    return "no stop, Send or continue of Claude Code was recorded";
+  if (sentAt - stoppedAt <= MOD_POLL_HOLD_MS)
+    return `the Send went ${sentAt - stoppedAt} ms after Claude Code stopped, within the mod's held poll (${MOD_POLL_HOLD_MS} ms)`;
+  return (
+    heldThroughout(f.procs, "claude", sentAt, continuedAt, true) ??
+    heldThroughout(f.procs, "server", sentAt, continuedAt, false)
+  );
+}
+
+/** The Send of a terminal session whose mod polls no more: Claude Code stopped by its pid past the
+ *  mod's held poll, then the Send. A terminal session admits a person's Send only once it has read
+ *  the mod's state (`admitTerminal`), so each offer fails at that read, before the accept: through
+ *  `HELD_OFF_OFFERS` offers Dispatch holds the attempt unaccepted, with no handoff record, and the
+ *  card reads it sent. Once Claude Code continues, the next offer is accepted once and the Send
+ *  goes on: one accept, one model request, one row of it and one receipt. */
+function heldOffVerdict(f: SendFacts): SendJudgement {
+  const continuedAt = stamp(f.driven.continuedAt);
   const errors = failures(f.stderr);
-  const notSent = errors.filter((error) => NOT_SENT.test(error));
-  const read = gone ? f.reads.gone : f.reads.stopped;
+  const offers = errors.filter((error) => ADMISSION_READ_FAILED.test(error)).length;
+  const read = f.reads.stopped;
   const card = cardOf(f, read);
-  const horizon = gone ? shortHorizon(f.windows, f.driven) : undefined;
-  const ofStop = (post: Post) => ok(post) && endAt !== undefined && post.at <= endAt;
+  const ofStop = (post: Post) => ok(post) && continuedAt !== undefined && post.at <= continuedAt;
   const facts: Record<string, unknown> = {
-    stoppedAt,
-    sentAt,
-    [gone ? "killedAt" : "continuedAt"]: endAt ?? null,
-    ...(gone ? { goneAt: stamp(f.driven.goneAt) ?? null, horizon: horizon ?? "in force" } : {}),
+    stoppedAt: stamp(f.driven.stoppedAt) ?? null,
+    sentAt: stamp(f.driven.sentAt) ?? null,
+    continuedAt: continuedAt ?? null,
     errorKinds: errors,
-    offersFailedNotSent: notSent.length,
+    offersFailedAtTheAdmissionRead: offers,
     acceptsDuringStop: f.posts.accept.filter(ofStop).length,
     handoffRecordsDuringStop: f.posts.handoffs.filter(ofStop).length,
     read: read ?? null,
     card,
-    ...(gone
-      ? {}
-      : {
-          afterContinue: {
-            accepts: f.posts.accept.filter(ok).length,
-            modelRequests: f.requests.length,
-            transcriptRows: f.rows,
-            receipts: f.posts.receipts.filter(ok).length,
-            replies: f.posts.replies.filter(ok).length,
-            latest: f.deliveries.at(-1) ?? null,
-          },
-        }),
+    afterContinue: {
+      accepts: f.posts.accept.filter(ok).length,
+      modelRequests: f.requests.length,
+      transcriptRows: f.rows,
+      receipts: f.posts.receipts.filter(ok).length,
+      replies: f.posts.replies.filter(ok).length,
+      latest: f.deliveries.at(-1) ?? null,
+    },
   };
-  if (stoppedAt === undefined || sentAt === undefined || endAt === undefined)
-    return {
-      verdict: `UNSTAGED: no stop, Send or ${gone ? "kill" : "continue"} of Claude Code was recorded`,
-      facts,
-    };
-  if (sentAt - stoppedAt <= MOD_POLL_HOLD_MS)
-    return {
-      verdict: `UNSTAGED: the Send went ${sentAt - stoppedAt} ms after Claude Code stopped, within the mod's held poll (${MOD_POLL_HOLD_MS} ms)`,
-      facts,
-    };
-  const held =
-    heldThroughout(f.procs, "claude", sentAt, endAt, true) ??
-    heldThroughout(f.procs, "server", sentAt, endAt, false);
-  if (held) return { verdict: `UNSTAGED: ${held}`, facts };
-  if (horizon) return { verdict: `UNSTAGED: ${horizon}`, facts };
+  const unheld = stopUnheld(f);
+  if (unheld !== undefined || continuedAt === undefined)
+    return { verdict: `UNSTAGED: ${unheld ?? "no continue was recorded"}`, facts };
+  const sentAt = stamp(f.driven.sentAt) ?? continuedAt;
   const faults: string[] = [];
-  if (notSent.length < 2)
-    faults.push(`${notSent.length} offer(s) failed at a mod request not sent, not two`);
+  if (offers < HELD_OFF_OFFERS)
+    faults.push(
+      `${offers} offer(s) failed at the admission's read of the mod's state, not ${HELD_OFF_OFFERS}`
+    );
   const accepts = f.posts.accept.filter(ofStop).length;
   if (accepts > 0) faults.push(`${accepts} accept(s) while Claude Code was stopped`);
   const records = f.posts.handoffs.filter(ofStop).length;
   if (records > 0) faults.push(`${records} handoff record(s) while Claude Code was stopped`);
-  const beyond = beyondUnaccepted(f.watch.filter((each) => each.at >= sentAt && each.at <= endAt));
+  const beyond = beyondUnaccepted(
+    f.watch.filter((each) => each.at >= sentAt && each.at <= continuedAt)
+  );
   if (beyond.length > 0)
     faults.push(`while Claude Code was stopped Dispatch stored ${beyond.join(", ")}`);
-  if (read?.listed !== !gone)
-    faults.push(
-      `Dispatch ${read?.listed ? "still listed" : "did not list"} the session at the read`
-    );
-  if (gone && read !== undefined) {
-    const after = beyondUnaccepted([read]);
-    if (after.length > 0) faults.push(`past the gone deadline Dispatch stored ${after.join(", ")}`);
-  }
+  if (read?.listed !== true) faults.push("Dispatch did not list the session at the stopped read");
   if (typeof card === "string") faults.push(card);
   else if (card.outcome !== "sent" || card.lines.length > 0)
     faults.push(`the card reads ${card.outcome} ${JSON.stringify(card.lines)}, not sent`);
-  const early = f.requests.filter((t) => t <= endAt).length;
+  const early = f.requests.filter((t) => t <= continuedAt).length;
   if (early > 0) faults.push(`${early} model request(s) carried it while Claude Code was stopped`);
-  if (gone) {
-    if (f.requests.length > 0) faults.push(`${f.requests.length} model request(s) carried it`);
-  } else {
-    const accepted = f.posts.accept.filter(ok).length;
-    if (accepted !== 1) faults.push(`${accepted} accepts in all, not one`);
-    if (f.requests.length !== 1)
-      faults.push(`${f.requests.length} model request(s) carried it, not one`);
-    if (f.rows.length !== 1 || f.rows[0]?.carriedAs !== "own")
-      faults.push(`${f.rows.length} transcript row(s) of it, not its one own row`);
-    if (f.deliveries.at(-1)?.write_receipt !== "written")
-      faults.push(`no written receipt (${String(f.deliveries.at(-1)?.write_receipt ?? "none")})`);
-    const receipts = f.posts.receipts.filter(ok).length;
-    if (receipts !== 1) faults.push(`the receipt posted ${receipts} times`);
-    const replies = f.posts.replies.filter(ok).length;
-    if (replies > 0) faults.push(`${replies} reply post(s)`);
-  }
+  const accepted = f.posts.accept.filter(ok).length;
+  if (accepted !== 1) faults.push(`${accepted} accepts in all, not one`);
+  if (f.requests.length !== 1)
+    faults.push(`${f.requests.length} model request(s) carried it, not one`);
+  if (f.rows.length !== 1 || f.rows[0]?.carriedAs !== "own")
+    faults.push(`${f.rows.length} transcript row(s) of it, not its one own row`);
+  if (f.deliveries.at(-1)?.write_receipt !== "written")
+    faults.push(`no written receipt (${String(f.deliveries.at(-1)?.write_receipt ?? "none")})`);
+  const receipts = f.posts.receipts.filter(ok).length;
+  if (receipts !== 1) faults.push(`the receipt posted ${receipts} times`);
+  const replies = f.posts.replies.filter(ok).length;
+  if (replies > 0) faults.push(`${replies} reply post(s)`);
   return {
     verdict: faults.length === 0 ? "PASS" : `HELD-OFF GATE: ${faults.join("; ")}`,
     facts,
   };
+}
+
+/** A Send of the same terminal session accepted, recorded and written before the mod went silent,
+ *  its write receipt held at the case's proxy from before the stop: through the stop it keeps its
+ *  handoff record and a pending receipt, so the card reads the waiting line while the session
+ *  lives; once Claude Code continues and the hold ends, its written receipt lands. */
+function keptVerdict(f: SendFacts): SendJudgement {
+  const stoppedAt = stamp(f.driven.stoppedAt);
+  const read = f.reads.stopped;
+  const delivery = read?.delivery;
+  const card = cardOf(f, read);
+  const facts: Record<string, unknown> = {
+    heldAt: stamp(f.driven.keptHeldAt) ?? null,
+    stoppedAt: stoppedAt ?? null,
+    read: read ?? null,
+    card,
+    receipts: f.posts.receipts.filter(ok).length,
+    latest: f.deliveries.at(-1) ?? null,
+  };
+  const unheld = stopUnheld(f);
+  if (unheld !== undefined) return { verdict: `UNSTAGED: ${unheld}`, facts };
+  if (
+    stoppedAt === undefined ||
+    !f.proxied.some(
+      (each) =>
+        each.path.endsWith("/write-receipts") &&
+        each.heldAt !== undefined &&
+        each.heldAt < stoppedAt
+    )
+  )
+    return {
+      verdict: "UNSTAGED: the proxy held no write receipt of it before Claude Code stopped",
+      facts,
+    };
+  const faults: string[] = [];
+  if (delivery?.handoff !== "recorded" || typeof delivery?.handed_over_at !== "string")
+    faults.push(
+      `at the stopped read Dispatch stored handoff ${String(delivery?.handoff ?? "none")}, handed_over_at ${String(delivery?.handed_over_at ?? "none")}, not its record`
+    );
+  if (delivery !== undefined) {
+    const beyond = beyondWaiting([read as AttemptRead]);
+    if (beyond.length > 0) faults.push(`at the stopped read Dispatch stored ${beyond.join(", ")}`);
+  }
+  if (read?.listed !== true) faults.push("Dispatch did not list the session at the stopped read");
+  if (typeof card === "string") faults.push(card);
+  else if (card.outcome !== "pending" || card.lines[0] !== WAITING_LINE)
+    faults.push(
+      `the card reads ${card.outcome} ${JSON.stringify(card.lines)}, not the waiting line`
+    );
+  if (f.deliveries.at(-1)?.write_receipt !== "written")
+    faults.push(
+      `no written receipt after the continue (${String(f.deliveries.at(-1)?.write_receipt ?? "none")})`
+    );
+  if (f.requests.length !== 1)
+    faults.push(`${f.requests.length} model request(s) carried it, not one`);
+  return { verdict: faults.length === 0 ? "PASS" : `KEPT GATE: ${faults.join("; ")}`, facts };
+}
+
+/** The Send of a terminal session whose mod polls no more for longer than Dispatch's minute of a
+ *  first accept (`DELIVERY_ACCEPT_WINDOW_MS`): Claude Code stopped past the mod's held poll, then
+ *  the Send, through at least `HELD_OFF_OFFERS` offers that each fail at the admission's read of the
+ *  mod's state. Once Claude Code continues, the next offer's accept comes past the minute, which a
+ *  terminal session states no late reason for, so Dispatch refuses it stale, and the Send reaches
+ *  Claude Code once as a card, never its own turn and never the notice of a frame not shown, while
+ *  Dispatch keeps it unaccepted and its card reads it sent. */
+function lateVerdict(f: SendFacts): SendJudgement {
+  const sentAt = stamp(f.driven.sentAt);
+  const continuedAt = stamp(f.driven.continuedAt);
+  const errors = failures(f.stderr);
+  const offers = errors.filter((error) => ADMISSION_READ_FAILED.test(error)).length;
+  const read = f.reads.late;
+  const card = cardOf(f, read);
+  const facts: Record<string, unknown> = {
+    stoppedAt: stamp(f.driven.stoppedAt) ?? null,
+    sentAt: sentAt ?? null,
+    continuedAt: continuedAt ?? null,
+    errorKinds: errors,
+    offersFailedAtTheAdmissionRead: offers,
+    accepts: f.posts.accept,
+    handoffRecords: f.posts.handoffs.filter(ok).length,
+    modelRequests: f.requests,
+    transcriptRows: f.rows,
+    read: read ?? null,
+    card,
+  };
+  const unheld = stopUnheld(f);
+  if (unheld !== undefined || sentAt === undefined || continuedAt === undefined)
+    return { verdict: `UNSTAGED: ${unheld ?? "no Send or continue was recorded"}`, facts };
+  if (continuedAt - sentAt <= DELIVERY_ACCEPT_WINDOW_MS)
+    return {
+      verdict: `UNSTAGED: Claude Code continued ${continuedAt - sentAt} ms after the Send, within Dispatch's minute of a first accept`,
+      facts,
+    };
+  const faults: string[] = [];
+  if (offers < HELD_OFF_OFFERS)
+    faults.push(
+      `${offers} offer(s) failed at the admission's read of the mod's state, not ${HELD_OFF_OFFERS}`
+    );
+  const accepted = f.posts.accept.filter(ok).length;
+  if (accepted > 0) faults.push(`${accepted} accept(s) Dispatch took`);
+  if (!f.posts.accept.some((post) => post.status === 409 && post.at >= continuedAt))
+    faults.push("no accept after the continue that Dispatch refused");
+  const records = f.posts.handoffs.filter(ok).length;
+  if (records > 0) faults.push(`${records} handoff record(s)`);
+  const early = f.requests.filter((t) => t <= continuedAt).length;
+  if (early > 0) faults.push(`${early} model request(s) carried it while Claude Code was stopped`);
+  if (f.requests.length !== 1)
+    faults.push(`${f.requests.length} model request(s) carried it, not one`);
+  const cards = f.rows.filter(
+    (row) => row.carriedAs === "card" && row.text?.includes("message not shown") !== true
+  );
+  if (f.rows.length !== 1 || cards.length !== 1)
+    faults.push(
+      `${f.rows.length} transcript row(s) of it (${f.rows.map((row) => row.carriedAs).join(", ") || "none"}), not one card of it`
+    );
+  if (read !== undefined) {
+    const beyond = beyondUnaccepted([read]);
+    if (beyond.length > 0) faults.push(`after the card Dispatch stored ${beyond.join(", ")}`);
+  }
+  if (read?.listed !== true)
+    faults.push("Dispatch did not list the session at the read after the card");
+  if (typeof card === "string") faults.push(card);
+  else if (card.outcome !== "sent" || card.lines.length > 0)
+    faults.push(`the card reads ${card.outcome} ${JSON.stringify(card.lines)}, not sent`);
+  const replies = f.posts.replies.filter(ok).length;
+  if (replies > 0) faults.push(`${replies} reply post(s)`);
+  return { verdict: faults.length === 0 ? "PASS" : `LATE GATE: ${faults.join("; ")}`, facts };
 }
 
 /** A Send handed over, its session then ended for real before any receipt: the case's Dispatch
@@ -707,9 +836,11 @@ function boundVerdict(f: SendFacts): SendJudgement {
 export function sendVerdict(key: string, facts: SendFacts): SendJudgement {
   switch (SEND_GATES[key]) {
     case "held-off":
-      return heldOffVerdict(facts, false);
-    case "held-off-gone":
-      return heldOffVerdict(facts, true);
+      return heldOffVerdict(facts);
+    case "kept":
+      return keptVerdict(facts);
+    case "late":
+      return lateVerdict(facts);
     case "gone":
       return goneVerdict(facts);
     case "bound":

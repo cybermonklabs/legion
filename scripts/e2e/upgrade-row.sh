@@ -63,19 +63,21 @@
 #   B3 as B0, upgraded: S1's row is taken by its words and its write saved, and
 #      the restart, while the case's Dispatch proxy holds S1's write receipt, starts this checkout's
 #      claude-bridge, which takes receipts; S1 is judged by the receipt gate (run_case_B3).
-#   TW as T with no restart: Claude Code stopped by its pid past the mod's held poll, then W; each
-#      offer fails at the admission's read of the mod's state, before the accept, so through two
-#      offers W stays unaccepted with no handoff record and reads sent; then Claude Code continues
-#      and W is accepted once and runs once (run_case_TW).
-#   TC as TW, the stopped Claude Code then killed by the same pid after two offers, so the session
-#      goes with W still unaccepted (run_case_TC).
+#   TW as T with no restart: A accepted and written while the case's proxy holds its write receipt,
+#      then Claude Code stopped by its pid past the mod's held poll, and W sent; each offer of W
+#      fails at the admission's read of the mod's state, before the accept. About 30 s on, past the
+#      third offer and inside Dispatch's minute of a first accept, Claude Code continues: W is
+#      accepted once and runs once, and A, which kept its handoff record and the waiting line
+#      through the stop, gets its receipt (run_case_TW).
+#   TL as TW without A, Claude Code held stopped about 90 s, past that minute: once it continues,
+#      Dispatch refuses W's accept as stale and W reaches Claude Code once as a card (run_case_TL).
 #   TG as T with no restart: S handed over and written, Claude Code killed while the case's proxy
 #      holds S's write receipt, so the session goes with S's handoff recorded (run_case_TG).
 #   VG as TG on B0's rig: the released bridge writes S, and that bridge is killed (run_case_VG).
 #   VB on B0's rig: B held by the released bridge behind F's held turn past B's bound, so B's
 #      cannot-tell posts while its write is open; F's release lets the bridge answer B taken, and
 #      the plugin posts the taken status (run_case_VB).
-#   TC, TG and VG end their session for real, so the listener and Dispatch run with short session
+#   TG and VG end their session for real, so the listener and Dispatch run with short session
 #      windows, and no daemon case runs beside them.
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1); in T, B1 and B2, the
@@ -85,7 +87,7 @@
 #
 # Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
 # of main's merge base with HEAD; for B0, B1, B2, B3, VB and VG, a checkout whose claude-bridge
-# takes no receipts and names no attempt rows; T, TW, TC and TG need none), UPGRADE_ROW_LEGACY_TGZ (a
+# takes no receipts and names no attempt rows; T, TW, TL and TG need none), UPGRADE_ROW_LEGACY_TGZ (a
 # published claude-envoy package held to its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2
 # for F), UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read
 # only where no tmux is on PATH),
@@ -224,10 +226,10 @@ for name in "${wanted[@]}"; do
       ! grep -q -s -E 'LEGION_CLAUDE_INBOX_(RECEIPTS|ATTEMPT_ROWS)' "$old_root"/packages/daemon/internal/claudebridge/*.go ||
         fail "case $name needs a claude-bridge that takes no receipts and names no attempt rows; the one at UPGRADE_ROW_OLD_ROOT names LEGION_CLAUDE_INBOX_RECEIPTS or LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
       ;;
-    T | TW | TC | TG) ;;
-    *) fail "'$name' is no case; the cases are A, B0, B1, B2, B3, C, D, E, F, M, N, O, P, R, T, TC, TG, TW, VB, VG and W" ;;
+    T | TW | TL | TG) ;;
+    *) fail "'$name' is no case; the cases are A, B0, B1, B2, B3, C, D, E, F, M, N, O, P, R, T, TG, TL, TW, VB, VG and W" ;;
   esac
-  case $name in TC | TG | VG) ends_session=1 ;; esac
+  case $name in TG | VG) ends_session=1 ;; esac
   package=
   case $name in A | M | P | R | W) package=7.3.0 ;; E) package=8.3.3 ;; F) package=9.0.2 ;; esac
   [ -z "$package" ] || [ "$legacy_version" = "$package" ] ||
@@ -237,7 +239,7 @@ if [ -n "$ends_session" ]; then
   for name in "${wanted[@]}"; do
     case $name in
       A | C | D | E | F | M | N | O | P | R | W)
-        fail "case $name runs a daemon's pane, whose server beats too seldom for the short session windows cases TC, TG and VG run under; run those cases apart from it"
+        fail "case $name runs a daemon's pane, whose server beats too seldom for the short session windows cases TG and VG run under; run those cases apart from it"
         ;;
     esac
   done
@@ -322,7 +324,7 @@ provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs
 )
 dispatch_identity_start
 listener_port='' dispatch_port=''
-# A case that ends its session for real (TC, TG, VG) reads what Dispatch's own gone deadline leaves
+# A case that ends its session for real (TG, VG) reads what Dispatch's own gone deadline leaves
 # of its Send, so the listener and Dispatch take the session windows claude-served-rows.sh gives
 # them: a session that beats every second, as each R2 case's server does (ENVOY_HEARTBEAT_MS),
 # reads live, gone 30 s after its last beat, and Dispatch's gone deadline is that horizon. The
@@ -1520,11 +1522,11 @@ run_case_B3() {
 }
 
 # ---- the R2 cases of a Send no restart decides ------------------------------------------------------
-# TW, TC and TG run on T's rig, and VB and VG on B0's, each with no restart. Each case's judged Send
+# TW, TL and TG run on T's rig, and VB and VG on B0's, each with no restart. Each case's judged Send
 # is read by its gate in upgrade-row-r2.ts (SEND_GATES): Dispatch's record of it, read through the
 # case (watch-attempt) and at named points (snapshot), and the card's own rule over those reads;
 # Dispatch's log of the session's posts of it, and the case's proxy's exchanges; and what the driver
-# recorded (facts.json) and the servers' stderr. TC, TG and VG end their session for real, so
+# recorded (facts.json) and the servers' stderr. TG and VG end their session for real, so
 # Dispatch's own gone deadline decides what the Send reads, under the short session windows the run
 # gives its listener and Dispatch for them.
 now_ms() { date +%s%3N; }
@@ -1588,7 +1590,7 @@ past_gone_deadline() {
   [ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
 }
 
-# ---- cases TW and TC: a terminal session whose mod polls no more ------------------------------------
+# ---- cases TW and TL: a terminal session whose mod polls no more ------------------------------------
 stopped_state() {
   case $(proc_stat_field "$1" 3 state) in T | t) return 0 ;; esac
   return 1
@@ -1622,48 +1624,55 @@ stop_mod() {
   sample_procs claude "$claude_pid" "${started_at[$claude_pid]}" server "$server_pid" "${server#* }"
   sleep 4.5
 }
-# not_sent_count prints how many frames the case's server's relay logged failed because their mod
-# request never left the link's queue: one line each, as the server also logs the failure itself.
-not_sent_count() {
-  local count
-  count=$(grep -c 'consumer delivery: frame [0-9]* failed.* was not sent before its [0-9]* ms timeout$' "$cev/plugin-stderr-$server_pid.log" 2>/dev/null) || true
-  printf '%s\n' "${count:-0}"
-}
-# await_not_sent COUNT SECONDS waits, reading every 0.1 s, for the COUNTth such failure; the next
-# offer comes only after the listener's nak delay, at least a second later.
-await_not_sent() {
-  local deadline=$((SECONDS + $2))
-  until [ "$(not_sent_count)" -ge "$1" ]; do
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      note "NOTE: ${2}s passed and $(not_sent_count) of $1 offers failed not sent"
-      return 1
-    fi
-    sleep 0.1
-  done
-}
-# unpolled_send LABEL: the Send of TW and TC, past the mod's held poll.
+# unpolled_send LABEL: the Send of TW and TL, past the mod's held poll.
 unpolled_send() {
   local tok
   tok=$(token_of "$case_name" "$1")
-  fact sentAt "$(now_ms)"
+  sent_at=$(now_ms)
+  fact sentAt "$sent_at"
   send_now "$(spec "$1" "$tok" "Upgrade row case $case_name, Send $1, sent once the mod polls no more: reply with $tok." "$session")" "$1"
   watch_attempt "$1" "$(jq -r .id "$cev/sends/$1.json")"
 }
-# TW: through two offers the Send stays unaccepted, with no handoff record, and the card reads it
-# sent; then Claude Code continues, by the same pid, and the next offer is accepted once and the Send
-# runs once, with one receipt.
+# hold_stopped SECONDS keeps Claude Code stopped until SECONDS after the Send; continue_mod then
+# continues it by the same pid.
+hold_stopped() {
+  local left=$((sent_at + $1 * 1000 - $(now_ms)))
+  [ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
+}
+continue_mod() {
+  fact continuedAt "$(now_ms)"
+  freeze_if "$claude_pid" "${started_at[$claude_pid]}" CONT || fail "the terminal's Claude Code $claude_pid could not be continued"
+}
+# TW: A is accepted, handed over and written while the case's proxy holds its write receipt; then
+# Claude Code stops, and W is held off at the admission's read of the mod's state for about 30 s,
+# past the third offer and inside Dispatch's minute of a first accept. Once Claude Code continues,
+# W is accepted once and runs once, and A's held receipt is sent on.
 run_case_TW() {
-  local id
+  local a aid id
   terminal_case TW held
   anchor A0
+  hold_receipts
+  a=$(token_of "$case_name" A)
+  send_now "$(spec A "$a" "Upgrade row case $case_name, Send A, written before the mod polls no more: reply with $a." "$session")" A
+  aid=$(jq -r .id "$cev/sends/A.json")
+  watch_attempt A "$aid"
+  until_true 180 "the case's Dispatch proxy to hold A's write receipt" held_receipt_of "$aid"
+  fact keptHeldAt "$(now_ms)"
+  until_true 180 "the stand-in to answer A" answered "$a"
+  until_true 120 "the claim to be at rest after A" at_rest
   stop_mod
   unpolled_send W
   id=$(jq -r .id "$cev/sends/W.json")
-  await_not_sent 2 150 || true
+  hold_stopped 28
+  snapshot A "$aid" stopped
   snapshot W "$id" stopped
-  fact continuedAt "$(now_ms)"
-  freeze_if "$claude_pid" "${started_at[$claude_pid]}" CONT || fail "the terminal's Claude Code $claude_pid could not be continued"
+  continue_mod
+  jq -cn --arg rule "$receipt_rule" '{rule: $rule}' |
+    curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/forward" >/dev/null ||
+    fail "the case's Dispatch proxy did not send A's held receipt on"
+  receipt_rule=''
   soft_wait 120 "W's write receipt after Claude Code continued" latest_is "$id" '.write_receipt == "written"' || true
+  soft_wait 60 "A's write receipt after its hold ended" latest_is "$aid" '.write_receipt == "written"' || true
   quiet 30 180
   end_watchers
   r2_collect
@@ -1671,22 +1680,25 @@ run_case_TW() {
   stop_pid "$case_proxy_pid"
   term kill-server >/dev/null 2>&1 || true
 }
-# TC: as TW for two offers, then the stopped Claude Code is killed by the same pid, with the server
-# below it, as the second offer's frame fails, so the session goes with the Send still unaccepted,
-# and past Dispatch's gone deadline it is read again.
-run_case_TC() {
+# TL: as TW without A, Claude Code held stopped about 90 s, past Dispatch's minute of a first accept;
+# once it continues, W's accept is refused stale and W reaches Claude Code once as a card, after
+# which Dispatch's record of it is read again.
+run_case_TL() {
   local id
-  terminal_case TC held
+  terminal_case TL held
   anchor A0
   stop_mod
   unpolled_send W
   id=$(jq -r .id "$cev/sends/W.json")
-  await_not_sent 2 150 || true
-  end_session terminal_kill
-  past_gone_deadline
-  snapshot W "$id" gone
+  hold_stopped 90
+  snapshot W "$id" stopped
+  continue_mod
+  soft_wait 120 "a model request carrying W after Claude Code continued" requested "$(token_of "$case_name" W)" || true
+  quiet 30 180
+  snapshot W "$id" late
   end_watchers
   r2_collect
+  terminal_kill
   stop_pid "$case_proxy_pid"
   term kill-server >/dev/null 2>&1 || true
 }
