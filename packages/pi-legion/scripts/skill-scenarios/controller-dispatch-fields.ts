@@ -172,6 +172,13 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"]]),
+    fields: exclusions([
+      "first_handling",
+      "the listener's first-handling proof for this attempt, a machine token, not person-written prose",
+    ]),
+  },
+  {
     match: routes([
       ["PATCH", "/api/v1/priorities/{id}"],
       ["PATCH", "/api/v2/priorities/{id}"],
