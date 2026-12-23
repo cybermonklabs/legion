@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // The rule tests of WB-76 and WB-77, the write routes B'' 298a7f84 adds and W's router does not
@@ -217,5 +220,196 @@ func wtobV3TestWB76(t *testing.T) {
 		"a broker create with no proof": {wtobV3AbsentCase(createReq(credBrokerPerson, trailing), http.StatusForbidden, credential, wtobV3AbsentHeader(key), bWindow(map[string][]r4TableRow{}, http.StatusForbidden, credential, false, "")), "B's window added 0 dpop_proofs rows"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB76Answer))
+	}
+}
+
+// wtobV3TestWB77 holds the member and access writes to W's router 404 and B's answers: a person's
+// PUT and DELETE on the list and the visibility write, each bound to its event, its project's seq,
+// its record, its list row, its revision fold, its recipients read and its copy; the members write
+// refused ADMIN_REQUIRED; a broker token naming another session refused first. Each near miss fails
+// by the entry's name, and the same rules in B-to-H and no rule fail.
+func wtobV3TestWB77(t *testing.T) {
+	const project, listed, key, tokenID = "A7", "actrow-listed-7@example.com", "k-77", "0195d1a0-3242-7000-8000-0000000000b7"
+	const subject = "notifications.dispatch.project." + project + ".project.access_changed"
+	at := func(d time.Duration) string {
+		return wtobFxRWin.Start.Add(d).Format("2006-01-02T15:04:05.999999-07:00")
+	}
+	token := identifierWindowToken{ID: tokenID, Owner: wtobFxPersonLogin, Name: "actrow-approve", Scopes: []string{"person", "approve"}}
+	personalAct := map[string]any{"session": "left\rright", "token_id": tokenID, "token_name": "actrow-approve", "scopes": []any{"person", "approve"}}
+	brokerAct := map[string]any{"session": wtobFxBrokerSession, "session_proven": true, "scopes": []any{"person", "approve"}}
+	actor := func(act map[string]any) map[string]any {
+		return map[string]any{"kind": "user", "id": wtobFxPersonLogin, "proven": true, "act": maps.Clone(act)}
+	}
+	request := func(method, pattern, path, query string, cred identifierCredentialKind) identifierWToBRequest {
+		r := identifierWToBRequest{Method: method, Pattern: pattern, Path: path, RawQuery: query, Credential: cred}
+		if strings.HasPrefix(path, "/api/v2/") {
+			r.IdempotencyKey, r.Replay = key, wtobReplayFresh
+		}
+		if cred == credBrokerPerson {
+			r.ProvedSession = wtobFxBrokerSession
+		}
+		return r
+	}
+	type window struct {
+		tables map[string][]r4TableRow
+		calls  map[string][]map[string]any
+	}
+	changed := func(change, principal string, act map[string]any, edit func(*window)) window {
+		event := map[string]any{"id": wtobFxNum(41), "type": "project.access_changed", "project_key": project, "seq": wtobFxNum(3), "notify": false,
+			"payload": map[string]any{"project": project, "change": change, "visibility": "public", "rank_revision": wtobFxNum(2)}, "actor": actor(act), "created_at": at(time.Second)}
+		row := func(seq int64) map[string]any {
+			return map[string]any{"key": project, "owner": wtobFxPersonLogin, "visibility": "public", "last_seq": wtobFxNum(seq), "slack_channels": []any{}}
+		}
+		w := window{tables: map[string][]r4TableRow{
+			"events":                 {wtobFxRow("id=41", "added", nil, event)},
+			"projects":               {wtobFxRow("key="+project, "changed", row(2), row(3))},
+			"project_access_changes": {wtobFxRow("event_id=41", "added", nil, map[string]any{"event_id": wtobFxNum(41), "principal": principal, "owner": wtobFxPersonLogin, "visibility": "public"})},
+		}, calls: map[string][]map[string]any{
+			"listener": {wtobFxInterestCall(subject)},
+			"nats":     {wtobFxNote(9, subject, wtobFxOutbox(41, subject, "{}"), wtobFxHeaders("Nats-Msg-Id", bus.ForwardMsgID("dispatch-41", subject), "Nats-Expected-Stream", wtobFxNotificationStream))},
+		}}
+		revision := func(op string, weight int64, xid string) r4TableRow {
+			image := map[string]any{"project_key": project, "weight": wtobFxNum(weight), "xid": xid}
+			if op == "added" {
+				return wtobFxRow("q-"+xid, op, nil, image)
+			}
+			return wtobFxRow("q-"+xid, op, image, nil)
+		}
+		switch change {
+		case "person_added":
+			w.tables["project_access"] = []r4TableRow{wtobFxRow("principal="+listed, "added", nil, map[string]any{"project_key": project, "principal_kind": "person", "principal": listed, "added_by": actor(act)})}
+			w.tables["question_project_revisions"] = []r4TableRow{revision("added", 1, "900")}
+		case "person_removed":
+			w.tables["project_access"] = []r4TableRow{wtobFxRow("principal="+listed, "deleted", map[string]any{"project_key": project, "principal_kind": "person", "principal": listed, "added_by": actor(act)}, nil)}
+			w.tables["question_project_revisions"] = []r4TableRow{revision("deleted", 1, "800"), revision("deleted", 2, "810"), revision("added", 4, "900")}
+		}
+		if edit != nil {
+			edit(&w)
+		}
+		return w
+	}
+	accessBody := func(people, absent []any, edit func(map[string]any)) string {
+		out := map[string]any{"project": project, "owner": wtobFxPersonLogin, "visibility": "public", "people": people, "groups": []any{}, "slack_channels": []any{},
+			"slack_channels_changed_at": nil, "not_signed_in": absent, "write_recipients": map[string]any{"known": true, "items": []any{}, "event_ids": []any{41}}}
+		if edit != nil {
+			edit(out)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw) + "\n"
+	}
+	build := func(req identifierWToBRequest, status int, body string, w window) identifierWToBCase {
+		if req.IdempotencyKey != "" {
+			w.tables["request_keys"] = append(w.tables["request_keys"], wtobV3AbsentKeyRow(key, status, body, wtobLinkV2ServiceDesc))
+		}
+		if w.calls == nil {
+			w.calls = map[string][]map[string]any{}
+		}
+		w.calls["broker-introspection"] = []map[string]any{}
+		if req.Credential == credBrokerPerson {
+			w.tables["dpop_proofs"] = []r4TableRow{wtobFxRow("jti=j-1", "added", nil, map[string]any{"jti": "j-1", "htu": "http://127.0.0.1:8080" + req.Path})}
+			w.calls["broker-introspection"] = []map[string]any{{"escaped_path": "/v1/oauth/introspect"}}
+		}
+		d := wtobFxDelta(wtobFxRWin, w.tables, w.calls, map[string]int64{"listener_requests": int64(len(w.calls["listener"])), "nats_stream_head": int64(len(w.calls["nats"]))})
+		d.Tokens = []identifierWindowToken{token}
+		header := wtobV3AbsentHeader(key)
+		if req.IdempotencyKey == "" {
+			header = http.Header{"Content-Type": {"application/json"}, "Vary": wtobVaryLines}
+		}
+		c := wtobV3AbsentCase(req, status, body, header, d)
+		if strings.HasPrefix(req.Path, "/api/v1/") {
+			c.B.Header["Link"] = []string{wtobV1Successor(&c)}
+		}
+		c.W.RequestEffects.Probes = map[string]int64{"listener_requests": 0, "nats_stream_head": 0}
+		return c
+	}
+	const persons, access, members = "/api/v2/projects/{key}/access/persons/{email}", "/api/v2/projects/{key}/access", "/api/v2/members/{email}"
+	personsPath := "/api/v2/projects/" + project + "/access/persons/" + listed
+	personalQuery := "session=left%0Dright"
+	put := func(w window, body string) identifierWToBCase {
+		return build(request(http.MethodPut, persons, personsPath, personalQuery, credPersonalPerson), http.StatusOK, body, w)
+	}
+	added := accessBody([]any{listed}, []any{listed}, nil)
+	recorded := put(changed("person_added", listed, personalAct, nil), added)
+	brokerDelete := build(request(http.MethodDelete, "/api/v1/projects/{key}/access/persons/{email}", "/api/v1/projects/"+project+"/access/persons/"+listed,
+		"session="+wtobFxBrokerSession+"%0D", credBrokerPerson), http.StatusOK, accessBody([]any{}, []any{}, nil), changed("person_removed", listed, brokerAct, nil))
+	refusal := func(code, text string) string {
+		raw, err := json.Marshal(map[string]any{"code": code, "error": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw) + "\n"
+	}
+	empty := func() window { return window{tables: map[string][]r4TableRow{}} }
+	admin := refusal("ADMIN_REQUIRED", wtobWB77AdminText)
+	mismatch := refusal("ACTOR_SESSION_MISMATCH", wtobSessionParamText)
+	for name, c := range map[string]identifierWToBCase{
+		"a person's PUT on the list":             recorded,
+		"a broker token's own DELETE on /api/v1": brokerDelete,
+		"the visibility write": build(request(http.MethodPut, access, "/api/v2/projects/"+project+"/access", personalQuery, credPersonalPerson), http.StatusOK,
+			accessBody([]any{}, []any{}, nil), changed("visibility", "", personalAct, nil)),
+		"the members write": build(request(http.MethodPut, members, "/api/v2/members/"+listed, personalQuery, credPersonalPerson), http.StatusForbidden, admin, empty()),
+		"a broker token naming another session": build(request(http.MethodPut, "/api/v1/members/{email}", "/api/v1/members/"+listed, "session=ses%0Dother", credBrokerPerson),
+			http.StatusForbidden, mismatch, empty()),
+	} {
+		wtobFxExpect(t, name, true, wtobFxAnswers(compareWToB, c, wtobWB77Answer))
+	}
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB77Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	edited := func(edit func(*window)) window { return changed("person_added", listed, personalAct, edit) }
+	eventEdit := func(edit func(map[string]any)) window {
+		return edited(func(w *window) { edit(wtobFxImage(w.tables["events"][0], "after")) })
+	}
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"a 2xx on members": {build(request(http.MethodPut, members, "/api/v2/members/"+listed, personalQuery, credPersonalPerson), http.StatusOK, `{"email":"x"}`+"\n", empty()),
+			"B answers 200, where the entry states 403"},
+		"a 2xx to a broker naming another session": {build(request(http.MethodPut, persons, personsPath, "session=ses%0Dother", credBrokerPerson), http.StatusOK, added, changed("person_added", listed, brokerAct, nil)),
+			"B answers 200, where the entry states 403"},
+		"PROJECT_OWNER_REQUIRED on the person's project": {build(request(http.MethodPut, persons, personsPath, personalQuery, credPersonalPerson), http.StatusForbidden,
+			refusal("PROJECT_OWNER_REQUIRED", "only the project's owner or an administrator of this Dispatch changes who may see it"), empty()), "B answers 403, where the entry states 200"},
+		"a 400 ACT_SESSION_INPUT": {build(request(http.MethodPut, persons, personsPath, personalQuery, credPersonalPerson), http.StatusBadRequest, refusal("ACT_SESSION_INPUT", "x"), empty()),
+			"B answers 400, where the entry states 200"},
+		"another change":           {put(eventEdit(func(e map[string]any) { e["payload"].(map[string]any)["change"] = "person_removed" }), added), "not the person_added change of A7"},
+		"an event of another type": {put(eventEdit(func(e map[string]any) { e["type"] = "project.created" }), added), "not project.access_changed of A7"},
+		"an event that notifies":   {put(eventEdit(func(e map[string]any) { e["notify"] = true }), added), "B's event has notify true"},
+		"another visibility":       {put(eventEdit(func(e map[string]any) { e["payload"].(map[string]any)["visibility"] = "private" }), added), "B's event payload is"},
+		"a second event": {put(edited(func(w *window) {
+			w.tables["events"] = append(w.tables["events"], wtobFxRow("id=42", "added", nil, map[string]any{"id": wtobFxNum(42)}))
+		}), added), "B's window changed 2 events rows"},
+		"another act session":              {put(eventEdit(func(e map[string]any) { e["actor"].(map[string]any)["act"].(map[string]any)["session"] = "left" }), added), "not the personal token's"},
+		"another token":                    {put(eventEdit(func(e map[string]any) { e["actor"].(map[string]any)["act"].(map[string]any)["token_id"] = "t-other" }), added), `B's event act names token "t-other"`},
+		"another actor":                    {put(eventEdit(func(e map[string]any) { e["actor"].(map[string]any)["id"] = "bob@example.test" }), added), "B's event actor is"},
+		"a project change beyond last_seq": {put(edited(func(w *window) { wtobFxImage(w.tables["projects"][0], "after")["visibility"] = "private" }), added), "B changed project A7 beyond its last_seq"},
+		"a seq not the project's next":     {put(eventEdit(func(e map[string]any) { e["seq"] = wtobFxNum(4) }), added), "B's event has seq 4"},
+		"a record of another principal":    {put(edited(func(w *window) { wtobFxImage(w.tables["project_access_changes"][0], "after")["principal"] = "" }), added), "B's project_access_changes rows are not"},
+		"a list row of another person":     {put(edited(func(w *window) { wtobFxImage(w.tables["project_access"][0], "after")["principal"] = "x@example.com" }), added), "B's project_access row holds principal"},
+		"a list row of another lister":     {put(edited(func(w *window) { wtobFxImage(w.tables["project_access"][0], "after")["added_by"] = actor(brokerAct) }), added), "B's project_access row holds added_by"},
+		"a fold of another weight": {put(edited(func(w *window) {
+			wtobFxImage(w.tables["question_project_revisions"][0], "after")["weight"] = wtobFxNum(2)
+		}), added), "weighs 2, where the fold's is 1"},
+		"a fold of another project": {put(edited(func(w *window) {
+			w.tables["question_project_revisions"] = append(w.tables["question_project_revisions"], wtobFxRow("q-1", "deleted", map[string]any{"project_key": "B9", "weight": wtobFxNum(1), "xid": "1"}, nil))
+		}), added), "no row of project A7"},
+		"a list row beside the visibility write": {build(request(http.MethodPut, access, "/api/v2/projects/"+project+"/access", personalQuery, credPersonalPerson), http.StatusOK,
+			accessBody([]any{}, []any{}, nil), changed("visibility", "", personalAct, func(w *window) {
+				w.tables["project_access"] = []r4TableRow{wtobFxRow("principal=x", "added", nil, map[string]any{})}
+			})), "B's visibility write changed project_access row"},
+		"a copy on another subject": {put(edited(func(w *window) {
+			w.calls["nats"][0]["subject"] = "notifications.dispatch.project.A7.other"
+		}), added), "B copied the access change to"},
+		"no recipients read":        {put(edited(func(w *window) { w.calls["listener"] = nil }), added), "B read the interests of " + subject + " 0 times"},
+		"people without the person": {put(changed("person_added", listed, personalAct, nil), accessBody([]any{}, []any{}, nil)), "B's people [] after a person_added"},
+		"another audience": {put(changed("person_added", listed, personalAct, nil), accessBody([]any{listed}, []any{listed}, func(m map[string]any) {
+			m["write_recipients"] = map[string]any{"known": true, "items": []any{}, "event_ids": []any{}}
+		})), "B's project access is"},
+		"an event beside a refusal": {build(request(http.MethodPut, members, "/api/v2/members/"+listed, personalQuery, credPersonalPerson), http.StatusForbidden, admin,
+			changed("visibility", "", personalAct, nil)), "B's refusal changed events row id=41"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB77Answer))
 	}
 }
