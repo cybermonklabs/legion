@@ -60,9 +60,11 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
-// the reviews incomplete by answering no pull request for their next page. Body and Commits, the
-// messages of its commits in order, are what the REST reads of it answer (ServePullReads).
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). ReviewDecision is
+// GitHub's review decision (APPROVED, CHANGES_REQUESTED or REVIEW_REQUIRED; "" answers none).
+// MoreReviewPages leaves the reviews incomplete by answering no pull request for their next page.
+// Body and Commits, the messages of its commits in order, are what the REST reads of it answer
+// (ServePullReads).
 type Pull struct {
 	Number                              int
 	Head, HeadRef, BaseRef, Title, Body string
@@ -73,6 +75,7 @@ type Pull struct {
 	Approvals                           []Review
 	MoreReviewPages                     bool
 	Mergeable                           string
+	ReviewDecision                      string
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -133,8 +136,10 @@ type GitHub struct {
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
 
-	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
+	// requiredChecks is RequireChecks' required-check list for the repository's rules answer, and
+	// checkApps PinChecks' App of each check a rule takes from that App alone.
 	requiredChecks []string
+	checkApps      map[string]int64
 	// codeOwners and changedFiles are RequireCodeOwnerReview's: the base's .github/CODEOWNERS at
 	// any commit ("" while the rules require no code owner's review), and a pull request's changed
 	// files, from the default branch's head to its head.
@@ -467,6 +472,17 @@ type CIRecords struct {
 	refused map[string]bool
 }
 
+// Put makes state head's record, a record present again, one generation past the record head
+// held: the listener's record as a test writes it whole, the Apps of its runs, the runs of other
+// Apps (cistore.State.ChecksByApp) and its commit statuses included.
+func (c *CIRecords) Put(head string, state cistore.State) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state.Generation = c.states[head].Generation + 1
+	state.Owner, state.Repo, state.SHA = "o", "r", head
+	c.states[head], c.absent[head], c.refused[head] = state, false, false
+}
+
 // Failed gives head's record the failed checks names, a record present again. Every other check
 // the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
 // head's record holds a passing run of each required check unless names fails it.
@@ -574,6 +590,25 @@ type Harness struct {
 	mu        sync.Mutex
 	heads     map[int]*headRow
 	reviews   int
+	// readsOnClock is ReadOnClock's: the intake's records and the reconcile's reads run on Clock.
+	readsOnClock bool
+}
+
+// ReadOnClock makes Dispatch's own time of each later read the harness makes, the intake's
+// record of an envelope (Deliver) and the reconcile's reads (Reconcile, refresh), the time Clock
+// reads, as the evaluator's is: a head's first required-check start is then a time on Clock.
+func (h *Harness) ReadOnClock() {
+	h.readsOnClock = true
+}
+
+// reconcile is the window reconcile of Repo against the fake GitHub and CIRecords, on Clock where
+// ReadOnClock says so.
+func (h *Harness) reconcile() *delivery.WindowReconcile {
+	r := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil)
+	if h.readsOnClock {
+		r = r.WithClock(h.Clock)
+	}
+	return r
 }
 
 // NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
@@ -626,6 +661,30 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.GitHub.requiredChecks = names
 	h.GitHub.mu.Unlock()
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
+}
+
+// PinChecks makes the repository's rules take each of names from app alone, in the recorded read
+// (required_check_apps) and in the fake GitHub's rules answer (integration_id), so a reconcile keeps
+// them; a required check it does not name stays pinned to no App.
+func (h *Harness) PinChecks(app int64, names ...string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	if h.GitHub.checkApps == nil {
+		h.GitHub.checkApps = map[string]int64{}
+	}
+	for _, name := range names {
+		h.GitHub.checkApps[name] = app
+	}
+	pins := make(map[string][]int64, len(h.GitHub.checkApps))
+	for name, pinned := range h.GitHub.checkApps {
+		pins[name] = []int64{pinned}
+	}
+	h.GitHub.mu.Unlock()
+	encoded, err := json.Marshal(pins)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.Exec(`update merge_window_repositories set required_check_apps = $2::jsonb, merge_queue = false where repo = $1`, Repo, string(encoded))
 }
 
 // RequireCodeOwnerReview makes the fake GitHub's rules require one approving review and a code
@@ -735,7 +794,13 @@ func (h *Harness) Deliver(payload map[string]any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := delivery.RecordWindowEnvelope(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
+	record := delivery.RecordWindowEnvelope
+	if h.readsOnClock {
+		record = func(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
+			return delivery.RecordWindowEnvelopeAt(ctx, pool, repos, payload, h.Clock.Now())
+		}
+	}
+	if _, err := record(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
 		h.t.Fatalf("record %s: %v", encoded, err)
 	}
 }
@@ -827,7 +892,7 @@ func (h *Harness) queue(n int, queued bool) {
 func (h *Harness) TryQueue(n int, queued bool) error {
 	h.t.Helper()
 	h.MoveUnread(n, queued)
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
+	return h.reconcile().Refresh(h.t.Context())
 }
 
 // MoveUnread is a move of pull request n into the merge queue (queued) or out of it that no read
@@ -1050,13 +1115,13 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context())
+	return h.reconcile().Pass(h.t.Context())
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
 func (h *Harness) Reconcile() {
 	h.t.Helper()
-	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Pass(h.t.Context()); err != nil {
+	if err := h.reconcile().Pass(h.t.Context()); err != nil {
 		h.t.Fatalf("the window reconcile: %v", err)
 	}
 }
@@ -1070,7 +1135,7 @@ func (h *Harness) Reconcile() {
 // lease; the harness runs no runner, so its events drive it here.
 func (h *Harness) refresh() {
 	h.t.Helper()
-	if err := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context()); err != nil {
+	if err := h.reconcile().Refresh(h.t.Context()); err != nil {
 		h.t.Fatalf("refresh the window's reads: %v", err)
 	}
 }
@@ -1329,9 +1394,13 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		checks := make([]map[string]string, 0, len(g.requiredChecks))
+		checks := make([]map[string]any, 0, len(g.requiredChecks))
 		for _, name := range g.requiredChecks {
-			checks = append(checks, map[string]string{"context": name})
+			check := map[string]any{"context": name}
+			if app, pinned := g.checkApps[name]; pinned {
+				check["integration_id"] = app
+			}
+			checks = append(checks, check)
 		}
 		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
 		if g.codeOwners != "" {
@@ -1455,6 +1524,9 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
+	}
+	if p.ReviewDecision != "" {
+		node["reviewDecision"] = p.ReviewDecision
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},

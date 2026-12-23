@@ -187,6 +187,14 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 	return r
 }
 
+// WithClock has the reconcile run on c in place of clock.Real: its due times, waits and
+// deadlines, and Dispatch's own time of each read of a head's checks, which stamps the head's
+// first required-check start (recordWindowObservation). A test gives it a clocktest.Fake.
+func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
+	r.clock = c
+	return r
+}
+
 // windowRepo is a repository of the setting: full as the setting names it, which keys the
 // window's rows, and owner and name as the read at hand spells them: the setting's spelling for a
 // read, which GitHub matches without case, and GitHub's own (spelledAs) for what is recorded of the

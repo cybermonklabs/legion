@@ -40,12 +40,17 @@ const PrivateNamesCheck = "private-names"
 // the pull request's stored open head and a check applies there: every applicable check fails.
 // UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
 // owner/repo, with the value it holds: such a check fails at every pull request.
+// NotCompleted names those of Failing whose answer at this head is no result for a CI run there
+// that has not concluded, the gate's `ci` case not_completed (api's ciAnswerOf), while no failure
+// stands for the check at the head: a before_merge result that waits for the CI of the head
+// alone, which a running holder passes (spec R12, "Not ready"; RunningHolds). Ready still fails it.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
+	NotCompleted       []string
 	CIHeads            int
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead

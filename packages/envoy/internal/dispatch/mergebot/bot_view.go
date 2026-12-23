@@ -168,9 +168,9 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
 // GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
 // read every fact is kept in Takes, and given again while its digest stands (takeDigest).
-func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
+func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
-		return false, ""
+		return mergewindow.BotTake{}
 	}
 	free := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
 	r := Ready(pr, free, IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
@@ -182,33 +182,33 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	cached = cached && v.Takes != nil
 	if cached {
 		if take, held := v.Takes.answer(key, digest); held {
-			return take, ""
+			return mergewindow.BotTake{Take: take}
 		}
 	}
 	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
-		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
+		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)}
 	}
-	take, unread := takeOf(Ready(pr, free, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck), pr)
-	if cached && unread == "" {
-		v.Takes.keep(key, digest, take)
+	take := takeOf(Ready(pr, free, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck), pr)
+	if cached && take.Unread == "" {
+		v.Takes.keep(key, digest, take.Take)
 	}
-	return take, unread
+	return take
 }
 
 // takeOf is WouldTake's answer of r, Ready's answer of pr.
-func takeOf(r Readiness, pr mergewindow.PullRequest) (bool, string) {
+func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 	switch {
 	case r.Ready:
-		return true, ""
+		return mergewindow.BotTake{Take: true}
 	case r.Reason == LeftOutFactNotRead:
-		return false, fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number)
+		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number)}
 	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
-		return false, fmt.Sprintf("GitHub's mergeable answer of #%d", pr.Number)
+		return mergewindow.BotTake{Unread: fmt.Sprintf("GitHub's mergeable answer of #%d", pr.Number)}
 	}
-	return false, ""
+	return mergewindow.BotTake{}
 }
 
 // factWords is a LeftOutFact name as a line of the window's check run says it.

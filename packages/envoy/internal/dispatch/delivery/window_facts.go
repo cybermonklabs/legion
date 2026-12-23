@@ -291,6 +291,11 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	return recordWindowFields(ctx, pool, repos, mergewindow.ApprovalCheck{}, flatPayload(fields), fields)
 }
 
+// RecordWindowEnvelopeAt is RecordWindowEnvelope read at now, Dispatch's own time of the read.
+func RecordWindowEnvelopeAt(ctx context.Context, pool *store.Pool, repos []string, payload string, now time.Time) (bool, error) {
+	return RecordWindowEnvelope(ctx, pool, repos, payload)
+}
+
 // windowEnvelope is one envelope a repository of the window's sent: the repository as the setting
 // names it, the payload's string fields, and the payload as decoded.
 type windowEnvelope struct {

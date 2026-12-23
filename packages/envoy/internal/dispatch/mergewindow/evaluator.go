@@ -123,7 +123,11 @@ type Evaluator struct {
 	// judged (QueueCaps.Apply): the setting's value, so a change of it changes the next pass's
 	// verdicts.
 	QueueCaps QueueCaps
-	Log       *slog.Logger
+	// RunningHolderLimits is each repository's running-holder limit, applied to each snapshot
+	// Load answers at the pass's now (RunningHolderLimits.Apply): the setting's value, so a change
+	// of it changes the next pass's verdicts.
+	RunningHolderLimits RunningHolderLimits
+	Log                 *slog.Logger
 	// Clock is the evaluator's time: clock.Real when nil. A test sets a clocktest.Fake.
 	Clock clock.Clock
 	// Build names the build whose rules judge, which each pass's completed input is of

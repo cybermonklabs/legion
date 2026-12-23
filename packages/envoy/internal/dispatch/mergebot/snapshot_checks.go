@@ -6,9 +6,12 @@ import "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 // (mergewindow.PullRequest): the CI evidence the gate's read at that head answers each check CI
 // proves from (api.GateReader.ResultsAt). The bot reads results only after Ready judged these
 // same lists at the pull request's head, so the gate judges the view Ready judged.
+// Unconcluded names the runs that completed with no conclusion yet, which Running, the runs that
+// are queued or in progress, does not hold (mergewindow.CheckRun.Running).
 type SnapshotChecks struct {
 	Head                        string   // ChecksHead
 	Failed, Running, Successful []string // FailedChecks, RunningChecks, SuccessfulChecks
+	Unconcluded                 []string
 	Statuses                    []string // StatusContexts
 }
 

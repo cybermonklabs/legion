@@ -219,6 +219,24 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	// Statuses is each commit status at ChecksHead, its context and its state (success, failure,
+	// error or pending), in context order: R12's running holder counts a status of a required
+	// check that no rule pins to an App by its own state (RunningRequiredChecks), which the four
+	// lists, merging a status with the check runs of its name, cannot tell.
+	Statuses []CommitStatus `json:",omitempty"`
+	// RequiredCheckStart is Dispatch's own time of its first read, at Head, of a run or a status
+	// of a required check, or of a check run that counts as evidence for one (spec R12, "The
+	// limit"; RequiredCheckStarted), as the head's checks row stores it; zero where none was read.
+	// RunningHolderEnded is whether the repository's running-holder limit from that start has
+	// passed at the pass's now (RunningHolderLimits.Apply), so the first pass after the limit is a
+	// change of the input (fingerprintOf) and judges the repository.
+	RequiredCheckStart time.Time `json:",omitzero"`
+	RunningHolderEnded bool      `json:",omitempty"`
+}
+
+// CommitStatus is one commit status at a pull request's ChecksHead: its context and its state.
+type CommitStatus struct {
+	Context, State string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
@@ -227,10 +245,13 @@ type PullRequest struct {
 // whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
 // each name and App, so a newer run of a name by another App hides no run of the App that the
 // rules pin the check to. A commit status is no check run.
+// Running says GitHub has not completed the run: it is queued or in progress, with no conclusion
+// yet. A run that completed with no conclusion yet is not Running.
 type CheckRun struct {
 	Name, Conclusion string
 	App              int64
 	Failed           bool
+	Running          bool `json:",omitempty"`
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
