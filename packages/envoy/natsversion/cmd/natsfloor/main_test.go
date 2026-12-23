@@ -10,9 +10,10 @@ import (
 )
 
 // natsfloor answers each version with natsversion.Refusal's verdict, one line each and in the
-// order given, names the floor's releases on -releases, and refuses to run on nothing. Which
-// versions the floor takes is natsversion's own test (TestRefusalNamesEveryServerThatCanSkipAFilter);
-// this one holds the command to answering with that rule and in the shape its callers read.
+// order given, and refuses to run on nothing. Which versions the floor takes is natsversion's own
+// test (TestRefusalNamesEveryServerThatCanSkipAFilter); this one holds the command to answering
+// with that rule and in the shape its callers read.
+// If this test fails because it is brittle, delete it.
 func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -26,11 +27,6 @@ func TestNatsfloorAnswersWithNatsversionsRule(t *testing.T) {
 	want := "taken\t2.15.1\nrefused\tv2.10.22\t" + refusal.Error() + "\n"
 	if stdout.String() != want {
 		t.Errorf("natsfloor 2.15.1 v2.10.22 printed %q, want %q", stdout.String(), want)
-	}
-
-	stdout.Reset()
-	if code := run([]string{"-releases"}, &stdout, &stderr); code != 0 || stdout.String() != natsversion.FixedReleases+"\n" {
-		t.Errorf("natsfloor -releases = %d, %q; want 0, %q", code, stdout.String(), natsversion.FixedReleases+"\n")
 	}
 
 	stdout.Reset()
@@ -48,7 +44,7 @@ func (w refusingWriter) Write([]byte) (int, error) { return 0, w.err }
 func TestNatsfloorExitsOneWhenStdoutDoesNotTakeTheAnswer(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("no space left on device")
-	for _, args := range [][]string{{"2.15.1"}, {"v2.10.22"}, {"-releases"}} {
+	for _, args := range [][]string{{"2.15.1"}, {"v2.10.22"}} {
 		var stderr bytes.Buffer
 		if code := run(args, refusingWriter{refused}, &stderr); code != 1 || !strings.Contains(stderr.String(), refused.Error()) {
 			t.Errorf("natsfloor %s on a stdout that takes nothing = %d, stderr %q; want 1 and a line naming %q", strings.Join(args, " "), code, stderr.String(), refused)

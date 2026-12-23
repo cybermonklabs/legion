@@ -18,7 +18,6 @@ cwd, cmd = sys.argv[4], sys.argv[5:]
 needles = [bytes.fromhex(line.strip()) for line in open(needles_file) if line.strip()]
 
 child = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE)
-# The command writes the ready file once it has made its calls; one that exits first never will.
 while not os.path.exists(ready) and child.poll() is None:
     time.sleep(0.1)
 
@@ -42,8 +41,6 @@ try:
             if len(fields) < 2 or "r" not in fields[1]:
                 continue
             lo, hi = (int(x, 16) for x in fields[0].split("-"))
-            # [vsyscall] sits above the top of the address space a seek offset can hold, and
-            # a very large mapping is a reservation nothing has written to.
             if hi - lo > (1 << 30) or lo >= (1 << 63):
                 continue
             try:

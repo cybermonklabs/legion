@@ -1,18 +1,4 @@
 #!/usr/bin/env bash
-# build-listener.sh SOURCE OUT builds the Envoy listener (packages/envoy/cmd/listener) and the
-# fixturebuckets command (packages/envoy/internal/testnats/cmd/fixturebuckets) of one source into
-# the directory OUT, as OUT/listener and OUT/fixturebuckets, for scope.ts. fixturebuckets is built
-# beside the listener because no listener creates a bucket it copies: scope.ts provisions the NATS
-# server with it before the edge listener starts.
-#
-# SOURCE is one of:
-#   - a build directory of packages/envoy/scripts/build-dispatch-build.sh, whose COMMIT file names
-#     the commit;
-#   - a commit of this repository;
-#   - a tree that holds packages/envoy/go.mod, such as a mutant worktree, built as it stands.
-# A commit is built from `git archive` of it, extracted into a directory of its own under OUT that
-# is removed after the build, so no file of this checkout's working tree reaches the binaries.
-# OUT/listener.source names what was built: `commit <sha>`, or `tree <path> <HEAD sha>[ dirty]`.
 set -euo pipefail
 
 fail() {

@@ -1,15 +1,5 @@
 package api
 
-// v2_documents.go is the document routes of /api/v2 (R1 of dispatch://INFRA-4071/spec).
-// An artifact a read
-// answers is one row, artifactV2: the artifact's own fields with its latest version number, never
-// its versions, which are a list of their own (the route map's J2). The slug routes of /api/v1
-// are filters of those lists (J7), and the edit and the named version of a slug are the writes of
-// the artifact the list answers. A route with a /api/v1 route runs that route's work - the
-// list of a document's versions, which has none, reads the versions row 10 answered inside the
-// artifact - each object its path names that Dispatch stores answered with its own 404 (R7),
-// and a {session_id} keeps the answer /api/v1 gives it (R7).
-
 import (
 	"context"
 	"crypto/sha256"
@@ -33,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// The refusals of the objects a document route's path names (dispatch://INFRA-4071/spec R7).
 var (
 	documentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
 	blockMissingRefusal    = apicode.Refusal{Condition: apicode.BlockMissing, Code: apicode.BlockNotFound}
@@ -42,26 +31,17 @@ var (
 	projectMissingRefusal  = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
 )
 
-// The refusals of what a document route's request names or meets beside its path's objects
-// (dispatch://INFRA-4071/spec R7).
 var (
 	roleDocumentNameRefusal     = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
 	noSettledVersionRefusal     = apicode.Refusal{Condition: apicode.NoSettledVersion, Code: apicode.NoVersion}
 	reviewInvalidRefusal        = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
 	fileStoreDownRefusal        = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
 	documentPreconditionRefusal = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
-	// specFormBrokenRefusal is the 409 SPEC_FORM of an approval request or an approval whose
-	// covered document breaks the form of The Spec, which the /api/v2 routes that run the
-	// shared judgment answer (requestApproval, queueApprovalReviews).
-	// Its body carries the findings (specFormError).
-	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
+	specFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
-// The refusal of the restore of a document that its /api/v2 row declares beside its own: an
-// artifact that is no document of an issue or a project (deletedNotDocumentRefusal).
 var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
-// artifactRowText is what the descriptions say of the row.
 const artifactRowText = "Each artifact is one row: its own fields " +
 	"(kind doc, image or file), latest_version, the number of its newest " +
 	"version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each " +
@@ -69,7 +49,6 @@ const artifactRowText = "Each artifact is one row: its own fields " +
 	"many versions it holds, and a document's approval; " +
 	"its versions are GET /api/v2/artifacts/{id}/versions."
 
-// artifactIncludeText is what a description of a read of documents says include= adds.
 const artifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
 	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
 	unsettledText + " (unsettled is null on a row read without include=text); and asks, one entry per ask block in " +
@@ -82,46 +61,28 @@ const artifactIncludeText = "include=text adds to each document its canonical ma
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
 	"they index. A file or an image carries neither."
 
-// artifactIncludeRead is the read class of each /api/v2 read of documents that takes include=
-// (artifactIncludeText).
 var artifactIncludeRead = readNoHistoryNoted("include=text or blocks reads live document text or blocks. " + docsCompactionNote)
 
-// artifactSlugText is what the description of an issue's artifact list says of slug=, which
-// answers for the /api/v1 read by slug (J7); a project's list, which holds several owners, says
-// its own.
 const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that slug and the documents of that exact " +
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
 	"another's slug or documents share a file name."
 
-// artifactUploadText is what the descriptions of the uploads say alike of the body and the
-// name, before what each says of a precondition and the refusals of a body
-// (artifactUploadRefusals).
 const artifactUploadText = "JSON stores a markdown document, or " +
 	"multipart with a file part stores the file: a text/markdown " +
 	"file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its " +
 	"bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is " +
 	"that artifact's next version."
 
-// fileReplacementText is what the upload routes say of the token a replacement of a file or
-// a picture names, which the versions list answers on each version (listArtifactVersionsV2).
 const fileReplacementText = "To replace a file or a picture, precondition {document} names the latest version's " +
 	"token, which GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 answers on that version; a replacement " +
 	"naming none is taken unchecked."
 
-// uploadPreconditionRefusalText is what the upload routes say of a precondition they refuse,
-// a document's and a file's alike.
 const uploadPreconditionRefusalText = "A stale token is 409 PRECONDITION_FAILED with the token and version that " +
 	"stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is " +
 	"400 INVALID_PRECONDITION."
 
-// fileUploadPreconditionText is the guard of an agent conversation's upload, which holds files and
-// pictures alone.
 const fileUploadPreconditionText = fileReplacementText + " " + uploadPreconditionRefusalText
 
-// artifactUploadPreconditionText is the guard: the token of
-// live document text, which GET /api/v2/artifacts/{id}?include=text answers, and a file's or a
-// picture's. A repair of a document outside the Proof schema names none, and is counted apart
-// (noteDocumentRepair).
 const artifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
 	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
 	"which Dispatch checks under the write lock; a replacement naming none is taken for now and counted " +
@@ -129,8 +90,6 @@ const artifactUploadPreconditionText = "To replace a document, precondition {doc
 	"Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). " +
 	fileReplacementText + " " + uploadPreconditionRefusalText
 
-// artifactUploadRoleText is what the description of an issue's upload says of the documents that
-// play a role on an issue.
 const artifactUploadRoleText = "An issue's plan and Verification document are always documents: " +
 	"a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, " +
 	"verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an " +
@@ -138,14 +97,9 @@ const artifactUploadRoleText = "An issue's plan and Verification document are al
 	"served as the files they are. A new artifact whose name gives the slug of the issue's decisions document " +
 	"is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec."
 
-// artifactUploadAnswerText is what the descriptions of the uploads say of their answer.
 const artifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
 	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
 
-// artifactUploadRefusals is what the descriptions of the uploads say of the bodies they
-// refuse, moreInput the cases of 400 ARTIFACT_INPUT an upload answers,
-// each led by a comma ("" for none).
-// ARTIFACT_ROLE_NAME is not among them: artifactUploadRoleText names it with its status.
 func artifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
@@ -153,8 +107,6 @@ func artifactUploadRefusals(moreInput string) string {
 		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
-// uploadBodyRefusals are the refusals an upload answers for its body (storeUpload,
-// storeArtifact), with more, the upload's own, after them.
 func uploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal,
@@ -166,9 +118,6 @@ func uploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// artifactChangesText is what GET /api/v2/artifacts/{id}/changes says of the change set it
-// answers, the body GET /api/v1/artifacts/{id}/changes answers for the same document and versions
-// (writeArtifactChanges), in that row's words.
 const artifactChangesText = "both versions read " +
 	"from their stored markdown with every ask block cut out, so the block index's deferred pass is never waited for. " +
 	"Exactly one of three holds: decision_only, true when the two stored texts differ and cut to the same text; " +
@@ -199,84 +148,45 @@ func v2DocumentIDs() *idRoute {
 	return &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
 }
 
-// v2ArtifactList is the List of an owner's artifacts: no bounds of its own, so 50 and 200
-// (listBounds.limits), which a list's description words its page from.
 var v2ArtifactList = listBounds{}
 
-// artifactV2 is one artifact as a /api/v2 read and list of artifacts answers it (the route
-// map's J2): the artifact's own fields, what a reader shows of its versions - the number, the time
-// and the size of its newest and how many there are - in place of the versions themselves, which
-// GET /api/v2/artifacts/{id}/versions lists, and a document's approval; it is the row GET
-// /api/v1/projects/{key}/artifacts/{slug}/summary answered, and more. include= adds a document's
-// text and blocks (J1). It is a type of its own, so no /api/v1 shape's tags change
-// (dispatch://INFRA-4071/spec R3).
 type artifactV2 struct {
-	ID        string      `json:"id"`
-	IssueKey  *string     `json:"issue_key"`
-	Project   string      `json:"project"`
-	SessionID *string     `json:"session_id"`
-	RefKey    string      `json:"ref_key"`
-	Slug      string      `json:"slug"`
-	Name      string      `json:"name"`
-	Kind      string      `json:"kind"`
-	Primary   bool        `json:"primary"`
-	Role      string      `json:"role,omitempty"`
-	CreatedBy model.Actor `json:"created_by"`
-	CreatedAt time.Time   `json:"created_at"`
-	// DeletedAt and DeletedBy are a deleted document's mark (model.Artifact's), on the row of a
-	// list asked include_deleted=true and of a reference read that names the document; absent on
-	// a live document.
-	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
-	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
-	// LatestVersion, LatestVersionAt and LatestVersionSize are the number of the artifact's newest
-	// version, when it was written and how many bytes it stores (model.Version's Size), each null
-	// for an artifact with none and the size null for a version that records none; VersionCount
-	// is how many versions it holds. Each is on every row, the pointers with no omitempty, so
-	// a list shows them without a read of each artifact's versions.
-	LatestVersion     *int       `json:"latest_version"`
-	LatestVersionAt   *time.Time `json:"latest_version_at"`
-	LatestVersionSize *int       `json:"latest_version_size"`
-	VersionCount      int        `json:"version_count"`
-	// Approval is a document's approval as of its latest version; absent for a file or an image.
-	Approval *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
-	// Markdown, Token and Version are a document's canonical markdown, its whole-document token
-	// and the version that markdown is, with include=text (documentText): the newest version whose
-	// stored markdown is Markdown, else the newest version. The token is the write's concurrency key.
-	Markdown *string `json:"markdown,omitempty"`
-	// MarkdownTree is the tree Markdown is shown as, for a caller that sent `Dispatch-Trees: 1`.
-	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        *string                  `json:"token,omitempty"`
-	Version      *int                     `json:"version,omitempty"`
-	// Unsettled is false where Version's stored markdown is Markdown, and true when Markdown equals
-	// no stored version's markdown: the document holds edits no version holds yet (a room's
-	// unsettled typing), or its newest version was rendered by an older build; Version is then the
-	// newest version, not the version of this text. It is on every row that carries Markdown
-	// (include=text on a document), and null on a row that carries none, one read without
-	// include=text or a file or an image, so it never says false of text the read did not answer.
-	// A pointer with no omitempty: the member is on every row, required and nullable.
-	Unsettled *bool `json:"unsettled"`
-	// Asks is each ask block of Markdown, in document order, its state and answer read from its
-	// ask, as the text routes of /api/v1 answer them (artifactText.Asks): with include=text, and
-	// absent for a document with no ask block.
-	Asks []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
-	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
-	// from where include names text too.
-	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	ID                string                                 `json:"id"`
+	IssueKey          *string                                `json:"issue_key"`
+	Project           string                                 `json:"project"`
+	SessionID         *string                                `json:"session_id"`
+	RefKey            string                                 `json:"ref_key"`
+	Slug              string                                 `json:"slug"`
+	Name              string                                 `json:"name"`
+	Kind              string                                 `json:"kind"`
+	Primary           bool                                   `json:"primary"`
+	Role              string                                 `json:"role,omitempty"`
+	CreatedBy         model.Actor                            `json:"created_by"`
+	CreatedAt         time.Time                              `json:"created_at"`
+	DeletedAt         *time.Time                             `json:"deleted_at,omitempty"`
+	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
+	LatestVersion     *int                                   `json:"latest_version"`
+	LatestVersionAt   *time.Time                             `json:"latest_version_at"`
+	LatestVersionSize *int                                   `json:"latest_version_size"`
+	VersionCount      int                                    `json:"version_count"`
+	Approval          *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	Markdown          *string                                `json:"markdown,omitempty"`
+	MarkdownTree      displaymodel.DisplayTree               `json:"markdown_tree,omitempty"`
+	Token             *string                                `json:"token,omitempty"`
+	Version           *int                                   `json:"version,omitempty"`
+	Unsettled         *bool                                  `json:"unsettled"`
+	Asks              []displaymodel.TextAskWithTrees        `json:"asks,omitzero"`
+	Blocks            *[]model.ArtifactBlock                 `json:"blocks,omitempty"`
 }
 
-// artifactV2Include is what include= adds to each document row.
 type artifactV2Include struct {
 	text, blocks bool
 }
 
-// artifactIncludeOf reads include's members.
 func artifactIncludeOf(include []string) artifactV2Include {
 	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
 }
 
-// newArtifactV2 is artifact as a row, with head, the facts of its newest version and its count
-// (artifactHeadsStatement), and the approval artifact was read with. It takes no versions, so no
-// /api/v2 row walks a list of them, however many the artifact holds.
 func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 	row := artifactV2{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
@@ -289,16 +199,8 @@ func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 	return row
 }
 
-// artifactRowsV2 is artifacts as rows, each with its head from heads (keyed by id) and the
-// approval it was read with, include's members on each document, and the trees of every
-// approval's reason and every markdown for a caller that asked for them. include=text reads the
-// texts of every document of the rows at once (documentTexts). A deleted document, which only a
-// list asked include_deleted=true answers, carries its mark and no text and no blocks: a reader of
-// its text is refused (loadArtifactForRequest).
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
-	// textRows is the index of each row whose text include=text reads, in order, and ids the id
-	// of each of those rows.
 	var textRows []int
 	var ids []string
 	if include.text {
@@ -320,8 +222,6 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			if err != nil {
 				return nil, err
 			}
-			// A document with no stored state has no blocks, which the member answers as the
-			// empty list, as include=text,blocks does.
 			row.Blocks = textBlocks(blocks)
 		}
 	}
@@ -351,67 +251,44 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	return rows, nil
 }
 
-// artifactReadV2Query is GET /api/v2/artifacts/{id}'s query.
 type artifactReadV2Query struct {
 	Include []string `query:"include,comma" enum:"text,blocks"`
 }
 
-// artifactListV2Query is GET /api/v2/issues/{key}/artifacts's query.
 type artifactListV2Query struct {
 	pageQuery
-	// Slug keeps the artifacts at this slug and the documents of this exact file name.
-	Slug string `query:"slug"`
-	// IncludeDeleted lists the issue's deleted documents too, each with its mark and no text.
-	IncludeDeleted bool `query:"include_deleted"`
-	// Include adds each document's text (text) and its blocks (blocks), each of which renders
-	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
-	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	Slug           string   `query:"slug"`
+	IncludeDeleted bool     `query:"include_deleted"`
+	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
 
-// projectArtifactsV2Query is GET /api/v2/projects/{key}/artifacts's query.
 type projectArtifactsV2Query struct {
 	pageQuery
-	// Issue is none for the project's own artifacts, which no issue holds, or one issue's key.
-	Issue queryFilter[string] `query:"issue"`
-	Slug  string              `query:"slug"`
-	// IncludeDeleted lists the deleted documents too, each with its mark and no text; it may be
-	// given beside issue.
-	IncludeDeleted bool `query:"include_deleted"`
-	// Include adds each document's text (text) and its blocks (blocks), each of which renders
-	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
-	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	Issue          queryFilter[string] `query:"issue"`
+	Slug           string              `query:"slug"`
+	IncludeDeleted bool                `query:"include_deleted"`
+	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
 
-// agentArtifactsV2Query is GET /api/v2/agents/{session_id}/artifacts's query.
 type agentArtifactsV2Query struct {
 	pageQuery
-	// Slug keeps the one artifact at this slug: a conversation holds no document, so no file name
-	// is matched (loadAgentArtifact).
 	Slug string `query:"slug"`
 }
 
-// artifactList is one statement over the artifacts a /api/v2 list reads: the conditions its rows
-// meet and the arguments they bind.
 type artifactList struct {
 	conditions []string
 	arguments  []any
 }
 
-// argument binds value and answers its placeholder.
 func (list *artifactList) argument(value any) string {
 	list.arguments = append(list.arguments, value)
 	return "$" + strconv.Itoa(len(list.arguments))
 }
 
-// where adds a condition every row meets.
 func (list *artifactList) where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
-// bySlugOrStanding keeps the artifacts at slug and the documents whose file name it is, the
-// steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter, and with no
-// slug the artifacts that stand: a retired document is in no list of its owner's documents, as
-// the /api/v1 lists leave it out (issueArtifactsStatement), while its slug still reads it.
 func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
 		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
@@ -421,16 +298,10 @@ func (list *artifactList) bySlugOrStanding(slug string) {
 	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
 }
 
-// live leaves out every document its delete marked, which an owner's list does unless it is
-// asked include_deleted=true: an anti-join on the document's row of artifact_deletions, which the
-// count of the list, which joins no mark, reads as the page does. At a cut the mark is the one
-// each document held then (the artifact_deletions shadow).
 func (list *artifactList) live() {
 	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
 
-// answerArtifactList answers one page of the artifacts list holds, oldest first, as artifact rows
-// with include's members, and the count of them all.
 func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list artifactList, query pageQuery, include []string) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	clause := strings.Join(list.conditions, " and ")
@@ -466,10 +337,6 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
-// requireArtifactV2 answers whether the artifact id names exists and is no deleted document, and
-// where it does not writes 404 ARTIFACT_NOT_FOUND, or 410 ARTIFACT_DELETED for a document its
-// delete marked (loadLiveArtifactRowByID): each route that holds its path's artifact to it reads or
-// writes the document itself.
 func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	if _, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, id); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -478,20 +345,10 @@ func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 	return true
 }
 
-// agentArtifactListAuthority is the authority of GET /api/v2/agents/{session_id}/artifacts's list
-// form, the read that names no slug: the person scope GET /api/v1/agents/{session_id}/artifacts
-// needs (its declaration's OAuthScopes), since a conversation's files are part of the conversation. The form that
-// names a slug reads one file, which GET /api/v1/agents/{session_id}/artifacts/{slug} reads with
-// no scope of its own.
 var agentArtifactListAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "slug"}, Absent: true, Scopes: routeScopeSet{model.ScopePerson},
 }
 
-// listAgentArtifactsV2 answers GET /api/v2/agents/{session_id}/artifacts: the files and images of
-// one conversation, the list GET /api/v1/agents/{session_id}/artifacts reads and the row GET
-// /api/v1/agents/{session_id}/artifacts/{slug} reads. The list form, which names no slug, admits
-// the callers GET /api/v1/agents/{session_id}/artifacts admits. Its access line names whether
-// slug= was given and its page size (readShape).
 func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentArtifactsV2Query](r)
 	var shape readShape
@@ -518,12 +375,6 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	s.answerArtifactList(w, r, list, query.pageQuery, nil)
 }
 
-// listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
-// /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one, a deleted
-// document left out unless the query asks include_deleted=true. include=text answers the markdown
-// in the form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks.
-// Its access line names its include= members, include_deleted=true where the query asks it,
-// whether slug= was given and its page size (readShape).
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -548,14 +399,6 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
-// listProjectArtifactsV2 answers GET /api/v2/projects/{key}/artifacts: a project's artifacts, as
-// GET /api/v1/projects/{key}/artifacts lists them, issue=none in place of unlinked=true, and slug=
-// filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
-// project's own, as those reads, and without issue= each of its issues' too. A deleted document
-// is left out unless the query asks include_deleted=true. include=text answers the markdown in the
-// form the Dispatch-Asks header reads (documentText), so the route declares VariesOnAsks. Its
-// access line names its include= members, include_deleted=true where the query asks it, whether
-// issue= and slug= were given and its page size (readShape).
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -589,12 +432,6 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
-// getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, its row
-// (loadLiveArtifactRowByID, which refuses a deleted document) and its head and approval
-// (loadArtifactHeads) in place of the versions GET /api/v1/artifacts/{id} reads (loadArtifact),
-// with what include= adds in place of the /text and /blocks reads. include=text answers the
-// markdown in the form the Dispatch-Asks header reads (documentText), so the route declares
-// VariesOnAsks. Its access line names its include= members (readShape).
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -622,10 +459,6 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, rows[0])
 }
 
-// renameArtifactV2 answers PATCH /api/v2/artifacts/{id}: the title correction PATCH
-// /api/v1/artifacts/{id} makes (renameArtifactTo), by the writer correctionActor resolves from the
-// body's actor, answered as the artifact row, with the approval the rename read it with and its
-// head read once the rename has committed.
 func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[renameArtifactInput](r)
 	actor, ok := s.correctionActor(w, r, input.Actor)
@@ -649,10 +482,6 @@ func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, rows[0])
 }
 
-// requestArtifactApprovalV2 answers POST /api/v2/artifacts/{id}/approval-requests: the request POST
-// /api/v1/artifacts/{id}/approval-requests makes (requestApproval), answered with the ask as a
-// /api/v2 write of one answers it (askWriteV2), read on the write's transaction (writtenAskV2), so
-// the request's ask carries its opened_event_id (R6).
 func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
@@ -677,27 +506,17 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, status, reply)
 }
 
-// approvalRequestV2 is the body POST /api/v2/artifacts/{id}/approval-requests answers:
-// approvalRequestResponse's, its ask the ask row of /api/v2 rather than the /api/v1 shape,
-// whose opened_event_id the /api/v1 document leaves optional (dispatch://INFRA-4071/spec R6).
 type approvalRequestV2 struct {
-	// Ask is the request's ask, null where nothing is asked: every document it names is approved
-	// at its current version already.
-	Ask        *askWriteV2                           `json:"ask"`
-	ArtifactID string                                `json:"artifact_id"`
-	Version    int                                   `json:"version"`
-	Approval   displaymodel.ArtifactApprovalWithTree `json:"approval"`
-	// Coverage and CoverageUnread are approvalRequestResponse's.
-	Coverage       []string `json:"coverage"`
-	CoverageUnread bool     `json:"coverage_unread,omitempty"`
+	Ask            *askWriteV2                           `json:"ask"`
+	ArtifactID     string                                `json:"artifact_id"`
+	Version        int                                   `json:"version"`
+	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
+	Coverage       []string                              `json:"coverage"`
+	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
 }
 
-// artifactAsksV2Query is GET /api/v2/artifacts/{id}/asks's query: the keys an issue's ask list
-// takes.
 type artifactAsksV2Query = issueAsksV2Query
 
-// listArtifactAsksV2 answers GET /api/v2/artifacts/{id}/asks: a project document's asks, oldest
-// first, one page of them, each the row a list of asks answers.
 func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -718,7 +537,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
 	}
-	// The count reads the ask's own columns alone, so it reads them through no join.
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the document's asks: %w", err))
@@ -736,9 +554,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(rows, total, query.pageQuery))
 }
 
-// createArtifactAskV2 answers POST /api/v2/artifacts/{id}/asks: the ask POST
-// /api/v1/artifacts/{id}/asks opens (openAsk), answered as the ask row, read on the write's
-// transaction (writtenAskV2), with the write's advice beside it.
 func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -748,7 +563,7 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, owner, v2Body[createAskInput](r), written.readBack)
+	_, advice, suggestions, ok := s.openAsk(w, r, owner, v2Body[createAskInput](r), written.readBack, &written.people)
 	if !ok {
 		return
 	}
@@ -760,9 +575,6 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, withSuggestions(row, advice, suggestions))
 }
 
-// getArtifactBlockPathV2 answers GET /api/v2/artifacts/{id}/blocks/{block_id}: where the block
-// stands in the live document, as GET /api/v1/artifacts/{id}/blocks/{block_id} reads it, a block the
-// document does not hold answered as the object the path names (BLOCK_NOT_FOUND).
 func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -789,19 +601,12 @@ func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, path)
 }
 
-// artifactCommentsV2Query is GET /api/v2/artifacts/{id}/comments's query: one page.
 type artifactCommentsV2Query struct {
 	pageQuery
 }
 
-// artifactCommentsV2Route names the kept answers of GET /api/v2/artifacts/{id}/comments apart from
-// those of /api/v1's comment lists (commentListRoute), whose bodies for the same document differ.
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list: the
-// document, the list's watermark with the transaction that raised it, the start of the database
-// server and the storage (commentListStamp), the document's event sequence and the page, under a
-// line naming the version, so no validator one version gave matches the other's answer.
 func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
@@ -809,9 +614,6 @@ func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasi
 	return s.listETag(hash, trees)
 }
 
-// listArtifactCommentsV2 answers GET /api/v2/artifacts/{id}/comments: one page of the comment list
-// GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
-// kept under the /api/v2 route's own key.
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -852,8 +654,6 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
-// createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
-// /api/v1/artifacts/{id}/comments writes (writeComment).
 func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -865,9 +665,6 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 	s.writeComment(w, r, owner, v2Body[commentInput](r))
 }
 
-// editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST
-// /api/v1/artifacts/{id}/edits applies (applyEdits), which refuses a replace by the members the
-// body's bytes name and then reads the artifact.
 func (s *server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -875,14 +672,10 @@ func (s *server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
 	s.applyEdits(w, r, v2Body[editArtifactInput](r), v2BodyBytes(r))
 }
 
-// createArtifactPlanReviewV2 answers POST /api/v2/artifacts/{id}/plan-reviews: the plan review POST
-// /api/v1/artifacts/{id}/plan-reviews records (recordPlanReview), which reads the artifact first.
 func (s *server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
 	s.recordPlanReview(w, r, v2Body[createPlanReviewInput](r))
 }
 
-// rebuildArtifactV2 answers POST /api/v2/artifacts/{id}/rebuilds: the rebuild POST
-// /api/v1/artifacts/{id}/rebuild makes (rebuildDocument), which reads the artifact first.
 func (s *server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -891,37 +684,23 @@ func (s *server) rebuildArtifactV2(w http.ResponseWriter, r *http.Request) {
 	s.rebuildDocument(w, r, actor, v2Body[rebuildArtifactInput](r))
 }
 
-// artifactReferencesV2Query is GET /api/v2/artifacts/{id}/references's query.
 type artifactReferencesV2Query struct {
 	pageQuery
-	// Direction is in, the items citing the document, or out, the items it cites.
 	Direction string `query:"direction" enum:"in,out" default:"in"`
 }
 
-// artifactReferenceV2 is one mention of GET /api/v2/artifacts/{id}/references: an item citing the
-// document (direction=in), the referenced_by row of GET /api/v1/artifacts/{id}/references, or an
-// item it cites (direction=out), its outgoing row, the cited document's row in place of the
-// artifact with every version. Kind is each's; the other members are the direction's own.
 type artifactReferenceV2 struct {
-	Kind string `json:"kind"`
-	// ID, IssueKey, Project, Excerpt and RefKey are the citing item's, on an item citing the
-	// document. ExcerptTree is the tree Excerpt is shown as, for a caller that sent
-	// `Dispatch-Trees: 1`, as the referenced_by row of GET /api/v1/artifacts/{id}/references
-	// carries it (displaymodel.ReferencedByWithTree.ExcerptTree).
+	Kind        string                   `json:"kind"`
 	ID          string                   `json:"id,omitempty"`
 	IssueKey    *string                  `json:"issue_key,omitempty"`
 	Project     string                   `json:"project,omitempty"`
 	Excerpt     string                   `json:"excerpt,omitempty"`
 	ExcerptTree displaymodel.DisplayTree `json:"excerpt_tree,omitempty"`
 	RefKey      string                   `json:"ref_key,omitempty"`
-	// ToID is the cited item's id, and Artifact the cited document's row where it is one, on an
-	// item the document cites.
-	ToID     string      `json:"to_id,omitempty"`
-	Artifact *artifactV2 `json:"artifact,omitempty"`
+	ToID        string                   `json:"to_id,omitempty"`
+	Artifact    *artifactV2              `json:"artifact,omitempty"`
 }
 
-// listArtifactReferencesV2 answers GET /api/v2/artifacts/{id}/references: one of the lists GET
-// /api/v1/artifacts/{id}/references answers together, by direction, one page of it.
 func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -939,9 +718,6 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// refs.OutgoingRows reads each cited document's own row without joining artifact_versions,
-		// and readArtifactHeads reads each cited document's newest version and kept count by one
-		// index probe.
 		cited := make([]string, 0, len(outgoing))
 		for _, edge := range outgoing {
 			if edge.Artifact != nil {
@@ -977,12 +753,6 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	listed := pageOf(items, query.pageQuery)
-	// Each backlink's excerpt is a cut of the citing item's text - the head of that text or of
-	// the block holding the mention - which no writer stores a tree of, so it is read where it
-	// stands (shapeBuilt) and in the mode of the item it was cut from, the kind the row names, as
-	// GET /api/v1/artifacts/{id}/references reads it (registerBacklinkExcerpts). The page is cut
-	// first, so an excerpt the page leaves out is read for nothing; an outgoing row carries no
-	// excerpt and is read for nothing either (textIn, which registers no empty text).
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range listed.Items {
 			row := &listed.Items[index]
@@ -992,13 +762,10 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, listed)
 }
 
-// artifactReviewsV2Query is GET /api/v2/artifacts/{id}/reviews's query: one page.
 type artifactReviewsV2Query struct {
 	pageQuery
 }
 
-// listArtifactReviewsV2 answers GET /api/v2/artifacts/{id}/reviews: one page of the reviews GET
-// /api/v1/artifacts/{id}/reviews lists (loadReviews), newest first.
 func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1021,15 +788,11 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(reads, listed.Total, query))
 }
 
-// artifactReviewV2Input is POST /api/v2/artifacts/{id}/reviews's body: a review, and the version the
-// caller read, which POST /api/v1/artifacts/{id}/versions/{number}/reviews named in its path.
 type artifactReviewV2Input struct {
 	createArtifactReviewInput
 	Version *int `json:"version"`
 }
 
-// createArtifactReviewV2 answers POST /api/v2/artifacts/{id}/reviews: the review the /api/v1
-// review routes record (recordReview), guarded by the version the body names where it names one.
 func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[artifactReviewV2Input](r)
 	actor, ok := s.actingPerson(w, r)
@@ -1047,14 +810,10 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 	s.recordReview(w, r, actor, input.createArtifactReviewInput, input.Version)
 }
 
-// artifactSubscribersV2Query is GET /api/v2/artifacts/{id}/subscribers's query: one page.
 type artifactSubscribersV2Query struct {
 	pageQuery
 }
 
-// listArtifactSubscribersV2 answers GET /api/v2/artifacts/{id}/subscribers: one page of the sessions
-// GET /api/v1/artifacts/{id}/subscribers lists (subscribersOf), the document read first
-// (pathDocument) and then refused as no project document.
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	artifact, ok := s.pathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
@@ -1067,11 +826,6 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, pageOf(subscribers, v2Query[artifactSubscribersV2Query](r).pageQuery))
 }
 
-// unsubscribeArtifactSessionV2 answers DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: the
-// removal DELETE /api/v1/artifacts/{id}/subscribers/{session_id} makes (unsubscribeSession), the
-// document read first (pathDocument), then the writer subscriptionRemover resolves from the body the
-// decoder read, a body the request may leave out, then the refusal of an artifact that is no project
-// document. The caller is resolved once, for all three.
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
 	r = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
@@ -1085,19 +839,11 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
-// artifactVersionsV2Query is GET /api/v2/artifacts/{id}/versions's query.
 type artifactVersionsV2Query struct {
 	pageQuery
-	// Sort is number, oldest first, or -number, newest first.
 	Sort querySort `query:"sort" enum:"number" default:"number"`
 }
 
-// listArtifactVersionsV2 answers GET /api/v2/artifacts/{id}/versions: one page of the versions GET
-// /api/v1/artifacts/{id} carried whole in its versions[] member (loadArtifactDetails,
-// artifactVersionsStatement), ordered by number, and their total, the count the artifact keeps
-// (model.KeptVersionCount). A file's or a picture's versions carry their tokens, as a read of a
-// version row states them (model.StateFileTokens), so a replacement of the file names the token
-// this list answers.
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1138,8 +884,6 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, newPage(versions, total, query.pageQuery))
 }
 
-// createNamedVersionV2 answers POST /api/v2/artifacts/{id}/versions: the named version POST
-// /api/v1/artifacts/{id}/versions writes (nameVersion), once the path's artifact is held to exist.
 func (s *server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
@@ -1147,19 +891,12 @@ func (s *server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 	s.nameVersion(w, r, v2Body[createVersionInput](r))
 }
 
-// artifactVersionV2Query is GET /api/v2/artifacts/{id}/versions/{number}'s query.
 type artifactVersionV2Query struct {
-	// Download answers a download: Content-Disposition: attachment with the file's name,
-	// Cache-Control: private, no-cache, and a document as its Markdown.
-	Download bool `query:"download"`
-	// Include=blocks adds a document version's own typed blocks, as /api/v1's blocks=true does.
-	Include []string `query:"include,comma" enum:"blocks"`
+	Download       bool     `query:"download"`
+	Include        []string `query:"include,comma" enum:"blocks"`
+	TaskIdentities bool     `query:"task-identities"`
 }
 
-// getArtifactVersionV2 answers GET /api/v2/artifacts/{id}/versions/{number}: the version the
-// /api/v1 version routes answer (serveArtifactVersion), its artifact by id whatever owns it, read
-// as its row alone, and a number that names no version of it answered as the object the path names
-// (VERSION_NOT_FOUND). Its access line names download= and its include= members (readShape).
 func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1168,6 +905,7 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	var shape readShape
 	shape.flag("download", query.Download)
 	shape.list("include", query.Include)
+	shape.flag("task-identities", query.TaskIdentities)
 	noteReadShape(r.Context(), shape)
 	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -1175,30 +913,23 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	missing := errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	// A number no version can have, none from 1 to the column's largest, is no version of it.
 	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	s.serveArtifactVersion(w, r, artifact, number, query.Download, slices.Contains(query.Include, "blocks"), missing)
+	s.serveArtifactVersion(w, r, artifact, number, artifactVersionOptions{
+		download:       query.Download,
+		blocks:         slices.Contains(query.Include, "blocks"),
+		taskIdentities: query.TaskIdentities,
+	}, missing)
 }
 
-// artifactChangesV2Query is GET /api/v2/artifacts/{id}/changes's query: the two versions of the
-// document compared, each a version number a document can have (1 to maxIntegerColumn, which the
-// decoder holds each to, 400 INVALID_QUERY), version_from below version_to. Both are required, so
-// each is nil where the query leaves it out, which the handler refuses.
 type artifactChangesV2Query struct {
-	// VersionFrom is the earlier version.
 	VersionFrom *int `query:"version_from" min:"1" max:"2147483647"`
-	// VersionTo is the later version.
-	VersionTo *int `query:"version_to" min:"1" max:"2147483647"`
+	VersionTo   *int `query:"version_to" min:"1" max:"2147483647"`
 }
 
-// getArtifactChangesV2 answers GET /api/v2/artifacts/{id}/changes: the change set GET
-// /api/v1/artifacts/{id}/changes answers (writeArtifactChanges), of the document it reads
-// (changedDocument), between the decoded query's version_from and version_to. A query that leaves
-// either out, or names a version_from not below its version_to, is 400 INVALID_QUERY.
 func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	artifact, ok := s.changedDocument(w, r)
 	if !ok {
@@ -1216,16 +947,12 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// uploadIssueArtifactV2 answers POST /api/v2/issues/{key}/artifacts: the upload POST
-// /api/v1/issues/{key}/artifacts stores. The issue was held to exist, and to be open, before the
 // body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key})
 }
 
-// uploadProjectArtifactV2 answers POST /api/v2/projects/{key}/artifacts: the upload POST
-// /api/v1/projects/{key}/artifacts stores, once the path's project is held to exist.
 func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1238,8 +965,6 @@ func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request)
 	s.uploadArtifactV2(w, r, artifactTarget{Project: key})
 }
 
-// uploadAgentArtifactV2 answers POST /api/v2/agents/{session_id}/artifacts: the upload POST
-// /api/v1/agents/{session_id}/artifacts stores into the conversation.
 func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1252,14 +977,6 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 	s.uploadArtifactV2(w, r, artifactTarget{Session: session})
 }
 
-// uploadArtifactV2 stores the upload the decoder read (v2Body, v2Upload) under target, as
-// /api/v1's uploadArtifactFor stores the one it reads itself (storeUpload): a JSON body is a
-// markdown document, as jsonUploadInput reads one, and a multipart body the file it holds. The
-// answer's row is read as GET /api/v2/artifacts/{id} reads it, its row and its head and approval
-// (loadArtifactHeads), on the upload's own transaction before it commits (uploadAnswer), so it
-// counts the version the upload wrote and carries the approval that version leaves, and a read
-// that fails stores nothing: the artifact the upload holds carries no approval, and an artifact it
-// found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
 	warnOfALoneCR(r, "name", body.Name)
@@ -1277,9 +994,6 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
 }
 
-// answerUploadV2 is the body the /api/v2 uploads answer on the upload's own transaction, before
-// it commits: the artifact's row (loadArtifactRowByID) and the version the upload wrote, read by
-// uploadRowV2 on tx, so the row counts that version.
 func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
 	return func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := loadArtifactRowByID(ctx, tx, stored.ID)
@@ -1290,10 +1004,6 @@ func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
 	}
 }
 
-// replayedUploadV2 is a replayed /api/v2 upload's body (replayUpload), read on the pool after the
-// upload committed: the artifact's row (loadArtifactRowByID), the version the upload wrote alone
-// (loadVersionRow), and the row's head and approval (uploadRowV2), so it reads none of the
-// artifact's other versions. A version the artifact no longer holds answers VERSION_NOT_FOUND.
 func (s *server) replayedUploadV2(ctx context.Context, r *http.Request, point uploadRecovery) (any, error) {
 	pool := s.deps.Store.Pool
 	artifact, err := loadArtifactRowByID(ctx, pool, point.ArtifactID)
@@ -1310,8 +1020,6 @@ func (s *server) replayedUploadV2(ctx context.Context, r *http.Request, point up
 	return s.uploadRowV2(ctx, pool, r, artifact, version)
 }
 
-// uploadRowV2 is artifact's row, as GET /api/v2/artifacts/{id} reads it, with its head read on q
-// (loadArtifactHeads), and version, the body of an /api/v2 upload's answer.
 func (s *server) uploadRowV2(ctx context.Context, q queryer, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
 	heads, err := loadArtifactHeads(ctx, q, []*model.Artifact{&artifact})
 	if err != nil {
@@ -1324,18 +1032,11 @@ func (s *server) uploadRowV2(ctx context.Context, q queryer, r *http.Request, ar
 	return artifactUploadV2{Artifact: rows[0], Version: version}, nil
 }
 
-// artifactUploadV2 is the body the /api/v2 uploads answer: the artifact's row, as a
-// /api/v2 read answers it, in place of the artifact with every version that /api/v1's
-// artifactUploadResponse answers (dispatch://INFRA-4071/spec R3), and the version the upload wrote.
 type artifactUploadV2 struct {
 	Artifact artifactV2    `json:"artifact"`
 	Version  model.Version `json:"version"`
 }
 
-// formUploadInput is what a multipart upload stores, its declared fields and its file read by the
-// decoder: refused as multipartArtifactUpload refuses the form, a primary named, a content field
-// beside the file, or no file at all. Its precondition field holds the same JSON object a JSON
-// body's precondition holds, as /api/v1's multipart precondition field does.
 func formUploadInput(body jsonArtifactUpload, file *uploadFile) (artifactUploadInput, error) {
 	switch {
 	case body.Primary != nil:

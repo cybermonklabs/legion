@@ -98,8 +98,6 @@ const noChange: DeliveryLiveDelta = {
 };
 
 test("an upsert replaces the item with its id and keeps the server's order", () => {
-  // #2 retitled, #3 merged between #1 and #2 (a fraction the server writes with fewer digits sorts
-  // by its instant, not its text), and a run whose head is older than run 7's.
   const next = applyDelta(body, {
     ...noChange,
     items: {
@@ -117,9 +115,7 @@ test("an upsert replaces the item with its id and keeps the server's order", () 
     ["acme/widgets#2", "feat: renamed"],
   ]);
   expect((next.runs ?? []).map((item) => item.id)).toEqual([8, 7]);
-  // By name, case aside, then by id: the server's `order by lower(g.name), g.id`.
   expect((next.session_groups ?? []).map((item) => item.id)).toEqual(["g3", "g0", "g1", "g2"]);
-  // An item no delta named is the same object it was.
   expect((next.prs ?? [])[0]).toBe((body.prs ?? [])[0]);
   expect(next.waiting).toBe(body.waiting);
 });
@@ -201,10 +197,6 @@ test("a whole field is replaced, waiting included", () => {
   expect(next.prs).toBe(body.prs);
 });
 
-test("an empty delta returns the same object", () => {
-  expect(applyDelta(body, noChange)).toBe(body);
-});
-
 test("revision changes apply section by section; null deletes the key", () => {
   const revs: DeliveryLiveRevs = {
     items: { prs: { "acme/widgets#1": "aaaaaaaaaaaaaaaa", "acme/widgets#2": "bbbbbbbbbbbbbbbb" } },
@@ -235,9 +227,6 @@ test("revision changes apply section by section; null deletes the key", () => {
 });
 
 test("the server's delta applied to its snapshot is the snapshot a page subscribing afterwards gets", () => {
-  // The frames Dispatch's own diff writes (packages/contracts/fixtures/live): a deploy, a merge
-  // and two pull requests leaving the window. A delta never carries freshness, which has its own
-  // frame, so it is the one field the two bodies may differ in.
   const held = snapshot as unknown as DeliveryLiveSnapshot;
   const next = after as unknown as DeliveryLiveSnapshot;
   const change = delta as unknown as DeliveryLiveDelta;

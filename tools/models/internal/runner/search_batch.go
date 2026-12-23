@@ -16,8 +16,8 @@ type searchBatch struct {
 	kind, limits string
 	elapsed      *time.Duration
 	settled      string
-	held         time.Duration // A combined hold run's own checker time, without the transpile it ran.
-	completed    bool          // Its call completed, though a row may have no result: a witness no trace reached.
+	held         time.Duration
+	completed    bool
 }
 
 func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Property, follows bool) searchBatch {
@@ -25,7 +25,6 @@ func (q *search) holdBatch(ctx context.Context, tree string, props []manifest.Pr
 	verdicts := verdict.QuintHolds(out, props, q.tlc(), q.bounds.Samples)
 	batch := searchBatch{kind: "hold", elapsed: out.Elapsed, rows: make([]report.Row, 0, len(props))}
 	if out.Elapsed != nil {
-		// The hold bound covers the TLC run alone, not the transpile its time includes.
 		batch.held = *out.Elapsed - meterOf(ctx).transpiled()
 	}
 	var unresolved verdict.Exploration
@@ -70,10 +69,6 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 	return batch
 }
 
-// baseline runs a stage's unpatched checks. needs returns a nil wait for a check this stage runs at
-// once; otherwise it returns wait, closed once the stage can tell whether it still needs the check,
-// and needed, which then tells. Such a check enters the pool once wait is closed, after every check
-// that runs at once, so it holds no task worker while it waits.
 func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) (wait <-chan struct{}, needed func() bool)) map[string]report.Row {
 	if interruptErr(ctx) != nil {
 		return nil
@@ -129,10 +124,6 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	tasks, ready = append(tasks, waiting...), append(ready, waits...)
 	var order []int
 	if q.faultModule != nil {
-		// The fault module's one call is independent of the baseline, so it starts first, beside
-		// the property checks. Collection, which an interrupt stops at a check it cut short, reaches
-		// it last, so an interrupt during the stage's longest call keeps the property rows that
-		// finished. Its rows wait for their properties' verdicts below.
 		order = make([]int, 0, len(tasks)+1)
 		order = append(order, len(tasks))
 		for i := range tasks {
@@ -159,25 +150,20 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 		held += batch.held
 	}
-	// finish gives a row the form the stage records: a simulated sample TLC follows is deferred
-	// where it missed, and a simulated pass that only TLC can end awaits it.
 	finish := func(p manifest.Property, row report.Row) report.Row {
 		if follows && p.ChecksStage("exhaustive") {
 			row = deferSample(row)
-			// A simulated pass of a hold, or of a check another entry decides, ends no property.
 			row.AwaitingTLC = row.Verdict.Status == verdict.Pass && (p.Kind == "hold" || q.backed == nil || !q.backed(p))
 		}
 		return row
 	}
-	// publish tells decided each row a batch decided as soon as the batch returns, before the
-	// stage's other checks end; a hold a combined violation left undecided waits for its rerun.
 	publish := func(batch searchBatch) searchBatch {
 		if q.decided == nil {
 			return batch
 		}
 		for _, row := range batch.rows {
 			if row.Fault != "" {
-				continue // A fault module's row names the property its fault breaks, but decides none.
+				continue
 			}
 			if i := slices.IndexFunc(props, func(p manifest.Property) bool { return p.Name == row.Property }); i >= 0 {
 				final := finish(props[i], row)
@@ -194,7 +180,6 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		return batch.settled == "" && !batch.completed && unfinishedRows(batch.rows)
 	}
 	runCheckPoolWhenReady(ctx, q.options.Jobs, workers, ready, order, func(ctx context.Context, i int) searchBatch { return publish(tasks[i](ctx)) }, unfinished, collect)
-	// A combined violation can leave holds undecided; only these need a second wave.
 	var unresolved []manifest.Property
 	for _, p := range props {
 		if _, ok := rows[p.Name]; !ok && !settled[p.Name] {
@@ -210,7 +195,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		row, ok := rows[p.Name]
 		if !ok {
 			continue
-		} // A plain interruption does not start queued checks.
+		}
 		row = finish(p, row)
 		rows[p.Name] = row
 		q.record(row)
@@ -218,7 +203,7 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	for _, row := range faultRows {
 		base, ok := rows[row.Property]
 		if !ok {
-			continue // A plain interruption left the property unchecked.
+			continue
 		}
 		if base.Verdict.Status != verdict.Pass {
 			row.Verdict, row.Seed, row.Elapsed = noResult(limitDetail(ctx, unpatched)), "", nil
@@ -228,10 +213,6 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	return rows
 }
 
-// holdReruns runs alone each hold that a combined TLC violation left undecided. The reruns share
-// evenly what the combined run left of the hold bound, so the hold runs together stay within the
-// one hold bound that the deep budget and the Job deadline count, and no rerun's bound depends on
-// how long another took.
 func (q *search) holdReruns(holds []manifest.Property, held time.Duration, one func(context.Context, manifest.Property) searchBatch) func(context.Context, int) searchBatch {
 	share := max(0, (parseBound(q.timeout("hold", ""))-held)/time.Duration(len(holds))).Truncate(time.Millisecond)
 	return func(ctx context.Context, i int) searchBatch {

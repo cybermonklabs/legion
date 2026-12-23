@@ -1,45 +1,4 @@
 #!/bin/sh
-# tar-check.sh TAR PATH LABEL: the tar commands and the two jail cases of the worker image's tar
-# checks, run with the tar binary TAR as the user who runs this script.
-# tar-check.sh --imports TAR: whether TAR can call a C library's openat2.
-#
-# PATH names the path that openat2 takes in this run: `kernel` (openat2 answers with a file
-# descriptor), `enosys` (openat2 answers -1 ENOSYS, as under `openat2-enosys run`) or `any`
-# (either). The script first runs "$OPENAT2_ENOSYS" probe, the probe of openat2-enosys.c, whose
-# path it takes from the environment, and prints the answer. When the answer does not match PATH,
-# the run proves nothing, and the script exits 3 before it runs a case.
-#
-# In a new directory it makes src/a/b/c/f1, src/a/b/f2 with mode 0755 and src/a/f3, and runs:
-#   create         TAR -cf t.tar -C src .           exits 0
-#   extract        TAR -xf t.tar -C out1            exits 0
-#   create-gzip    TAR -czf t.tgz -C src .          exits 0
-#   extract-gzip   TAR -xzf t.tgz -C out2           exits 0
-#   create-nested  TAR -cf n.tar -C src a/b/c/f1    exits 0
-#   list-nested    TAR -tf n.tar                    exits 0 and lists a/b/c/f1 alone
-#   tree-plain     out1 has the names, contents and modes of src (diff -r, and each mode)
-#   tree-gzip      out2 has the names, contents and modes of src
-#   jail-rel       a link x to ../outside, a sibling of the extraction folder, in a first archive,
-#                  and x/f in a second archive, both extracted into that one folder
-#   jail-abs       the same with x linked to the absolute path of outside
-# A jail case passes only when setup succeeds, both archives are made, the first extraction exits
-# 0, outside is still a directory, x is a link to its archived target, the second extraction exits
-# 2 (tar's error status), and outside/f is absent. After the second extraction it is `escaped`
-# when outside/f exists, and `fail` for any other miss. The outside folder is inside this script's
-# own directory, which it removes at the end.
-#
-# It prints each command, its exit status and its output, then one line for each case,
-#   tar-check: LABEL CASE RESULT
-# where RESULT is pass, fail or (a jail case only) escaped, and last `tar-check: LABEL PASS` or
-# `tar-check: LABEL FAIL`. The other lines it prints start with `tar-check (LABEL):`.
-#
-# --imports TAR passes when TAR, an ELF file, has no PT_INTERP (readelf -l), or when
-# `nm -D --undefined-only` lists no openat2: then no C library's openat2 can answer for gnulib's.
-# It prints both answers, then `tar-check: imports PASS` or `tar-check: imports FAIL`.
-#
-# Exit status: 0 when every case passes (or --imports passes); 1 when a case does not (or
-# --imports does not); 3 when the probe's answer does not match PATH; 2 for a wrong argument or
-# when --imports cannot run readelf or nm successfully.
-# It is POSIX sh, for Alpine's busybox ash and for Debian's and Ubuntu's dash.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -50,7 +9,6 @@ usage() {
   exit 2
 }
 
-# imports TAR: the --imports check.
 imports() {
   tar_file=$1
   if ! command -v readelf > /dev/null 2>&1 || ! command -v nm > /dev/null 2>&1; then
@@ -128,8 +86,6 @@ head -c 4096 /dev/urandom > src/a/b/f2
 chmod 0755 src/a/b/f2
 head -c 4096 /dev/urandom > src/a/f3
 
-# run COMMAND...: runs COMMAND, prints it, its exit status and its output, and leaves the status
-# in $status.
 run() {
   "$@" > run.out 2>&1
   status=$?
@@ -138,7 +94,6 @@ run() {
 }
 
 failed=0
-# case_result CASE OK: prints the case's line, pass when OK is 0.
 case_result() {
   if [ "$2" -eq 0 ]; then
     result "$1" pass
@@ -148,12 +103,10 @@ case_result() {
   fi
 }
 
-# modes DIR: every name under DIR with its mode, sorted.
 modes() {
   (cd "$1" && find . -exec stat -c '%n %a' {} + | sort)
 }
 
-# same_tree DIR: 0 when DIR has the names, contents and modes of src, whose modes are in modes.src.
 same_tree() {
   if ! diff -r src "$1" > diff.out 2>&1; then
     note "diff -r src $1:"
@@ -188,7 +141,6 @@ case_result tree-plain "$?"
 same_tree out2
 case_result tree-gzip "$?"
 
-# jail KIND TARGET: the jail case jail-KIND, with the link x pointing at TARGET.
 jail() {
   kind=$1
   target=$2
