@@ -26,18 +26,6 @@ The arm64 legs restore go-daemon, then go-envoy-test (where `host-go` is true), 
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
-## The build graph for the tests that read it
-
-A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
-After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
-"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
-It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
-Every other leg makes no graph, and no job uploads or downloads one.
-The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
-The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
-The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
-A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
-
 ## Restore ordering
 
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
@@ -95,7 +83,8 @@ A test's `deadline:` tag gives its leg a limit of the deadline plus setup, 15 mi
 The step's log holds what Bazel prints up to the cut; under `--test_output=errors` that is the output of tests that finished and failed, never of the test still running.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part> --action-logs <run>/action-stderr` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
-`evidence` keeps each failed action's stderr that the BEP names in `<run>/action-stderr`, since the verdict's own `bazel run` is the next command of the output base and empties `bazel-out/_tmp/actions`, where Bazel writes it; the verdict reads each failed build's log line from there.
+The reader is the tree under test's `bazel-cache`, built in the leg's own Bazel server, so the common path costs one warm build. Where that build fails, because a member broke a package the reader depends on (`tools/bazelci/bep` or `tools/bazelci/execlog`), the leg builds the reader from the change base with `.github/scripts/base-tool.sh` and judges with it. Only that failure path pays for a second, cold Bazel server. Without it, such a leg would have no verdict, and so no failed-target file.
+`evidence` keeps each failed action's stderr that the BEP names in `<run>/action-stderr`, since the verdict's own Bazel commands (the reader's `bazel build`, then its `bazel run`) are the next commands of the output base and empty `bazel-out/_tmp/actions`, where Bazel writes it; the verdict reads each failed build's log line from there.
 Only a complete PASS for every requested label succeeds.
 A FLAKY result or any failed attempt fails the leg.
 
@@ -125,6 +114,8 @@ That step shares the other legs' `with:` (the `upload-with` anchor), not their s
 
 On a merge group and on the merge bot's staging run, a leg whose verdict step failed runs one more step, `Keep the failed targets` (`.github/actions/failed-targets`).
 It runs `ci-leg.sh failed-targets`, which runs `leg-failed-targets.sh` beside it: that asks `bazel query` for the source and BUILD files of `deps()` of each label the verdict did not pass, and of the tools `ci-executed.json` names, and hands them, the verdict and `ci-executed.json` to `merge-bot-check failed-targets`.
+It builds `merge-bot-check` from the change base, `base.txt`'s commit, every time, through `.github/scripts/base-tool.sh`, never from the tree under test. `base-tool.sh` checks the base out in a worktree of its own, runs `bazel run` there under the frozen rc, and removes the worktree and its output base at its end. A group whose change breaks the compile of a package `merge-bot-check` depends on would otherwise leave no file exactly when its failed targets name the member that broke the build (staging run 51114548132, where `packages/envoy/internal/bus` did not compile).
+The base is a commit of main that every leg of the run shares, so an argument the script adds works only once main's `merge-bot-check` takes it. A run outside Actions with no change base (`CI_COMPARISON_KIND=none`) builds the tool from the checkout.
 The verdict (`bazel-cache verdict`) names each target's native status and the packages the command deleted, so the build events have one reader.
 That writes the leg's failed-target file, in the format `packages/envoy/internal/dispatch/mergebot/cause.go` defines: each failed target with its status and every repository file it reads (each symlink those paths cross, every hop of its chain, and every file under a linked directory, by the paths git records), every file ci.yaml executes among them, the packages of the checkout, and the global files whose change reaches every target (Bazel's configuration, `.bzl` files, and the files `MODULE.bazel` and its extensions read by label).
 The step uploads it alone as `bazel-failed-<check run id>`.

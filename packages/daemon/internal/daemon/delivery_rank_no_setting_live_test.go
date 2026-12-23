@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -448,7 +449,7 @@ func (b *rankBoardRig) lockedRead() {
 
 // noSettingCommitRead is c-no-setting's "Cutover, read during the commit": a test hook of the
 // branch's build holds the cutover after it recorded A's event and before its transaction commits
-// (branchHooked). While it holds, the daemon's rank read reaches the earlier process, whose read
+// (`testhooks`). While it holds, the daemon's rank read reaches the earlier process, whose read
 // waits on the cutover's lock of project_rank_orders. The hook lets the cutover commit, and the
 // daemon applies A's event: the answer of the read during the hold carries a sequence of A below
 // the event's, so the daemon discards it, reads again, and `legion state` shows N2 first and says
@@ -464,7 +465,7 @@ func (p *deliveryRankProof) noSettingCommitRead() {
 	roots := a.newRoots()
 	a.priorityLine(roots.n1, roots.n2)
 	hold := p.t.TempDir()
-	branch := board.beside(p.branchHooked(), "DELIVERY_RANK_CUTOVER_HOLD="+hold)
+	branch := board.beside(p.branchStamped(), "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CUTOVER_HOLD_DIR="+hold)
 	a.baseURL = branch.base
 	board.lapse(p.builds.earlierCommit(p.t))
 	testwait.WithinPolling(p.t, 60*time.Second, 20*time.Millisecond, "the branch's cutover to reach the proof's hold", func() bool {
@@ -913,10 +914,10 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 	test.Dir = filepath.Join(p.root, "packages/envoy")
 	// The test database's DSN goes in the environment alone, so a failure line names no credential.
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
-	raw, err := test.CombinedOutput()
+	raw, err := testgo.Output(test)
 	out := string(raw)
 	if err != nil {
-		t.Fatalf("go test -tags twobuild -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v\n%s", pattern, dir, err, out)
+		t.Fatalf("go test -tags twobuild -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v", pattern, dir, err)
 	}
 	for _, name := range tests {
 		if !strings.Contains(out, "--- PASS: "+name+" (") {

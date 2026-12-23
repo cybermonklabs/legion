@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// The failed-target format is the cause reader's input contract (FindCause), with
+// The failed-target format records the build graph a cause can use, with
 // one file for each failed job of a CI run. A CI producer step must collect the
 // job's failed targets and their input files, then upload the file as the artifact
 // FailedTargetsArtifactPrefix + "<check run id>". The attempt's jobs list supplies
@@ -33,10 +33,8 @@ import (
 // runs again (CauseRunsAgain) rather than landing. A cancelled job in a run where no job failed is
 // an unexplained failure, a nil entry, and the group splits.
 const (
-	FailedTargetsArtifactPrefix   = "bazel-failed-"
-	FailedTargetsName             = "failed-targets.json"
-	ExecutedTargetsArtifactPrefix = "bazel-executed-"
-	ExecutedTargetsName           = "executed-targets.json"
+	FailedTargetsArtifactPrefix = "bazel-failed-"
+	FailedTargetsName           = "failed-targets.json"
 	// FailedTargetsStep identifies the verdict step a failed-target file may explain.
 	FailedTargetsStep = "Judge this leg"
 	// FailedTargetsVersion is the version of the file's format. A change to what a field means
@@ -71,6 +69,8 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     (external). A run cut or crashed before a target leaves it no result: false. Under
 //     --config=ci's --keep_going a failed build stops no target it does not reach.
 //     A missing field reads false.
+//   - targets_only: the Bazel event stream named failures but not their input files.
+//     They name no member and cannot show the run's failures are unrelated to its changes.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - infrastructure: why the leg's failure may be infrastructure's, in words for a person, empty
 //     where it is not: Bazel exited with none of 0, 1 and 3, so not every target ran to a result,
@@ -99,6 +99,9 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
 //     above it), so it is left out.
+//   - bazel_options: the leg's canonical Bazel command options, omitted when unknown.
+//   - leg_defects: reasons the leg's evidence is incomplete, excluding a target's own defects.
+//     An empty list says there are no leg defects. Without the list, use complete as written.
 //   - targets: each failed target whose inputs the producer read whole (the reader removes a
 //     member that a target names alone, so a target with part of its inputs is left out, and
 //     complete is then false), and only a target that failed: one that never ran or passed is
@@ -120,9 +123,13 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     FAILED_TO_BUILD target that is infrastructure, whose exit is 128 or more (a signal ended
 //     the spawn), or that has no class or no log: its cause is unknown. A file of a writer before
 //     these fields has none, so the same holds of it.
+//     Whole-tree targets, marked whole_tree, depend on //:tree. A target's records are normalized
+//     parts of its own failure log, and named_paths are paths Gazelle or Biome names for a
+//     whole-tree failure. Its defects list tells why the target alone can make the file incomplete.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
+	TargetsOnly    bool           `json:"targets_only,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
 	Infrastructure string         `json:"infrastructure,omitempty"`
 	OOMKills       *OOMKills      `json:"oom_kills,omitempty"`
@@ -132,6 +139,44 @@ type FailedTargetsFile struct {
 	GlobalDirs     []string       `json:"global_dirs"`
 	Packages       []string       `json:"packages"`
 	Targets        []FailedTarget `json:"targets"`
+	BazelOptions   []string       `json:"bazel_options,omitempty"`
+	LegDefects     *[]string      `json:"leg_defects,omitempty"`
+}
+
+type FailedTargetEvidence struct {
+	File        *FailedTargetsFile
+	DecodeError error
+}
+
+func (e FailedTargetEvidence) Present() bool {
+	return e.File != nil || e.DecodeError != nil
+}
+
+// DecodeFailedTargets retains malformed JSON as unexplained work, not a transport error.
+func DecodeFailedTargets(data []byte) FailedTargetEvidence {
+	if data == nil {
+		return FailedTargetEvidence{}
+	}
+	file := new(FailedTargetsFile)
+	if err := json.Unmarshal(data, file); err != nil {
+		return FailedTargetEvidence{DecodeError: err}
+	}
+	return FailedTargetEvidence{File: file}
+}
+
+func (f *FailedTargetsFile) supportedVersion() bool {
+	return f.Version == FailedTargetsVersion || f.Version == FailedTargetsVersionOne
+}
+
+func (f *FailedTargetsFile) hasGraph() bool {
+	return len(f.Packages) != 0 && len(f.GlobalNames) != 0
+}
+
+func (f *FailedTargetsFile) usesMemberChanges() bool {
+	return f != nil && f.supportedVersion() && !f.TargetsOnly && f.Infrastructure == "" && f.hasGraph() &&
+		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+			return slices.Contains(FailedStatuses, t.Status) && t.knownFailure()
+		})
 }
 
 // OOMKills is a FailedTargetsFile's oom_kills: the rise of each out-of-memory kill count over the
@@ -139,6 +184,45 @@ type FailedTargetsFile struct {
 type OOMKills struct {
 	Machine *int `json:"machine"`
 	Cgroup  *int `json:"cgroup"`
+}
+
+// OOMReading is the runner's oom-kills.json before/after reading, not a verdict.
+type OOMReading struct {
+	VMStat  OOMCounter `json:"vmstat"`
+	Cgroup  OOMCounter `json:"cgroup"`
+	Control string     `json:"control"`
+}
+
+type OOMCounter struct {
+	Before *int `json:"before"`
+	After  *int `json:"after"`
+}
+
+func (c OOMCounter) Rise() *int {
+	if c.Before == nil || c.After == nil || *c.Before < 0 || *c.After < *c.Before {
+		return nil
+	}
+	n := *c.After - *c.Before
+	return &n
+}
+
+func (o OOMReading) Kills() *OOMKills {
+	return &OOMKills{Machine: o.VMStat.Rise(), Cgroup: o.Cgroup.Rise()}
+}
+
+func (o *OOMKills) unknownCause() string {
+	if o == nil {
+		return "the artifact has no readable out-of-memory kill counts"
+	}
+	for _, n := range []*int{o.Machine, o.Cgroup} {
+		if n != nil && *n > 0 {
+			return "an out-of-memory kill count rose while Bazel ran"
+		}
+	}
+	if o.Machine != nil && *o.Machine == 0 || o.Cgroup != nil && *o.Cgroup == 0 {
+		return ""
+	}
+	return "no out-of-memory kill count read before and after Bazel ran"
 }
 
 // FailedTarget is one failed target of a FailedTargetsFile.
@@ -151,6 +235,10 @@ type FailedTarget struct {
 	Infrastructure  bool     `json:"infrastructure,omitempty"`
 	Log             string   `json:"log,omitempty"`
 	Exit            int32    `json:"exit,omitempty"`
+	WholeTree       bool     `json:"whole_tree,omitempty"`
+	Records         []string `json:"records,omitempty"`
+	NamedPaths      []string `json:"named_paths,omitempty"`
+	Defects         []string `json:"defects,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -200,10 +288,9 @@ type CauseTarget struct {
 	Unknown string
 }
 
-// Cause is what the failed-target files of one failed run say of a group. Unknown says why they
-// name no cause, and is empty when they do. Complete is true when every file is complete and
-// every failed target names its inputs, so a failed target that no member reaches shows a failure
-// that is not the group's. Targets holds each failed target of each file, in the files' order.
+// Cause separates unexplained work from a reported failure whose inputs are
+// missing: the latter is incomplete, not unknown, and cannot clear the group.
+// Targets holds failed targets in the order of the evidence.
 // Cancelled, which the reader of the run's jobs sets beside FindCause, is whether a job of the run
 // was cancelled while another failed: those tests never ran, so the group cannot land on the run.
 type Cause struct {
@@ -211,18 +298,12 @@ type Cause struct {
 	Complete  bool
 	Targets   []CauseTarget
 	Cancelled bool
+	BaseRuns  []BaseRun
+	Omitted   []OmittedTarget
 }
 
-// FindCause reads the failed-target file of each failed job of a run of the group's commit, and
-// finds which members' changes reach each failed target. artifacts holds one entry for each failed
-// job of the run: the bytes of its artifact FailedTargetsArtifactPrefix + "<job id>" where the job's
-// one failed step is FailedTargetsStep, or nil for any other failed job (one that failed in
-// another step or wrote no file). The cause is
-// unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
-// read), when an entry is nil or no file this reader reads, and when the files name no failed
-// target, since the run then failed outside them. It is unknown too where a target failed to build
-// for a cause of infrastructure, or with no failure class or no log line to show the failure is
-// its action's own (unknownBuildFailure): such a target names no member, so no member leaves on it.
+// FindCause keeps reported failures even when their inputs are absent and
+// the failures cannot be attributed to a member.
 //
 // Unread member changes make the cause unknown. A known member's change reaches a failed
 // target when a path it touches is a global file (global_names and global_suffixes) or lies
@@ -232,7 +313,17 @@ type Cause struct {
 // file, and only that package's globs could; and when a BUILD or BUILD.bazel file it adds makes a
 // package below one whose BUILD file the target reads, since the new package takes its files out
 // of that package's globs.
-func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
+func FindCause(jobs []FailedJob, members []MemberChange) Cause {
+	return findCause(jobs, members, false, nil)
+}
+
+// FindStagingCause restricts whole-tree reach and compares failures with files read at the
+// staging's exact base. Other callers use FindCause, which does neither.
+func FindStagingCause(jobs []FailedJob, members []MemberChange, base []BaseFile) Cause {
+	return findCause(jobs, members, true, validBaseFiles(base))
+}
+
+func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
@@ -240,27 +331,20 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			break
 		}
 	}
-	if len(artifacts) == 0 {
+	if len(jobs) == 0 {
 		return Cause{Unknown: "the run has no failed-target file, so no build graph names the inputs of its failed targets"}
 	}
-	for i, job := range artifacts {
-		data := job.TargetsFile
-		if data == nil {
-			c.Unknown = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)
-			continue
-		}
-		var f FailedTargetsFile
-		if err := json.Unmarshal(data, &f); err != nil {
+	for i, job := range jobs {
+		if err := job.Evidence.DecodeError; err != nil {
 			c.Unknown = fmt.Sprintf("failed-target file %d: %v", i+1, err)
 			continue
 		}
-		switch f.Version {
-		case FailedTargetsVersion:
-		case FailedTargetsVersionOne:
-			// Its complete did not ask whether each failed test ran in Bazel's sandbox with no
-			// server the job's tests share, so a failure no member reaches may be the group's.
-			f.Complete = false
-		default:
+		f := job.Evidence.File
+		if f == nil {
+			c.Unknown = fmt.Sprintf("failed job %d of the run wrote no failed-target file", i+1)
+			continue
+		}
+		if !f.supportedVersion() {
 			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion)
 			continue
 		}
@@ -269,7 +353,30 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			// read, for the run's record, but name no member.
 			c.Unknown = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure)
 		}
-		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
+		if f.TargetsOnly {
+			c.Complete = false
+			if why := f.OOMKills.unknownCause(); why != "" {
+				c.Unknown = why
+			}
+			before := len(c.Targets)
+			for _, target := range f.Targets {
+				if slices.Contains(FailedStatuses, target.Status) {
+					ct := CauseTarget{Label: target.Label, Status: target.Status, Unknown: target.UnknownBuildFailure()}
+					if ct.Unknown == "" && target.Exit >= 128 {
+						ct.Unknown = signalFailure(target.Exit)
+					}
+					if ct.Unknown != "" {
+						c.Unknown = fmt.Sprintf("failed target %s of file %d failed %s, so it names no member", target.Label, i+1, ct.Unknown)
+					}
+					c.Targets = append(c.Targets, ct)
+				}
+			}
+			if len(c.Targets) == before {
+				c.Unknown = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1)
+			}
+			continue
+		}
+		if !f.hasGraph() {
 			c.Unknown = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1)
 			continue
 		}
@@ -277,19 +384,38 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			c.Unknown = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1)
 			continue
 		}
-		c.Complete = c.Complete && f.Complete
-		rule := newReachRule(f)
+		// Version 1 did not check whether tests could reach shared state outside the sandbox.
+		fileComplete := f.Complete && f.Version == FailedTargetsVersion
+		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
+		omitted := false
+		var comparison map[string][]baseFailure
+		if f.Version == FailedTargetsVersion && f.Infrastructure == "" && len(base) > 0 {
+			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
+		}
+		var rule reachRule
 		for _, t := range f.Targets {
 			if !slices.Contains(FailedStatuses, t.Status) {
 				// A target that did not fail (one that never ran has no status) shows nothing a
 				// member broke, so it names no member, and the run is not shown whole.
-				c.Complete = false
+				fileComplete, remainingComplete = false, false
 				continue
+			}
+			if t.Status == "FAILED" && len(t.Records) > 0 {
+				known, refs := compareBaseFailure(t.Records, comparison[t.Label])
+				c.BaseRuns = append(c.BaseRuns, refs...)
+				if known {
+					c.Omitted = append(c.Omitted, OmittedTarget{Job: job.Name, Label: t.Label, BaseRuns: refs})
+					omitted = true
+					continue
+				}
+			}
+			if len(t.Defects) > 0 {
+				remainingComplete = false
 			}
 			if len(t.Inputs) == 0 {
 				// Every rule reads its own BUILD file, so a target with no inputs is one whose
 				// inputs the writer could not read: it cannot show that no member reaches it.
-				c.Complete = false
+				fileComplete, remainingComplete = false, false
 			}
 			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
 			if ct.Unknown != "" {
@@ -297,24 +423,55 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 				c.Targets = append(c.Targets, ct)
 				continue
 			}
-			inputs := make(map[string]bool, len(t.Inputs))
-			for _, p := range t.Inputs {
-				inputs[p] = true
-			}
-			for _, m := range members {
-				if rule.reaches(m, inputs) {
-					ct.Members = append(ct.Members, m.Number)
+			if len(members) != 0 {
+				if rule.packages == nil {
+					rule = newReachRule(f)
 				}
+				if staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) > 0 {
+					named := rule.namedReach(t)
+					for _, m := range members {
+						if rule.reachesNamed(m, named) {
+							ct.Members = append(ct.Members, m.Number)
+						}
+					}
+				} else {
+					inputs := make(map[string]bool, len(t.Inputs))
+					for _, p := range t.Inputs {
+						inputs[p] = true
+					}
+					for _, m := range members {
+						if rule.reaches(m, inputs) {
+							ct.Members = append(ct.Members, m.Number)
+						}
+					}
+				}
+				slices.Sort(ct.Members)
+				ct.Members = slices.Compact(ct.Members)
 			}
-			slices.Sort(ct.Members)
-			ct.Members = slices.Compact(ct.Members)
 			c.Targets = append(c.Targets, ct)
 		}
+		if omitted {
+			fileComplete = remainingComplete
+		}
+		c.Complete = c.Complete && fileComplete
 	}
-	if len(c.Targets) == 0 && c.Unknown == "" {
+	if len(c.Targets) == 0 && len(c.Omitted) == 0 && c.Unknown == "" {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
 	}
+	c.BaseRuns = uniqueBaseRuns(c.BaseRuns)
 	return c
+}
+
+const ownBuildFailureClass = "spawn.NON_ZERO_EXIT"
+
+// InfrastructureBuildFailureClass reports whether a known class fails to prove a target action exited with an error.
+// A missing class is unknown, not an infrastructure diagnosis.
+func InfrastructureBuildFailureClass(class string) bool {
+	return class != "" && class != ownBuildFailureClass
+}
+
+func (t FailedTarget) knownFailure() bool {
+	return t.Status != "FAILED_TO_BUILD" || (!t.Infrastructure && t.Exit < 128 && t.Class != "" && t.Log != "")
 }
 
 // UnknownBuildFailure says why a target that failed to build shows no failure a member's change
@@ -324,22 +481,24 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 // and merge-bot-check goal reads it as unread.
 func (t FailedTarget) UnknownBuildFailure() string {
 	switch {
-	case t.Status != "FAILED_TO_BUILD":
+	case t.knownFailure():
 		return ""
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
-	case t.Exit > 128 && t.Exit <= 128+64:
-		// 128 plus the number of a Linux signal, 1 to 64, is the exit a shell gives a process that
-		// signal ended.
-		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", t.Exit-128, t.Exit)
 	case t.Exit >= 128:
-		return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", t.Exit)
+		return signalFailure(t.Exit)
 	case t.Class == "":
 		return "with no failure class"
-	case t.Log == "":
+	default:
 		return fmt.Sprintf("with no log (%s)", t.Class)
 	}
-	return ""
+}
+
+func signalFailure(exit int32) string {
+	if exit > 128 && exit <= 128+64 {
+		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", exit-128, exit)
+	}
+	return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", exit)
 }
 
 // Verdict is what the group does by the cause, and the members that leave it, ascending. An
@@ -387,7 +546,7 @@ type reachRule struct {
 	packages       map[string]bool
 }
 
-func newReachRule(f FailedTargetsFile) reachRule {
+func newReachRule(f *FailedTargetsFile) reachRule {
 	r := reachRule{globalNames: map[string]bool{}, globalSuffixes: f.GlobalSuffixes, globalDirs: f.GlobalDirs, packages: map[string]bool{}}
 	for _, n := range f.GlobalNames {
 		r.globalNames[n] = true

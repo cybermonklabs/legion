@@ -78,6 +78,9 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	if w.stateRun != "" {
+		runner.queueWorkerEvent = w.queueWorkerEvent
+	}
 	return runner
 }
 
@@ -138,7 +141,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
-		w.outbox.deployment = w.engine.Deployment()
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps

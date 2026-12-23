@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/ciruns"
 )
 
-// memTree is a tree whose files are held in memory.
 type memTree map[string]string
 
 func (t memTree) Files() []ciruns.File {
@@ -21,8 +20,6 @@ func (t memTree) Files() []ciruns.File {
 
 func (t memTree) Read(p string) ([]byte, error) { return []byte(t[p]), nil }
 
-// calledLeg runs one job for each call whose leg is a number of at least 1. A leg left as an
-// expression's text compares as NaN, so it would count no job: a smaller number than GitHub's.
 const calledLeg = `on:
   workflow_call:
     inputs:
@@ -75,12 +72,12 @@ const include11 = `[{"leg":1},{"leg":2},{"leg":3},{"leg":4},{"leg":5},{"leg":6},
 func TestMatrixPositions(t *testing.T) {
 	rows := []struct {
 		name   string
-		on     string // ci.yaml's on:, flush left; pull_request where empty
-		env    string // ci.yaml's env:, flush left
-		matrix string // the calling job's strategy.matrix, flush left
-		with   string // its with:, flush left; the leg where empty
-		called string // the called workflow; calledLeg where empty
-		steps  bool   // the job runs a step itself and calls no workflow
+		on     string
+		env    string
+		matrix string
+		with   string
+		called string
+		steps  bool
 		want   string
 	}{
 		{name: "axis-literal", matrix: "leg: " + legs11, want: "pull_request\t11"},
@@ -110,11 +107,7 @@ func TestMatrixPositions(t *testing.T) {
 		{name: "exclude-field-resolves", matrix: "leg: " + legs12 + "\nexclude: [{leg: \"${{ github.event_name == 'pull_request' && 12 || 0 }}\"}]", want: "pull_request\t11"},
 		{name: "exclude-field-unresolved", matrix: "leg: " + legs12 + "\nexclude: [{leg: \"${{ vars.OUT }}\"}]", want: "pull_request\tUNRESOLVED\tcheck,suite"},
 
-		// An unresolved position goes to CI_LARGEST_LEGS like an unresolved axis: the declared
-		// count, with the legs' values unknown.
 		{name: "include-unresolved-declared", env: "CI_LARGEST_LEGS: '{\"suite\": 11}'", matrix: "include: ${{ fromJSON(vars.LEGS) }}", called: calledOnce, want: "pull_request\t11"},
-		// A matrix with no leg counts as one leg whose values are unknown: R5's count is an upper
-		// bound, and whether GitHub lists a job for such a matrix is not known.
 		{name: "include-resolves-empty", matrix: "include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{\"leg\":1}]') }}", called: calledOnce, want: "pull_request\t1"},
 		{name: "include-resolves-empty-read", matrix: "include: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[{\"leg\":1}]') }}", want: "pull_request\tUNRESOLVED\tcheck"},
 		{name: "axis-resolves-empty", matrix: "leg: ${{ fromJSON(github.event_name == 'pull_request' && '[]' || '[1]') }}", called: calledOnce, want: "pull_request\t1"},

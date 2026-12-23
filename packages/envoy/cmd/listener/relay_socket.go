@@ -339,7 +339,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	// instant the token stops being live, which tells its expiry from a revoke once it is over.
 	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
 	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, err)
+		// A relay socket is no registration, so its refusal counts under no cause.
+		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{
@@ -670,7 +671,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 // publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
+// relay's reply words (bus.RelayReplyReceived, Progress, Done, Nak), a refusal's class that parses
 // (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
 // replies the relay reads and no other, published on the sockets' connection and flushed before
 // the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
@@ -695,7 +696,7 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 // parse.
 func relayReceiptBody(data []byte) bool {
 	switch string(bytes.TrimSpace(data)) {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 		return true
 	}
 	if _, summary := parseRelayRefusalSummary(data); summary {
@@ -733,20 +734,28 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // because it could not be shown to be the message's (noticeVerdict), and any frame that carries a
 // repository gap mark (bus.RelayHeaderGap) are answered nak, so the relay that sent it delivers it
 // again after the nak delay, when this replica may have the answer or the read, and re-marks the
-// session's gap itself (onReply); none is counted, since it is not yet withheld for good, and a
-// done would acknowledge a message the client never received or clear a gap mark on a frame that
-// never reached it. Every other is answered done with the Envoy-Relay-Withheld header
-// (relayHeaderWithheld), so the relay acknowledges its message undelivered and sends it no
-// receipt, and counted under reason. A relay of an earlier release reads the word done alone and
-// acknowledges it as before. A frame no relay sent has a receipt no relay awaits, and that answer
-// reaches nobody. A frame withheld for want of an answer is logged only when it starts a run of
-// them (unknownNaks), and so is a held notice (noticeHolds), with cause, why it was held: the relay
-// delivers each again at each nak, 1 s rising to 30 s apart, for as long as it cannot be judged.
+// session's gap itself (onReply); none counts in the socket's own series (repositories.withheld),
+// since it is not yet withheld for good, and a done would acknowledge a message the client never
+// received or clear a gap mark on a frame that never reached it. The relay counts such an answer
+// as the message's refusal only where no refusal of it counted before (onReply, refusedLocked).
+// Every other is answered done with the Envoy-Relay-Withheld header (relayHeaderWithheld), so the
+// relay acknowledges its message undelivered and sends it no receipt, and counted under reason. A
+// relay of an earlier release reads the word done alone and acknowledges it as before. A frame no
+// relay sent has a receipt no relay awaits, and that answer reaches nobody. A frame withheld for
+// want of an answer is logged only when it starts a run of them (unknownNaks), and so is a held
+// notice (noticeHolds), with cause, why it was held: the relay delivers each again at each nak, 1 s
+// rising to 30 s apart, for as long as it cannot be judged.
+//
+// The answer carries relayHeaderAnswer, relayAnswerWithheld, and the verdict's reason in
+// relayHeaderAnswerReason, so the owning relay counts it as its refusal of the message, under that
+// reason, except an answer to a too-large notice, which it counts under too_large (onReply), and
+// never as the session's receipt, completion or nak; its body is the word a relay that reads no
+// header acts on.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
-	answer := relayReplyDone
+	answer := bus.RelayReplyDone
 	switch {
 	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
-		answer = relayReplyNak
+		answer = bus.RelayReplyNak
 	default:
 		if socket.repositories != nil {
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
@@ -764,12 +773,13 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	}
 	// The sockets' connection keeps no reconnect buffer (bus.Connect), so nats.go refuses this
 	// publish at once while it reconnects; the line names the reconnect (bus.Reconnecting).
-	reply := nats.NewMsg(msg.Reply)
-	reply.Data = []byte(answer)
-	if answer == relayReplyDone {
-		reply.Header.Set(relayHeaderWithheld, "true")
+	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
+	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	if answer == bus.RelayReplyDone {
+		marked.Header.Set(relayHeaderWithheld, "true")
 	}
-	if err := socket.sockets.client.Connection().PublishMsg(reply); err != nil {
+	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}

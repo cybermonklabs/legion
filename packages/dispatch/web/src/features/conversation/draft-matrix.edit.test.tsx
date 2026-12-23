@@ -71,8 +71,7 @@
  *
  * The fourth part ends the whole page, as any reload does (`endAsAReload`), and loads it again
  * over the same tab: a new query client and write store over the tab's `sessionStorage`, with the
- * reader signed in as before. It is the editor's lifetime the census finds (`lifetime.ts`). The
- * comment's thread, opened again, holds the edit over the body it was written over, in the editor
+ * reader signed in as before. The comment's thread, opened again, holds the edit over the original body,
  * a held save opens on its own, else in the one the comment's Edit opens.
  *
  * | Host · the page reloaded, then back | typed | refused | stopped |
@@ -123,10 +122,6 @@
  *
  * The hosts that cannot make the move: the docked composer, the phone thread composer, an Agents
  * row and an Inbox thread box are never given an `edit`, so they draw no editor to move.
- *
- * The numbered reasons - the moves and forms the composer census found that these rows do not
- * make - are `REASONS` in `draft-matrix.edit.coverage.ts`, which holds each census item this file
- * answers for to a test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";

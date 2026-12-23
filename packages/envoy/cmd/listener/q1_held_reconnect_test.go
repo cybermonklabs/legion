@@ -129,7 +129,7 @@ func heldReconnectRun(t *testing.T, run int) int {
 	rig, hold, _, client := heldReplyListener(t)
 	// The routes stay on the rig's held clock (holdRouteBounds): the one span the verdict times,
 	// the held reconnect, is timed by the trial on the machine's clock.
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

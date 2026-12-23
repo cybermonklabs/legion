@@ -44,17 +44,12 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// deliveryPackage is the package whose source and test files the rule reads.
 	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
-	// census is the test file's variable that names the Go takers of the lock.
-	census = "changeLockGoTakers"
+	census          = "changeLockGoTakers"
 )
 
-// lockNames are the names whose use in a function's body takes the change log's lock: the
-// function that queues the lock, and the statement that takes it.
 var lockNames = []string{"queueLockChanges", "lockChangesStatement"}
 
-// entry is one taker the census names, and where it names it.
 type entry struct {
 	taker string
 	at    token.Pos
@@ -119,9 +114,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// censusEntries is each key of changeLockGoTakers, a map literal keyed by the takers. A census or
-// a key in a form the rule cannot read is reported where it is, never passed over, and ok is
-// false when the census is gone or is no composite literal.
 func censusEntries(pass *analysis.Pass) (listed []entry, ok bool) {
 	value := astread.Value(pass.Files, census)
 	if value == nil {

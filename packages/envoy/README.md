@@ -11,6 +11,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
 | `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
@@ -102,17 +103,15 @@ The committed file holds nothing between those markers, so `golangci-lint run -c
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
-`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
-it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
-files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
-file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
-vet with `GOOS=linux` as the Bazel test
-`//packages/envoy:code_rules_vet`, once for each tag set that
-`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
-that linux builds under some tags. It starts from an empty `GOCACHE` under its own
-`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
-root).
+Plain `go vet ./...` runs none of the code rules under `internal/lint`, so the last line builds
+their vet tool `cmd/code-rules` and vets the module with it. That vet starts from an empty
+`GOCACHE`, because a vet result's cache key holds only the files the build compiles: with a warm
+cache, go vet reuses a package's result after a change to a file its build leaves out, which some
+analyzers also read (`pass.IgnoredFiles`). Bazel runs the same analyzers beside each non-race
+compile of a package in this module (`//bazel/go:nogo`). The package's result includes its
+declared files even if the build leaves them out. `//packages/envoy:code_rules_vet` fails on
+findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
+sets against the source build constraints.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -129,10 +128,13 @@ The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
-Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
-The tests fail if Quint or its evaluator is missing.
+Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
+`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
+rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+
+For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
+repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
+export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
@@ -383,10 +385,10 @@ Before Dispatch writes a complete list there is no list to enforce, so exposure 
 After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
-Other failed reads keep the last list for 30 seconds.
+Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
-No alert rule on a listener metric is defined in this repository (the AWS listener's alarms read log lines), so the gauges have none here; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
+No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
 The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.

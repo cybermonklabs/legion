@@ -52,7 +52,7 @@ type Kubernetes struct {
 	// image probe run in gVisor whatever it says.
 	Sandbox SandboxConfig
 	// Resources are the reservations of the two pods the daemon builds: every issue pod's, whose
-	// one container runs Legion's six workflow roles and each role of the deployment
+	// one container runs Legion's six workflow roles and each role of the issue's plan
 	// (runtime.kubernetes.resources.issue), and the controller's, whose pod a daemon under
 	// `controller: daemon` launches (runtime.kubernetes.resources.controller). After load both are
 	// filled field by field: the file's value where it sets one, the daemon's default
@@ -1270,7 +1270,7 @@ var (
 	identityProvider = regexp.MustCompile(`^https://container\.googleapis\.com/v1/projects/[^/\s?#]+/locations/[^/\s?#]+/clusters/[^/\s?#]+$`)
 	// metadataVariables are the variables Google's clients read the metadata server's address
 	// from, which a microVM pod's launcher sets to the endpoint it serves.
-	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP"}
+	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP", "GCE_METADATA_ROOT"}
 )
 
 // readSandbox reads `runtime.kubernetes.sandbox`, settled: gVisor, no canary, no microvm block and

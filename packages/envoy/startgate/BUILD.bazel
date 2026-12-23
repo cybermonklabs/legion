@@ -11,6 +11,7 @@ go_library(
 
 go_test(
     name = "startgate_test",
+    size = "small",
     srcs = [
         "startgate_live_test.go",
         "startgate_test.go",

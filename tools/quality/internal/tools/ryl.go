@@ -15,10 +15,8 @@ import (
 
 type rylTool struct{}
 
-// rylVersion is the ryl of tools/quality/npm/package.json.
 const rylVersion = "0.30.0"
 
-// rylConfig is ryl's configuration, which the report reads from the base.
 const rylConfig = ".ryl.toml"
 
 // NewRyl reports the changed YAML files with the base's ryl configuration.

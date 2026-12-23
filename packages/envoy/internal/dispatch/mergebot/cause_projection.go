@@ -11,6 +11,7 @@ func runCauseOf(record RunCause, cause Cause) (RunCause, CauseVerdict) {
 	record.Named = named
 	record.Tests = nil
 	record.Cancelled = cause.Cancelled
+	record.BaseRuns = cause.BaseRuns
 	if cause.Unknown != "" {
 		record.Verdict = "unknown"
 		record.Named = nil

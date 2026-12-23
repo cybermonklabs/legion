@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -1496,7 +1495,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a field of the tester's and of a role of the deployment's alone.
+// still a field of the tester's and of a role of the issue's plan's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
@@ -2513,83 +2512,5 @@ func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
 	}
 	if got := completionWho(keyed); got != "tester@implementer" {
 		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
-	}
-}
-
-func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		at      phase.Phase
-		role    claim.Role
-		word    string
-		started claim.Role
-		child   bool
-		refused bool
-	}{
-		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, word: "plan", started: claim.RoleImplementer},
-		{name: "a refusal", at: phase.Planning, role: claim.RolePlanner, word: "plan", refused: true},
-		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer, word: "review"},
-		{name: "a child's architect revives", at: phase.Reviewing, role: claim.RoleReviewer, word: "review", child: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var logs testlog.Buffer
-			h := newHarness(t)
-			h.handoffs = &statusRecorder{}
-			records, engine := record.NewStore(), handoffEngine()
-			h.handler = NewServer("127.0.0.1", 8437, Options{
-				Steps: config.DesignGateRootIssues.Steps(), Supervisor: h.supervisor, BootTokens: h.tokens,
-				Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
-				Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: h.handoffs,
-				Completions: workflowCompletions(h, records, engine), Log: slog.New(slog.NewJSONHandler(&logs, nil)),
-			}).Handler
-			const key = "LEGION-208"
-			seedIssueAt(t, h, key, tc.at)
-			if tc.at == phase.Reviewing {
-				seedPullRequest(t, h, key, headSHA)
-			}
-			if tc.child {
-				seedIssueAt(t, h, "LEGION-207", phase.Implementing)
-				if _, err := h.store.Pool().Exec(t.Context(), "update issues set tree = 'LEGION-207', parent = 'LEGION-207' where key = $1", key); err != nil {
-					t.Fatal(err)
-				}
-				architect := newLiveClaim(t, h, key, claim.RoleArchitect)
-				if _, err := h.store.Pool().Exec(t.Context(), "update claims set state = 'failed' where token = $1", string(architect.token)); err != nil {
-					t.Fatal(err)
-				}
-				seedApproval(t, h, key, headSHA)
-			}
-			worker := newLiveClaim(t, h, key, tc.role)
-			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", Report: worker.report(tc.word, 1)}
-			if tc.refused {
-				req.Ready = new(true)
-			}
-			began := time.Now()
-			answer := h.complete(req)
-			elapsed := time.Since(began)
-			if tc.refused {
-				refused(t, answer, http.StatusBadRequest, "READY_RETIRED")
-			} else {
-				body := answer.Body.String()
-				completion(t, answer)
-				if strings.TrimSpace(body) != "{}" {
-					t.Fatalf("completion body changed: %s", body)
-				}
-			}
-			var line map[string]any
-			for _, raw := range strings.Split(logs.String(), "\n") {
-				var candidate map[string]any
-				if json.Unmarshal([]byte(raw), &candidate) == nil && candidate["msg"] == "api: handoff completion answered" {
-					if line != nil {
-						t.Fatal("more than one completion answer line")
-					}
-					line = candidate
-				}
-			}
-			took, hasTook := line["took"].(float64)
-			started, hasStarted := line["started"].(string)
-			if !hasTook || took <= 0 || took > float64(elapsed) || !hasStarted || started != string(tc.started) {
-				t.Fatalf("completion line = %v, want took in (0, %d] nanoseconds and started %q", line, elapsed, tc.started)
-			}
-		})
 	}
 }

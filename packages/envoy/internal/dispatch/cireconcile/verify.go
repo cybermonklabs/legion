@@ -73,11 +73,11 @@ const (
 	// once the request is gone.
 	verifyForget = time.Hour
 
-	// verifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
+	// VerifyCaller is the caller kind of every call to GitHub the verify loop makes to answer its
 	// requests (githubrate.WithCaller), the verify requests' and the read requests' alike, which
 	// answer tags: the rate reading and the GitHub series on /metrics count them apart from the
 	// reconcile pass's own (githubreads.CIReconcile).
-	verifyCaller = "ci_verify"
+	VerifyCaller = "ci_verify"
 	// actionsSuiteQuiet is how long the verify loop still holds its answer after the newest change
 	// of a GitHub Actions check suite that has not completed and whose runs on the head all have
 	// (judgeSuites). It covers the moment between one job's end and GitHub's creation of the jobs
@@ -302,7 +302,7 @@ func (r *Reconciler) forgetVerifyCurrentness(requests []contracts.CIVerifyReques
 // answer answers the verify requests (answerVerify) and then the read requests in turn (read),
 // until the pass's end or a limit on the App's budget.
 func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
-	ctx = githubrate.WithCaller(ctx, verifyCaller)
+	ctx = githubrate.WithCaller(ctx, VerifyCaller)
 	goOn := func() bool {
 		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}
@@ -609,9 +609,9 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 // without.
 func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) (goOn, read bool) {
 	if r.verifyCurrentness[currentnessKey(request)].retired {
-		// The stop committed before an earlier delete failed. Re-check the stream and episode
-		// guards through RetireVerify before deleting only this exact revision.
-		r.finishRetirement(ctx, writer, request, retirementFields(request), nil)
+		// The episode was already stopped or ended. Re-check its stream and incarnation
+		// before retrying the deletion of this exact revision.
+		r.finishRetirement(ctx, writer, request, retirementFields(request), nil, nil)
 		return true, false
 	}
 	head, key := request.Head, verifyHeadKey(request.Head)
@@ -762,18 +762,26 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // that names no claim, or a record settled or answered already -- whose request stays with its
 // listener.
 func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held bool) {
-	outcome, revision, err := writer.RetireVerify(ctx, request)
+	head := request.Head
+	number, err := strconv.Atoi(head.Number)
+	if err != nil {
+		return false
+	}
+	outcome, revision, ran, err := r.retireUnderHeadLock(ctx, writer, request, number, func(tx pgx.Tx) (bool, error) {
+		standing, err := r.openHead(ctx, tx, head, time.Time{})
+		return standing.former, err
+	})
 	if err != nil {
 		r.Logger.Warn("ci verify did not end the episode of a former head; it tries again at its next pass", append(fields, "error", err)...)
 		return false
 	}
+	if !ran {
+		return false
+	}
 	if !retirementStopped(outcome) {
-		head := request.Head
-		if number, err := strconv.Atoi(head.Number); err == nil {
-			if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
-				r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
-				return false
-			}
+		if err := r.markPullRequest(ctx, r.Pool, head.Owner+"/"+head.Repo, number, ""); err != nil {
+			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
+			return false
 		}
 	}
 	if !retirementEndsEpisode(outcome) {
@@ -883,23 +891,6 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	return evidence, nil, nil
 }
 
-// hasPullRow checks only that Dispatch can read a row for head's own pull request.
-// The row's state and SHA are never evidence for stopping an episode.
-func (r *Reconciler) hasPullRow(ctx context.Context, head contracts.CIHead) (bool, error) {
-	if r.Pool == nil {
-		return false, nil
-	}
-	number, err := strconv.ParseInt(head.Number, 10, 64)
-	if err != nil || number <= 0 {
-		return false, nil
-	}
-	var found bool
-	err = r.Pool.QueryRow(ctx, `
-		select exists (select 1 from pull_request_heads where lower(repo) = lower($1) and number = $2)
-	`, head.Owner+"/"+head.Repo, number).Scan(&found)
-	return found, err
-}
-
 // retireObsolete is reached only where a suite holds the answer (judgeSuites). It reads this
 // request's own pull request at most once each thirty minutes, including failed attempts, and
 // keeps the full verify reads unchanged. A missing or unreadable stored row, or a request with no
@@ -920,7 +911,12 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	}
 	head := request.Head
 	fields := retirementFields(request)
-	found, err := r.hasPullRow(ctx, head)
+	number, err := strconv.Atoi(head.Number)
+	if err != nil || number <= 0 || r.Pool == nil {
+		return false, true
+	}
+	repo := head.Owner + "/" + head.Repo
+	before, found, err := authoritativeHead(ctx, r.Pool, repo, number, head.SHA)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.Logger.Warn("ci verify kept a running-suite hold: its pull request row could not be read", append(fields, "error", err)...)
@@ -949,7 +945,10 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 	if evidence.state == "open" && evidence.sha == head.SHA {
 		return false, true
 	}
-	return r.finishRetirement(ctx, writer, request, fields, func(revision uint64) {
+	return r.finishRetirement(ctx, writer, request, fields, func(tx pgx.Tx) (bool, error) {
+		after, found, err := authoritativeHead(ctx, tx, repo, number, head.SHA)
+		return found && after.sameHeadVersion(before), err
+	}, func(revision uint64) {
 		held.retired = true
 		remember(&r.verifyCurrentness, key, held)
 		r.Logger.Info("ci verify retired an obsolete episode",
@@ -963,11 +962,36 @@ func retirementFields(request contracts.CIVerifyRequest) []any {
 		"request", request.Revision, "episode", request.Episode, "stream", request.Stream}
 }
 
+// retireUnderHeadLock fences the pull request head while RetireVerify fences the CI
+// record's stream, generation and claim. The lock is released before request deletion.
+func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, number int, check func(pgx.Tx) (bool, error)) (outcome retirementOutcome, revision uint64, ran bool, err error) {
+	head := request.Head
+	var writeErr error
+	ran, err = r.writeUnderHeadLock(ctx, head.Owner+"/"+head.Repo, number, head.SHA, check, func() {
+		outcome, revision, writeErr = writer.RetireVerify(ctx, request)
+	})
+	if err == nil {
+		err = writeErr
+	}
+	return
+}
+
 // finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
 // stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
 // proved retirement when supplied.
-func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, recordStop func(revision uint64)) (retired, goOn bool) {
-	outcome, revision, err := writer.RetireVerify(ctx, request)
+func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, check func(pgx.Tx) (bool, error), recordStop func(revision uint64)) (retired, goOn bool) {
+	var outcome retirementOutcome
+	var revision uint64
+	var err error
+	if check == nil {
+		outcome, revision, err = writer.RetireVerify(ctx, request)
+	} else {
+		number, parseErr := strconv.Atoi(request.Head.Number)
+		if parseErr != nil {
+			return false, true
+		}
+		outcome, revision, _, err = r.retireUnderHeadLock(ctx, writer, request, number, check)
+	}
 	if err != nil {
 		r.Logger.Warn("ci verify did not retire an obsolete episode", append(fields, "error", err)...)
 		return false, ctx.Err() == nil

@@ -76,7 +76,6 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
-	// A browser types while the edit's transaction is open.
 	editLiveTree(t, service, artifactID, appendBlocks(t, "typed"))
 	if err := ledger.commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
@@ -113,8 +112,6 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
-	// The commit Ledger.commit makes: its write phase, with the settlement credit, then the
-	// transaction's commit.
 	if err := ledger.runQueue(ctx, ledger.recordSettlementCredit); err != nil {
 		t.Fatalf("run the edit's write phase: %v", err)
 	}
@@ -237,8 +234,6 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	settleCurrentGeneration(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
 
-	// The browser's update reaches the room's persistence, whose batch is held before it takes the
-	// document's lock, as one lingering for the keystrokes after it is.
 	appends.armed.Store(true)
 	editAsPeer(t, service, artifactID, appendBlocks(t, "Browser words.\n"))
 	testwait.Receive(t, "the browser's update to reach the room's persistence", appends.entered)
@@ -254,12 +249,6 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 		if _, err := service.SnapshotVersion(ctx, artifactID, alice); err != nil {
 			return fmt.Errorf("snapshot the document: %w", err)
 		}
-		// What the write below meets: the snapshot stored the browser's held update in this
-		// transaction, and the room's cursor has not moved over it, since that happens only when
-		// the transaction commits. Without both, the write would fork the room either way. The
-		// head is the transaction's own (transactionHead): its flush is queued on the write
-		// phase, so doc_updates holds no row of it until the commit, and what the transaction's
-		// later reads stand on is the head its queue leaves (pendingRoom).
 		tx, _ := txFromContext(ctx)
 		head, err := transactionHead(ctx, tx, artifactID)
 		if err != nil {

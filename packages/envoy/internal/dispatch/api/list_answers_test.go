@@ -519,6 +519,10 @@ func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T
 	t.Parallel()
 	// A settlement of the first issue's spec writes to the tables the reset below empties, and a
 	// delay no test run reaches keeps the two apart, as it does in the harness (quiesceDocuments).
+	// The server runs no relay for the same reason: the reset truncates `issues` and every table
+	// keyed to it, taking each table whole, while an outbox publishing this issue's events would
+	// hold rows of those tables and read the issue - a cycle the server answers with "deadlock
+	// detected" on the truncate (w8j-leg2def-1203213025, dispatch://INFRA-7343).
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	first := createInteractionIssue(t, handler, "RECYCL", "The first issue of this key", "")
 	createReferenceAPIComment(t, handler, first.Key, "A comment on the first issue")

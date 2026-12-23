@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -259,7 +262,7 @@ func (p *deliveryRankProof) readersChain() {
 // N of 2, on readersBotFixture. Its four pull requests conflict with nothing, so the window frees
 // each one, and the bot's own order alone decides which two it takes. Dispatch's order of them, the
 // fixture's Want, is one that no simple rule over what the bot can read gives, at the first group
-// or after an edit (TestRankBotFixtureDefeatsEverySimpleRule). After each numeric-level write the
+// or after an edit. After each numeric-level write the
 // step waits until the bot has judged a window pass that began after the write, since an unchanged
 // group writes no row, and requires the bot's order to be Dispatch's again.
 func (p *deliveryRankProof) readersBot() {
@@ -283,9 +286,9 @@ func (p *deliveryRankProof) readersBot() {
 		byName[issue.Name] = issue
 		project := projects[issue.Project]
 		filed[issue.Name] = project.file(fmt.Sprintf("%s: P%d at place %d", issue.Name, issue.Level, issue.Place), issue.Level, fields)
-		// The checker's key families read rankBotKeyNumbers, so the keys Dispatch gives must be those.
+		// The fixture's keys are rankBotKeyNumbers, so the keys Dispatch gives must be those.
 		if want := fmt.Sprintf("%s-%d", project.cfg.Project, numbers[issue.Name]); filed[issue.Name].Key != want {
-			p.t.Fatalf("Dispatch keyed %s as %s, but rankBotKeyNumbers, which TestRankBotFixtureDefeatsEverySimpleRule reads, gives %s", issue.Name, filed[issue.Name].Key, want)
+			p.t.Fatalf("Dispatch keyed %s as %s, but rankBotKeyNumbers gives %s", issue.Name, filed[issue.Name].Key, want)
 		}
 		if issue.WaitedOnBy != "" {
 			waitsOn[issue.WaitedOnBy] = append(waitsOn[issue.WaitedOnBy], filed[issue.Name].Key)
@@ -299,8 +302,10 @@ func (p *deliveryRankProof) readersBot() {
 	issues := map[int]scratchIssue{}
 	inherits := map[string]string{}
 	var keys []string
+	pullSpecs := make([]rankBotIssue, 0, len(fx.Want))
 	for _, issue := range fx.Filed {
 		if issue.Pull != 0 {
+			pullSpecs = append(pullSpecs, issue)
 			issues[issue.Pull] = filed[issue.Name]
 			keys = append(keys, filed[issue.Name].Key)
 		}
@@ -318,11 +323,30 @@ func (p *deliveryRankProof) readersBot() {
 		return answer
 	}
 
+	env := environLookup(sharedScratchBroker().withDaemonIdentity(nil))
+	getenv := func(name string) string { value, _ := env(name); return value }
+	log := quietLogger()
+	daemons := make(map[string]*dispatch.HTTPClient, len(projects))
+	for projectName, project := range projects {
+		cfg := project.cfg
+		cfg.DispatchTokenBroker = true
+		broker, _, err := tradeBrokerCredential(p.t.Context(), cfg, getenv, log)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		_, client, err := dispatchCredential(p.t.Context(), cfg, "", broker, log)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		daemons[projectName] = client
+	}
 	var pulls []rankWindowPull
-	for _, number := range slices.Sorted(maps.Keys(issues)) {
-		issue := issues[number]
+	slices.SortFunc(pullSpecs, func(a, b rankBotIssue) int { return a.Pull - b.Pull })
+	for _, spec := range pullSpecs {
+		number, issue := spec.Pull, filed[spec.Name]
 		head := win.commit(win.base, issue.Key+" adds its file", map[string]string{issue.Key + ".txt": issue.Key + "\n"})
 		pulls = append(pulls, win.open(number, issue, head, "main", nil))
+		p.recordBotAcceptance(daemons[spec.Project], issue.Key, number, head)
 	}
 	since := time.Now()
 	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")
@@ -342,6 +366,30 @@ func (p *deliveryRankProof) readersBot() {
 		win.botJudgesAgain()
 		p.note("after %s (%s)=P%d:", written.Key, edit.Name, edit.Level)
 		board.botFollows(readAcross(), win.botOrder(2, issues, since), issues)
+	}
+}
+
+// recordBotAcceptance lets rank decide among ready pulls without bypassing the bot's acceptance
+// gate, which requires a daemon's pass at a Legion pull request's head.
+func (p *deliveryRankProof) recordBotAcceptance(client *dispatch.HTTPClient, issue string, number int, head string) {
+	p.t.Helper()
+	ctx := p.t.Context()
+	const task = "default"
+	plan := dispatch.PlanWrite{Generation: 1, Source: "default",
+		Tasks: []dispatch.PlanTask{{ID: task, Steps: []string{"implementer", "acceptance:owner"}}}}
+	if err := client.PutPlan(ctx, issue, uuid.NewString(), plan); err != nil {
+		p.t.Fatalf("record the plan for %s: %v", issue, err)
+	}
+	now := time.Now().UTC()
+	id := uuid.NewString()
+	step := dispatch.StepWrite{Task: task, Step: 2, Kind: "step", Role: "acceptance", Type: "review", Generation: 1,
+		StartedAt: &now, EndedAt: &now, Result: new("passed"),
+		StepPullRequest: &dispatch.StepPullRequest{Repo: rankWindowRepo, Number: number}}
+	if err := client.PutStep(ctx, issue, id, step); err != nil {
+		p.t.Fatalf("record acceptance of %s pull request #%d: %v", issue, number, err)
+	}
+	if err := client.PutStepCommits(ctx, issue, id, step, dispatch.StepCommits{EndCommit: head}); err != nil {
+		p.t.Fatalf("record the accepted head of %s pull request #%d: %v", issue, number, err)
 	}
 }
 

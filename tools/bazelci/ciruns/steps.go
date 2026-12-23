@@ -98,10 +98,8 @@ func (w *Walk) Steps(src string) {
 	}
 }
 
-// legExpr is an expression that reads one value of the matrix and nothing else.
 var legExpr = regexp.MustCompile(`(?i)\$\{\{[ \t]*matrix\.([a-z_][a-z0-9_-]*)[ \t]*\}\}`)
 
-// readsLeg says whether a step's text, name, directory or env reads a value of the matrix.
 func readsLeg(run, name, wd string, env map[string]string) bool {
 	if legExpr.MatchString(run) || legExpr.MatchString(name) || legExpr.MatchString(wd) {
 		return true
@@ -114,8 +112,6 @@ func readsLeg(run, name, wd string, env map[string]string) bool {
 	return false
 }
 
-// legText puts one leg's value in place of each expression of t that reads a scalar value of the
-// matrix, as GitHub does before the shell reads the text; any other expression stays.
 func legText(t string, leg map[string]any) string {
 	if leg == nil {
 		return t
@@ -227,8 +223,6 @@ func MatrixLegs(axes map[string]any) (legs []map[string]any, ok bool) {
 			kept = append(kept, combo)
 		}
 	}
-	// An include entry adds its values to each leg whose axis values it leaves as they are, and
-	// is a leg of its own where it adds to none; a later entry matches the axis values alone.
 	for _, combo := range kept {
 		legs = append(legs, maps.Clone(combo))
 	}

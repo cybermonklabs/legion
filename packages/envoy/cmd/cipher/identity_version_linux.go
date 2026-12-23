@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/identity_version_linux.go
 //go:build linux
 
 package main
@@ -38,15 +37,12 @@ func versionSuffix(clk clock.Clock, sock string, pin func(*net.UnixConn) (*helpe
 		return ""
 	}
 	defer conn.Close()
-	// The peer's pid, read while both ends are connected, for the older-helper line below.
 	pid := 0
 	if uconn, ok := conn.(*net.UnixConn); ok {
 		if p, found := peerPID(uconn, pin); found {
 			pid = p
 		}
 	}
-	// The end of asking sets a deadline already passed on conn, which ends the write or the read
-	// as a deadline at that moment would.
 	asking, cancel := clk.WithTimeout(context.Background(), identityDeadline)
 	defer cancel()
 	stop := context.AfterFunc(asking, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })

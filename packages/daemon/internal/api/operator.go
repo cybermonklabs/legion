@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -110,13 +108,8 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsRole(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
-		return
-	}
-	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(string(req.Role)) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
-			req.Role, s.deploymentRoleNames()))
+	if !claim.IsBuiltin(req.Role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
@@ -196,7 +189,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Task != "" {
-		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
+		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task, Reason: operatorTaskReason}); err != nil {
 			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
 			return
 		}
@@ -221,28 +214,6 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 func waitsForPodRound(m *supervise.Machine, err error) bool {
 	pod, _ := m.AwaitsPod()
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
-}
-
-// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
-// the deployment's settings define that runs as the phase step and is none of Legion's six. The
-// plan's built-in steps, including owner acceptance, are not deployment roles.
-func (s *server) spawnableDeploymentRole(role string) bool {
-	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
-}
-
-// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
-func (s *server) deploymentRoleNames() string {
-	var names []string
-	for role := range s.deployment.Roles {
-		if s.spawnableDeploymentRole(role) {
-			names = append(names, role)
-		}
-	}
-	if len(names) == 0 {
-		return "none"
-	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
 }
 
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
@@ -468,6 +439,9 @@ func (s *server) logStartEnded(token claim.Token, request string, err error) {
 	s.log.Info("api: a start answered while it ran ended", "request", request, "claim", token)
 }
 
+// operatorTaskReason is why the daemon sends the operator's task (supervise.RequestDeliver.Reason).
+const operatorTaskReason = "operator task"
+
 // deliverEvent is the operator's task for a claim, which starts a turn the pause holds for every
 // claim but the controller's (refusedWhilePaused).
 func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
@@ -481,7 +455,7 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 	if s.refusedWhilePaused(w, r, "deliver", c) {
 		return nil, false
 	}
-	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task}, true
+	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task, Reason: operatorTaskReason}, true
 }
 
 func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {

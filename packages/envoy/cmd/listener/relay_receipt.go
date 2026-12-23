@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -46,7 +47,7 @@ const (
 // while a daemon publishes to its own project's roles, as the notice core does. A receipt of a
 // daemon's message to a role of a project the edge serves, from a daemon of a project it does not,
 // is refused by NATS, logged at ERROR and not sent again. A
-// done means the session's client wrote the frame or gave it up (relayReplyDone): a client that
+// done means the session's client wrote the frame or gave it up (bus.RelayReplyDone): a client that
 // could not show a message after its host's retries shows the session a failure notice naming it,
 // and answers done, so its receipt says the session holds the message, readable in its inbox.
 //
@@ -85,23 +86,23 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		case err == nil:
 			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
 			m.logger.Info(roleReceiptStoredLine, attrs...)
-			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-			m.answerConsumer(frame, relayReplyNak, frame.acker.NakWithDelay(delay))
+			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
 			return m.clk().Now().Add(delay)
 		case !forwardRefused(err):
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 			return time.Time{}
 		}
 	}
 	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
 	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 	return time.Time{}
 }
 

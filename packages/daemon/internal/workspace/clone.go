@@ -414,19 +414,33 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 	return nil
 }
 
-// issuePodClone fills the pod's only repository. The cache's refs, which come with its packs from
-// its bucket or its /tar (StreamCache), or, from a git cache, with the default branch's fetch
-// (fillFromGitCache), serve solely for Git's pack negotiation; the GitHub fetch and the cleanup
-// below establish every ref the clone keeps. The log says which of the repository cache's sources
-// filled the clone (logCacheSource), then its summary line. It begins each of the fill's steps on
-// the issue pod's step clock where the step starts: the cache's in StreamCache or
-// fillFromGitCache, GitHub's in fetchIssuePod, and the clone's jj here (jj-init,
-// jj-clone-working-copy, jj-track, which goes on to the clone's rename into place in
+// issuePodClone fills the pod's only repository, which it makes in the object format GitHub's
+// listing gives before anything fills it. It reads that listing as fetchIssuePod reads its own
+// (issuePodFetch, remoteRefs), a transfer from GitHub with its retries. The read and the GitHub
+// delta after the cache share the one FetchTimeout FetchBudget gives the delta: the delta runs in
+// what the read left of it (fetchIssuePod's spent), so the fill's transfers stay within
+// FetchBudget. The listing is read for the format alone, and fetchIssuePod reads GitHub's HEAD
+// again once the cache's wait, which can take CacheWaitTimeout, is over. The cache's refs, which
+// come with its packs from its bucket or its /tar (StreamCache), or, from a git cache, with the
+// default branch's fetch (fillFromGitCache), serve solely for Git's pack negotiation; the GitHub
+// fetch and the cleanup below establish every ref the clone keeps. The log says which of the
+// repository cache's sources filled the clone (logCacheSource), then its summary line. It begins
+// each of the fill's steps on the issue pod's step clock where the step starts: the cache's in
+// StreamCache or fillFromGitCache, GitHub's delta in fetchIssuePod, and the clone's jj here
+// (jj-init, jj-clone-working-copy, jj-track, which goes on to the clone's rename into place in
 // ensureRepoClone).
 func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary string, source remote) error {
 	issue := source.issue
 	gitDir := filepath.Join(temporary, ".git")
-	if err := steps.run(ctx, run, []string{"git", "init", "--quiet", temporary}, source.env); err != nil {
+	request, held := issuePodFetch(source)
+	began := issue.clock.Now()
+	// temporary is not yet a repository: git lists a remote from it as from none.
+	listing, err := remoteRefs(ctx, run, request, temporary, held, began.Add(request.bound()))
+	if err != nil {
+		return err
+	}
+	read := issue.clock.Now().Sub(began)
+	if err := steps.run(ctx, run, slices.Concat([]string{"git", "init", "--quiet"}, listing.objectFormatArgs(), []string{temporary}), source.env); err != nil {
 		return err
 	}
 
@@ -450,7 +464,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		}
 	}
 
-	bytes, refs, defaults, err := fetchIssuePod(ctx, run, temporary, source, true)
+	bytes, refs, defaults, err := fetchIssuePod(ctx, run, temporary, source, true, read)
 	if err != nil {
 		return err
 	}
@@ -555,14 +569,15 @@ func logCacheSource(log func(string), stream StreamReport) {
 // answers how many bytes the fetch added to the clone's objects, how many of origin's refs it
 // moved (movedRemoteRefs), and the default branches it brought (issuePodDefaults), the one the
 // clone's HEAD names first. Its steps are github-delta, GitHub's HEAD, origin's configuration and
-// the fetch, and ref-pruning, the local branches, the refs a fresh clone drops and origin/HEAD.
-func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool) (int64, int, []string, error) {
+// the fetch, and ref-pruning, the local branches, the refs a fresh clone drops and origin/HEAD. Its
+// transfers share the request's bound less spent, what the fresh clone's read of its format took
+// of it (issuePodClone).
+func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool, spent time.Duration) (int64, int, []string, error) {
 	issue := source.issue
 	source.steps().Begin("github-delta")
 	gitDir := filepath.Join(cloneDir, ".git")
-	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
-	held := newFetchCredential(source, issue.token)
-	deadline := issue.clock.Now().Add(request.bound())
+	request, held := issuePodFetch(source)
+	deadline := issue.clock.Now().Add(request.bound() - spent)
 	defaults, err := issuePodDefaults(ctx, run, request, gitDir, issue.defaultRef, held, deadline)
 	if err != nil {
 		return 0, 0, nil, err
@@ -661,15 +676,24 @@ func movedRemoteRefs(before, after map[string]string) int {
 	return moved
 }
 
+// issuePodFetch is the fetch an issue pod's fill runs its transfers from GitHub as: its request and
+// the one-shot credential, renewed from the provisioning token before each attempt
+// (fetchCredential.renew).
+func issuePodFetch(source remote) (FetchRequest, *fetchCredential) {
+	issue := source.issue
+	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
+	return request, newFetchCredential(source, issue.token)
+}
+
 // issuePodDefaults reads GitHub's HEAD and keeps the admission-time default when GitHub still
 // advertises it. This lets an unpushed issue start at the branch it was admitted against. It
 // answers their branch names, HEAD's first (issueDefaults).
 func issuePodDefaults(ctx context.Context, run Runner, request FetchRequest, gitDir, recordedDefault string, held *fetchCredential, deadline time.Time) ([]string, error) {
-	head, branches, err := remoteRefs(ctx, run, request, gitDir, held, deadline, "refs/heads/*")
+	listing, err := remoteRefs(ctx, run, request, gitDir, held, deadline, "refs/heads/*")
 	if err != nil {
 		return nil, err
 	}
-	return issueDefaults(request.Repo, head, branches, recordedDefault)
+	return issueDefaults(request.Repo, listing.Head, listing.Refs, recordedDefault)
 }
 
 // issueDefaults is the default branches an issue pod's clone takes from GitHub's HEAD, head, and

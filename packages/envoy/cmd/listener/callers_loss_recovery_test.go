@@ -110,7 +110,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		t.Parallel()
 		const consumer = "listener-loss-await-bound"
 		client, hold := heldListenerClient(t)
-		if _, err := startListenerSubscription(t.Context(), client, consumer, noop); err != nil {
+		if _, err := startListenerSubscription(t.Context(), client, consumer, noop, nil); err != nil {
 			t.Fatalf("bind the durable before the hold: %v", err)
 		}
 		held := hold.Hold("$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer)
@@ -139,7 +139,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		t.Parallel()
 		const consumer = "listener-loss-durable-probe"
 		client, hold := heldListenerClient(t)
-		if _, err := startListenerSubscription(t.Context(), client, consumer, noop); err != nil {
+		if _, err := startListenerSubscription(t.Context(), client, consumer, noop, nil); err != nil {
 			t.Fatalf("bind the durable before the hold: %v", err)
 		}
 		if err := listenerLossAnswered(t, hold, client, "durableProbe", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, false, func() error {
@@ -167,7 +167,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		var result durableBind
 		go func() {
 			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second)
+			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
 			answers <- err
 		}()
 		listenerAwaitWithheld(t, "listenerDurable's ConsumerInfo", held, false, answers)
@@ -194,7 +194,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		var result durableBind
 		go func() {
 			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second)
+			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
 			answers <- err
 		}()
 		listenerAwaitWithheld(t, "startListenerSubscription's AddConsumer", held, false, answers)
@@ -232,7 +232,7 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		var result durableBind
 		go func() {
 			var err error
-			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second)
+			result, err = bindListenerDurable(testwait.Context(t), clock.Real(), client, consumer, noop, logger, 25*time.Millisecond, 10*time.Second, nil)
 			answers <- err
 		}()
 		listenerAwaitWithheld(t, "startListenerSubscription's UpdateConsumer", held, false, answers)
@@ -649,7 +649,7 @@ func (r *freshLossRig) loseThenBind(t *testing.T, prefix string) {
 	var result durableBind
 	go func() {
 		var err error
-		result, err = bindListenerDurable(testwait.Context(t), clock.Real(), r.client, r.durable, func(msg *nats.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", r.logs), 25*time.Millisecond, 10*time.Second)
+		result, err = bindListenerDurable(testwait.Context(t), clock.Real(), r.client, r.durable, func(msg *nats.Msg) { _ = msg.Ack() }, logging.NewWithWriter("test", r.logs), 25*time.Millisecond, 10*time.Second, nil)
 		answers <- err
 	}()
 	listenerAwaitWithheld(t, "the bind's request on "+prefix, held, false, answers)

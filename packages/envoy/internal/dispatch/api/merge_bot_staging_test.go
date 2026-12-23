@@ -241,6 +241,11 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	seedExec(t, db, "sent push", `insert into merge_bot_staging_pushes
 		(repo,staging,n,ref,reason,intended_at,sent_at,run) values
 		('acme/widgets',$1,1,$2,'first',$3,$3,41)`, first, ref+"/1", day.Add(time.Minute))
+	seedExec(t, db, "cause matched its base", `insert into merge_bot_run_causes
+		(repo,run,attempt,group_sha,at,verdict,named,tests,cancelled,base_runs) values
+		('acme/widgets',41,1,'staging-sha',$1,'lands','{}','{}',false,'[{"run":17,"attempt":2}]'),
+		('acme/widgets',41,2,'staging-sha',$1,'lands','{}','{}',false,'[{"run":18,"attempt":1}]'),
+		('acme/other',41,1,'staging-sha',$1,'lands','{}','{}',false,'[{"run":19,"attempt":1}]')`, day.Add(time.Minute))
 	seedExec(t, db, "cancels", `insert into merge_bot_staging_cancels (repo,staging,n,run,work) values
 		('acme/widgets',$1,1,41,'z-work'),('acme/widgets',$1,2,42,'z-work'),('acme/widgets',$1,1,41,'a-work')`, first)
 	seedExec(t, db, "departure with no issue", `insert into merge_bot_staging_left values
@@ -266,6 +271,8 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	}
 	if len(row.Pushes) != 2 || row.Pushes[0].N != 1 || row.Pushes[0].SentAt == nil ||
 		row.Pushes[0].Run != 41 || row.Pushes[0].RunURL != "https://github.com/acme/widgets/actions/runs/41" ||
+		!slices.Equal(row.Pushes[0].BaseRuns, []mergebot.BaseRun{{Run: 17, Attempt: 2}}) ||
+		row.Pushes[1].BaseRuns == nil || len(row.Pushes[1].BaseRuns) != 0 ||
 		row.Pushes[1].N != 2 || row.Pushes[1].SentAt != nil ||
 		!slices.Equal(row.Pushes[1].Retry, []mergeBotRetryPairV2{{Target: "//pkg:retry", Key: "input-key"}}) {
 		t.Fatalf("push states lost: %+v", row.Pushes)

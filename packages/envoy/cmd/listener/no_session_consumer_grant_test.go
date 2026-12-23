@@ -159,7 +159,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &handler, privateProjects: private})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.MachineID, logger)
-	relays, err := startSessionRelays(delivery, handler)
+	relays, err := startSessionRelays(delivery, handler, nil)
 	if err != nil {
 		t.Fatalf("start the session relays of %s: %v", cfg.MachineID, err)
 	}
@@ -367,10 +367,10 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					_, refusal, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, nil, false)
+					}, nil, false, nil)
 					unlock()
-					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
-						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, deliveryReasonNoGrant)
+					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
+						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, refusedNoGrant)
 					} else if refusal.filtered {
 						t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
 					}
@@ -476,11 +476,11 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				row = cached
 				return fmt.Sprint(cached.MachineID, cached.Topics), ok && slices.Contains(cached.Topics, contracts.RoleTopicPrefix+role)
 			})
-			ownRelays, _ := own.relays.wanted(claimed)
+			ownRelays, _, _ := own.relays.wanted(claimed)
 			named := prefix + "named"
 			l.register(t, named, besideDispatchMachine)
 			l.deleteAtEnd(t, named)
-			relaysNamed, _ := l.relays.wanted(named)
+			relaysNamed, _, _ := l.relays.wanted(named)
 
 			standIn.silent.Store(true)
 			sent, sentSeq := own.storeEvent(t, agent)

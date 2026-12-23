@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# gazelle:exclude check
+
+all_files()
+
+# The public renderer's freshness check reads the same source and committed render.
+# keep
+exports_files(
+    [
+        "delivery.rules.yaml",
+        "delivery.rules.rendered.yaml",
+        "delivery.rules.test.yaml",
+    ],
+    visibility = ["//packages/envoy/alertrules:__pkg__"],
+)
+
+harness_test(
+    name = "test_rules",
+    src = "test-rules.sh",
+    checkout = True,
+    data = [
+        "delivery.rules.rendered.yaml",
+        "delivery.rules.test.yaml",
+        "delivery.rules.yaml",
+        "//:.github/ci-tools.yaml",
+        "//:go_work",
+        "//packages/envoy/alertrules:all_files",
+        "//packages/envoy/alerts/check:srcs",
+        "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
+        "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "@promtool_linux_amd64//:promtool",
+    ],
+    # The promtool row's release, which MODULE.bazel's promtool_linux_amd64 fetches from either
+    # source the row names and holds to its digest; test-rules.sh runs it in place of a fetch.
+    env = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"},
+    # requires-network: the check module's tests download its Go modules. x86_64: the promtool row
+    # has a linux-amd64 build only, and main's CI places a test on an x86_64 leg by this tag
+    # (ci-job-targets.md).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+)

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { ruleDeclarations, topLevelBlocks } from "./css-source";
+import { ruleDeclarations, topLevelBlocks } from "@legion/design/checks";
 
 test("the bar stylesheet separates drawn height from the coarse hit target", () => {
   const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");

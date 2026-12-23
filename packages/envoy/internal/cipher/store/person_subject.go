@@ -8,25 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// An address is held by one account of the identity provider at a time, and Dispatch decides
-// which. When another account takes an address Dispatch holds for a person, Dispatch names
-// the account it replaced (POST /v1/person-subjects/revoke), and the broker records it in 0047's
-// replaced_person_subjects: every credential that account holds under the address, and every
-// session it holds on the broker's own approval page, ends in the revoke's own transaction
-// (enroll.Service.RevokePersonSubject), and every later sign-in trade, machine-login approval and
-// approval-page sign-in of that account under the address is refused, as is every decision on
-// the page under a session the revoke deleted.
-//
-// Each of those five takes the one per-person lock (LockPerson) before it reads or writes what
-// the others do, so nothing the replaced account makes can land after the revoke commits: a
-// trade, an approval, a page sign-in or a page decision that took the lock first has committed
-// before the revoke reads the person's credentials and sessions, and the revoke ends the
-// credential or the session it made (a page decision stands, made while the account still held
-// the address); one that waited reads the replaced account's row the revoke committed, or finds
-// its session gone, and is refused. A time does not do this. A request whose check passed before
-// the revoke can reach the broker at any moment after it, and a Google identity token minted
-// before the address moved stays valid for an hour.
-
 // IssuerSubject is one account of an identity provider: its issuer, as oidc.CanonicalIssuer spells
 // it, and its `sub`. The zero value names no account: a row written before migration 0047, or a
 // machine login whose approval an older Dispatch relayed without the approving account.

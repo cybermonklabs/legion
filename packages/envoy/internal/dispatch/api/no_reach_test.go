@@ -358,17 +358,10 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
 // /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
 //
-// The chain is three links for each version. The emitter renders the version's rows of the table
-// into its document, so a committed document that differs from a fresh render is a table whose
-// shapes nobody published; this test holds that link, and every route below to a path and a
-// method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document explicitly in CI and by a
-// developer's root postinstall, and committed nowhere, so it cannot be left stale beside a table
-// that moved, and
-// packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
-// every schema of each document, field for field. And the version's module re-exports its
-// generated module whole, which this test holds, so what a consumer imports is what the table
-// answers.
+// This test checks every served route against the paths and methods of its version's document.
+// The OpenAPI test compares each committed document with a fresh render. CI generates the
+// TypeScript modules from those documents and typechecks their consumers. This test also checks
+// that each version's public module re-exports its generated types.
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
 	routes := routesBeforeThisChild(t, true)
@@ -440,8 +433,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	return document
 }
 
-// schemaFields is every schema of the document with the sorted names of its own fields: what the
-// module rendered from the document declares for each (gen-api.test.ts holds the two equal).
+// schemaFields returns the sorted property names declared for each schema in the document.
 func schemaFields(document committedOpenAPIShapes) map[string][]string {
 	schemas := make(map[string][]string, len(document.Components.Schemas))
 	for name, schema := range document.Components.Schemas {
@@ -745,6 +737,13 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
 
+	// Served at both versions by one row each: an administrator's, or an access account's alone.
+	"GET /api/v1/members":                   "an administrator (DISPATCH_ADMINS), which the probe's person is not",
+	"GET /api/v2/members":                   "an administrator (DISPATCH_ADMINS), which the probe's person is not",
+	"GET /api/v1/access/person":             "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v2/access/person":             "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/projects/{key}/membership": "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v2/projects/{key}/membership": "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 }
@@ -1143,6 +1142,23 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	if stopped := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+owned.goingRun+"/state",
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
+	}
+	// Give the traversal probe a plan to read, without running a worker in
+	// this route-table fixture. Its proposed title is never applied.
+	tag, err := database.Pool.Exec(t.Context(), `
+		with saved as (
+			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+			values ($1::uuid, 1, 1, 'waiting', 'A traversal fixture', 'traversal-fixture', '{}')
+			returning run_id, plan
+		)
+		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		select run_id, plan, 0,
+			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
+				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
+		from saved`, owned.goingRun, owned.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed one stored command plan row: %v (%v)", tag, err)
 	}
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record

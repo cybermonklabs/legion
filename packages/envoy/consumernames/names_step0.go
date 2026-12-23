@@ -126,30 +126,38 @@ func (n *Names) finishFixedDelete(ctx context.Context, sel Selection) (Selection
 }
 
 // settleDelete finishes an open delete: it records the predecessor's floor unless the delete
-// recorded it, deletes the predecessor and clears the current.
+// recorded it, deletes the predecessor and clears the current. Where the server deleted the
+// predecessor, the selection it answers names that delete (Selection.Deleted), with the floor the
+// record's start holds, the one recorded before the delete, and the predecessor's info as the
+// delete read it.
 func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, error) {
 	op := sel.Record.Op
 	if !op.FloorRecorded {
-		next, err := n.recordDeleteFloor(ctx, sel, nil)
+		next, _, err := n.recordDeleteFloor(ctx, sel, nil)
 		if err != nil {
 			return next, err
 		}
 		sel = next
 	}
-	if err := n.deleteOwned(ctx, sel.Logical, op.Old); err != nil {
+	info, deleted, err := n.deleteOwnedRead(ctx, sel.Logical, op.Old)
+	if err != nil {
 		return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
 	}
 	next, err := n.clearDeleted(ctx, sel)
+	if deleted {
+		next.Deleted = &Deletion{Floor: max(sel.Record.Start, 1) - 1, Deleted: true, Info: info}
+	}
 	n.observeErr(OperationRecover, err)
 	return next, err
 }
 
 // recordDeleteFloor reads the floor of the open delete's predecessor (from info when the caller
 // holds it), records it (Config.RecordFloor) and writes the start after it with FloorRecorded, in
-// one conditional write. A predecessor the server does not hold has no floor to read: the start
-// is then the sequence after the record's last floor of it on this stream, else the saved start,
-// and never a floor of 0. Any other failed read stops the call.
-func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, error) {
+// one conditional write, and answers the predecessor's info it read the floor from. A predecessor
+// the server does not hold has no floor to read: the start is then the sequence after the record's
+// last floor of it on this stream, else the saved start, and never a floor of 0, and the info
+// answered is nil. Any other failed read stops the call.
+func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, *jetstream.ConsumerInfo, error) {
 	op := sel.Record.Op
 	record := sel.Record.clone()
 	if info == nil {
@@ -159,22 +167,23 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 			info = read
 		case errors.Is(err, ErrNotFound):
 		default:
-			return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
 	}
 	if info != nil {
 		floor, err := n.recordFloor(ctx, sel.Logical, n.cfg.Floor(info))
 		if err != nil {
-			return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
 		record.Start = floor + 1
 	} else if start, ok, err := n.lastFloorStart(ctx, record, op.Old); err != nil {
-		return sel, err
+		return sel, nil, err
 	} else if ok {
 		record.Start = start
 	}
 	record.Op.FloorRecorded = true
-	return n.write(ctx, sel, record)
+	next, err := n.write(ctx, sel, record)
+	return next, info, err
 }
 
 func (n *Names) recordFloor(ctx context.Context, logical string, floor uint64) (uint64, error) {

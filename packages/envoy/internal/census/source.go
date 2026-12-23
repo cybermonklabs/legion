@@ -15,7 +15,7 @@ const observeBound = 5 * time.Second
 type registryCache interface {
 	Observe(context.Context, time.Duration) (kvwatch.Observation, error)
 	Windows() (live, horizon time.Duration)
-	OnChange(func(sessionID string)) (stop func())
+	OnChange(func(session.Change)) (stop func())
 	OnLapse(func(sessionID string)) (stop func())
 	OnDelete(func(sessionID string)) (stop func())
 	CachedRegistration(sessionID string) (session.Registration, bool)
@@ -44,7 +44,7 @@ func newListenerSource(sessions registryCache, known *session.KnownSessions, mac
 	// Hold the source lock across the snapshot: a callback that fires meanwhile reads the cache
 	// only after the snapshot is stored, so the newer row wins.
 	s.mu.Lock()
-	s.stops = append(s.stops, sessions.OnChange(s.settle), sessions.OnLapse(s.settle), sessions.OnDelete(s.settle))
+	s.stops = append(s.stops, sessions.OnChange(func(change session.Change) { s.settle(change.SessionID) }), sessions.OnLapse(s.settle), sessions.OnDelete(s.settle))
 	sessions.CopyRegistrations(s.registrations)
 	for _, registration := range s.registrations {
 		s.recordLocked(registration)
