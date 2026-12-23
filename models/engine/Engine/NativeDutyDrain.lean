@@ -35,11 +35,8 @@ theorem eligibleSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {d
   cases stored : source f duty with
   | none => simp [stored] at found
   | some d =>
-    by_cases applicable : d.key.issue = issue ∧ NativeDuties.Open f d.key duty
-    · simp [stored, applicable] at found
-      subst d
-      exact ⟨rfl, applicable⟩
-    · simp [stored, applicable] at found
+    simp [stored] at found
+    exact ⟨congrArg some found.1, found.2⟩
 
 inductive Conclusion where
   | handled | cancelled | carry
