@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { runConfigCli } from "../../test/config-cli";
 
 type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
 
-const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
-const makeDirectory = temporaryDirectories("dispatch-config-shapes");
+const suiteHome = temporaryDirectory("dispatch-config-shapes");
 const actor = "settings-session";
 let home: string;
 let server: Bun.Server<undefined>;
@@ -30,7 +29,7 @@ let newIssue: { label: string; session: string };
 let multipleProjects: boolean;
 
 beforeEach(() => {
-  home = makeDirectory();
+  home = mkdtempSync(join(suiteHome, "case-"));
   requests = [];
   project = { key: "CORE", gated_steps: [], proven_sessions: false };
   assignee = "old@example.com";
@@ -136,29 +135,8 @@ beforeEach(() => {
 });
 afterEach(() => server?.stop(true));
 
-async function run(...args: string[]) {
-  const child = Bun.spawn([process.execPath, entry, "config", ...args], {
-    cwd: home,
-    env: {
-      ...bunCacheOff,
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
-      DISPATCH_URL: server.url.origin,
-      DISPATCH_TOKEN: fixtureSecret("dsp"),
-      DISPATCH_STATE_DIR: home,
-      DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: actor,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code, stdout, stderr };
+function run(...args: string[]) {
+  return runConfigCli(["config", ...args], home, server.url.origin, actor);
 }
 
 async function expectValue(setting: string, value: unknown) {

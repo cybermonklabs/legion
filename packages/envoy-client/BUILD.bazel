@@ -36,8 +36,6 @@ _RUNTIME_READS = {
         "src/__tests__/comment-mention.live.test.ts",
         "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
-        "src/__tests__/dispatch-config-cli.test.ts",
-        "src/__tests__/dispatch-config-shapes.test.ts",
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
         "src/__tests__/dispatch-next-issue.test.ts",
