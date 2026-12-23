@@ -9,22 +9,23 @@ private def Footprint (epoch : Nat) (row : Issue) : Prop :=
 
 private def RetainsRun (before after : World) : Prop :=
   ∀ issue epoch row, before.dispatch.issues issue = some row → Footprint epoch row →
-    ∃ next, after.dispatch.issues issue = some next ∧ Footprint epoch next
+    ∃ next, after.dispatch.issues issue = some next ∧ Footprint epoch next ∧ next.custody = row.custody
 
 private theorem unchanged {before after : World} (same : after.dispatch.issues = before.dispatch.issues) :
-    RetainsRun before after := fun issue _ row found footprint => ⟨row, (congrFun same issue).trans found, footprint⟩
+    RetainsRun before after := fun issue _ row found footprint => ⟨row, (congrFun same issue).trans found, footprint, rfl⟩
 
 private theorem updated {s t : World} {i : IssueId} {old new : Issue}
     (known : s.dispatch.issues i = some old)
     (table : t.dispatch.issues = put s.dispatch.issues i (some new))
-    (safe : ∀ epoch, Footprint epoch old → Footprint epoch new) : RetainsRun s t := by
+    (safe : ∀ epoch, Footprint epoch old → Footprint epoch new)
+    (custody : new.custody = old.custody := by rfl) : RetainsRun s t := by
   intro issue epoch row found footprint
   by_cases same : issue = i
   · subst issue
     have exactRow := Option.some.inj (found.symm.trans known)
     subst row
-    exact ⟨new, by simp [table, put], safe epoch footprint⟩
-  · exact ⟨row, by simp [table, put, same, found], footprint⟩
+    exact ⟨new, by simp [table, put], safe epoch footprint, custody⟩
+  · exact ⟨row, by simp [table, put, same, found], footprint, rfl⟩
 
 private theorem sameShape {old new : Issue} {epoch : Nat}
     (sameEpoch : new.row.basis.epoch = old.row.basis.epoch) (sameStatus : new.row.status = old.row.status)
@@ -57,14 +58,14 @@ private theorem stopPreserves {s : World} {key : EscalationKey} {row : Issue} {a
   · subst i
     have same := Option.some.inj (found.symm.trans foundRoot)
     subst x
-    refine ⟨row.withStop key actor, by simp [World.stopFamily, put], ?_⟩
+    refine ⟨row.withStop key actor, by simp [World.stopFamily, put], ?_, rfl⟩
     exact advance (Nat.lt_succ_self _) prior
   · by_cases child : s.stopDescendant key.issue i = true
     · by_cases done : x.row.status = .done
-      · exact ⟨x, by simp [World.stopFamily, put, root, child, found, done], prior⟩
+      · exact ⟨x, by simp [World.stopFamily, put, root, child, found, done], prior, rfl⟩
       · exact ⟨x.withStop (x.key i) actor, by simp [World.stopFamily, put, root, child, found, done],
-          advance (Nat.lt_succ_self _) prior⟩
-    · exact ⟨x, by simp [World.stopFamily, put, root, child, found], prior⟩
+          advance (Nat.lt_succ_self _) prior, rfl⟩
+    · exact ⟨x, by simp [World.stopFamily, put, root, child, found], prior, rfl⟩
 
 private theorem coreRetains {s t : World} {p event} (move : Move s p event t) : RetainsRun s t := by
   cases move <;> try exact unchanged rfl
@@ -75,7 +76,7 @@ private theorem coreRetains {s t : World} {p event} (move : Move s p event t) : 
     · subst j
       rw [new] at found
       cases found
-    · exact ⟨x, by simp [Dispatch.createIssue, put, same, found], prior⟩
+    · exact ⟨x, by simp [Dispatch.createIssue, put, same, found], prior, rfl⟩
   case admit => exact updated (by assumption) rfl (grantPreserves (by assumption))
   case resume =>
     expose_names
@@ -180,12 +181,13 @@ private theorem attachedRetains (f : TimedFleet.State) (i : IssueId) (mode : Opa
   intro issue epoch row found known
   change ∃ x, put (NativeDuties.world f).dispatch.issues i
     (((NativeDuties.world f).dispatch.issues i).map (fun row =>
-      { row with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode })) issue = some x ∧ Footprint epoch x
+      { row with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode })) issue = some x ∧
+        Footprint epoch x ∧ x.custody = row.custody
   by_cases same : issue = i
   · subst issue
     exact ⟨{ row with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode },
-      by simp [put, found], sameShape rfl rfl known⟩
-  · exact ⟨row, by simp [put, same, found], known⟩
+      by simp [put, found], sameShape rfl rfl known, rfl⟩
+  · exact ⟨row, by simp [put, same, found], known, rfl⟩
 
 private theorem drainRetains {s t f g p event} (move : NativeDrain.Step s f p event t g) :
     RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
@@ -250,6 +252,29 @@ private theorem retainsAt (r : Runner Original) (n : Nat) : RetainsRun (world (r
     rw [((r.senderMoveAt n action).mp tag).2.1]
     exact unchanged rfl
 
+private theorem issueFootprintPersists (r : Runner Original) (n m issue epoch : Nat)
+    (later : n ≤ m) (initial : Issue)
+    (known : (world (r.state n)).dispatch.issues issue = some initial) (valid : Footprint epoch initial) :
+    ∃ row, (world (r.state m)).dispatch.issues issue = some row ∧ Footprint epoch row ∧ row.custody = initial.custody := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => exact ⟨initial, known, valid, rfl⟩
+  | succ k previous =>
+    obtain ⟨row, before, footprint, custody⟩ := previous
+    obtain ⟨next, after, still, kept⟩ := retainsAt r (n+k) issue epoch row before footprint
+    exact ⟨next, after, still, kept.trans custody⟩
+
+/-- Issue lifecycle and mode writes preserve the issue's custody. -/
+theorem currentIssueCustodyPersists (r : Runner Original) (n m issue : Nat) (later : n ≤ m) (initial : Issue)
+    (known : (world (r.state n)).dispatch.issues issue = some initial) (active : initial.active) :
+    ∃ row, (world (r.state m)).dispatch.issues issue = some row ∧ row.custody = initial.custody := by
+  obtain ⟨row, found, _, custody⟩ :=
+    issueFootprintPersists r n m issue initial.row.basis.epoch later initial known (Or.inr ⟨rfl, active⟩)
+  exact ⟨row, found, custody⟩
+
+#print axioms currentIssueCustodyPersists
+
 /-- A previously current run remains current until a real epoch change. Row
 or mode edits alone do not cause a spurious run replacement. -/
 theorem currentRunHasCurrentOrReplacement (r : Runner Original) (n m : Nat) (key : EscalationKey)
@@ -258,16 +283,8 @@ theorem currentRunHasCurrentOrReplacement (r : Runner Original) (n m : Nat) (key
   obtain ⟨x, found, same, active⟩ := current
   have exactEpoch : key.epoch = x.row.basis.epoch := congrArg EscalationKey.epoch same
   have initial : Footprint key.epoch x := Or.inr ⟨exactEpoch, active⟩
-  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-  clear later
-  have reached : ∀ l : Nat, ∃ row, (world (r.state (n+l))).dispatch.issues key.issue = some row ∧ Footprint key.epoch row := by
-    intro l
-    induction l with
-    | zero => exact ⟨x, by simpa only [Nat.add_zero] using found, initial⟩
-    | succ l ih =>
-      obtain ⟨row, stored, known⟩ := ih
-      exact retainsAt r (n+l) key.issue key.epoch row stored known
-  obtain ⟨row, stored, old | ⟨epoch, live⟩⟩ := reached k
+  obtain ⟨row, stored, footprint, _⟩ := issueFootprintPersists r n m key.issue key.epoch later x found initial
+  rcases footprint with old | ⟨epoch, live⟩
   · exact Or.inr ⟨row, stored, Or.inr (Or.inr fun keys => (Nat.ne_of_lt old) (congrArg EscalationKey.epoch keys))⟩
   · have same : key = row.key key.issue := by cases key; cases epoch; rfl
     exact Or.inl ⟨row, stored, same, live⟩

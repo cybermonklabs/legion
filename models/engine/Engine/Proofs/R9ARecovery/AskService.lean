@@ -435,7 +435,8 @@ theorem askRecordsOutcomeWithoutFence (r : Runner Original) (input : InputTrace)
           refine ⟨n+k, after, row, ?_, Or.inr (Or.inr different)⟩
           simpa only [scope] using present
         have saved := R9.queuedEffectPersists r (n+1) issue address stamp written (n+k) after
-        simpa only [scope] using ⟨saved, missing, row, present, rowKey, phase, epoch, rowEpoch, mode⟩)
+        rw [scope]
+        exact ⟨saved, missing, row, present, by simpa only [scope] using rowKey, phase, epoch, rowEpoch, mode⟩)
     exact ⟨m, later, .committed, disposition⟩
 
 #print axioms askRecordsOutcomeWithoutFence
