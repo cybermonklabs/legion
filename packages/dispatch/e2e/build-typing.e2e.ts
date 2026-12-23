@@ -197,7 +197,7 @@ const LEDGER_BLOCKS = 12_000;
 
 /** How many times slower than the machine the renderer runs from the second row's page load until
  *  its last key is in (`Emulation.setCPUThrottlingRate`): Lighthouse's mobile rate, which
- *  `issue-page-i.e2e.ts` uses for a busy page too. */
+ *  `issue-page-i.e2e.ts` and `issue-page-n-header.e2e.ts` use for a busy page too. */
 const THROTTLE = 4;
 
 /** How long a wait on the second row's build may run before it reads as a hang: for its first

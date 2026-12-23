@@ -24,8 +24,9 @@
 #                                      packages/envoy/internal/dispatch/api/authorities_v2.go,
 #                                      packages/daemon/internal/pause/pause.go,
 #                                      packages/pi-shared/src/phase-reminder.ts,
-#                                      packages/pi-shared/src/session-activity.ts or
-#                                      packages/dispatch/README.md
+#                                      packages/pi-shared/src/session-activity.ts,
+#                                      packages/dispatch/README.md or
+#                                      packages/dispatch/e2e/issue-page-n-header.e2e.ts
 #     hit <path>:<n>: <line>           a production line that still spells one, which fails
 # Research records under docs/research/ are not production code: claim rows, recorded test
 # evidence and an inventory of an issue's documents as it stood, whose bytes are the evidence they
@@ -155,7 +156,8 @@ citing_path() {
   case "$1" in
     packages/envoy/cmd/listener/api.go | packages/envoy/internal/dispatch/api/authorities_v2.go | \
       packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
-      packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md) return 0 ;;
+      packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md | \
+      packages/dispatch/e2e/issue-page-n-header.e2e.ts) return 0 ;;
   esac
   return 1
 }
