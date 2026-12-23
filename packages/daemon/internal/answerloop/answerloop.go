@@ -655,7 +655,7 @@ func (l *Loop) wakeAgent(ctx context.Context, conv store.AgentConversation, iden
 // wakeMessage is a message as its released agent is told it through Wakes: who sent it, where and
 // under which reference, then the message word for word.
 func wakeMessage(o Origin) string {
-	return fmt.Sprintf("%s sent you, in %s (%s), while you were stopped:\n%s", o.Asker, o.Where, o.Ref, o.Text)
+	return fmt.Sprintf("Message from %s in %s (%s) while you were stopped:\n%s", o.Asker, o.Where, o.Ref, o.Text)
 }
 
 // handoffMessage is a hand-off that asks nothing as its released agent is told it (wakeMessage),
@@ -692,14 +692,13 @@ func handoffMessage(h intake.Handoff, followed bool) (identity, text string) {
 			words = event.Payload.Body
 		}
 	}
-	return env.DedupeKey, fmt.Sprintf("%s sent you, in %s, while you were stopped:\n%s", sender, where, words)
+	return env.DedupeKey, fmt.Sprintf("Message from %s in %s while you were stopped:\n%s", sender, where, words)
 }
 
 // answeredNote is the sentence a released agent is told after a message whose question the loop
 // answered (wakeMessage): where the answer was posted, so it does not answer it again.
 func answeredNote(o Origin) string {
-	return fmt.Sprintf("\n\nThe Legion daemon already answered the question in this message for you, from your conversation, which holds the answer, "+
-		"and posted that answer in your name in %s (%s): do not answer it again.", o.Where, o.Ref)
+	return fmt.Sprintf("\n\nLegion posted your answer in %s (%s). Do not answer this message again.", o.Where, o.Ref)
 }
 
 // keepForAsker gives the loop's own answer, handed back because the agent it was sent to was

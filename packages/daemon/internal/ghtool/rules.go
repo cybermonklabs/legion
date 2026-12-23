@@ -42,7 +42,7 @@ var deniedSubcommands = map[string]map[string]bool{
 }
 
 // allowedList is the allow list as a refusal and the tool's usage name it.
-const allowedList = "api, pr (not pr checkout), run (not run download), workflow, repo view, release view|list, search, issue view|list|comment, label list, cache list"
+const allowedList = "api, pr (except checkout/co), run (except download), workflow, search, repo view, release view/list, issue view/list/comment, label list, cache list. `ls` also works for `list` in release, issue, label and cache"
 
 // Usage is how a call of the gh tool is made for one agent, in the words the tool's description,
 // the answer's system prompt and a refusal of a call naming no command of the tool's (allowed)
@@ -63,11 +63,10 @@ type Usage struct {
 // fails (noRepository).
 func (u Usage) Checkout() string {
 	var b strings.Builder
-	b.WriteString("gh runs in an empty directory with no checkout of any repository, so every call names its repository: " +
-		"-R <owner>/<repo>, a github.com URL, or, for gh api, a repos/<owner>/<repo>/… endpoint. ")
+	b.WriteString("Name the repository for commands that need one. There is no checkout. Use `-R <owner>/<repo>`, a GitHub URL, or a `gh api` endpoint such as `repos/<owner>/<repo>/pulls`. ")
 	fmt.Fprintf(&b, "Your issue's repository is %s", u.Repository)
 	if u.PullRequest > 0 {
-		fmt.Fprintf(&b, ", and its pull request is #%d", u.PullRequest)
+		fmt.Fprintf(&b, ", pull request #%d", u.PullRequest)
 	}
 	b.WriteString(".")
 	return b.String()
@@ -89,7 +88,7 @@ func (u Usage) String() string {
 	input, _ := json.Marshal(struct {
 		Args []string `json:"args"`
 	}{u.Example()})
-	return fmt.Sprintf("%s The gh tool takes only these commands: %s. For example: %s.", u.Checkout(), allowedList, input)
+	return fmt.Sprintf("%s Allowed commands: %s. Example: %s.", u.Checkout(), allowedList, input)
 }
 
 // commandWords are the first two words of argv that name its command, as gh reads them: past the
@@ -123,7 +122,7 @@ func commandWords(argv []string) []string {
 // that does not know how the tool is called, and one told only what it did wrong guesses again.
 func allowed(words []string, usage string) string {
 	if len(words) == 0 {
-		return "a call names no gh command. " + usage
+		return "name a gh command. " + usage
 	}
 	subcommands, ok := allowedCommands[words[0]]
 	refused := ""
@@ -138,7 +137,7 @@ func allowed(words []string, usage string) string {
 	if refused == "" {
 		return ""
 	}
-	return fmt.Sprintf("`gh %s` is not one of the gh tool's commands (%q is refused). %s", strings.Join(words, " "), refused, usage)
+	return fmt.Sprintf("`gh %s`: %q is refused. %s", strings.Join(words, " "), refused, usage)
 }
 
 // refusal is the reason argv, whose command is words, is refused before anything runs, "" for
@@ -175,21 +174,23 @@ func refusal(argv, words []string, usage string) string {
 	for i, arg := range argv {
 		switch {
 		case arg == "--web" || strings.HasPrefix(arg, "--web=") || strings.ContainsRune(shortRun(arg), 'w'):
-			return fmt.Sprintf("%q opens a web browser (-w, --web), which the gh tool never does; an option that is not --web is spelled by its long name", arg)
+			return fmt.Sprintf("%q appears to contain `-w` (`--web`). %s For another option, use its long name.", arg, browserAdvice)
 		case arg == "--body-file" || strings.HasPrefix(arg, "--body-file="):
-			return fmt.Sprintf("%q reads the text from a file, to which the gh tool cannot add the agent's footer; pass the text itself with --body", arg)
+			return fmt.Sprintf("%q reads a file or standard input. Pass the text directly with `--body`.", arg)
 		case (words[0] == "pr" || words[0] == "issue") && strings.ContainsRune(shortRun(arg), 'F'):
-			return fmt.Sprintf("%q reads the text from a file (-F, --body-file), to which the gh tool cannot add the agent's footer; pass the text itself with --body (an option that is not -F is spelled by its long name)", arg)
+			return fmt.Sprintf("%q appears to contain `-F` (`--body-file`). Pass the text directly with `--body`. For another option, use its long name.", arg)
 		case arg == "--recover" || strings.HasPrefix(arg, "--recover="):
-			return fmt.Sprintf("%q reads a file on the daemon's host; pass the title and body with --title and --body", arg)
+			return fmt.Sprintf("%q reads a host file. Use `--title` and `--body` instead.", arg)
 		case words[0] == "workflow":
 			if value, ok := typedField(argv, i); ok && fieldReadsFile(value) {
-				return fmt.Sprintf("%q reads a field's value from a file or standard input; pass the value itself with -f", value)
+				return fmt.Sprintf("%q reads a file or standard input. Pass the value with `-f`.", value)
 			}
 		}
 	}
 	return ""
 }
+
+const browserAdvice = "The browser is unavailable. For a read, use a command such as `pr view` or `pr list` without `--web`. Write only if the message asks."
 
 // optionRefusal is the reason the options of a command, read against the command's own
 // (parseArgs), refuse it before anything runs, "" for none: one opening a browser, one reading
@@ -202,14 +203,14 @@ func optionRefusal(parsed parsedArgs, write bool) string {
 	for _, o := range parsed.options {
 		switch o.name {
 		case "web":
-			return fmt.Sprintf("%q opens a web browser (-w, --web), which the gh tool never does", o.arg)
+			return fmt.Sprintf("%q opens a web browser. %s", o.arg, browserAdvice)
 		case "body-file":
-			return fmt.Sprintf("%q reads the text from a file (-F, --body-file), to which the gh tool cannot add the agent's footer; pass the text itself with --body", o.arg)
+			return fmt.Sprintf("%q reads a file or standard input. Pass the text directly with `--body`.", o.arg)
 		case "recover":
-			return fmt.Sprintf("%q reads a file on the daemon's host; pass the title and body with --title and --body", o.arg)
+			return fmt.Sprintf("%q reads a host file. Use `--title` and `--body` instead.", o.arg)
 		case "field":
 			if !write && fieldReadsFile(o.value) {
-				return fmt.Sprintf("%q reads a field's value from a file or standard input; pass the value itself with -f", o.value)
+				return fmt.Sprintf("%q reads a file or standard input. Pass the value with `-f`.", o.value)
 			}
 		}
 	}
@@ -265,7 +266,7 @@ func canonicalRefusal(words, command []string, usage string) string {
 		return why
 	}
 	if spoken, read := writeOf(words), writeOf(command); spoken != read {
-		return fmt.Sprintf("`gh %s` runs `gh %s`; call it by that name", strings.Join(words, " "), strings.Join(command, " "))
+		return fmt.Sprintf("`gh %s` maps to another command. Call `gh %s` directly.", strings.Join(words, " "), strings.Join(command, " "))
 	}
 	return ""
 }
@@ -697,7 +698,7 @@ func parseArgs(argv []string, spec commandSpec, command string) (parsedArgs, err
 		}
 	}
 	unknown := func(arg string) error {
-		return fmt.Errorf("%q is no option of `gh %s` the gh tool reads; it reads the command's options to add the agent's footer to what it posts", arg, command)
+		return fmt.Errorf("%q is not a supported option for `gh %s`. Use a supported option so the tool can add the Legion footer", arg, command)
 	}
 	parsed := parsedArgs{end: len(argv)}
 	for i := 0; i < len(argv); i++ {
@@ -791,7 +792,7 @@ func withFooter(argv, words []string, foot string) ([]string, string) {
 	switch key {
 	case "pr comment", "issue comment", "pr review":
 		if parsed.set("editor") {
-			return nil, "--editor opens an editor, which the gh tool has none of; pass the text itself with --body"
+			return nil, "--editor opens an editor. Pass the text with `--body` instead."
 		}
 		if !appendTo("body") && key == "pr review" && (parsed.set("approve") || parsed.set("request-changes") || parsed.set("comment")) {
 			run = slices.Insert(run, parsed.end, "--body", foot)
@@ -812,7 +813,7 @@ type pullRequest struct {
 
 // reviewNamesNoPullRequest opens the refusal of a review whose pull request its arguments do not
 // name by repository and number, whose head the tool reads before it runs (Answer.headRefusal).
-const reviewNamesNoPullRequest = "the gh tool reads the head of the pull request a review is on before it submits the review, and this one names no pull request it can read: "
+const reviewNamesNoPullRequest = "The tool must read the pull request's head before it submits a review: "
 
 // reviewOf reads argv, whose command is words, for the review it submits: the pull request it is
 // on, whether it submits one at all, and the reason it is refused before anything runs, "" for
@@ -853,8 +854,8 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 		}
 	}
 	if head == "" {
-		return pullRequest{}, true, "your record names no head your round read (your role's phases row records no commit it completed against), " +
-			"so a review from here would decide nothing and is not submitted. The round waits for the reviewer itself; answer with that."
+		return pullRequest{}, true, "Legion has no commit recorded for your review round. The tool did not submit the review. " +
+			"Tell the asker that the reviewer must run the round."
 	}
 	if key == "pr review" {
 		repo, number, selector, err := namedTarget(parsed)
@@ -862,9 +863,9 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 		case err != nil:
 			return pullRequest{}, true, reviewNamesNoPullRequest + err.Error()
 		case number == "" && selector == "":
-			return pullRequest{}, true, reviewNamesNoPullRequest + "it names no pull request, and the answer's empty working directory has no branch gh could find one by; name it by its number with -R <owner>/<repo>, or by its URL"
+			return pullRequest{}, true, reviewNamesNoPullRequest + "name the pull request by number with `-R <owner>/<repo>` or by URL."
 		case number == "":
-			return pullRequest{}, true, reviewNamesNoPullRequest + fmt.Sprintf("its selector %q is no pull request number, #number or URL; name it by its number with -R <owner>/<repo>, or by its URL", selector)
+			return pullRequest{}, true, reviewNamesNoPullRequest + fmt.Sprintf("%q is not a number, #number or URL. Name the pull request by number with `-R <owner>/<repo>` or by URL.", selector)
 		}
 		return pullRequest{repo: repo, number: number}, true, ""
 	}
@@ -873,11 +874,11 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 		return pullRequest{}, true, reviewNamesNoPullRequest + err.Error()
 	}
 	if number := endpoint[2]; strings.Trim(number, "0123456789") != "" {
-		return pullRequest{}, true, reviewNamesNoPullRequest + fmt.Sprintf("its endpoint's pull request %q is no number", number)
+		return pullRequest{}, true, reviewNamesNoPullRequest + fmt.Sprintf("use a number in the API endpoint, not %q.", number)
 	}
 	for _, field := range append(parsed.given("raw-field"), parsed.given("field")...) {
 		if name, value, _ := strings.Cut(field.value, "="); name == "commit_id" && value != head {
-			return pullRequest{}, true, fmt.Sprintf("the review's commit_id %q is not %s, the head your recorded round read: a review from here is of that head alone, so give it as commit_id or give none", value, head)
+			return pullRequest{}, true, fmt.Sprintf("The review must match %s, the commit your round reviewed. Replace `commit_id` %q with that commit or omit it.", head, value)
 		}
 	}
 	return pullRequest{repo: repo.String(), number: endpoint[2]}, true, ""
@@ -912,15 +913,15 @@ func apiMethod(parsed parsedArgs) string {
 // apiWithFooter is withFooter's gh api: run the call's arguments, parsed as gh api reads them.
 func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, string) {
 	if len(parsed.given("hostname")) > 0 {
-		return nil, "--hostname sends the request to another host than github.com, which the gh tool never reaches"
+		return nil, "Omit `--hostname`. The tool uses github.com."
 	}
 	if len(parsed.given("input")) > 0 {
-		return nil, "--input reads the request's body from a file or standard input, to which the gh tool cannot add the agent's footer; pass each field with -f"
+		return nil, "--input reads a file or standard input. Pass each field directly with `-f`."
 	}
 	fields := append(parsed.given("raw-field"), parsed.given("field")...)
 	for _, field := range parsed.given("field") {
 		if fieldReadsFile(field.value) {
-			return nil, fmt.Sprintf("%q reads a field's value from a file or standard input; pass the value itself with -f", field.value)
+			return nil, fmt.Sprintf("%q reads a file or standard input. Pass the value with `-f`.", field.value)
 		}
 	}
 	endpoint := ""
@@ -930,7 +931,8 @@ func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, stri
 	if strings.EqualFold(endpoint, "graphql") {
 		for _, field := range fields {
 			if name, value, _ := strings.Cut(field.value, "="); name == "query" && graphQLMutation.MatchString(value) {
-				return nil, "a GraphQL mutation cannot carry the agent's footer; make the write through its REST endpoint (a comment: repos/<owner>/<repo>/issues/<number>/comments with -f body=<text>)"
+				return nil, "The tool cannot add a Legion footer to a GraphQL mutation. Use the REST endpoint for the write. " +
+					"For a comment, use `repos/<owner>/<repo>/issues/<number>/comments` with `-f body=<text>`."
 			}
 		}
 	}
