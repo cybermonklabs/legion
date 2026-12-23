@@ -108,6 +108,8 @@ var runtimeControls = map[string]runtimeControl{
 	// The gate logs nothing of an ambiguous answer whose earlier attempts the record does not hold.
 	"results-no-attempts-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:",
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:"}}},
+	"results-warm-record-no-digest": {"results-warm-record", "", "server", []runtimeMutation{{runtimeBot + "bot_view.go",
+		"facts.Records[pr.Number] = revision", "_ = revision"}}},
 	// Substitute a current recorded result only at the red staging decision, after CI and readiness
 	// have both been read. The failed workflow run and the agent's record are unchanged.
 	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{

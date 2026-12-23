@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -175,16 +174,6 @@ func newCIGate(repo string, number int) *ciGate {
 
 // noteAbsent records an absent answer of check, whose cause was a ci-ok run that proves no check
 // where ciOK holds.
-// noteRecords records the keys of the CI records of numbers at sha in owner/repo, which the read
-// folded.
-func (g *ciGate) noteRecords(owner, repo string, numbers []int, sha string) {
-	for _, number := range numbers {
-		if key := cistore.RevisionKey(owner, repo, strconv.Itoa(number), sha); !slices.Contains(g.records, key) {
-			g.records = append(g.records, key)
-		}
-	}
-}
-
 func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	if g.ciOKAbsent == nil {
 		g.ciOKAbsent = make(map[string]bool)

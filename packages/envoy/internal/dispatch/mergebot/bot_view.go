@@ -26,10 +26,10 @@ type View struct {
 	Records RecordRevisions
 }
 
-// RecordRevisions answers the newest revision of each of keys, CI record keys folded to lower case
-// (cistore.RecordRevisions), 0 for one that no record holds, and whether it can tell.
+// RecordRevisions samples per-key revisions and a local watch generation atomically. A generation
+// change fences an in-flight read, but unrelated writes do not invalidate a quiet kept answer.
 type RecordRevisions interface {
-	Revisions(keys []string) (map[string]uint64, bool)
+	Revisions(keys []string) (map[string]uint64, uint64, bool)
 }
 
 // TakeCache keeps, by repository and number, each pull request's last WouldTake answer that read
@@ -98,7 +98,7 @@ func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte, records Record
 	if records == nil {
 		return kept.take, true
 	}
-	now, watched := records.Revisions(slices.Collect(maps.Keys(kept.records)))
+	now, _, watched := records.Revisions(slices.Collect(maps.Keys(kept.records)))
 	return kept.take, watched && maps.Equal(now, kept.records)
 }
 
@@ -204,7 +204,12 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 			facts.Records = map[int]string{}
 			for _, pr := range s.PullRequests {
 				if records := v.Takes.readAt(takeKey{repo: s.Repo, number: pr.Number}, pr.Head); len(records) > 0 {
-					facts.Records[pr.Number] = recordsRevision(v.Records, records)
+					revision, watched := recordsRevision(v.Records, records)
+					if !watched {
+						facts.Unread = "the listener's CI record revisions"
+						return facts, nil
+					}
+					facts.Records[pr.Number] = revision
 				}
 			}
 		}
@@ -212,18 +217,18 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	return facts, nil
 }
 
-// recordsRevision is the revision of records, CI record keys, that revisions answers: a digest of
-// each key with its newest revision, or "unwatched" where revisions cannot tell.
-func recordsRevision(revisions RecordRevisions, records []string) string {
-	now, watched := revisions.Revisions(records)
+// recordsRevision hashes only folded keys, so unrelated writes cannot invalidate a quiet answer.
+// An uninitialized watch cannot certify a completed input.
+func recordsRevision(revisions RecordRevisions, records []string) (string, bool) {
+	now, _, watched := revisions.Revisions(records)
 	if !watched {
-		return "unwatched"
+		return "", false
 	}
 	h := sha256.New()
 	for _, key := range slices.Sorted(slices.Values(records)) {
 		fmt.Fprintf(h, "%s=%d\n", key, now[key])
 	}
-	return hex.EncodeToString(h.Sum(nil)[:8])
+	return hex.EncodeToString(h.Sum(nil)[:8]), true
 }
 
 // forgetClosed drops the answers and reads of s's repository whose pull request s does not hold
@@ -262,6 +267,11 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			return take, ""
 		}
 	}
+	var generation uint64
+	watched := true
+	if cached && v.Records != nil {
+		_, generation, watched = v.Records.Revisions(nil)
+	}
 	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
@@ -269,9 +279,11 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 	}
 	var records map[string]uint64
-	watched := true
-	if v.Records != nil {
-		records, watched = v.Records.Revisions(results.RecordKeys)
+	if cached && v.Records != nil {
+		var after uint64
+		var initialized bool
+		records, after, initialized = v.Records.Revisions(results.RecordKeys)
+		watched = watched && initialized && generation == after
 	}
 	if v.Takes != nil {
 		v.Takes.noteRead(key, pr.Head, results.RecordKeys)

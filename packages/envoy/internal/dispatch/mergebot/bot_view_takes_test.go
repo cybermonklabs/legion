@@ -142,11 +142,6 @@ func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
 	}
 }
 
-// A write of a CI record that the pull request's last results read folded, as a merged or
-// body-claimed pull request's record at the commit is, ends the kept answer with no change of the
-// issue's revision: the bot's view gives the window the record's revision (BotFacts.Records), so the
-// window judges the repository again, and the kept answer, which holds the revision it was read at,
-// is read again. With nothing written, a judging pass reads nothing again.
 func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModePrint)
@@ -171,6 +166,13 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	if got := asked(); got != 1 {
 		t.Fatalf("passes with no record written read #1's results %d times; want 1, the answer kept", got)
 	}
+	const unrelated = "acme.widgets.pr3.0000000000000000000000000000000000000003"
+	revisions.set(unrelated, 7)
+	w.h.Evaluator.Build = "another release after an unrelated record"
+	w.h.Pass()
+	if got := asked(); got != 1 {
+		t.Fatalf("an unrelated record's write discarded the quiet answer: %d reads, want 1", got)
+	}
 	judged := w.hooked.Load()
 
 	revisions.set(merged, 9)
@@ -181,28 +183,151 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	if got := asked(); got != 2 {
 		t.Fatalf("the pass after the record's write read #1's results %d times in all; want 2", got)
 	}
+
+	t.Run("write-during-read", func(t *testing.T) {
+		w := newBotWindow(t, mergebot.ModePrint)
+		w.records = []string{merged}
+		revisions := &fakeRevisions{revisions: map[string]uint64{merged: 5}}
+		w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache), Records: revisions}
+		attributor := delivery.NewAttributor()
+		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+		}
+		lower := w.h.Commit(w.h.Origin.SHA("main"), "the lower pull request edits p", map[string]string{"p.txt": "lower\n"})
+		w.h.Issue("ACME-3", "ACME", 3, "N")
+		w.h.OpenLinked(3, "ACME-3", lower, "b3", "main")
+		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
+		w.h.Approve(3, lower)
+		w.h.Settle(3, lower)
+		w.h.Reconcile()
+		read := w.bot.Results
+		w.bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			if number != 1 {
+				return mergebot.IssueResults{Read: true}, nil
+			}
+			result, err := read(ctx, issue, head, repo, base, number)
+			w.mu.Lock()
+			first := w.asked == 1
+			if first {
+				w.failing = true
+			}
+			w.mu.Unlock()
+			if first {
+				revisions.set(merged, 9)
+			}
+			return result, err
+		}
+		var verdict mergewindow.PullRequestVerdict
+		w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+			for _, head := range e.Heads {
+				for _, pr := range head.PullRequests {
+					if pr.Number == 3 {
+						verdict = pr
+					}
+				}
+			}
+			w.bot.OnEvaluation(ctx, repo, s, e)
+		}
+		w.h.Pass()
+		if verdict.Number != 3 || verdict.Kind != mergewindow.Held {
+			t.Fatalf("the passing answer left the lower pull request %+v; want held by #1", verdict)
+		}
+		w.h.Evaluator.Build = "another release forces a judging pass"
+		w.h.Pass()
+		w.mu.Lock()
+		reads := w.asked
+		w.mu.Unlock()
+		if reads != 2 {
+			t.Errorf("a folded record changed before the read returned: %d results reads, want 2 on the next judging pass", reads)
+		}
+		if verdict.Number != 3 || verdict.Kind != mergewindow.Free {
+			t.Errorf("a failing folded record left the lower pull request %+v; want free, with #1 no longer holding by rank", verdict)
+		}
+	})
+
+	t.Run("watch-gap", func(t *testing.T) {
+		w := newBotWindow(t, mergebot.ModePrint)
+		w.records = []string{merged}
+		revisions := &fakeRevisions{revisions: map[string]uint64{merged: 5}}
+		w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache), Records: revisions}
+		attributor := delivery.NewAttributor()
+		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+		}
+		w.h.Pass()
+		revisions.mu.Lock()
+		revisions.unwatched = true
+		revisions.generation++
+		revisions.mu.Unlock()
+		w.h.Pass()
+		var completed string
+		var retry time.Time
+		if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retry); err != nil {
+			t.Fatal(err)
+		}
+		if completed != "" {
+			t.Errorf("the unwatched record revisions certified a completed input: %q; want pending until the watch catches up", completed)
+		}
+		judged := w.hooked.Load()
+		w.h.Pass()
+		if w.hooked.Load() != judged || !retry.After(w.h.Clock.Now()) {
+			t.Errorf("the unwatched input retried before its bound: judgements %d -> %d, retry %s, now %s", judged, w.hooked.Load(), retry, w.h.Clock.Now())
+		}
+		w.mu.Lock()
+		w.failing = true
+		w.mu.Unlock()
+		revisions.set(merged, 9)
+		w.h.Pass()
+		w.h.Clock.Advance(retry.Sub(w.h.Clock.Now()))
+		w.h.Pass()
+		if w.hooked.Load() != judged+1 {
+			t.Errorf("the unwatched input was not judged again at its retry bound: %d -> %d", judged, w.hooked.Load())
+		}
+		revisions.mu.Lock()
+		revisions.unwatched = false
+		revisions.generation++
+		revisions.mu.Unlock()
+		w.h.Pass()
+		w.mu.Lock()
+		reads := w.asked
+		w.mu.Unlock()
+		if reads != 2 {
+			t.Errorf("a record changed across a watch gap: %d results reads, want 2 after the watch catches up", reads)
+		}
+	})
 }
 
 // fakeRevisions is a watch of CI record revisions (mergebot.RecordRevisions) that a test sets.
 type fakeRevisions struct {
-	mu        sync.Mutex
-	revisions map[string]uint64
+	mu         sync.Mutex
+	revisions  map[string]uint64
+	generation uint64
+	unwatched  bool
 }
 
-func (f *fakeRevisions) Revisions(keys []string) (map[string]uint64, bool) {
+func (f *fakeRevisions) Revisions(keys []string) (map[string]uint64, uint64, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unwatched {
+		return nil, f.generation, false
+	}
+	if len(keys) == 0 {
+		return nil, f.generation, true
+	}
 	got := make(map[string]uint64, len(keys))
 	for _, key := range keys {
 		got[key] = f.revisions[key]
 	}
-	return got, true
+	return got, f.generation, true
 }
 
 func (f *fakeRevisions) set(key string, revision uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.revisions[key] = revision
+	if revision > f.revisions[key] {
+		f.revisions[key] = revision
+		f.generation++
+	}
 }
 
 // appendEvent appends an event of kind to issue's events, as a write of it does.

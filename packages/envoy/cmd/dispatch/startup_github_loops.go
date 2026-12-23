@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -203,9 +202,7 @@ func (startup *startupState) startGitHubLoops() {
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		// Without NATS the gate reads no CI record, so there is no revision to watch.
 		if startup.natsClient != nil {
-			revisions := cistore.NewRecordRevisions(startup.natsClient)
-			go revisions.Run(ctx)
-			view.Records = revisions
+			view.Records = startCIRecordRevisions(ctx, startup.natsClient)
 		}
 		evaluator.Bot = view
 		evaluator.Events = appCtx.APIDeps().Events

@@ -146,6 +146,12 @@ func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader)
 	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
 }
 
+func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {
+	revisions := cistore.NewRecordRevisions(client)
+	go revisions.Run(ctx)
+	return revisions
+}
+
 // ciRecordStamps is the CI verification read's view of a reader of the listener's CI record bucket
 // (api.CIStamps). A bus that is down answers an error, which the read answers as a failed read, and
 // does not stop the boot.

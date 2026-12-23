@@ -1217,8 +1217,9 @@ func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
 
 // A default branch GitHub does not answer leaves the map head as it is and is logged once, never
 // guessed, and the architecture still imports; once GitHub answers, the head takes the file.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	mapYAML := "checks:\n  test / test:\n    - go / unit\n"
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(mapYAML), defaultBranchStatus: http.StatusBadGateway}

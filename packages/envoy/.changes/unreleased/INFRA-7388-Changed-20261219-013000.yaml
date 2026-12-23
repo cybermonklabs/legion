@@ -64,9 +64,13 @@ body: |-
   the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
   read, so a lower pull request that conflicts is judged. The merge bot keeps no window answer that
   such a check decided, so the window reads the issue's results again until the record decides it.
-  A kept answer ends once a CI record its read folded is written, the record of a merged or
-  body-claimed pull request at the commit included: each process that runs the merge window watches
-  the CI bucket's record keys, reading no record, and the window judges again on such a write.
+  A kept answer ends once a CI record its read folded is written or one spelling expires, the
+  record of a merged or body-claimed pull request at the commit included: each process that runs
+  the merge window watches the CI bucket's record keys, reading no record. Local change tokens
+  make the window judge again even when a newer spelling remains or bucket revisions restart.
+  An answer is kept only while the initialized watch's generation stayed unchanged across its
+  results read. A connection gap or detected bucket replacement leaves revisions unread until
+  the watch catches up; the window certifies no completed input meanwhile.
   A record gap is never `read_failed` at the gate; a failed read of the record stays
   `read_failed`. The gate reads the record at the judged pull request's head alone, the one subject
   it takes. It logs each check the record cannot decide at INFO, and each `ambiguous` one whose

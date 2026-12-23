@@ -166,6 +166,11 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 // All of it is read through the bot's runtimeResultsSteps steps of results reads after the first
 // group it records.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
+	t.Run("records", runtimeResultsReads)
+	t.Run("warm-record", runtimeResultsWarmRecord)
+}
+
+func runtimeResultsReads(t *testing.T) {
 	t.Parallel()
 	requireResultsRuntime(t, "results")
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
@@ -388,6 +393,174 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	h.expect("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one step's reads selected: %d", most))
 }
 
+func runtimeResultsWarmRecord(t *testing.T) {
+	t.Parallel()
+	requireResultsRuntime(t, "results-warm-record")
+	const check = "c-gate-surface"
+	var creates *runtimeConsumerCreates
+	scenario := runtimeScenario{Name: "results-warm-record", Pulls: 3, CreateStaged: true,
+		Issues: map[int]int{1: 1, 2: 2, 3: 1}, SameFile: map[int]int{2: 1}, SharedHead: map[int]int{3: 1},
+		Verifications: map[int]string{1: gateVerification},
+		CIRuns: map[int][]runtimeCIRun{
+			1: {{Name: "go-checks", Conclusion: "success"}},
+			3: {{Name: "go-checks", Conclusion: "success"}},
+		},
+		BeforePublish: func(h *mergeBotRuntime) {
+			holdRuntimeLease(h, "check-states:ACME-1")
+			holdRuntimeLease(h, cireconcile.Lease)
+			creates = watchRuntimeConsumerCreates(h)
+		},
+	}
+	h := startMergeBotRuntime(t, "print", scenario)
+	records := mergebotstore.New(h.database.Pool)
+	head, lower := h.pulls[0].Head, h.pulls[1].Head
+	planAt := func(output, head string) map[string]string {
+		var last map[string]string
+		for _, line := range groupCancelLines(output, "dispatch: merge window: computed the check-run plan") {
+			if line["head"] == head {
+				last = line
+			}
+		}
+		return last
+	}
+	alive := func() {
+		t.Helper()
+		select {
+		case <-h.process.Exited:
+			t.Fatalf("Dispatch exited:\n%s", h.process.Output.String())
+		case <-h.worker.Exited:
+			t.Fatalf("the conflict worker exited:\n%s", h.worker.Output.String())
+		default:
+		}
+	}
+	var before int64
+	testwait.Until(t, "the running process to warm the passing answer and hold #2 by #1", func() (withOutput[string], bool) {
+		alive()
+		var err error
+		before, err = records.LatestJudgement(t.Context(), runtimeRepo)
+		plan := planAt(h.process.Output.String(), lower)
+		var completed bool
+		if err == nil {
+			err = h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
+		}
+		return readWith(fmt.Sprintf("judgement=%d completed=%t plan=%v error=%v", before, completed, plan, err), h.process.Output),
+			err == nil && before > 0 && completed && plan["conclusion"] == "failure" && strings.HasPrefix(plan["title"], "Held by #1")
+	})
+	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(h.process.Output.String(), lower)))
+
+	windowPasses := func() int {
+		count := 0
+		for _, line := range groupCancelLines(h.process.Output.String(), "dispatch duty: leased pass ran") {
+			if line["lease"] == "merge-window" {
+				count++
+			}
+		}
+		return count
+	}
+	wake := func() {
+		t.Helper()
+		if _, err := h.database.Pool.Exec(t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	passes := windowPasses()
+	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+	wake()
+	testwait.Until(t, "the learned record dependencies to reach a completed judging pass", func() (withOutput[string], bool) {
+		alive()
+		count := windowPasses()
+		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
+	})
+	var err error
+	before, err = records.LatestJudgement(t.Context(), runtimeRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passes = windowPasses()
+	wake()
+	var stable int64
+	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
+		alive()
+		var err error
+		stable, err = records.LatestJudgement(t.Context(), runtimeRepo)
+		count := windowPasses()
+		return readWith(fmt.Sprintf("judgement=%d passes=%d error=%v", stable, count, err), h.process.Output), err == nil && count > passes
+	})
+	h.assert("warm-record-quiet-answer", check, nil, stable == before,
+		fmt.Sprintf("judgement before=%d after a quiet pass=%d", before, stable))
+
+	output := h.process.Output.String()
+	readStart := len(output)
+	written := h.failRecordedRun(3, "go-checks")
+	h.t.Logf("warm-record-write: folded_pr=3 head=%s judgement_before=%d run=%d", head, before, written.CheckRunID)
+	wake()
+	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
+		"record": cistore.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
+	}))
+	steps = runtimeResultsStepsAfterFirstGroup(output)
+	var after int64
+	var changed bool
+	lastWake := steps
+	testwait.Until(t, "a changed window judgement after the folded record write, or ten bot steps", func() (withOutput[string], bool) {
+		alive()
+		var err error
+		after, err = records.LatestJudgement(t.Context(), runtimeRepo)
+		output := h.process.Output.String()
+		plan := planAt(output[readStart:], lower)
+		changed = err == nil && after > before && plan["conclusion"] == "success" &&
+			plan["title"] == "No ready pull request of higher delivery rank conflicts with #2"
+		if readSteps := runtimeResultsStepsAfterFirstGroup(output); !changed && readSteps > lastWake {
+			lastWake = readSteps
+			wake()
+		}
+		return readWith(fmt.Sprintf("judgement=%d want greater than %d lower=%v error=%v", after, before, plan, err), h.process.Output),
+			changed || runtimeResultsStepsAfterFirstGroup(output) >= steps+runtimeResultsSteps
+	})
+	h.expect("warm-record-rejudges-and-releases-rank", check, []string{"results-warm-record-no-digest"}, changed,
+		fmt.Sprintf("judgement %d -> %d; lower=%v", before, after, planAt(h.process.Output.String(), lower)))
+
+	heads := map[int]string{1: head, 2: lower, 3: head}
+	counted := func(output string) map[string]int {
+		at := map[string]int{}
+		for _, line := range groupCancelLines(output, runtimeGateCountLine) {
+			watches, err := strconv.Atoi(line["watches"])
+			if err != nil {
+				t.Fatalf("gate watch count: %v", line)
+			}
+			at[line["head"]] += watches
+		}
+		return at
+	}
+	var consumers, logged map[string]int
+	var crossed bool
+	for range runtimeQuietCounts {
+		before := counted(h.process.Output.String())
+		created := creates.read(t)
+		logged = counted(h.process.Output.String())
+		crossed = !maps.Equal(before, logged)
+		if crossed {
+			continue
+		}
+		consumers = map[string]int{}
+		for number, head := range heads {
+			consumers[head] += created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, head)]
+			if consumers[head] == 0 {
+				delete(consumers, head)
+			}
+		}
+		if maps.Equal(consumers, logged) {
+			break
+		}
+	}
+	h.expect("warm-record-no-extra-head-watches", check, []string{"results-watch-uncounted"}, !crossed && len(logged) > 0 && maps.Equal(consumers, logged),
+		fmt.Sprintf("consumers=%v logged_watches=%v crossed=%t", consumers, logged, crossed))
+	runtimeWrite(t, h.trace+"/warm-record-answer.json", runtimeJSON(t, map[string]any{
+		"judgement_before": before, "judgement_after": after, "lower_plan": planAt(h.process.Output.String(), lower),
+		"consumers": consumers, "logged_watches": logged,
+	}))
+}
+
 // TestMergeBotResultsApplyEachCheckToItsBranchRuntime is the whole process's proof that the merge
 // bot requires at each pull request only the checks that apply to its branch. Twelve open pull
 // requests all claim ACME-1, whose Verification document holds c1, of the run lint, which names no
@@ -491,7 +664,7 @@ func requireResultsRuntime(t *testing.T, sub string) {
 		if !ok {
 			t.Fatalf("unknown control %q", control)
 		}
-		if c.Subtest != sub {
+		if c.Subtest != sub && !(sub == "results-warm-record" && control == "results-watch-uncounted") {
 			t.Skipf("control %s plants no fault in this test", control)
 		}
 	}

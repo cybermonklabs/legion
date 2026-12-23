@@ -20,6 +20,7 @@ The stand-in logs each request with what made it, read off the credential it car
 A minted token is the CI reconcile pass's once the stand-in has seen it list the runs of the CI-results workflows, which that pass alone lists, in every pass; the driver waits for that listing before any case drives a head.
 Every other minted token is the client of Dispatch's API, the one GitHub client the check states settler could reach, and a read of a commit's check runs, check suites or statuses made with it is attributable to state settlement: the stand-in answers it 500 and logs it so.
 The listener is given no GitHub address and reads nothing from GitHub.
+The run's stream-owning listener enables per-message TTL on the notification stream, so the CI copies and their receipts use their production lifetimes.
 
 Two inputs differ from a deployment's, so a row sees in minutes what a deployment sees in days.
 The CI record's bucket is made before the listener starts with an age limit of three minutes in place of seven days: the listener opens a bucket it finds as it is, and Dispatch reads the limit off it.

@@ -125,3 +125,27 @@ func (h *mergeBotRuntime) listingsAt(heads []string) int {
 	}
 	return listed
 }
+
+func (h *mergeBotRuntime) failRecordedRun(number int, name string) contracts.CIObservation {
+	h.t.Helper()
+	h.mu.Lock()
+	var run runtimeCheck
+	for i := range h.checks {
+		if h.checks[i].Head == h.pulls[number-1].Head && h.checks[i].Name == name && h.checks[i].ID/10 == int64(number) {
+			run = h.checks[i]
+			break
+		}
+	}
+	h.mu.Unlock()
+	if run.ID == 0 || run.Suite == nil {
+		h.t.Fatalf("no recorded %s run of #%d", name, number)
+	}
+	written := contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(number), SHA: run.Head,
+		AppID: strconv.FormatInt(run.App.ID, 10), CheckName: contracts.CheckNameKey(name), CheckRunID: uint64(run.ID),
+		SuiteID: strconv.FormatInt(run.Suite.ID, 10), Status: "completed", Conclusion: "failure",
+		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	if err := h.ci.Record(h.t.Context(), written); err != nil {
+		h.t.Fatalf("write the folded record's failed run: %v", err)
+	}
+	return written
+}

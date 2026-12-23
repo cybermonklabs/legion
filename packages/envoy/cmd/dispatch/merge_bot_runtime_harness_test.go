@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -152,7 +153,8 @@ type runtimeScenario struct {
 	Pulls int
 	// SameFile names, by pull request number, the pull request whose file it edits too, with other
 	// content, so that the two conflict.
-	SameFile map[int]int
+	SameFile   map[int]int
+	SharedHead map[int]int
 	// Issues is the number of the issue each pull request names in its title and claims in its
 	// body, by pull request number: ACME-<number> where it names none. ACME-1 to ACME-3 and each
 	// issue it names are stored, ranked in their numbers' order.
@@ -183,6 +185,7 @@ type mergeBotRuntime struct {
 	worker                                                                 *cmdtest.Process
 	broker                                                                 *accountsessiontest.Rig // the secrets broker and its airlock proxy
 	publisher                                                              *bus.Client
+	ci                                                                     *cistore.Store
 	processes                                                              []*dispatchProcess
 	pulls                                                                  []runtimePull
 	jobNames                                                               []string
@@ -378,7 +381,13 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, h.headRef(1)
 		}
-		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
+		var head string
+		if other := scenario.SharedHead[i+1]; other > 0 {
+			head = h.pulls[other-1].Head
+			file = h.pullFile(other)
+		} else {
+			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
+		}
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
 	}
 	h.database = storetest.Open(t)
@@ -418,6 +427,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	_, h.nats = testnats.Start(t)
 	ci := makeCIStateBucket(t, h.nats)
+	h.ci = ci
 	t.Cleanup(ci.StopWatch)
 	h.recordCI(ci)
 	_, h.pem = githubtest.Key(t)

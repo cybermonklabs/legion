@@ -780,7 +780,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending(), journal: windowJournal}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}

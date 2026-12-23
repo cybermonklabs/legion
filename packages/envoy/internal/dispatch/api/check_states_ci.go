@@ -305,6 +305,16 @@ func readCIRecordedHead(ctx context.Context, records delivery.CIRecords, owner, 
 	return ciRecordedHeadOf(reads), nil
 }
 
+// Keep record-key construction beside the record reader so the results read names no
+// listener-store type.
+func (g *ciGate) noteRecords(owner, repo string, numbers []int, sha string) {
+	for _, number := range numbers {
+		if key := cistore.RevisionKey(owner, repo, strconv.Itoa(number), sha); !slices.Contains(g.records, key) {
+			g.records = append(g.records, key)
+		}
+	}
+}
+
 // ciRecordReadsCounted is ctx carrying a count of the requests the record's reader sends on the CI
 // bucket under it (cistore.WithReadCount), and the function that answers that count so far: the
 // watches of a head's keys and the gets of a key. It sits beside readCIRecordedHead, the one file
