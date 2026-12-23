@@ -16,11 +16,9 @@ import (
 
 // waitingSteps is a plan whose tasks y and d wait at their steps: task m runs its step of the
 // implementer keyed k; task y's step, of agent k too, waits for k, and task d's step, which needs c,
-// waits for its join. y's own tester, keyed y, attests y's work after it, so a version that changes
-// y's text is no change of a task no step attests (plan.UnattestedSince). Task z, needing m, y and d
-// and never started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks), and each later version keeps such a z, with its own tester for the same
-// reason. It answers the pool, the engine, the issue and the function that applies a fact.
+// waits for its join. Task z, needing m, y and d and never started, is the plan's one task that no
+// task needs, and each later version keeps such a z. It answers the pool, the engine, the issue
+// and the function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)

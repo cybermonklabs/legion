@@ -143,33 +143,16 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	}
 }
 
-// Default steps that leave the task default with no step that attests its work load, and the
-// loader warns of them (Config.Warnings, which boot logs and `legion config check` prints): one
-// line naming the key, that a tester or reviewer step goes after the last step of the type
-// implementation, and that a later release refuses them. It names no task that needs default,
-// since a list of steps holds none. The control is Legion's own default steps and implementer then
-// reviewer, each of which loads with no such line.
-func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
-	const warned = "projects.ACME.default_steps: no step attests the work of the task default: add a tester or reviewer step after the last step of the type implementation. " +
-		"A later release refuses these default steps."
+func TestDefaultStepsCanRunAnImplementerAlone(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load([implementer]) = %v, want it taken", err)
 	}
-	if !slices.Contains(cfg.Warnings, warned) {
-		t.Fatalf("Warnings = %q, want the line %q", cfg.Warnings, warned)
+	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
+		t.Errorf("Load([implementer]) warned %q, want no warning about attestation", cfg.Warnings)
 	}
 	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, []plan.Step{{Role: "implementer"}}) {
 		t.Fatalf("DefaultSteps = %+v, want the implementer alone", got)
-	}
-	for _, value := range []string{"{}", "{default_steps: [planner, implementer, tester, reviewer, acceptance:owner]}", "{default_steps: [implementer, reviewer]}"} {
-		cfg, err := Load(writeConfigFile(t, defaultStepsFile(value)), noEnv)
-		if err != nil {
-			t.Fatalf("Load(%s) = %v", value, err)
-		}
-		if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
-			t.Fatalf("Load(%s) warned %q, want no line of attestation", value, cfg.Warnings)
-		}
 	}
 }
 

@@ -332,13 +332,10 @@ func (f *fullCheckoutRun) taskTitle() string { return "full-checkout round-read 
 // own, whose agent the workflow names implementer-2, since a's agent holds the role's own name,
 // and then the reviewer.
 //
-// Each task that implements carries a step after its implementer that attests its work, since a
-// release that holds every implementation task to such a step refuses a version where one has none
-// (plan's unattestedTasks), and every release takes these. The tester and the reviewer leave the
-// slot the round opens over as it was: each keeps its role's own name, which the pod was built
-// with, so implementer-2 stays the one slot the pod lacks. b attests with the reviewer, not the
-// tester, because a's tester holds the name tester, and a second tester would be tester-2, a second
-// slot the pod lacks.
+// The fixture gives each implementation task a later step that attests its work. The tester and
+// reviewer keep their roles' own names, which the pod was built with. This leaves implementer-2 as
+// the only slot the pod lacks. Task b uses the reviewer because a's tester holds tester, and a
+// second tester would need another slot.
 func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
 	followUp := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
 	if version > 1 {
