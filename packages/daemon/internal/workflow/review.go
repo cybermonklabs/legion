@@ -1330,7 +1330,27 @@ func (e *Engine) consumeEarlierReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	seeReviewerReview(pr, author, order, nil)
 	if d := vote.Decision; mayRetire && s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying &&
 		d != nil && d.ReviewID != 0 && order.After(vote.Applied) {
-		return e.retireRoundReview(ctx, tx, s, pr, reviewer, pulls, d.ReviewID, author, true, "a later review replaced its author's vote")
+		// A rejoin can keep an approval of the task's own pull request. A newer approval of
+		// the same head updates that vote without giving an earlier round a new vote or
+		// copying it to another pull request.
+		if pulls.own == pr && d.Person && d.State == "approved" && !vote.Dismissed &&
+			d.Head != "" && d.Head == fact.CommitID && fact.AuthorCanWrite && strings.EqualFold(fact.State, "approved") &&
+			!slices.Contains(pr.DismissedReviewIDs, d.ReviewID) && !slices.Contains(pr.DismissedReviewIDs, fact.ID) &&
+			takesReview(pr, vote, d.Head, order) {
+			next := *d
+			next.ReviewID, next.Body = order.ID, fact.Body
+			applyReviewerVote(pr, author, order, d.Head, "", &next)
+			if current := reviewer.Decision; current != nil && current.ReviewID == d.ReviewID {
+				selected := *current
+				selected.ReviewID, selected.Body = next.ReviewID, next.Body
+				reviewer.Decision = nameReviewTarget(pr, &selected, current)
+				if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+					return err
+				}
+			}
+			return e.putPullRequest(ctx, tx, *pr)
+		}
+		return e.retireRoundReview(ctx, tx, s, pr, reviewer, pulls, d.ReviewID, author, true, "a later review removed its author's vote")
 	}
 	return e.putPullRequest(ctx, tx, *pr)
 }

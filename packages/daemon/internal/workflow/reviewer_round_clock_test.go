@@ -337,3 +337,103 @@ func TestRedTeam3APersonsRequestInTheAgentWaitDeliveredAfterTheStart(t *testing.
 		})
 	}
 }
+
+func TestR4ACarriedRunKeepsItsReviewRoundClock(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		carry bool
+	}{
+		{"carry after requeuing the join", true},
+		{"control without a carry", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			f, key := r.f, r.f.issue.Key
+			approval := r.review(5, "head-c", "approved", "Fine by me.")
+			approval.Author = "x-person"
+			f.engine.cfg.Clock = func() time.Time { return stepClock.Add(10 * time.Minute) }
+
+			var stale intake.TaskJoined
+			onTask(t, f.pool, f.engine, key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				row, _ := s.plan.TaskOf("c")
+				inputs, ready := s.plan.JoinInputs("c")
+				if !ready || len(inputs) == 0 {
+					return fmt.Errorf("task c has no passed input heads for its join")
+				}
+				heads := maps.Clone(inputs)
+				for id := range heads {
+					heads[id] = "stale-" + heads[id]
+				}
+				stale = intake.TaskJoined{Issue: key, Generation: s.issue.Generation, Task: "c", Branch: row.BranchOf(key), Needs: row.Needs,
+					Attempt: row.JoinAttempt, Head: "head-c", SourceHeads: heads, Inputs: maps.Clone(heads)}
+				return nil
+			})
+			joinFactSpent(t, "the end of a join whose inputs moved", r.apply("c-join-stale", stale))
+			c := tasksOf(t, f.pool, f.engine, key)["c"]
+			if c.StepWait != record.StepWaitJoin || c.JoinAttempt != r.before.JoinAttempt+1 || c.StepWaitSince == nil || !c.StepWaitSince.After(approval.SubmittedAt) {
+				t.Fatalf("setup: C waits %q at attempt %d (was %d) since %v; want the join requeued after %v",
+					c.StepWait, c.JoinAttempt, r.before.JoinAttempt, c.StepWaitSince, approval.SubmittedAt)
+			}
+			if tc.carry {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					if err := record.NewStore().CarryPlan(t.Context(), tx, key, 1, 2, true); err != nil {
+						return err
+					}
+					_, err := tx.Exec(t.Context(), "update issues set generation = 2, tree_generation = 2 where key = $1", key)
+					return err
+				})
+				carried := tasksOf(t, f.pool, f.engine, key)["c"]
+				if carried.StepWait != record.StepWaitJoin || carried.Place != c.Place {
+					t.Fatalf("setup: the carry left C at %+v waiting %q; want it where it stood, waiting for its join", carried.Place, carried.StepWait)
+				}
+				t.Logf("carried round start %v (before carry %v); wait start %v", carried.ReviewRoundStartedAt, c.ReviewRoundStartedAt, carried.StepWaitSince)
+			}
+			mustTake(t, "the approval after the requeue", r.apply("review-5", approval))
+			got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision)
+			t.Logf("C's row holds %s", got)
+			if got != "approved/5@head-c" {
+				t.Errorf("C's row holds %s; want approved/5@head-c: submitted at %v, in this round's join wait", got, approval.SubmittedAt)
+			}
+		})
+	}
+}
+
+func TestR4KeptApprovalAndItsAuthorsNewerApproval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		late bool
+	}{
+		{"delivered during the new join wait", true},
+		{"control delivered before the rejoin", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			f, key := r.f, r.f.issue.Key
+			mustTake(t, "maintainer requests changes", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
+			mustTake(t, "maintainer approves", r.apply("review-3", r.review(3, "head-c", "approved", "Fixed now.")))
+			again := r.review(5, "head-c", "approved", "Still fine.")
+			if !tc.late {
+				mustTake(t, "the maintainer's second approval", r.apply("review-5", again))
+			}
+			f.engine.cfg.Clock = func() time.Time { return stepClock.Add(10 * time.Minute) }
+			rejoinReviewerAfterInputPasses(t, r)
+			if tc.late {
+				if got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision); got != "approved/3@head-c" {
+					t.Fatalf("setup: after the rejoin C's row holds %s; want the held approval approved/3@head-c", got)
+				}
+				mustTake(t, "the maintainer's second approval", r.apply("review-5", again))
+			}
+			got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision)
+			pull := f.pulls["c"]
+			vote := storedPullRequest(t, f.pool, pull.Repo, pull.Number).ReviewerReviews["maintainer"]
+			t.Logf("C's row holds %s; maintainer's vote %s dismissed=%t seen=%d", got, decisionWords(vote.Decision), vote.Dismissed, vote.Seen.ID)
+			if got != "approved/5@head-c" || decisionWords(vote.Decision) != got || vote.Dismissed || vote.Seen.ID != 5 {
+				t.Errorf("after the second approval C's row holds %s and the maintainer's vote is %+v; want approved/5@head-c with review 5 seen", got, vote)
+			}
+		})
+	}
+}
