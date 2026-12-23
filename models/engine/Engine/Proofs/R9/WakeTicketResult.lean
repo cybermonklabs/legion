@@ -155,14 +155,12 @@ private theorem actualQueueExpiry {s t : RuleRunner.State} {p id}
     s.fleet.sent id = none ∧ EndedAt s.fleet t.fleet p id .queueExpired := by
   cases edge with
   | expireQueue s id actual _ _ before unsent _ _ _ =>
-    refine ⟨unsent, rfl, ?_, ?_⟩
-    · change (NativeTiming.expireQueue s.fleet id actual).results id = _
-      simp [NativeTiming.expireQueue, put]
+    have settled := NativeTiming.queueExpiryEffects s.fleet id actual
+    refine ⟨unsent, rfl, settled.1, ?_⟩
     · intro named stored
       have same := Option.some.inj (before.1.symm.trans stored.1)
       subst named
-      change (NativeDuties.world (NativeTiming.expireQueue s.fleet id actual)).daemon.attempts id = _
-      simp [NativeDuties.world, NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]
+      exact settled.2.2
 
 private theorem timeoutAtSettlementWasSent (r : Runner Original) (input : InputTrace) (k id : Nat) (ticket : StartClock)
     (label : Seen r k (.timeout id)) (settled : StartSettled r (project r input) k id ticket) :

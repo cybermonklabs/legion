@@ -24,6 +24,43 @@ theorem endedTicketContinuesThroughDrain (r : Runner Original) (boot : Boots r) 
   · simpa only [keyOfTicket, architect] using ended
   · simpa only [keyOfTicket] using recorded
 
+/-- If the legacy decider is already installed when this ticket settles,
+use that exact installation and the same answer lineage, with the original
+reservation at every cut. An unrelated later legacy run cannot qualify. -/
+theorem endedTicketContinuesThroughLegacy (r : Runner Original) (boot : Boots r) (n k : Nat)
+    (key : EscalationKey) (id ask owed : Nat) (ticket : StartClock) (record : OwedRecord)
+    (res : Admission.Reservation) (held : res ∈ (fleet (r.state n)).occupied) (belongs : res.key = key)
+    (paid : res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state n)).grantReplies res.id = some (.committed reply))
+    (first : (timed (r.state n)).current key) (last : (timed (r.state (k + 1))).current key)
+    (result : ObservedEndedTicket r k id ticket) (keyOfTicket : ticket.key = key) (architect : ticket.role = .architect)
+    (source : (r.state (k + 1)).native.duties.sources owed = some (.answer ask, key))
+    (stored : (world (r.state (k + 1))).dispatch.obligations owed = some record)
+    (openDebt : DutyOpen (r.state (k + 1)) key (.work owed))
+    (fence installed epoch : Nat) (afterWake : n ≤ fence) (beforeSettlement : installed ≤ k)
+    (cas : CutoverConclusion r installed key.issue epoch .a2 .a1 false)
+    (lineage : LegacyWakeAnswerOrigin r fence installed (k + 1) key ask owed record)
+    (phase : ∀ j, installed < j → j ≤ k + 1 →
+      ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .active .a1 ∧
+      ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch)
+    (rowEpoch : ∀ j, installed < j → j ≤ k + 1 → ∀ row,
+      (world (r.state j)).dispatch.issues key.issue = some row → row.modeEpoch = epoch) :
+    WakePendingClockSettlement r n k key id ask owed ticket record := by
+  obtain ⟨who, sameTicket, ended, recorded⟩ := result
+  have reservation := sameCurrentKeepsExactReservation r boot n (k + 1) key res held belongs paid first last
+  refine ⟨who, sameTicket, ?_, ?_, source, stored, openDebt, res, paid, reservation,
+    Or.inr ⟨fence, installed, epoch, afterWake, beforeSettlement, cas, lineage, ?_⟩⟩
+  · simpa only [keyOfTicket, architect] using ended
+  · simpa only [keyOfTicket] using recorded
+  · intro j afterInstall upper
+    have fromWake : n ≤ j := by
+      have beforeInstall := lineage.1
+      omega
+    obtain ⟨activeEpoch, ⟨row, found, same, matches⟩, kept, resKey⟩ := reservation j fromWake upper
+    have exactEpoch := rowEpoch j afterInstall upper row found
+    exact ⟨⟨⟨row, found, same, exactEpoch⟩, kept, resKey⟩, phase j afterInstall upper⟩
+
+#print axioms endedTicketContinuesThroughLegacy
+
 /-- Only the exact post-settlement continuation remains to be supplied by
 mode recovery. The known runtime result, pending ticket, answer source,
 and immutable answer clock are all linked independently of that proof. -/
