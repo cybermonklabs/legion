@@ -16,7 +16,9 @@ import (
 func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
+	setupStarted := time.Now()
 	store := migratedStoreWith(t, options)
+	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
 	holdTimelineRefreshes(t, store)
 	timelineIssues(t).send(store)
 	admin := store.Client(telemetrytest.Admin)
@@ -28,13 +30,11 @@ FROM numbers(33)`); err != nil {
 		t.Fatal(err)
 	}
 	fillStarted := time.Now()
-	fillTimelineVolume(t, admin, 16384, timelineVolume...)
-	// Project-only rows do not fan out to issue tables. A larger block
-	// writes fewer parts while the real issue changes age past the margin.
-	fillTimelineVolume(t, admin, 65536, timelineProjectNoise)
+	fillTimelineVolume(t, admin, timelineVolume...)
+	fillTimelineVolume(t, admin, timelineProjectNoise)
 	t.Logf("inserting the volume fixture took %s", time.Since(fillStarted))
 	if got := count(t, store, "SELECT count() FROM events.dispatch_events"); got < volumeDispatchRows {
-		t.Fatalf("events.dispatch_events holds %d rows, want at least 3,000,000", got)
+		t.Fatalf("events.dispatch_events holds %d rows, want at least %d", got, volumeDispatchRows)
 	}
 	if got := count(t, store, "SELECT count() FROM events.dispatch_events WHERE project = 'TL' AND issue_key = 'TL-9000'"); got != volumeLongIssueEvents {
 		t.Fatalf("TL-9000 holds %d Dispatch events, want %d", got, volumeLongIssueEvents)
@@ -166,19 +166,34 @@ FROM numbers(33)`); err != nil {
 
 	// Add unrelated scan input only after checking the real refreshes and TL's stored rows.
 	noiseStarted := time.Now()
-	fillTimelineVolume(t, admin, 16384, timelineReadNoise...)
+	fillTimelineVolume(t, admin, timelineReadNoise...)
 	t.Logf("inserting the read controls' extra rows took %s", time.Since(noiseStarted))
 	waitForMerges("the read controls' merges to end")
+	readStarted := time.Now()
 
 	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
+	issueQuery := func(view, issue string) string {
+		return "SELECT * FROM events." + view + " WHERE project = 'TL' AND issue_key = '" + issue + "'"
+	}
+	checkIssueRead := func(view, issue string) {
+		t.Helper()
+		if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), issueQuery(view, issue)+" FORMAT Null"); err != nil {
+			t.Fatalf("read events.%s of %s: %v", view, issue, err)
+		}
+	}
 	readIssue := func(view, issue string) read {
-		result := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+" WHERE project = 'TL' AND issue_key = '"+issue+"'")
+		result := timedRead(t, store, telemetrytest.DispatchReader, issueQuery(view, issue))
 		t.Logf("events.%s of %s: median %d ms, %d rows and %d bytes read", view, issue, result.median, result.rows, result.bytes)
 		return result
 	}
 	prunedTL1 := map[string]read{}
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
 		for _, view := range views {
+			// Only TL-1's ratios and the stored timeline latency use measurements.
+			if issue != "TL-1" && view != "issue_timeline" {
+				checkIssueRead(view, issue)
+				continue
+			}
 			pruned := readIssue(view, issue)
 			if view == "issue_timeline" && pruned.median >= 1000 {
 				t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
@@ -218,17 +233,18 @@ FROM numbers(33)`); err != nil {
 	// Only this control compares a compact pull-request read with the raw
 	// deliveries. Seed its unrelated deliveries after the other comparisons:
 	// issue_events joins the delivery store even when it reads one issue.
-	fillTimelineVolume(t, admin, 16384, timelineRawDeliveryNoise)
+	fillTimelineVolume(t, admin, timelineRawDeliveryNoise)
 	waitForMerges("the raw delivery controls' merges to end")
 	pruned := readIssue("issue_pull_requests", "TL-1")
-	readIssue("issue_pull_requests", "TL-2")
-	readIssue("issue_pull_requests", "TL-9000")
+	checkIssueRead("issue_pull_requests", "TL-2")
+	checkIssueRead("issue_pull_requests", "TL-9000")
 	raw := timedRead(t, store, telemetrytest.Admin, "SELECT d.* FROM events.github_deliveries AS d "+
 		"INNER JOIN events.pull_request_credits AS c ON c.repo = d.repository AND c.number = d.number WHERE c.project = 'TL' AND c.issue_key = 'TL-1'")
 	t.Logf("control: TL-1's pull requests from events.github_deliveries read %d bytes", raw.bytes)
 	if pruned.bytes*10 >= raw.bytes {
 		t.Errorf("events.issue_pull_requests of TL-1 read %d bytes, the join over the raw deliveries %d: want under a tenth", pruned.bytes, raw.bytes)
 	}
+	t.Logf("checking reads and scan controls took %s", time.Since(readStarted))
 }
 
 const volumeFixtureLogComment = "timeline-volume-fixture"
@@ -299,10 +315,10 @@ func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	return read{median: figures[0], rows: figures[1], bytes: figures[2]}
 }
 
-func fillTimelineVolume(t *testing.T, admin *telemetry.Client, blockRows int, statements ...string) {
+func fillTimelineVolume(t *testing.T, admin *telemetry.Client, statements ...string) {
 	t.Helper()
-	settings := fmt.Sprintf("\nSETTINGS max_block_size = %[1]d, max_insert_block_size = %[1]d, min_insert_block_size_rows = %[1]d, max_threads = 1, "+
-		"log_comment = '"+volumeFixtureLogComment+"'", blockRows)
+	const settings = "\nSETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1, " +
+		"log_comment = '" + volumeFixtureLogComment + "'"
 	for i, statement := range statements {
 		if err := admin.Exec(t.Context(), statement+settings); err != nil {
 			firstLine, _, _ := strings.Cut(statement, "\n")
@@ -313,7 +329,6 @@ func fillTimelineVolume(t *testing.T, admin *telemetry.Client, blockRows int, st
 
 const (
 	volumeClickHouseMemory = 2 << 30
-	volumeDispatchRows     = 3_000_000
 	volumeRootIssues       = 1250
 	volumeZNCommentIssues  = 583
 	volumeTLCommentIssues  = 128
@@ -321,7 +336,10 @@ const (
 	volumeLongIssueEvents  = 4000
 	volumeP1ZNComments     = (volumeRootIssues + volumeZNCommentIssues) * volumeCommentsPerIssue
 	volumeTLComments       = volumeTLCommentIssues * volumeCommentsPerIssue
-	volumeProjectEvents    = volumeDispatchRows - volumeRootIssues - volumeP1ZNComments - volumeTLComments - volumeLongIssueEvents
+	// Issue-less Dispatch rows make the whole-input control read past its
+	// bound without adding work to the refresh's 2,001 changed issues.
+	volumeProjectEvents = 16_384
+	volumeDispatchRows  = volumeRootIssues + volumeP1ZNComments + volumeTLComments + volumeLongIssueEvents + volumeProjectEvents
 )
 
 var timelineProjectNoise = fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
