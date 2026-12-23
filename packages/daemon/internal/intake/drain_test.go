@@ -503,7 +503,8 @@ func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 }
 
 // assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head, settled green there and approved, and that no other pull request is recorded.
+// last head, settled green there, and holds the maintainer's approval as a fact. The issues are
+// implementing, so those approvals need not decide a review round.
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -514,8 +515,20 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 		t.Errorf("%d pull requests recorded, want the %d Legion ones", recorded, drainLegionIssues)
 	}
 	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+		ctx := context.Background()
+		requests := make([]record.StepPullRequest, drainLegionIssues)
+		for i := range requests {
+			requests[i] = record.StepPullRequest{Repo: drainRepo, Number: 100 + i}
+		}
+		facts, err := records.ReviewFacts(ctx, tx, requests)
+		if err != nil {
+			return err
+		}
+		if len(facts) != drainLegionIssues {
+			t.Errorf("%d reviews stored, want one for each of the %d Legion pull requests", len(facts), drainLegionIssues)
+		}
 		for i := range drainLegionIssues {
-			pr, err := records.PullRequestByNumber(context.Background(), tx, drainRepo, 100+i)
+			pr, err := records.PullRequestByNumber(ctx, tx, drainRepo, 100+i)
 			if err != nil {
 				return err
 			}
@@ -523,9 +536,16 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 			switch {
 			case pr == nil:
 				t.Errorf("%s#%d is not recorded, want %s's pull request", drainRepo, 100+i, drainChild(i))
-			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || pr.ReviewSeen.ID != drainReviewID(i):
-				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), newest review %d; want %s at %s, settled there (%s), review %d",
-					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, pr.ReviewSeen.ID, drainChild(i), head, drainSnapshot(head), drainReviewID(i))
+			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head):
+				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s); want %s at %s, settled there (%s)",
+					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainChild(i), head, drainSnapshot(head))
+			}
+			if !slices.ContainsFunc(facts, func(f record.ReviewFact) bool {
+				return f.Repo == drainRepo && f.Number == 100+i && f.ReviewID == drainReviewID(i) &&
+					f.Head == head && f.Author == "maintainer" && f.State == "approved" &&
+					f.CanWrite && !f.Dismissed && !f.SubmittedAt.IsZero()
+			}) {
+				t.Errorf("%s#%d is missing the stored approval %d by maintainer at %s", drainRepo, 100+i, drainReviewID(i), head)
 			}
 		}
 		return nil

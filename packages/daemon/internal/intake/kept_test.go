@@ -195,10 +195,9 @@ func (h applyFuncHandler) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Resu
 	return h(ctx, tx, fact)
 }
 
-// Each kept kind's fact comes back whole from its kept row (plan v6 §8): a fact with every exported
-// field set is encoded as the keep encodes it (keepOrJudge) and decoded as the recording decodes it
-// (decodeKept), under the kind keptKindOf names, and the two are equal. A field the encoding drops
-// (an unexported one, `json:"-"`, a type that does not round-trip) comes back zero and fails here.
+// Each kept kind's payload comes back whole from its kept row. The review's KeptAt is not
+// part of that payload: replayRecorded takes it from the kept row's own receipt timestamp.
+// A payload field the encoding drops comes back zero and fails here.
 //
 // Control: decode a kind as another type, or drop a kind from decodeKept, and that kind fails.
 func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
@@ -220,6 +219,14 @@ func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 			decoded, err := decodeKept(kind, raw)
 			if err != nil {
 				t.Fatalf("decode the kept %s fact: %v", kind, err)
+			}
+			if review, ok := fact.(PullRequestReview); ok {
+				// KeptAt was filled along with the payload fields; confirm it did not leak into JSON.
+				if got, ok := decoded.(PullRequestReview); ok && !got.KeptAt.IsZero() {
+					t.Fatalf("the decoded review payload has KeptAt %s, want it set only from the row during replay", got.KeptAt)
+				}
+				review.KeptAt = time.Time{}
+				fact = review
 			}
 			if !reflect.DeepEqual(decoded, fact) {
 				t.Fatalf("the kept %s fact came back as %+v, want %+v", kind, decoded, fact)

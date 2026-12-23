@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -1045,23 +1044,21 @@ func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullReq
 	return e.refusesRound(review, pr)
 }
 
-// refusesRound is the second half of that judgement (RefusesRound): why a review that decides
-// (intake.PullRequestReview.Decides) and that DecidesRound counts must still not decide pr's
-// round, a RoundRefusal with no reason when nothing refuses it. The reviewer's own review decides
-// only when the head the daemon posted it at (record.SubmittedReview.Head) is pr's current head,
-// compared exactly, so its refusal stands at the head the record holds now and no further: the
-// daemon posted it at the head its record held, and a push that landed before the review was
-// judged leaves it a review of code the pull request has left. Every other review - a person's,
-// delivered by its webhook - decides on the commit_id the event carried, save that its approval
-// ends the round only once the reviewer has completed it (reviewRound).
+// The reviewer's App approval counts only at the head recorded when Legion posted it.
+// A request for changes can reject the round even if the pull request has left that head.
+// The current-head check for crediting the reviewer's work is separate.
 func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
-	if !e.byReviewApp(review.Author) {
+	if !e.byReviewApp(review.Author) || strings.EqualFold(review.State, "changes_requested") {
 		return RoundRefusal{}
 	}
 	if head := submission(review).Head; head != pr.HeadSHA {
-		return RoundRefusal{Reason: fmt.Sprintf("it was submitted at %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
+		return RoundRefusal{Reason: reviewHeadRefusal(head, pr.HeadSHA), Lasts: RefusedAtThisHead}
 	}
 	return RoundRefusal{}
+}
+
+func reviewHeadRefusal(posted, current string) string {
+	return fmt.Sprintf("it was submitted at %s, not the head %s", posted, current)
 }
 
 // reviewersClaim reads this task's stored reviewer claim, "" where the issue records no steps or
@@ -1092,7 +1089,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	issue := &s.issue
+	state := strings.ToLower(fact.State)
+	dismissed, byApp := state == "dismissed", e.byReviewApp(fact.Author)
+	if dismissed && (fact.ID == 0 || byApp && e.cfg.CommentReviews) {
+		return intake.Result{}, nil
+	}
 	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
@@ -1101,555 +1102,135 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil {
 		return intake.Result{}, err
 	}
-	dismissal := strings.EqualFold(fact.State, "dismissed")
-	if dismissal {
-		if err := e.dismissReview(ctx, tx, s, pr, reviewer, pulls, fact); err != nil {
-			return intake.Result{}, err
-		}
-		// If the dismissal arrives first, it still advances its author's submission fence.
-		// An older review from that author cannot take its place.
-		if fact.ID == 0 || (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) || !reviewFresh(pr, fact) {
-			return intake.Result{}, nil
-		}
-	}
-	// The reviewer's entry is its run's, the run of its step where the task stands (entryRunOn).
-	entry, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	// The submission route may add the App's provenance after its webhook reached us.
+	// That transaction must recount even if the GitHub fields themselves have not changed.
+	appSubmission := fact.Submitted != nil && byApp
 	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
 		return intake.Result{}, err
 	}
-	own := pulls.own == pr
-	dismissed := slices.Contains(pr.DismissedReviewIDs, fact.ID)
-	// reviewerClaim is the claim the reviewer runs on (reviewersClaim), read only for a review the
-	// review App submitted: no other author's review ever reaches the compare.
 	var reviewerClaim claim.Token
-	byApp := e.byReviewApp(fact.Author)
 	if byApp {
 		reviewerClaim, err = e.reviewersClaim(ctx, tx, s)
 		if err != nil {
 			return intake.Result{}, err
 		}
 	}
-	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
-	// changes how the round is stuck.
 	before, by := e.reviewRound(s.roundAt(), reviewer, pulls), byOtherReview
-	reviewerAnswered := !dismissed && e.reviewersAnswer(fact, reviewer, reviewerClaim)
-	if reviewerAnswered {
-		before, by = round{}, byAnswer
+	if dismissed {
+		by = "GitHub's review dismissal"
 	}
-	state := strings.ToLower(fact.State)
-	decides := fact.Decides() || dismissal
-	// Consuming a review of an earlier round keeps a redelivery from deciding the waiting round.
-	if decides {
-		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait, reviewRoundStart(s)); why != "" {
-			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
-				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
-				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
-			if seen {
-				return intake.Result{}, e.consumeEarlierReview(ctx, tx, s, pr, reviewer, pulls, fact, !byApp && !dismissal)
-			}
-			return intake.Result{}, nil
-		}
-		if !reviewFresh(pr, fact) {
-			return intake.Result{}, nil
-		}
+	start := reviewRoundStart(s, entry)
+	active := s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying
+	decides := fact.Decides()
+	if decides && fact.ID == 0 {
+		e.logOnCommit(ctx, "workflow: a review decides nothing: it has no review id", "issue", s.issue.Key, "pull_request", pr.Number)
+		return intake.Result{}, nil
 	}
-	refused := ""
-	if decides {
-		if refusal := e.RefusesRound(fact, *pr, reviewerClaim); refusal.Reason != "" {
-			args := []any{"issue", issue.Key, "pull_request", pr.Number, "author", fact.Author, "state", state,
-				"submitted_claim", string(submission(fact).Claim), "reviewer_claim", string(reviewerClaim),
-				"submitted_head", submission(fact).Head, "head", pr.HeadSHA, "body_truncated", fact.BodyTruncated}
-			if byApp {
-				e.warnOnCommit(ctx, "workflow: a review decides nothing: "+refusal.Reason, args...)
-			} else {
-				e.logOnCommit(ctx, "workflow: a review decides nothing: "+refusal.Reason, args...)
-			}
-			decides = false
-			if refusal.Lasts == RefusedAtThisHead {
-				refused = refusal.Reason
-			}
+	if decides || dismissed {
+		legacy := pr.ReviewDecision
+		if pulls.own == pr {
+			legacy = reviewer.Decision
 		}
-	}
-	if !decides {
+		if err := e.store.AdoptLegacyReviewFacts(ctx, tx, reviewPull(*pr), legacy, start); err != nil {
+			return intake.Result{}, err
+		}
+		now := e.now()
+		recorded := fact.KeptAt
+		if recorded.IsZero() {
+			recorded = now
+		}
+		row := record.ReviewFact{Repo: pr.Repo, Number: pr.Number, ReviewID: fact.ID,
+			Author: strings.ToLower(fact.Author), State: state, Head: fact.CommitID, Body: fact.Body,
+			CanWrite: fact.AuthorCanWrite, Dismissed: dismissed, BodyTruncated: fact.BodyTruncated,
+			SubmittedAt: fact.SubmittedAt, RecordedAt: recorded}
 		if dismissed {
-			return intake.Result{}, nil
+			row.State = ""
 		}
-		// The stuck notice of a round nothing decided is built from the record when the reviewer
-		// completes (reviewRound, stuckUndecided), which is after the refused review arrived, so
-		// the refusal is kept for it to name: on the reviewer's row for the issue's own pull
-		// request, and on a linked pull request's own decision for that one. It is written only
-		// where no deciding decision is held, so a refusal reaching a round an approval already
-		// decided cannot erase it, and it lives with that decision, which every entry into
-		// reviewing clears (clearHandoff) before its start, and no review-App review writes one
-		// while that start waits for its agent (earlierRound): no later round inherits the
-		// refusal of an earlier one.
-		switch {
-		case refused == "":
-		case own && (reviewer.Decision == nil || reviewer.Decision.State == ""):
-			decision := reviewDecisionCopy(reviewer.Decision)
-			decision.Refused = refused
-			reviewer.Decision = &decision
-			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-				return intake.Result{}, err
-			}
-		case !own && pr.Linked && (pr.ReviewDecision == nil || pr.ReviewDecision.State == ""):
-			decision := reviewDecisionCopy(pr.ReviewDecision)
-			decision.Refused = refused
-			pr.ReviewDecision = &decision
-			if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-				return intake.Result{}, err
-			}
-			pulls = e.withPull(pulls, *pr)
+		changed, err := e.store.UpsertReviewFact(ctx, tx, row)
+		if err != nil || !changed && !appSubmission {
+			return intake.Result{}, err
 		}
-		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
-		return intake.Result{}, err
-	}
-	// The decision belongs to the review round, not to the pull request's head: the round must
-	// still know, when the reviewer completes, what the review decided, on which head, and what
-	// it said for the next round's implementer. The round is open while the task stands in
-	// reviewing, or at a join that holds the reviewer's step, a hold from either counted as
-	// standing there (TaskScope.reviewRoundStands), since the retry puts it back there with the
-	// reviewer's work kept. A review outside the round decides nothing and counts no round. An
-	// approval is judged against the head it names when the review ends (classify.ApprovalStands).
-	// Every review that gets here decides the round, and the only review-App review that does is
-	// the reviewer's own (RefusesRound), so a review the review App did not submit is a person's,
-	// whose approval waits for the reviewer's completion (reviewRound).
-	//
-	// A task whose step waits for a verifying (record.StepWaitVerifying, the hold of a rejoin or a
-	// return while the issue's merged change verifies) runs no round: nothing re-attests while a task
-	// verifies, so a review of its pull request decides nothing, and the next change, after the
-	// verifying ends, opens the round again (LEGION's rule and ruling (a)).
-	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
-		return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
-	}
-	head := e.reviewHead(fact)
-	order := fact.Order()
-	author := reviewerKey(fact.Author)
-	var decision *record.ReviewDecision
-	if !dismissed {
-		decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: head, Person: !byApp, ReviewID: order.ID, Author: author}
-	}
-	waiting := s.walk.Wait == record.StepWaitAttestation
-	ownDecided, err := e.decideEach(ctx, tx, &pulls, pr, author, head, order, decision, waiting)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if ownDecided {
-		if decision != nil && e.byReviewer(fact, reviewerClaim) {
-			if why := reviewedCommitStays(fact, entry); why != "" {
-				e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
-					"issue", issue.Key, "pull_request", pr.Number, "head", decision.Head, "submitted_entry", submission(fact).Entry, "entry", entry.Entry.Entry)
-			} else if err := recordReview(ctx, tx, e.store, *issue, &reviewer, entry, decision.Head); err != nil {
-				return intake.Result{}, err
-			}
-		}
-		selected := effectiveReview(pulls.own, reviewer.Decision, waiting)
-		reviewer.Decision = nameReviewTarget(pulls.own, selected, reviewer.Decision)
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+		if err := e.store.MarkIssueMoved(ctx, tx, s.issue.Key, now); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
+	if !active {
+		if dismissed {
+			if worksLinks(s) {
+				linked, err := e.issuePullRequests(ctx, tx, s.issue, pulls.own)
+				if err != nil {
+					return intake.Result{}, err
+				}
+				pulls.others = linked.scoped
+			}
+			if pr.Linked && !slices.ContainsFunc(pulls.others, func(other record.PullRequest) bool { return e.samePullRequest(other, *pr) }) &&
+				(pulls.own == nil || !e.samePullRequest(*pulls.own, *pr)) {
+				pulls.others = append(pulls.others, *pr)
+			}
+			return intake.Result{}, e.recountReviewRound(ctx, tx, s, &reviewer, &pulls, s.walk.Wait == record.StepWaitAttestation)
+		}
+		return intake.Result{}, nil
+	}
+	var appliedApp int64
+	if decides || dismissed {
+		appliedApp, err = e.projectReviewRound(ctx, tx, s, &reviewer, &pulls, entry, reviewerClaim, s.walk.Wait == record.StepWaitAttestation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
+	eligibleAnswer := false
+	if !dismissed {
+		if decides {
+			if why := earlierReviewReason(fact, entry, byApp, s.walk.Wait, start); why != "" {
+				e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", s.issue.Key, "pull_request", pr.Number,
+					"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
+					"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
+			} else if refusal := e.RefusesRound(fact, *pr, reviewerClaim); refusal.Reason != "" {
+				e.logReviewRefusal(ctx, s.issue.Key, pr, fact, reviewerClaim, refusal.Reason)
+			} else {
+				eligibleAnswer = appliedApp != 0 && appliedApp == fact.ID
+			}
+		} else {
+			eligibleAnswer = true
+		}
+	}
+	// A request can reject at a left head, but only a read of the current head
+	// is credited to the reviewer.
+	if eligibleAnswer && decides && pulls.own != nil && submission(fact).Head == pulls.own.HeadSHA && submission(fact).Head == pr.HeadSHA {
+		if why := reviewedCommitStays(fact, entry); why != "" {
+			e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
+				"issue", s.issue.Key, "pull_request", pr.Number, "head", submission(fact).Head,
+				"submitted_entry", submission(fact).Entry, "entry", entry.Entry.Entry)
+		} else {
+			if err := recordReview(ctx, tx, e.store, s.issue, &reviewer, entry, submission(fact).Head); err != nil {
+				return intake.Result{}, err
+			}
+			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
+	answered := eligibleAnswer && e.reviewersAnswer(fact, reviewer, reviewerClaim)
+	if answered {
+		before, by = round{}, byAnswer
+	}
+	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, answered)
 	return intake.Result{}, err
 }
 
-// A review can reach another member of the round through a shared head. The source and each
-// target order those reviews by author, so copying or dismissing one vote cannot fence another.
-func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr *record.PullRequest, author, head string, order record.ReviewOrder, decision *record.ReviewDecision, waiting bool) (bool, error) {
-	inRound := mergesInRound(*pr, e.roundsOwn(pulls.own, *pr))
-	shares := func(other record.PullRequest) bool {
-		return e.samePullRequest(other, *pr) || inRound && head != "" && other.HeadSHA == head
-	}
-	sourceChanged := order.ID != 0
-	if sourceChanged {
-		seeReviewerReview(pr, author, order, &record.DirectReview{Order: order, Head: head, Decision: decision})
-	}
-	apply := func(row *record.PullRequest, own bool) (*record.PullRequest, error) {
-		if !shares(*row) || !takesReview(row, reviewBy(row, author), head, order) {
-			return nil, nil
-		}
-		target, copied := pr, ""
-		if !e.samePullRequest(*row, *pr) {
-			var err error
-			target, err = e.pullRequest(ctx, tx, row.Repo, row.Number)
-			if err == nil && target == nil && own {
-				return nil, fmt.Errorf("review target %s is not recorded", prName(row.Repo, row.Number))
-			}
-			if err != nil || target == nil {
-				return nil, err
-			}
-			copied = head
-		}
-		applyReviewerVote(target, author, order, head, copied, decision)
-		if !own {
-			target.ReviewDecision = effectiveReview(target, target.ReviewDecision, waiting)
-		}
-		if target == pr {
-			sourceChanged = true
-		} else if err := e.putPullRequest(ctx, tx, *target); err != nil {
-			return nil, err
-		}
-		return target, nil
-	}
-	ownDecided := false
-	if pulls.own != nil {
-		own, err := apply(pulls.own, true)
-		if err != nil {
-			return false, err
-		}
-		if own != nil {
-			pulls.own, ownDecided = own, true
-		}
-	}
-	for i := range pulls.others {
-		target, err := apply(&pulls.others[i], false)
-		if err != nil {
-			return false, err
-		}
-		if target != nil {
-			pulls.others[i] = *target
-		}
-	}
-	if sourceChanged {
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return false, err
-		}
-	}
-	return ownDecided, nil
-}
-
-func (e *Engine) consumeEarlierReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview, mayRetire bool) error {
-	if fact.ID == 0 || !reviewFresh(pr, fact) {
-		return nil
-	}
-	author, order := reviewerKey(fact.Author), fact.Order()
-	vote := reviewBy(pr, author)
-	seeReviewerReview(pr, author, order, nil)
-	if d := vote.Decision; mayRetire && s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying &&
-		d != nil && d.ReviewID != 0 && order.After(vote.Applied) {
-		// A rejoin can keep an approval of the task's own pull request. A newer approval of
-		// the same head updates that vote without giving an earlier round a new vote or
-		// copying it to another pull request.
-		if pulls.own == pr && d.Person && d.State == "approved" && !vote.Dismissed &&
-			d.Head != "" && d.Head == fact.CommitID && fact.AuthorCanWrite && strings.EqualFold(fact.State, "approved") &&
-			!slices.Contains(pr.DismissedReviewIDs, d.ReviewID) && !slices.Contains(pr.DismissedReviewIDs, fact.ID) &&
-			takesReview(pr, vote, d.Head, order) {
-			next := *d
-			next.ReviewID, next.Body = order.ID, fact.Body
-			applyReviewerVote(pr, author, order, d.Head, "", &next)
-			if current := reviewer.Decision; current != nil && current.ReviewID == d.ReviewID {
-				selected := *current
-				selected.ReviewID, selected.Body = next.ReviewID, next.Body
-				reviewer.Decision = nameReviewTarget(pr, &selected, current)
-				if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-					return err
-				}
-			}
-			return e.putPullRequest(ctx, tx, *pr)
-		}
-		return e.retireRoundReview(ctx, tx, s, pr, reviewer, pulls, d.ReviewID, author, true, "a later review removed its author's vote")
-	}
-	return e.putPullRequest(ctx, tx, *pr)
-}
-
-func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview) error {
-	if fact.ID == 0 || (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) {
-		return nil
-	}
-	sourceChanged := !slices.Contains(pr.DismissedReviewIDs, fact.ID)
-	if sourceChanged {
-		pr.DismissedReviewIDs = append(pr.DismissedReviewIDs, fact.ID)
-	}
-	return e.retireRoundReview(ctx, tx, s, pr, reviewer, pulls, fact.ID, reviewerKey(fact.Author), sourceChanged, "GitHub's review dismissal")
-}
-
-func (e *Engine) retireRoundReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, reviewID int64, author string, sourceChanged bool, reason string) error {
-	// While the step waits for its attestation the reviewer can still hand off the request for changes
-	// that sent the inputs back, so a dismissed request for changes stays until the step leaves that
-	// wait (dropDismissedDecisions); a dismissed approval goes at once, so no later move, the merge's
-	// gate's included, takes it.
-	waiting := s.walk.Wait == record.StepWaitAttestation
-	if worksLinks(s) && !s.reviewRoundStands() {
-		linked, err := e.issuePullRequests(ctx, tx, s.issue, pulls.own)
-		if err != nil {
-			return err
-		}
-		pulls.others = linked.scoped
-	}
-	before := e.reviewRound(s.roundAt(), reviewer, pulls)
-	// A vote need not be the currently displayed decision to be dismissed.
-	update := func(row *record.PullRequest, current *record.ReviewDecision) (*record.ReviewDecision, error) {
-		selected := current != nil && current.ReviewID == reviewID
-		if row != pr {
-			vote := reviewBy(row, author)
-			if !selected && (vote.Decision == nil || vote.Decision.ReviewID != reviewID || vote.Dismissed) {
-				return current, nil
-			}
-		}
-		target := pr
-		if !e.samePullRequest(*row, *pr) {
-			var err error
-			target, err = e.pullRequest(ctx, tx, row.Repo, row.Number)
-			if err != nil || target == nil {
-				return current, err
-			}
-		}
-		found, retired := retireReview(target, reviewID)
-		next := current
-		if selected && !(waiting && current.State == "changes_requested") {
-			next = nil
-			if found {
-				next = effectiveReview(target, nil, false)
-			}
-		}
-		if row != pulls.own {
-			target.ReviewDecision = next
-		}
-		if retired || next != current {
-			if target == pr {
-				sourceChanged = true
-			} else if err := e.putPullRequest(ctx, tx, *target); err != nil {
-				return current, err
-			}
-		}
-		if row != target {
-			*row = *target
-		}
-		return next, nil
-	}
-	changed := false
-	if pulls.own != nil {
-		next, err := update(pulls.own, reviewer.Decision)
-		if err != nil {
-			return err
-		}
-		if next != reviewer.Decision {
-			reviewer.Decision = nameReviewTarget(pulls.own, next, reviewer.Decision)
-			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-				return err
-			}
-			changed = true
-		}
-	} else if d := reviewer.Decision; d != nil && d.ReviewID == reviewID && !(waiting && d.State == "changes_requested") {
-		reviewer.Decision = nil
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-			return err
-		}
-		changed = true
-	}
-	sourceIsTarget := pulls.own == pr
-	for i := range pulls.others {
-		row := &pulls.others[i]
-		sourceIsTarget = sourceIsTarget || e.samePullRequest(*row, *pr)
-		prior := row.ReviewDecision
-		next, err := update(row, prior)
-		if err != nil {
-			return err
-		}
-		changed = changed || next != prior
-	}
-	if !sourceIsTarget {
-		prior := pr.ReviewDecision
-		next, err := update(pr, prior)
-		if err != nil {
-			return err
-		}
-		changed = changed || next != prior
-	}
-	if sourceChanged {
-		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return err
-		}
-	}
-	if !changed {
-		return nil
-	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, reason)
-	return err
-}
-
-// dropDismissedDecisions clears each decision of the round whose review GitHub dismissed while the
-// step waited for its attestation (dismissReview keeps a request for changes for that wait), once
-// the step leaves that wait: at its join's end (taskJoined), at a stop (stopTask), and at any move
-// of the core's out of it (workflowcore's Save, through DropDismissedDecisions).
-func (e *Engine) dropDismissedDecisions(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil || own == nil {
-		return err
-	}
-	pulls, err := e.roundPullsOn(ctx, tx, s, own)
-	if err != nil {
-		return err
-	}
-	dismissed := slices.Clone(own.DismissedReviewIDs)
-	for _, other := range pulls.others {
-		dismissed = append(dismissed, other.DismissedReviewIDs...)
-	}
-	gone := func(d *record.ReviewDecision) bool {
-		return d != nil && d.ReviewID != 0 && slices.Contains(dismissed, d.ReviewID)
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	if gone(reviewer.Decision) {
-		found, _ := retireReview(own, reviewer.Decision.ReviewID)
-		var next *record.ReviewDecision
-		if found {
-			next = effectiveReview(own, nil, false)
-		}
-		reviewer.Decision = nameReviewTarget(own, next, reviewer.Decision)
-		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-			return err
-		}
-	}
-	for _, other := range pulls.others {
-		if gone(other.ReviewDecision) {
-			found, _ := retireReview(&other, other.ReviewDecision.ReviewID)
-			var next *record.ReviewDecision
-			if found {
-				next = effectiveReview(&other, nil, false)
-			}
-			if err := e.PutLinkedDecision(ctx, tx, other.Repo, other.Number, next); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// A linked pull request loses approvals of other code when its head changes, not requests for changes.
-// Select again after retiring those approvals so a previously hidden vote can count.
-func takeBackPushedDecision(pr *record.PullRequest) {
-	if !pr.Linked {
-		return
-	}
-	var votes map[string]record.ReviewerReview
-	stale := func(d *record.ReviewDecision) bool {
-		return d != nil && d.State != "changes_requested" && !classify.ApprovalStands(*pr, d.Head)
-	}
-	for author, vote := range pr.ReviewerReviews {
-		if stale(vote.Decision) {
-			if votes == nil {
-				votes = maps.Clone(pr.ReviewerReviews)
-			}
-			vote.Decision, vote.Dismissed = nil, false
-			votes[author] = vote
-		}
-	}
-	if votes != nil {
-		pr.ReviewerReviews = votes
-	}
-	if stale(pr.ReviewDecision) {
-		pr.ReviewDecision = nil
-	}
-	if len(pr.ReviewerReviews) != 0 {
-		pr.ReviewDecision = effectiveReview(pr, pr.ReviewDecision, false)
-	}
-}
-
-// A head change can uncover a direct review fenced by a copied review, or change which approval
-// applies. Reapply each kept submission independently, then select the round's decision again.
-func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
-	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying || (len(pr.ReviewerReviews) == 0 && !keptReviewAt(pr)) {
-		return false, nil
-	}
-	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, err
-	}
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return false, err
-	}
-	isOwn := e.roundsOwn(own, *pr)
-	if !isOwn && !(worksLinks(s) && pr.Linked) {
-		return false, nil
-	}
-	applied := false
-	roundStart := reviewRoundStart(s)
-	apply := func(author string, vote record.ReviewerReview) {
-		if !keptReviewerAt(pr.HeadSHA, vote) {
-			return
-		}
-		kept := vote.Direct
-		decision := kept.Decision
-		raised := entry.StartedAt
-		if decision != nil && decision.Person && !roundStart.IsZero() {
-			raised = roundStart
-		}
-		if reviewPredatesRound(kept.Order.SubmittedAt, raised) {
-			return
-		}
-		if slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
-			decision = nil
-		}
-		applyReviewerVote(pr, author, kept.Order, kept.Head, "", decision)
-		applied = true
-	}
-	legacy := pr.ReviewerReviews == nil
-	if legacy {
-		apply("", legacyReview(pr))
+func (e *Engine) logReviewRefusal(ctx context.Context, issue string, pr *record.PullRequest, fact intake.PullRequestReview, reviewerClaim claim.Token, reason string) {
+	args := []any{"issue", issue, "pull_request", pr.Number, "author", fact.Author, "state", fact.State,
+		"submitted_claim", string(submission(fact).Claim), "reviewer_claim", string(reviewerClaim),
+		"submitted_head", submission(fact).Head, "head", pr.HeadSHA, "body_truncated", fact.BodyTruncated}
+	if e.byReviewApp(fact.Author) {
+		e.warnOnCommit(ctx, "workflow: a review decides nothing: "+reason, args...)
 	} else {
-		for author, vote := range pr.ReviewerReviews {
-			apply(author, vote)
-		}
+		e.logOnCommit(ctx, "workflow: a review decides nothing: "+reason, args...)
 	}
-	waiting := s.walk.Wait == record.StepWaitAttestation
-	if isOwn {
-		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return false, err
-		}
-		next := effectiveReview(pr, reviewer.Decision, waiting)
-		if next != reviewer.Decision && (next != nil || applied) {
-			reviewer.Decision = nameReviewTarget(pr, next, reviewer.Decision)
-			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
-				return false, err
-			}
-			if !applied {
-				return true, nil
-			}
-		}
-	} else {
-		next := effectiveReview(pr, pr.ReviewDecision, waiting)
-		if next != pr.ReviewDecision && (next != nil || applied) {
-			pr.ReviewDecision = next
-			applied = true
-		}
-	}
-	if !applied {
-		return false, nil
-	}
-	if legacy {
-		// A kept review written by an older daemon cannot be assigned to a GitHub login.
-		pr.ReviewerReviews = nil
-	}
-	return true, e.putPullRequest(ctx, tx, *pr)
-}
-
-func keptReviewAt(pr *record.PullRequest) bool {
-	if pr.ReviewerReviews == nil {
-		return keptReviewerAt(pr.HeadSHA, legacyReview(pr))
-	}
-	for _, vote := range pr.ReviewerReviews {
-		if keptReviewerAt(pr.HeadSHA, vote) {
-			return true
-		}
-	}
-	return false
-}
-
-func keptReviewerAt(head string, vote record.ReviewerReview) bool {
-	kept := vote.Direct
-	if kept == nil || kept.Head != head || kept.Order.ID != vote.Seen.ID || vote.CopiedHead == "" || vote.CopiedHead == head {
-		return false
-	}
-	fence, fenced := vote.Fences[kept.Head]
-	return !fenced || kept.Order.After(fence)
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own (byReviewer) that its
@@ -1687,79 +1268,36 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 }
 
 // The worker's entry can start after the round, which already accepts a person's reviews.
-func reviewRoundStart(s TaskScope) time.Time {
-	if s.plan == nil {
-		return time.Time{}
+func reviewRoundStart(s TaskScope, entry record.Run) time.Time {
+	if s.plan != nil {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		if task.ReviewRoundStartedAt != nil {
+			return *task.ReviewRoundStartedAt
+		}
+		// A wait begun by an older daemon may not have a round clock yet.
+		if (s.walk.Wait == record.StepWaitAgent || s.walk.Wait == record.StepWaitJoin) && task.StepWaitSince != nil {
+			return *task.StepWaitSince
+		}
 	}
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	if task.ReviewRoundStartedAt != nil {
-		return *task.ReviewRoundStartedAt
-	}
-	// A wait begun by an older daemon may not have a round clock yet.
-	if (s.walk.Wait == record.StepWaitAgent || s.walk.Wait == record.StepWaitJoin) && task.StepWaitSince != nil {
-		return *task.StepWaitSince
-	}
-	return time.Time{}
+	return entry.StartedAt
 }
 
 func reviewPredatesRound(submitted, start time.Time) bool {
 	return !submitted.IsZero() && !start.IsZero() && submitted.Before(start.Add(-answerSkew))
 }
 
-func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait, roundStart time.Time) (why string, seen bool) {
-	if byApp && (wait == record.StepWaitAgent || wait == record.StepWaitJoin) {
-		return fmt.Sprintf("the round is waiting for its start at reviewer entry %d", entry.Entry.Entry), true
-	}
-	if !byApp && !roundStart.IsZero() {
-		if reviewPredatesRound(review.SubmittedAt, roundStart) {
-			return fmt.Sprintf("it was submitted at %s before the review round began at %s", review.SubmittedAt, roundStart), true
+func earlierReviewReason(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait, start time.Time) string {
+	if byApp {
+		switch {
+		case wait == record.StepWaitAgent || wait == record.StepWaitJoin:
+			return fmt.Sprintf("the round is waiting for its start at reviewer entry %d", entry.Entry.Entry)
+		case review.Submitted != nil && review.Submitted.Entry != entry.Entry.Entry:
+			return fmt.Sprintf("it was submitted at entry %d, not entry %d", review.Submitted.Entry, entry.Entry.Entry)
 		}
-		return "", false
+	} else if reviewPredatesRound(review.SubmittedAt, start) {
+		return fmt.Sprintf("it was submitted at %s before the review round began at %s", review.SubmittedAt, start)
 	}
-	raised := entry.StartedAt
-	if !reviewPredatesRound(review.SubmittedAt, raised) {
-		return "", false
-	}
-	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	if submitted := submission(review).Entry; submitted != 0 && submitted != entry.Entry.Entry {
-		return fmt.Sprintf("it was submitted at entry %d, at %s, before entry %d was raised at %s",
-			submitted, review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	return "", false
-}
-
-// reviewFresh compares the submission only with that author's fence.
-func reviewFresh(pr *record.PullRequest, review intake.PullRequestReview) bool {
-	seen := reviewBy(pr, reviewerKey(review.Author)).Seen
-	return review.ID == 0 || (review.ID != pr.ReviewSeen.ID && review.ID != seen.ID && review.Order().After(seen))
-}
-
-// seeReview advances ReviewSeen without changing the round's decision.
-func (e *Engine) seeReview(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, review intake.PullRequestReview) error {
-	if review.ID == 0 || !reviewFresh(pr, review) {
-		return nil
-	}
-	seeReviewerReview(pr, reviewerKey(review.Author), review.Order(), nil)
-	return e.putPullRequest(ctx, tx, *pr)
-}
-
-// reviewHead is the head review read, which is the head its decision is recorded against and the
-// head an approval of it is weighed at when the round ends (classify.ApprovalStands). The two
-// sources differ because only one of them is the review's own. A review the review App submitted
-// was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
-// which is why it decides the round at all (refusesRound); GitHub's commit_id for that same review
-// is the pull request's head as GitHub holds it, and GitHub moves it onto each later head
-// as well. Recorded from commit_id, an approval of the head it was posted at would
-// stand for the head after it the moment that head arrived, approving code the reviewer never
-// read. A person's review is recorded on the commit_id its webhook was delivered with, the head it
-// decides on and the one GitHub had not yet moved.
-func (e *Engine) reviewHead(review intake.PullRequestReview) string {
-	if e.byReviewApp(review.Author) {
-		return submission(review).Head
-	}
-	return review.CommitID
+	return ""
 }
 
 // The fact that wrote a review-stuck notice, its summary.

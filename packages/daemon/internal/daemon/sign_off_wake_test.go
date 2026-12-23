@@ -226,10 +226,6 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	r.signOff(key, engine)
 	r.wantPhase(key, phase.Reviewing, "the owner's sign-off")
 	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
-	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
-		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
-		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
-	// The real outbox verifies the last own-step head before the merge gate opens.
 	var reviewed record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var found bool
@@ -242,6 +238,11 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	}); err != nil {
 		r.t.Fatal(err)
 	}
+	review := seedAppReview(r.t, r.pool, key, mustClaimToken(r.t, key, claim.RoleReviewer), reviewed.Entry.Entry, r.clock.Now(),
+		intake.PullRequestReview{Repo: "acme/widgets", Number: number, ID: int64(number), State: "approved",
+			CommitID: head, HeadSHA: head, Author: reviewReadApp, Body: "ship it"})
+	applyFact(r.t, r.pool, "github", "approved-"+key, review, engine)
+	// The real outbox verifies the last own-step head before the merge gate opens.
 	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
 		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
 		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)

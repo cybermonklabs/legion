@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -100,18 +102,58 @@ func completedReviewer(handoff string) record.PhaseRow {
 // reviewerDecision is the state of CAPTURE-1's recorded review decision, "" for none.
 func reviewerDecision(t *testing.T, pool *store.Pool) string {
 	t.Helper()
-	var state string
-	if err := pool.QueryRow(context.Background(),
-		`select coalesce((select decision->>'state' from phases where issue = 'CAPTURE-1' and role = 'reviewer'), '')`).Scan(&state); err != nil {
-		t.Fatalf("read CAPTURE-1's review decision: %v", err)
-	}
+	state, _ := reviewerDecisionOf(t, pool, "CAPTURE-1")
 	return state
 }
 
-// submittedFor is the daemon's record of a review submitted for by at head while by served entry,
-// as the review submission route applies it (intake.PullRequestReview.Submitted).
-func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
+// reviewerDecisionOf reads the state and GitHub review ID the reviewer row displays.
+func reviewerDecisionOf(t *testing.T, pool *store.Pool, issue string) (string, int64) {
+	t.Helper()
+	var state string
+	var id int64
+	if err := pool.QueryRow(context.Background(), `
+		select coalesce(decision->>'state', ''), coalesce((decision->>'reviewId')::bigint, 0)
+		from (select (select decision from phases where issue = $1 and role = 'reviewer') as decision) as reviewer`,
+		issue).Scan(&state, &id); err != nil {
+		t.Fatalf("read %s's review decision: %v", issue, err)
+	}
+	return state, id
+}
+
+// storedReviewFacts reads the review inputs, not the reviewer's projected decision.
+func storedReviewFacts(t *testing.T, pool *store.Pool, repo string, number int) []record.ReviewFact {
+	t.Helper()
+	var facts []record.ReviewFact
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		facts, err = record.NewStore().ReviewFacts(ctx, tx, []record.StepPullRequest{{Repo: repo, Number: number}})
+		return err
+	}); err != nil {
+		t.Fatalf("read stored reviews of %s#%d: %v", repo, number, err)
+	}
+	return facts
+}
+
+// seedAppReview records the provenance the real submission route would have written before
+// applying its review. The recount reads it from submitted_reviews, not from the fact's pointer.
+func seedAppReview(t *testing.T, pool *store.Pool, issue string, by claim.Token, entry int64, at time.Time, fact intake.PullRequestReview) intake.PullRequestReview {
+	t.Helper()
+	event := record.ReviewApprove
+	if strings.EqualFold(fact.State, "changes_requested") {
+		event = record.ReviewRequestChanges
+	}
+	submitted := record.SubmittedReview{
+		Request: fmt.Sprintf("%064x", fact.ID), Issue: issue, Repo: fact.Repo, Number: fact.Number,
+		Head: fact.CommitID, Event: event, Claim: by, Session: "ses-reviewer", Entry: entry,
+		ReviewID: fact.ID, SubmittedAt: at, RecordedAt: at,
+	}
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutSubmittedReview(ctx, tx, submitted)
+	}); err != nil {
+		t.Fatalf("seed GitHub review %d of %s: %v", fact.ID, issue, err)
+	}
+	fact.SubmittedAt = at
+	return fact
 }
 
 // submitReview is a role submitting req through the daemon's route (`POST /legion/v1/reviews/submit`),

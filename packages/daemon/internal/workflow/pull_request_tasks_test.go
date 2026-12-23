@@ -119,9 +119,7 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
 			reviewed := pullRequestsOf(t, pool, root.Key)
-			if got := reviewed[42].ReviewSeen; got.ID != changes.ID || !got.SubmittedAt.Equal(changes.SubmittedAt) {
-				t.Fatalf("#42 has seen the review %+v, want review %d of %s: the request for changes is recorded on its own row", got, changes.ID, changes.SubmittedAt)
-			}
+			mustStoreReview(t, pool, changes)
 			assertOtherRowsKept(t, "the request for changes on #42", 42, settled, reviewed)
 		})
 	}
@@ -190,9 +188,7 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 		Author: "a-writer", AuthorCanWrite: true, Body: "rename it too", SubmittedAt: time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)}
 	mustTake(t, "the request for changes on c's pull request", apply("c-changes", done))
 	last := pullRequestsOf(t, pool, root.Key)
-	if got := last[46].ReviewSeen; got.ID != done.ID || !got.SubmittedAt.Equal(done.SubmittedAt) {
-		t.Fatalf("c's pull request has seen the review %+v, want review %d of %s: a fact of a done task's pull request is recorded", got, done.ID, done.SubmittedAt)
-	}
+	mustStoreReview(t, pool, done)
 	assertOtherRowsKept(t, "the request for changes on c's pull request", 46, reviewed, last)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))

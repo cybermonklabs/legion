@@ -1,160 +1,167 @@
 package workflow
 
 import (
-	"maps"
-	"slices"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func reviewerKey(login string) string { return strings.ToLower(login) }
-
-func legacyReview(pr *record.PullRequest) record.ReviewerReview {
-	return record.ReviewerReview{Seen: pr.ReviewSeen, Applied: pr.ReviewApplied,
-		CopiedHead: pr.ReviewAppliedHead, Fences: pr.ReviewFences, Direct: pr.DirectReview}
+type reviewCountScope struct {
+	start                 time.Time
+	held                  record.HeldReviewApproval
+	claim                 claim.Token
+	entry                 int64
+	appLogin              string
+	commentReviews        bool
+	inactive              bool
+	waitingToStart        bool
+	waitingForAttestation bool
 }
 
-func reviewBy(pr *record.PullRequest, author string) record.ReviewerReview {
-	if pr.ReviewerReviews == nil {
-		return legacyReview(pr)
-	}
-	return pr.ReviewerReviews[author]
+func (s reviewCountScope) isApp(f record.ReviewFact) bool {
+	return s.appLogin != "" && strings.EqualFold(f.Author, s.appLogin)
 }
 
-func putReviewerReview(pr *record.PullRequest, author string, vote record.ReviewerReview) {
-	if pr.ReviewerReviews == nil {
-		pr.ReviewerReviews = make(map[string]record.ReviewerReview)
+func (s reviewCountScope) reviewedHead(f record.ReviewFact) string {
+	if s.isApp(f) {
+		return f.AppHead
 	}
-	pr.ReviewerReviews[author] = vote
+	return f.Head
 }
 
-func seeReviewerReview(pr *record.PullRequest, author string, order record.ReviewOrder, direct *record.DirectReview) {
-	vote := reviewBy(pr, author)
-	vote.Seen = order
-	if direct != nil {
-		vote.Direct = direct
-	}
-	putReviewerReview(pr, author, vote)
-	if order.After(pr.ReviewSeen) {
-		pr.ReviewSeen = order
-		if direct != nil {
-			pr.DirectReview = direct
-		}
-	}
-}
-
-// A copied review does not fence a review of a head the target has since moved to.
-func takesReview(pr *record.PullRequest, vote record.ReviewerReview, head string, order record.ReviewOrder) bool {
-	if order.ID == 0 {
-		return true
-	}
-	if fence, ok := vote.Fences[head]; ok && !order.After(fence) {
+func (s reviewCountScope) candidate(f record.ReviewFact) bool {
+	// Comment-mode App dismissals, like its submissions, do not decide the round.
+	if s.isApp(f) && s.commentReviews {
 		return false
 	}
-	left := vote.CopiedHead != "" && vote.CopiedHead != pr.HeadSHA && head == pr.HeadSHA
-	return left || vote.Applied == (record.ReviewOrder{}) || order.After(vote.Applied)
+	if f.Dismissed {
+		// A migrated ID-only dismissal marks only that review, not an author's vote.
+		return f.Author != "" && !f.SubmittedAt.IsZero()
+	}
+	if s.isApp(f) {
+		return s.claim != "" && f.AppClaim == s.claim
+	}
+	return f.CanWrite
 }
 
-func applyReviewOrder(vote *record.ReviewerReview, order record.ReviewOrder, copiedHead string) {
-	if at, prior := vote.CopiedHead, vote.Applied; at != "" && !order.After(prior) {
-		if fence, ok := vote.Fences[at]; !ok || prior.After(fence) {
-			vote.Fences = maps.Clone(vote.Fences)
-			if vote.Fences == nil {
-				vote.Fences = make(map[string]record.ReviewOrder)
+func (s reviewCountScope) votes(f record.ReviewFact, own bool) bool {
+	if f.Dismissed || f.State == "" {
+		return false
+	}
+	if s.isApp(f) {
+		return !s.waitingToStart && f.AppEntry != 0 && f.AppEntry == s.entry
+	}
+	if !f.RecordedAt.Before(s.start) && !reviewPredatesRound(f.SubmittedAt, s.start) {
+		return true
+	}
+	return own && s.held.Head != "" && f.Author == s.held.Author && f.Head == s.held.Head && f.State == "approved"
+}
+
+func newerReviewFact(a, b record.ReviewFact) bool {
+	return a.SubmittedAt.After(b.SubmittedAt) || a.SubmittedAt.Equal(b.SubmittedAt) && a.ReviewID > b.ReviewID
+}
+
+// countReviews reads immutable review facts, including dismissals, before it applies the round
+// boundary. Dropping dismissed or earlier-round facts before picking the newest one could revive
+// a superseded approval. Other pull requests only supply facts of the target's current head.
+func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prior *record.ReviewDecision, sources map[PullRequestKey][]record.ReviewFact, shared map[PullRequestKey]bool) (*record.ReviewDecision, int64) {
+	if target == nil {
+		return prior, 0
+	}
+	key := reviewKey(target.Repo, target.Number)
+	newest := make(map[string]record.ReviewFact)
+	hasPriorVote := prior != nil && prior.ReviewID != 0
+	retainPrior := false
+	for source, facts := range sources {
+		if source != key && !shared[source] {
+			continue
+		}
+		for _, f := range facts {
+			if source != key && (target.HeadSHA == "" || s.reviewedHead(f) != target.HeadSHA) {
+				continue
 			}
-			vote.Fences[at] = prior
+			if hasPriorVote && f.Dismissed && f.ReviewID == prior.ReviewID && !(s.isApp(f) && s.commentReviews) {
+				if s.inactive && !(s.waitingForAttestation && prior.State == "changes_requested") {
+					return nil, 0
+				}
+				retainPrior = s.waitingForAttestation && prior.State == "changes_requested"
+			}
+			if s.inactive || !s.candidate(f) {
+				continue
+			}
+			if old, ok := newest[f.Author]; !ok || newerReviewFact(f, old) {
+				newest[f.Author] = f
+			}
 		}
 	}
-	vote.Applied, vote.CopiedHead = order, copiedHead
-}
-
-func applyReviewerVote(pr *record.PullRequest, author string, order record.ReviewOrder, head, copiedHead string, decision *record.ReviewDecision) {
-	vote := reviewBy(pr, author)
-	if order.ID != 0 {
-		applyReviewOrder(&vote, order, copiedHead)
-		// Keep the old marks readable by releases that do not know reviewer identities.
-		legacy := legacyReview(pr)
-		if takesReview(pr, legacy, head, order) {
-			applyReviewOrder(&legacy, order, copiedHead)
-			pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences = legacy.Applied, legacy.CopiedHead, legacy.Fences
-		}
+	if s.inactive {
+		return prior, 0
 	}
-	vote.Decision, vote.Dismissed = decision, false
-	putReviewerReview(pr, author, vote)
-}
-
-// A request for changes wins over any approval. An approval that stands wins over an approval of
-// other code. Between standing approvals, the assigned reviewer's approval takes effect without
-// the extra completion check that a person's approval needs.
-func effectiveReview(pr *record.PullRequest, current *record.ReviewDecision, waiting bool) *record.ReviewDecision {
-	// An approval cannot supersede an old request whose reviewer the record cannot identify.
-	if current != nil && current.State == "changes_requested" && current.Author == "" {
-		return current
-	}
-	var best *record.ReviewDecision
-	var bestOrder record.ReviewOrder
-	bestRank, bestAuthor := 0, ""
-	standingHead := pr.HeadSHA
-	if standingHead != "" && classify.CodeOnItsWay(*pr) {
+	var best record.ReviewFact
+	bestHead := ""
+	bestRank := 0
+	refusal := ""
+	var appID int64
+	standingHead := target.HeadSHA
+	if standingHead != "" && classify.CodeOnItsWay(*target) {
 		standingHead = ""
 	}
-	for author, vote := range pr.ReviewerReviews {
-		d := vote.Decision
-		if d == nil {
+	for _, f := range newest {
+		if !s.votes(f, own) {
 			continue
 		}
-		if vote.Dismissed || (d.ReviewID != 0 && slices.Contains(pr.DismissedReviewIDs, d.ReviewID)) {
-			if waiting && d.State == "changes_requested" && sameReview(d, current) {
-				return current // The handoff still needs the request that put it in attestation wait.
-			}
+		head, app := s.reviewedHead(f), s.isApp(f)
+		if app && f.State == "approved" && head != target.HeadSHA {
+			refusal = reviewHeadRefusal(head, target.HeadSHA)
 			continue
+		}
+		if app {
+			appID = f.ReviewID
 		}
 		rank := 1
-		if d.State == "changes_requested" {
+		switch {
+		case f.State == "changes_requested":
 			rank = 4
-		} else if d.Head != "" && d.Head == standingHead {
+			if f.Author == "" {
+				rank = 5 // An old request with no recorded author still blocks this round.
+			}
+		case head != "" && head == standingHead:
 			rank = 2
-			if !d.Person {
+			if app {
 				rank = 3
 			}
 		}
-		order := vote.Applied
-		if rank > bestRank || rank == bestRank && (order.SubmittedAt.After(bestOrder.SubmittedAt) ||
-			order.SubmittedAt.Equal(bestOrder.SubmittedAt) && (d.ReviewID > best.ReviewID || d.ReviewID == best.ReviewID && author < bestAuthor)) {
-			best, bestOrder, bestRank, bestAuthor = d, order, rank, author
+		if rank > bestRank || rank == bestRank && (newerReviewFact(f, best) ||
+			f.SubmittedAt.Equal(best.SubmittedAt) && f.ReviewID == best.ReviewID && f.Author < best.Author) {
+			best, bestHead, bestRank = f, head, rank
 		}
 	}
-	if sameReview(best, current) {
-		return current
+	if retainPrior {
+		return prior, appID
 	}
-	if best == nil {
-		return nil
+	if bestRank == 0 {
+		if prior != nil && prior.State == "" && prior.Refused == refusal {
+			return prior, appID // Keep the stuck-notice marks for an unchanged refusal.
+		}
+		if refusal != "" {
+			return &record.ReviewDecision{Refused: refusal}, appID
+		}
+		return nil, appID
 	}
-	selected := *best
-	return &selected
+	selected := record.ReviewDecision{State: best.State, Body: best.Body, Head: bestHead,
+		Person: !s.isApp(best), ReviewID: best.ReviewID, Author: best.Author}
+	if sameReview(&selected, prior) {
+		return prior, appID
+	}
+	return &selected, appID
 }
 
 func sameReview(a, b *record.ReviewDecision) bool {
 	return a == b || a != nil && b != nil && a.ReviewID == b.ReviewID && a.State == b.State &&
 		a.Author == b.Author && a.Head == b.Head && a.Person == b.Person && a.Body == b.Body
-}
-
-// retireReview also marks votes that have not been selected. Otherwise dismissing the winner
-// later would bring back a dismissed runner-up.
-func retireReview(pr *record.PullRequest, id int64) (found, changed bool) {
-	for author, vote := range pr.ReviewerReviews {
-		if vote.Decision != nil && vote.Decision.ReviewID == id {
-			if vote.Dismissed {
-				return true, false
-			}
-			vote.Dismissed = true
-			putReviewerReview(pr, author, vote)
-			return true, true
-		}
-	}
-	return false, false
 }
 
 func nameReviewTarget(pr *record.PullRequest, selected, prior *record.ReviewDecision) *record.ReviewDecision {

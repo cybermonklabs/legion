@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -26,16 +25,16 @@ import (
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
 // in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
-// through it but five, named below. It is written where a pull request is opened, reopened,
+// through it but the exceptions named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
-// its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
+// its second read (conflictConfirmDone), a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
 // readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
 // remember the mark.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
-// The five exceptions write the row through the store themselves, and each says why where it
+// The exceptions write the row through the store themselves, and each says why where it
 // stands. The first is the listener's duplicate of a settlement the pass already built
 // (review.go's checks), which writes the fence the daemon read with record.Store.PutPullRequest and
 // decides nothing: the fence is part of the judgement, so the test below would read that write as
@@ -58,6 +57,8 @@ import (
 // ReopenPullRequestsEndedWhileLeft), which write that row alone and mark no issue moved: the pull
 // request is none of its issue's (record.HoldsPullRequest) while its end or reopen is written, and a
 // return or a link that makes it the issue's again queues the read that applies the end in full.
+// The sixth is the linked review decision (record.Store.SetLinkedReviewDecision), which is
+// computed from the round's facts and is not news on its own.
 // A new write site that only records a read belongs with the first three; every write that
 // changes what the record knows of the pull request belongs here.
 //
@@ -264,9 +265,9 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 // its failing and cancelled checks, its check runs, the commit statuses of the head it checked,
 // and the settlement fence those were read from), its head run opened or closed, the pushes it is
 // still holding changed, or one of the facts GitHub reports about the pull request itself
-// changed: its state, the branch it merges into, the newest deciding review, GitHub's
-// mergeability verdict and the merge state beside it, the head the daemon holds conflicting, and
-// the merge commit.
+// changed: its state, the branch it merges into, GitHub's mergeability verdict and the merge
+// state beside it, the head the daemon holds conflicting, and the merge commit. A new review fact
+// marks the issue moved when it is recorded, even if the displayed decision stays the same.
 //
 // GitHub's merge state is named for the reason its mergeability is, and the two are read from
 // one answer: the state says whether GitHub would merge this head now, which the tri-state
@@ -324,8 +325,6 @@ func pullRequestNews(before, after record.PullRequest) bool {
 		!slices.Equal(before.Pushes, after.Pushes) ||
 		before.State != after.State ||
 		before.Base != after.Base ||
-		before.ReviewSeen != after.ReviewSeen ||
-		!reflect.DeepEqual(before.ReviewerReviews, after.ReviewerReviews) ||
 		before.Mergeability != after.Mergeability ||
 		before.MergeState != after.MergeState ||
 		!classify.SameCount(before.ReviewsRequested, after.ReviewsRequested) ||
@@ -334,15 +333,15 @@ func pullRequestNews(before, after record.PullRequest) bool {
 		before.MergeSHA != after.MergeSHA
 }
 
-// pullRequestOpened records the pull request a branch opened, and a reopen is the same pull
-// request: it keeps its newest review, which orders every review it will have, and its pushes and
-// head run, which are facts about commits. A reopen at
-// another head than the recorded one - commits pushed while the pull request was closed, which no
-// synchronize reports - is judged as a synchronize to that head would be
-// (classify.AdvancePullRequestHead). A reopen keeps the record's merge forward too, and at a head
-// its open ask was not made of records the merge landing, as that synchronize would
-// (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
-// it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
+// pullRequestOpened records the pull request a branch opened. A reopen keeps its displayed
+// review decision until the round is recounted, and its pushes and head run, which are facts
+// about commits. A reopen at another head than the recorded one - commits pushed while the pull
+// request was closed, which no synchronize reports - is judged as a synchronize to that head would
+// be (classify.AdvancePullRequestHead).
+// A reopen keeps the record's merge forward. If the head has moved since the ask, the reopen
+// records the landing as a synchronize would (mergeForwardLanded). Where the merge of the head
+// is still owed, it queues the ask for a launch it did not reach and the hold for the worker the
+// merge keeps waiting (askAtReopen). A new generation
 // deletes a pull request that is not open, and all of them with it. The pull request is the row of
 // its repository and its number (record.Store.PutPullRequest), so a pull request opened from a
 // branch replaces none, a merged one of an issue that waits to close on its merge among them, and
@@ -417,6 +416,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	reopened := false
+	var prior record.PullRequest
 	if recorded != nil {
 		// GitHub sends opened once per pull request, so an opened for one already recorded is a
 		// redelivery whatever its clock; a reopen's clock is left to the fence above. GitHub never
@@ -427,13 +427,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
-		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
-		pr.DismissedReviewIDs = carried.DismissedReviewIDs
-		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
-		pr.ReviewerReviews = carried.ReviewerReviews
-		if carried.ReviewDecision != nil && (len(pr.ReviewerReviews) != 0 || carried.ReviewDecision.State == "changes_requested") {
-			pr.ReviewDecision = carried.ReviewDecision
-		}
+		pr.Repo, pr.HeadSHA = recorded.Repo, carried.HeadSHA
+		pr.ReviewDecision = carried.ReviewDecision
+		pr.Draft, pr.DraftAt = recorded.Draft, recorded.DraftAt
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -448,16 +444,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// readForwardMerge replaces it if the reopen observes a changed head in merging.
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
-		if recorded.HeadSHA != pr.HeadSHA {
-			takeBackPushedDecision(&pr)
-		}
+		prior = *recorded
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
 		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 	}
-	if recorded != nil {
-		e.holdPrior(ctx, *recorded)
+	if reopened {
+		e.holdPrior(ctx, prior)
 	}
 	if err := e.logOpenedBeside(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
@@ -466,11 +460,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	if fact.Draft != nil {
-		var member *record.PullRequest
-		if recorded != nil && recorded.State == record.PullRequestOpen {
-			member = recorded
+		var observed *record.PullRequest
+		if reopened {
+			// The reopen re-asks once with both the new head and the draft observation.
+			observed, _, _, err = e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		} else {
+			observed, err = e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, nil)
 		}
-		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, member)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -497,11 +493,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
-		// A different head can uncover a kept review or change which reviewer's approval stands.
-		if keptReviewAt(&pr) || recorded.HeadSHA != pr.HeadSHA {
-			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
-				return intake.Result{}, err
-			}
+		if err := e.reaskRound(ctx, tx, s, &pr, prior, byReopen); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	kind := "opened"
@@ -614,7 +607,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	moved := classify.MovesBy(*pr, fact.HeadSHA)
 	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, arrival, fact.HeadSHA)
-		takeBackPushedDecision(pr)
 	} else {
 		*pr = classify.NameMove(*pr, named)
 	}
@@ -706,7 +698,6 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
 		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
-	takeBackPushedDecision(pr)
 	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return err
@@ -814,38 +805,50 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 	return pr, s, true, nil
 }
 
+const byLinkedClose = "the linked pull request's close"
+
 // reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
 // its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. A task whose review round is not open has no round to re-ask.
-// Inside settleRoundsAfter, the baseline is the round as the whole batch found it
-// (heldBatch.priors), so deduplication does not depend on observation order. A push or a reopen
-// applies the review of pr's new head that a copied review held back (applyDirectReview) after the
-// baseline is read, so the round is told against the round the fact found; it applies it also while
-// a hold keeps the round from being re-asked, as a review delivered during the hold would decide it.
+// the fact found it. Inside settleRoundsAfter, the baseline is the round as the whole batch
+// found it (heldBatch.priors), so deduplication does not depend on observation order.
+// A push, reopen, draft change, merge or linked close can change which reviews count.
+// Recount after reading the baseline and before settling, once for the whole batch.
+// A close, or a hold that keeps the round from being re-asked, only recounts.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() {
-		if by == byPush || by == byReopen {
-			_, err := e.applyDirectReview(ctx, tx, s, pr)
-			return err
-		}
+	settle := s.reviewRoundOpen() && by != byLinkedClose
+	recount := s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying &&
+		(by == byPush || by == byReopen || by == byDraft || by == byMerge || by == byLinkedClose)
+	if !settle && !recount {
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
-	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
-		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
-	})
-	var reviewer record.PhaseRow
-	var pulls roundPulls
+	var pending *heldRound
+	if batch != nil {
+		at := slices.IndexFunc(batch.rounds, func(pending heldRound) bool {
+			return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
+		})
+		if at == -1 {
+			at = len(batch.rounds)
+			batch.rounds = append(batch.rounds, heldRound{scope: s})
+		}
+		pending = &batch.rounds[at]
+		if !settle || pending.by != "" {
+			pending.recount = pending.recount || recount
+			return nil
+		}
+	}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	recount = recount && (pulls.own == pr || pr.Linked && worksLinks(s))
 	var before round
-	if !pending {
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
+	if settle {
 		found := e.withPull(pulls, prior)
 		if batch != nil {
 			for _, held := range batch.priors {
@@ -853,30 +856,21 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			}
 		}
 		before = e.reviewRound(s.roundAt(), reviewer, found)
+		if pending != nil {
+			pending.before, pending.by = before, by
+			pending.recount = pending.recount || recount
+			return nil
+		}
 	}
-	applied := false
-	if by == byPush || by == byReopen {
-		var err error
-		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
+	if recount {
+		if err := e.recountReviewRound(ctx, tx, s, &reviewer, &pulls, s.walk.Wait == record.StepWaitAttestation); err != nil {
 			return err
 		}
 	}
-	switch {
-	case pending:
+	if !settle {
 		return nil
-	case batch != nil:
-		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
-		return nil
-	case applied:
-		var err error
-		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
-			return err
-		}
-		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
-			return err
-		}
 	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
 }
 
@@ -900,11 +894,12 @@ func (e *Engine) holdPrior(ctx context.Context, prior record.PullRequest) {
 }
 
 // heldRound is a round a re-ask reached while settleRoundsAfter held settlement back: the round as
-// it stood before the first observation that reached it, and that observation's summary.
+// it stood before the first re-ask, its summary (empty when only recounting), and whether to recount.
 type heldRound struct {
-	scope  TaskScope
-	before round
-	by     string
+	scope   TaskScope
+	before  round
+	by      string
+	recount bool
 }
 
 // heldBatch is what settleRoundsAfter holds while one fact's observations are recorded: the rounds
@@ -917,8 +912,8 @@ type heldBatch struct {
 type heldRoundsKey struct{}
 
 // settleRoundsAfter runs apply, which records several observations of one fact, holding back each
-// round re-ask they cause, then settles each round they reached once on the record apply left. A
-// round judged between two observations of one fact would judge old and new flags together, and
+// round re-ask they cause, then recounts and settles each affected round on the record apply left.
+// A round judged between two observations of one fact would judge old and new flags together, and
 // once it left reviewing the later observation could no longer re-ask it. Inside an outer hold,
 // that hold settles.
 func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(context.Context) error) error {
@@ -934,7 +929,9 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if !s.reviewRoundOpen() {
+		settle := pending.by != "" && s.reviewRoundOpen()
+		recount := pending.recount && s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying
+		if !settle && !recount {
 			continue
 		}
 		reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
@@ -949,8 +946,15 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 		if err != nil {
 			return err
 		}
-		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
-			return err
+		if recount {
+			if err := e.recountReviewRound(ctx, tx, s, &reviewer, &pulls, s.walk.Wait == record.StepWaitAttestation); err != nil {
+				return err
+			}
+		}
+		if settle {
+			if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -2371,6 +2375,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 			return intake.Result{}, err
 		}
 	}
+	prior := *pr
+	linkedLeftRound := prior.Linked && prior.State == record.PullRequestOpen
+	if linkedLeftRound {
+		e.holdPrior(ctx, prior)
+	}
 	repeated := classify.RepeatedClose(*pr, cmp.Or(fact.ClosedAt, fact.UpdatedAt))
 	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
 		*pr = classify.AdvancePullRequestHead(*pr, classify.Arrival{}, fact.HeadSHA)
@@ -2383,6 +2392,11 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
+	}
+	if linkedLeftRound {
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byLinkedClose); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	issue := s.issue
 	// A close holds no completion (a reopen is a new pull request). It reaches the workflow core as

@@ -732,29 +732,25 @@ Legion uses GitHub's own review mechanisms rather than labels:
   marking a linked pull request ready while the round is in reviewing brings it back into the round.
   A boot's read of the issues' links, a read of a task's branches and a push to a branch each record every pull request they report before the round is decided.
   A plain comment decides nothing, and the architect is told when the round is stuck.
-  The daemon hears about reviews and dismissals from GitHub's webhooks.
-  For each reviewer, it orders reviews by submission time, then by review ID.
+  Legion stores the review and dismissal events it receives from GitHub. It uses those events to calculate the votes in the current round.
+  It selects each reviewer's newest eligible review by submission time, then by review ID. If GitHub dismissed that review, no older review by that person counts.
   A request for changes from one reviewer still counts if someone else approves or has their review dismissed.
-  A push or reopen on a linked pull request keeps requests for changes, but an approval of other code no longer counts.
-  Legion records when each review round begins. That time stays the same when it retries a join, waits for an agent, starts the reviewer's work, or carries the run to a new generation.
-  A late review from an ended round does not add a vote to the new one. It can remove an older vote by the same reviewer.
-  When a task needs a new join, an approval already held for the reviewer's report keeps its vote.
-  If a newer approval by the same reviewer arrives late for the same commit on the task's own pull request, it updates that vote instead of removing it.
-  A dismissal removes that reviewer's vote and does not bring back an older one, even if the dismissal arrives before the submission.
-  A review that also decides another pull request at the same head holds back the same reviewer's older reviews of that head, but not a review of the head the pull request has since moved to.
-  If a push or reopen brings the pull request to the head of a review that was held back this way, that review can count unless the daemon has since heard of a newer review by the same reviewer.
+  A push or reopen does not remove a request submitted on that pull request. An approval of other code does not allow it to advance.
+  A review can also count on another pull request in the round at the same commit. It stops counting on that pull request when it leaves the reviewed commit.
+  The round keeps its start time through join retries, waits for an agent, reviewer starts, and carries to a new generation.
+  A late review from an ended round can supersede an earlier vote but does not normally count in the new round.
+  At a rejoin, the task's own pull request can keep a person's approval for the reviewer's report.
+  If that reviewer's latest review is an eligible approval of the same commit, that approval counts even when the older approval's dismissal arrived first.
   While the step waits for attestation, a dismissed approval goes at once, so the task does not go
   on to its merge on it; a dismissed request for changes stays so the reviewer can still hand off
   the request that sent the inputs back, and is cleared when the step leaves that wait: at its next
   join's end, at a stop, or at a move to verifying.
-  A review submitted while no round is open (the work is being implemented or tested) decides no
-  later round if its webhook arrives before that round opens. One it first hears of later can
-  still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
-  only where the daemon's record names it, and it decides the round only when the head that record
-  holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
-  head, so the record is the word for the code the review read. A review-App review that no record
-  names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
-  person's approval ends the round only once the reviewer has completed its round:
+  A person's review must reach Legion in the current round and have a submission time in that round, with an allowance for clock skew.
+  The review App's review belongs to the assigned reviewer only if Legion recorded the matching claim and round entry.
+  The App's approval counts only at the head where Legion posted it. A request for changes counts even after the pull request leaves that head.
+  The App's record identifies the code it reviewed because GitHub can report a later head in the `commit_id` of that review.
+  The App's review cannot decide the round while the reviewer's step waits for a join or an agent.
+  A person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
   submits decides the round instead. An approval counts for the head it names and no
   other, since any push may change code, and a push on its way from that head leaves the approval

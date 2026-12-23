@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -219,9 +220,10 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 	return nil
 }
 
-func (s *Postgres) SetReviewRoundStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) error {
-	tag, err := tx.Exec(ctx, `update plan_tasks set review_round_started_at = $4
-		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task, at)
+func (s *Postgres) SetReviewRoundStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time, held HeldReviewApproval) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set review_round_started_at = $4,
+		review_round_held = case when $6::text <> '' then jsonb_build_object('author', $5::text, 'head', $6::text) end
+		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task, at.UTC(), strings.ToLower(held.Author), held.Head)
 	if err != nil {
 		return fmt.Errorf("record the start of the review round for task %s of %s: %w", task, issue, err)
 	}
@@ -242,7 +244,8 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
 	var attempt int
 	err := tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1,
-		review_round_started_at = coalesce(review_round_started_at, step_wait_since, $5::timestamptz)
+		review_round_started_at = coalesce(review_round_started_at,
+			case when step_wait in ('join', 'agent') then step_wait_since end, $5::timestamptz)
 		where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
 		issue, int64(generation), task, string(StepWaitJoin), at).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {

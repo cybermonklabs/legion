@@ -275,11 +275,20 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		issue, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("delete the links of %s that %s holds twice: %w", issue, to, err)
 	}
-	tag, err = tx.Exec(ctx, "update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2)", issue, from, to)
+	// Review facts follow the pull request key through its foreign key. Move the App
+	// submissions of surviving rows too, so those facts still read their provenance.
+	var movedPullRequests int
+	err = tx.QueryRow(ctx, `with moved as (
+		update pull_requests set repo = $3 where issue = $1 and lower(repo) = lower($2) returning number
+	), submitted as (
+		update submitted_reviews s set repo = $3 from moved
+		where s.issue = $1 and lower(s.repo) = lower($2) and s.number = moved.number and lower(s.repo) <> lower($3)
+	)
+	select count(*) from moved`, issue, from, to).Scan(&movedPullRequests)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
-	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
+	written.Rows[RenameTablePullRequests] = movedPullRequests
 	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
 	// run keeps follows the row it names onto the new name. A run naming a row the clear above
 	// deleted, whose number another issue holds on the new name, keeps the old name: the new one

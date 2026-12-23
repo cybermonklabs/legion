@@ -602,8 +602,8 @@ func TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 
 // A reviewer that a CI settlement brings back submits its review of the round that stands, which
 // the daemon records under the entry the woken claim serves, the run's, and the review moves the
-// commit to the head it read. The same review recorded under no entry decides the round and moves
-// nothing. Round 2 here stands at headTwo, and round 1's review read headOne.
+// commit to the head it read. The same review recorded under no entry neither decides nor moves
+// the commit. Round 2 stands at headTwo, and round 1's review read headOne.
 func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -626,11 +626,15 @@ func TestAWokenReviewersReviewOfTheEntryItServesMovesTheCommit(t *testing.T) {
 			deliveredTask(t, pool, "the wake on a CI settlement")
 			review := reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour))
 			if !tc.servesEntry {
-				review.Submitted = reviewerSubmitted(headTwo)
+				review.Submitted = submittedAt(reviewClaim, headTwo, 0)
 			}
 			apply("request-changes-2", review)
-			if got := issuePhase(t, pool); got != phase.Implementing {
-				t.Fatalf("after the woken reviewer's request for changes the issue is in %s, want implementing: the review decides the round", got)
+			wantPhase := phase.Reviewing
+			if tc.servesEntry {
+				wantPhase = phase.Implementing
+			}
+			if got := issuePhase(t, pool); got != wantPhase {
+				t.Fatalf("after the woken reviewer's request for changes the issue is in %s, want %s", got, wantPhase)
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("after the woken reviewer's review the reviewer's row reads the reviewed commit %q, want %q", got, tc.want)

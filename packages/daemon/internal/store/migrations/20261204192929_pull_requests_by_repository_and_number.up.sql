@@ -121,6 +121,9 @@
 -- The way back is database-wide and drops a table and keys without if exists, so it runs once,
 -- in the first project's session. A later project's session finds this migration's version row
 -- absent and skips it.
+-- A rollback this far also removes the review facts schema, whose foreign key depends on
+-- (repo, number). Unlike this database-wide key change, the review facts' own way back clears
+-- only one project's facts and keeps its schema. The roll forward applies both migrations again.
 --
 -- begin;
 -- delete from outbox where kind in ('pull_request_link_read', 'pull_request_branch_read');
@@ -146,6 +149,10 @@
 -- update pull_request_settled_heads heads set issue = pr.issue, branch = pr.branch from pull_requests pr
 --   where pr.repo = heads.repo and pr.number = heads.number;
 -- alter table pull_request_settled_heads alter column issue set not null, alter column branch set not null;
+-- drop table if exists pull_request_reviews;
+-- alter table pull_requests drop column if exists review_facts_adopted;
+-- alter table plan_tasks drop column if exists review_round_started_at, drop column if exists review_round_held;
+-- delete from schema_version where version = 20261222223202;
 -- alter table pull_request_settled_heads drop column repo, drop column number;
 -- drop index pull_requests_issue;
 -- drop index pull_requests_lower_repo_number;

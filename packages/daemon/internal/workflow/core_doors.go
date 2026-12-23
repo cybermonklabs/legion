@@ -266,7 +266,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
 		if s.walk.endingRole(to) == claim.RoleReviewer {
-			if err := e.clearReviewRoundVotes(ctx, tx, issue, id, readPull(pr), 0); err != nil {
+			if err := e.startReviewRound(ctx, tx, issue, id, readPull(pr), false); err != nil {
 				return false, err
 			}
 		}
@@ -444,26 +444,24 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // PutLinkedDecision writes decision, nil for none, as the review decision the linked pull request
-// repo#number holds of its own, as the reviewer's start clears it (clearLinkedDecisions) and a stuck
-// round's told mark writes it.
+// repo#number holds of its own, when the core clears a round or records a stuck notice.
 func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error {
-	pr, err := e.pullRequest(ctx, tx, repo, number)
+	pr, err := e.pullRequestRow(ctx, tx, repo, number)
 	if err != nil || pr == nil {
 		return err
 	}
 	decision.CarryReviewSource(pr.ReviewDecision)
-	pr.ReviewDecision = decision
-	return e.putPullRequest(ctx, tx, *pr)
+	return e.store.SetLinkedReviewDecision(ctx, tx, pr.Repo, pr.Number, decision)
 }
 
-// DropDismissedDecisions clears the decisions of task's review round whose review GitHub dismissed
-// (dropDismissedDecisions), when the core moves the task's step out of its attestation wait.
-func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+// RecountAfterAttestation updates the task's review decisions without keeping dismissed
+// requests for changes, when the core moves the task's step out of its attestation wait.
+func (e *Engine) RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	return e.dropDismissedDecisions(ctx, tx, s)
+	return e.recountAfterAttestation(ctx, tx, s)
 }
 
 // HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).

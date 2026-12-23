@@ -239,10 +239,10 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	if err != nil {
 		return err
 	}
-	// EnterStep clears the round as part of its move. An entry at the current place
+	// EnterStep starts the round as part of its move. An entry at the current place
 	// has no move, and starting work already held for an agent is not a new round.
 	if o.Role == workflow.Reviewer && !s.enters && !s.release && !s.waited && !o.Resent {
-		if err := c.flow.ClearReviewRoundVotes(ctx, tx, on.issue, o.Task); err != nil {
+		if err := c.flow.StartReviewRound(ctx, tx, on.issue, o.Task, false); err != nil {
 			return err
 		}
 	}

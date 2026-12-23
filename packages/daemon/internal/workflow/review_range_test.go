@@ -120,7 +120,7 @@ type undecidingReview struct {
 func reviewsThatDecideNothing(head string) []undecidingReview {
 	return []undecidingReview{
 		{name: "a comment", state: "commented", recordedHead: head},
-		{name: "a review its recorded head refuses", state: "changes_requested", recordedHead: headEarlier},
+		{name: "an approval its recorded head refuses", state: "approved", recordedHead: headEarlier},
 		{name: "a review outside reviewing", state: "approved", recordedHead: head, outsideReviewing: true},
 	}
 }

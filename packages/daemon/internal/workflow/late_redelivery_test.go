@@ -55,6 +55,7 @@ func tablesText(t *testing.T, pool *pgxpool.Pool, tables ...string) string {
 func githubFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) {
 	return func(id string, fact intake.Fact) {
 		t.Helper()
+		fact = withReviewSubmission(t, pool, engine, fact)
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s (%T): %v", id, fact, err)
 		}
@@ -229,12 +230,9 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub orders a pull request's deciding reviews by when they were submitted, then by id, and
-// the pull request keeps the newest it has had (record.PullRequest.ReviewSeen), whether that one
-// came by its webhook or by the daemon's read of the reviews (the daemon's readReviews, which applies
-// a review its webhook did not bring as the webhook would). A deciding review submitted before it,
-// delivered late, records nothing: the round keeps the newer decision.
-func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
+// A review older than the same author's approval is recorded but cannot change the decision,
+// whether the approval reached the daemon by webhook or by its read of the reviews.
+func TestALateReviewOlderThanTheNewestKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
 	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
@@ -256,27 +254,24 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
-				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
+			older := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
+				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)}
+			apply("late-review", older)
+			seen := mustStoreReview(t, pool, older)
+			if got := decisionWords(reviewerDecision(t, pool)); got != "approved/12@"+headOne {
+				t.Fatalf("the older review changed the decision to %s, want approval 12", got)
+			}
+			lateChangesNothing(t, pool, apply, "late-review-duplicate", older)
+			if got := mustStoreReview(t, pool, older); got != seen {
+				t.Errorf("redelivery changed the stored fact: before %+v, after %+v", seen, got)
+			}
 		})
 	}
 }
 
-// A deciding review submitted before the entry the reviewer's run stands at was raised, the start
-// of that run (record.Run.StartedAt), is a review of an earlier round, and decides nothing of the round
-// that stands, however late it is applied - a webhook redelivered late, or a message the intake
-// gave up on and replayed: a person's by that time alone, and the review App's when its record also
-// names an entry other than the run's (record.SubmittedReview.Entry). It is dropped before
-// anything is written, so the round records no refusal of it either, even where its record names
-// a head that is no longer the pull request's. Here round 1 (entry 1) ended undecided at the head
-// it reviewed and round 2 (entry 2) stands at that same head, raised at raised.
-//
-// What the rule leaves deciding: the review App's review of the earlier entry whose submission
-// time is after the raise, which is the reviewer's review of the round that stands after a carried
-// hand-over's promotion raised its entry in the middle of that round, and is also a late review
-// whose GitHub time runs ahead of the daemon's clock (decided only when its record names the
-// current head, refusesRound); a record that names no entry; a person's review with no submission
-// time; and any review submitted after the raise.
+// A person's review cannot decide a round that began after it was submitted. An App review
+// must name the current entry, regardless of GitHub's timestamp. These submissions are
+// recorded for future recounts but do not add a decision or a refusal to the current round.
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
@@ -301,9 +296,11 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		{name: "a review-App changes request of the earlier entry whose record names another head",
 			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after)},
 		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 0), before)},
+		{name: "a review-App approval of the current entry despite its older GitHub timestamp",
+			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 2), before), decides: "approved"},
 		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
 		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
 	} {
@@ -316,14 +313,14 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
 				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply("review", tc.review)
+			mustStoreReview(t, pool, tc.review)
 			if tc.decides == "" {
-				lateChangesNothing(t, pool, apply, "late-review", tc.review)
 				if row := reviewerRow(t, pool); row.Decision != nil {
 					t.Fatalf("round 2's decision after the review of round 1 = %+v, want none", *row.Decision)
 				}
 				return
 			}
-			apply("review", tc.review)
 			if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != tc.decides {
 				t.Fatalf("round 2's decision = %+v, want the review's %s", row.Decision, tc.decides)
 			}

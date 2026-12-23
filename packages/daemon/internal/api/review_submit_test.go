@@ -641,8 +641,17 @@ func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.
 			return err
 		}
 		if pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "approved" || pr.ReviewDecision.Head != assignedSideHead ||
-			pr.ReviewSeen.ID != answer.ReviewID {
-			t.Fatalf("the side pull request after kept replay = %+v; want its submitted approval seen and decided", pr)
+			pr.ReviewDecision.ReviewID != answer.ReviewID {
+			t.Fatalf("the side pull request after kept replay = %+v; want approval %d of %s", pr, answer.ReviewID, assignedSideHead)
+		}
+		facts, err := records.ReviewFacts(ctx, tx, []record.StepPullRequest{{Repo: pr.Repo, Number: pr.Number}})
+		if err != nil {
+			return err
+		}
+		if len(facts) != 1 || facts[0].ReviewID != answer.ReviewID || facts[0].Dismissed ||
+			!facts[0].SubmittedAt.Equal(recorded.SubmittedAt) {
+			t.Fatalf("side pull request review facts after kept replay = %+v; want one undismissed fact for review %d submitted at %v",
+				facts, answer.ReviewID, recorded.SubmittedAt)
 		}
 		return nil
 	})
@@ -657,9 +666,18 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 	}
 	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
 	var prior *record.PullRequest
+	pulls := []record.StepPullRequest{{Repo: review.Repo, Number: review.Number}}
+	var priorFacts []record.ReviewFact
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		var err error
 		prior, err = records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
+		if err != nil {
+			return err
+		}
+		priorFacts, err = records.ReviewFacts(ctx, tx, pulls)
+		if err == nil && (len(priorFacts) != 1 || priorFacts[0].ReviewID != review.ID) {
+			t.Fatalf("before the duplicate webhook, review facts = %+v; want one fact for review %d", priorFacts, review.ID)
+		}
 		return err
 	})
 	review.Body = "A duplicate webhook must not replace the recorded decision."
@@ -681,8 +699,15 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 		if err != nil {
 			return err
 		}
-		if current == nil || prior == nil || !reflect.DeepEqual(current.ReviewDecision, prior.ReviewDecision) || current.ReviewSeen != prior.ReviewSeen {
+		if current == nil || prior == nil || !reflect.DeepEqual(current.ReviewDecision, prior.ReviewDecision) {
 			t.Fatalf("duplicate webhook changed the pull request's review from %+v to %+v", prior, current)
+		}
+		facts, err := records.ReviewFacts(ctx, tx, pulls)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(facts, priorFacts) {
+			t.Fatalf("duplicate webhook changed the stored review facts from %+v to %+v", priorFacts, facts)
 		}
 		return nil
 	})

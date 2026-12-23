@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,8 +100,8 @@ func TestRedTeam2AReviewOfTheEndedRoundDeliveredInTheWaitDecidesNothing(t *testi
 				t.Errorf("C's reviewer's row in the next round holds %s; want none: the request was submitted in round one", got)
 			}
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
-			if got := storedPullRequest(t, pool, own.Repo, own.Number).ReviewerReviews[slow.Author].Seen.ID; got != slow.ID {
-				t.Errorf("slow review seen = %d; want %d without a decision", got, slow.ID)
+			if fact := mustStoreReview(t, pool, slow); fact.Dismissed {
+				t.Errorf("the late review was not dismissed on GitHub: %+v", fact)
 			}
 		})
 	}
@@ -139,9 +140,8 @@ func TestAnEarlierReviewDecidesNothingDuringAJoin(t *testing.T) {
 	if got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision); got != "approved/3@head-c" {
 		t.Errorf("C's row holds %s; the current join must not use a review submitted before it began", got)
 	}
-	pull := f.pulls["c"]
-	if got := storedPullRequest(t, f.pool, pull.Repo, pull.Number).ReviewerReviews[slow.Author].Seen.ID; got != slow.ID {
-		t.Errorf("slow review seen = %d, want %d", got, slow.ID)
+	if fact := mustStoreReview(t, f.pool, slow); fact.Dismissed {
+		t.Errorf("the earlier request was not dismissed on GitHub: %+v", fact)
 	}
 }
 
@@ -152,14 +152,41 @@ func TestRollbackRetiresPerReviewerVotes(t *testing.T) {
 	apply := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	approval := writerReview(base, linked.Number, 100, linkedOldHead, 0)
 	mustTake(t, "approval before rollback", apply("review-100", approval))
-	read := func() *record.PullRequest { return storedPullRequest(t, pool, linked.Repo, linked.Number) }
-	before := read()
-	if decisionWords(before.ReviewDecision) != "approved/100@"+linkedOldHead || len(before.ReviewerReviews) != 1 {
-		t.Fatal("setup: the daemon must record the approval in both review representations")
+	dismissed := writerReview(base, linked.Number, 90, linkedOldHead, -time.Minute)
+	mustTake(t, "dismissal before rollback", apply("dismiss-90", dismissalOf(dismissed)))
+	const ownClock, otherClock = "LEGION-209", "OTHER-208"
+	for _, probe := range []struct{ key, project, repo string }{
+		{ownClock, "LEGION", "acme/widgets"}, {otherClock, "OTHER", "acme/other"},
+	} {
+		seedAt(t, pool, record.Issue{Key: probe.key, Tree: probe.key, Project: probe.project, Generation: 1,
+			Repo: probe.repo, DefaultBranch: "main", GitHubRepo: probe.repo, Title: "round clock", Rank: "U", Status: "needs_review"}, phase.Reviewing)
+		seedKeyed(t, pool, probe.key, 1, keyedTask{id: "a", steps: []string{"reviewer"}, state: record.TaskRunning, place: stepPlace(1)})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetReviewRoundStart(t.Context(), tx, probe.key, 1, "a", base.SubmittedAt,
+				record.HeldReviewApproval{Author: "maintainer", Head: linkedOldHead})
+		})
+	}
+	otherPull := record.PullRequest{Issue: otherClock, Repo: "acme/other", Number: linked.Number, HeadSHA: linkedOldHead,
+		Branch: claim.IssueBranch(otherClock), State: record.PullRequestOpen}
+	seedPR(t, pool, otherPull)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().UpsertReviewFact(t.Context(), tx, record.ReviewFact{
+			Repo: otherPull.Repo, Number: otherPull.Number, ReviewID: 101, Author: "other-writer", State: "approved",
+			Head: linkedOldHead, CanWrite: true, SubmittedAt: base.SubmittedAt, RecordedAt: base.SubmittedAt,
+		})
+		return err
+	})
+	before := storedPullRequest(t, pool, linked.Repo, linked.Number)
+	facts := storedReviewFacts(t, pool, linked.Repo, linked.Number)
+	unrelated := storedReviewFacts(t, pool, otherPull.Repo, otherPull.Number)
+	mustStoreReview(t, pool, approval)
+	if decisionWords(before.ReviewDecision) != "approved/100@"+linkedOldHead || len(facts) != 2 || len(unrelated) != 1 {
+		t.Fatalf("setup: want displayed approval 100 and two project reviews, plus one unrelated review; got %+v, %+v, %+v",
+			before.ReviewDecision, facts, unrelated)
 	}
 	wayBack, err := migrations.WayBack(20261222223202)
 	if err != nil {
-		t.Fatalf("rollback must retire the per-reviewer map: %v", err)
+		t.Fatalf("read the review-fact rollback: %v", err)
 	}
 	run := func(project string) {
 		t.Helper()
@@ -168,18 +195,55 @@ func TestRollbackRetiresPerReviewerVotes(t *testing.T) {
 			return err
 		})
 	}
-	run("OTHER")
-	if len(read().ReviewerReviews) != 1 {
-		t.Fatal("rolling back another project cleared this project's votes")
-	}
 	project, _, _ := strings.Cut(linked.Issue, "-")
 	run(project)
 	run(project)
-	rolled := read()
-	if rolled.ReviewerReviews != nil {
-		t.Errorf("rollback must retire the per-reviewer map: got %+v", rolled.ReviewerReviews)
+	if got := storedReviewFacts(t, pool, linked.Repo, linked.Number); len(got) != 0 {
+		t.Errorf("rollback left project review facts: %+v", got)
 	}
-	if rolled.ReviewSeen != before.ReviewSeen || decisionWords(rolled.ReviewDecision) != decisionWords(before.ReviewDecision) {
-		t.Fatalf("rollback changed the older daemon's review fields: decision = %s; review order = %+v", decisionWords(rolled.ReviewDecision), rolled.ReviewSeen)
+	if got := storedReviewFacts(t, pool, otherPull.Repo, otherPull.Number); !slices.Equal(got, unrelated) {
+		t.Errorf("rollback changed the other project's review facts: %+v, want %+v", got, unrelated)
+	}
+	for _, key := range []string{ownClock, otherClock} {
+		var start, held bool
+		if err := pool.QueryRow(t.Context(), `select review_round_started_at is not null, review_round_held is not null
+			from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, key).Scan(&start, &held); err != nil {
+			t.Fatal(err)
+		}
+		want := key == otherClock
+		if start != want || held != want {
+			t.Errorf("after rollback %s has start=%t, held=%t, want both %t", key, start, held, want)
+		}
+	}
+	var seen int64
+	var seenAt time.Time
+	var dismissedIDs []int64
+	if err := pool.QueryRow(t.Context(), `select review_seen, review_seen_at, dismissed_review_ids from pull_requests
+		where lower(repo) = lower($1) and number = $2`, linked.Repo, linked.Number).Scan(&seen, &seenAt, &dismissedIDs); err != nil {
+		t.Fatal(err)
+	}
+	rolled := storedPullRequest(t, pool, linked.Repo, linked.Number)
+	if seen != approval.ID || !seenAt.Equal(approval.SubmittedAt) || !slices.Equal(dismissedIDs, []int64{dismissed.ID}) ||
+		decisionWords(rolled.ReviewDecision) != decisionWords(before.ReviewDecision) {
+		t.Fatalf("rollback left old review fields: seen %d at %v, dismissed %v, decision %s; want review 100, dismissal 90 and the unchanged decision",
+			seen, seenAt, dismissedIDs, decisionWords(rolled.ReviewDecision))
+	}
+
+	// An older daemon takes review 111 while rolled back. The next daemon must adopt it, not
+	// resurrect the approval that its fact table held before the way back.
+	execSQL(t, pool, `update pull_requests set review_seen = 111, review_applied = 111,
+		review_seen_at = $3, review_applied_at = $3, review_applied_head = $4,
+		review_decision = jsonb_build_object('reviewId', 111, 'state', 'changes_requested', 'person', true, 'author', 'maintainer', 'head', $4::text)
+		where lower(repo) = lower($1) and number = $2`, linked.Repo, linked.Number, base.SubmittedAt.Add(time.Minute), linkedOldHead)
+	newDelivery := writerReview(base, linked.Number, 120, linkedOldHead, 2*time.Minute)
+	newDelivery.Author = "another-maintainer"
+	mustTake(t, "roll forward and record a review", apply("review-120", newDelivery))
+	if got := decisionWords(storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision); got != "changes_requested/111@"+linkedOldHead {
+		t.Errorf("after roll forward the decision is %s, want the older daemon's request 111", got)
+	}
+	for _, f := range storedReviewFacts(t, pool, linked.Repo, linked.Number) {
+		if f.ReviewID == approval.ID {
+			t.Errorf("roll forward resurrected the pre-rollback approval: %+v", f)
+		}
 	}
 }

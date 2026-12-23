@@ -12,11 +12,8 @@ import (
 // and whether a person wrote it.
 //
 // Person is whether the review came from an account with write access to the repository rather
-// than from the reviewer's own session of the review App (workflow's DecidesRound), which are the
-// only two kinds of review that decide a round. A person's approval ends the round only once the
-// reviewer has completed it (workflow's reviewRound), since an agent can submit an approval on a
-// person's account and nothing in the review says so. A decision an older daemon wrote holds no
-// Person, and its approval ends the round as every approval did before.
+// than from the reviewer's own session of the review App. A person's approval ends the round
+// only once the reviewer has completed it.
 //
 // ToldStuckHead and ToldStuckState are the daemon's own mark beside it rather than anything the
 // review said: the head and GitHub's merge state an approval of this decision was last reported
@@ -35,14 +32,8 @@ import (
 // round afresh replaces the decision and the mark with it, and the next head the new approval
 // sticks on is told in its turn. Empty until a notice goes out.
 //
-// Refused is the daemon's explanation when a decision row holds no decision:
-// why the daemon set aside a review that would otherwise have decided the round (workflow's
-// refusesRound), which is what the stuck notice of a round nothing decided names
-// (workflow's undecidedReason). It is written only on a row that holds no deciding decision -
-// State empty - so a refusal that follows an approval cannot erase it, and the clear every entry
-// into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
-// no round inherits the refusal of the round before it. The decision column is jsonb, so a row
-// an older daemon wrote simply has none.
+// Refused says why a review was set aside when the round has no decision (State is empty).
+// The stuck notice reads it from the displayed decision; a new round clears it with that decision.
 // DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
 // after a technical handoff, or for the entry sweep to reach its deadline.
 type ReviewDecision struct {
@@ -108,50 +99,6 @@ const (
 	StuckHoldMergeableNull   StuckHold = "mergeable-null"
 	StuckHoldReviewRequested StuckHold = "review-requested"
 )
-
-// ReviewOrder is where a review falls among the pull request's reviews: when it was submitted, then
-// GitHub's review id. The id alone is not enough, since GitHub assigns it when a review is created
-// and a draft keeps it when it is submitted later. SubmittedAt is zero for a review a listener that
-// predates submitted_at carried, one whose time could not be read, and every mark recorded before
-// the field. Among reviews that all carry a time the order does not depend on delivery; with an
-// untimed review in play it is not transitive, so the outcome can depend on the order reviews are
-// delivered in. No stored mark can recover a time it never had. The order decides a round only
-// among reviews that arrive before it ends (workflow's review).
-type ReviewOrder struct {
-	SubmittedAt time.Time
-	ID          int64
-}
-
-// After is whether o was submitted after other. Submission times decide when both reviews have one
-// and they differ; otherwise the ids do, so a review without a time is ordered by id against any
-// other, rather than losing to every review that has one.
-func (o ReviewOrder) After(other ReviewOrder) bool {
-	if !o.SubmittedAt.IsZero() && !other.SubmittedAt.IsZero() && !o.SubmittedAt.Equal(other.SubmittedAt) {
-		return o.SubmittedAt.After(other.SubmittedAt)
-	}
-	return o.ID > other.ID
-}
-
-// DirectReview is the newest review submitted on a pull request itself (PullRequest.DirectReview):
-// its order, the head it is of, and the decision it writes, nil where GitHub dismissed it before
-// its submission arrived.
-type DirectReview struct {
-	Order    ReviewOrder     `json:"order"`
-	Head     string          `json:"head"`
-	Decision *ReviewDecision `json:"decision,omitempty"`
-}
-
-// ReviewerReview holds a reviewer's submission and shared-head fences and the vote the current
-// review round took. A dismissal retires the vote without moving its fences back.
-type ReviewerReview struct {
-	Seen       ReviewOrder            `json:"seen"`
-	Applied    ReviewOrder            `json:"applied"`
-	CopiedHead string                 `json:"copiedHead,omitempty"`
-	Fences     map[string]ReviewOrder `json:"fences,omitempty"`
-	Direct     *DirectReview          `json:"direct,omitempty"`
-	Decision   *ReviewDecision        `json:"decision,omitempty"`
-	Dismissed  bool                   `json:"dismissed,omitempty"`
-}
 
 // A wait lives on the merged pull request, not on its issue. Base can differ from the pull
 // request's base because a merge can move the wait to another branch.

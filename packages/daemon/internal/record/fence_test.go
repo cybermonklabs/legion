@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -172,6 +173,103 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
 		}
 	}
+}
+
+func TestReviewFactWritesAndCascadesRespectThePullRequestFence(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, fenceSeed); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	a, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
+	const rename = `update pull_requests set repo = 'acme/renamed' where number = 1`
+	const remove = `delete from pull_requests where number = 1`
+	const truncate = `truncate pull_request_reviews`
+	for _, tc := range []cascadeWrite{
+		{name: "control: insert B without the row fence", scope: a,
+			prepare: `drop trigger pull_request_reviews_tree_fence on pull_request_reviews`, write: reviewFactRow(2), passes: true},
+		{name: "control: truncate without the truncate fence", scope: a,
+			prepare: reviewFactRow(1) + "; drop trigger pull_request_reviews_truncate_fence on pull_request_reviews", write: truncate, passes: true},
+		{name: "insert A", scope: a, write: reviewFactRow(1), passes: true},
+		{name: "insert B", scope: a, write: reviewFactRow(2), refuser: "pull_request_reviews"},
+		{name: "move a fact from A to B", scope: a, prepare: reviewFactRow(1),
+			write: `update pull_request_reviews set number = 2 where number = 1`, refuser: "pull_request_reviews"},
+		{name: "move a fact from B to A", scope: a, prepare: reviewFactRow(2),
+			write: `update pull_request_reviews set number = 1 where number = 2`, refuser: "pull_request_reviews"},
+		{name: "delete B's fact directly", scope: a, prepare: reviewFactRow(2),
+			write: `delete from pull_request_reviews where number = 2`, refuser: "pull_request_reviews"},
+		{name: "delete A's pull request and cascade to its fact", scope: a, prepare: reviewFactRow(1), write: remove, passes: true},
+		{name: "delete B's pull request", scope: a, prepare: reviewFactRow(2),
+			write: `delete from pull_requests where number = 2`, refuser: "pull_requests"},
+		{name: "rename A under a tree scope", scope: a, prepare: reviewFactRow(1), write: rename, refuser: "pull_request_reviews"},
+		{name: "rename A under the exclusive barrier", scope: exclusive, prepare: reviewFactRow(1), write: rename, passes: true},
+		{name: "truncate under a tree scope", scope: a, prepare: reviewFactRow(1), write: truncate, refuser: "pull_request_reviews"},
+		{name: "truncate under the exclusive barrier", scope: exclusive, prepare: reviewFactRow(1), write: truncate, passes: true},
+	} {
+		if verdict := cascadeVerdict(writeUnder(ctx, st, &tc.scope, tc.prepare, tc.write), tc); verdict != "" {
+			t.Errorf("%s: %s", tc.name, verdict)
+		}
+	}
+}
+
+func TestReviewFactFencesReturnAfterADeepRollback(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	const treeFenceVersion = 20261222035058
+	wayBack, err := migrations.WayBack(treeFenceVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, fenceSeed+"; "+reviewFactRow(1)); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	reviewWayBack, err := migrations.WayBack(migrations.PullRequestReviews)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, strings.ReplaceAll(reviewWayBack, "<PROJECT>", "TEST")); err != nil {
+		t.Fatalf("roll back the project's review facts: %v", err)
+	}
+	for range 2 {
+		// The first call removes the newer schema; the second finds it already absent.
+		if _, err := st.Pool().Exec(ctx, wayBack); err != nil {
+			t.Fatalf("roll back the tree fences: %v", err)
+		}
+	}
+	var tableExists bool
+	var versions int
+	var seen int64
+	if err := st.Pool().QueryRow(ctx, `select to_regclass('pull_request_reviews') is not null,
+		(select count(*) from schema_version where version in ($1, $2)),
+		(select review_seen from pull_requests where repo = 'acme/widgets' and number = 1)`,
+		treeFenceVersion, migrations.PullRequestReviews).Scan(&tableExists, &versions, &seen); err != nil {
+		t.Fatalf("read the schema and pull request after rollback: %v", err)
+	}
+	if tableExists || versions != 0 || seen != 17 {
+		t.Fatalf("after rollback: review table present=%t, migration stamps=%d, saved review=%d; want no table or stamps and review 17",
+			tableExists, versions, seen)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("roll forward tree fences and review facts = %d migrations, %v; want two", applied, err)
+	}
+	if _, err := st.Pool().Exec(ctx, reviewFactRow(1)); err != nil {
+		t.Fatalf("seed the recreated review table: %v", err)
+	}
+	a := treelock.ForTrees("A")
+	const truncate = `truncate pull_request_reviews`
+	for _, write := range []string{reviewFactRow(2), truncate} {
+		if verdict := fenceVerdict(writeUnder(ctx, st, &a, "", write), false); verdict != "" {
+			t.Errorf("after roll-forward, %s: %s", write, verdict)
+		}
+	}
+}
+
+func reviewFactRow(number int) string {
+	return fmt.Sprintf(`insert into pull_request_reviews
+		(repo, number, review_id, author, state, commit_id, body, recorded_at, can_write, dismissed)
+		values ('acme/widgets', %d, 17, 'maintainer', 'approved', 'h', '', now(), true, false)`, number)
 }
 
 func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {

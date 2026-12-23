@@ -1430,11 +1430,10 @@ type PullRequestReview struct {
 	Number int
 	// ID is GitHub's review id, assigned when the review is created: a pending review (a draft)
 	// keeps the id it was created with when it is submitted later. Zero when the listener did not
-	// carry it.
+	// carry it. A submission without an ID cannot become a vote.
 	ID int64
 	// SubmittedAt is when the review was submitted, zero when the listener did not carry it or
-	// carried one that could not be read. Reviews are ordered by it, then by ID
-	// (record.ReviewOrder).
+	// carried one that could not be read. Reviews are ordered by submission time, then by ID.
 	SubmittedAt time.Time
 	State       string
 	CommitID    string
@@ -1458,9 +1457,11 @@ type PullRequestReview struct {
 	// submission time, and nil on every other fact: the review's webhook carries none, and the
 	// decoder never sets it. The route writes the record (record.Store.PutSubmittedReview) in the
 	// transaction that applies this fact. A webhook or kept replay can restore the same provenance
-	// from that row (workflow's attachSubmittedReview). The pull request's ReviewSeen, not the
-	// existence of the submission row, prevents a deciding review from deciding twice.
+	// from that row (workflow's attachSubmittedReview). The review fact is stored by ID, so seeing
+	// the submission again does not create another vote.
 	Submitted *record.SubmittedReview
+	// KeptAt is set only when intake replays a fact it kept before the pull request was recorded.
+	KeptAt time.Time `json:"-"`
 }
 
 func (PullRequestReview) namedIssue() (string, bool) { return "", false }
@@ -1472,13 +1473,6 @@ func (PullRequestReview) namedIssue() (string, bool) { return "", false }
 func (r PullRequestReview) Decides() bool {
 	state := strings.ToLower(r.State)
 	return state == "approved" || state == "changes_requested"
-}
-
-// Order is where the review falls among the pull request's reviews (record.ReviewOrder): when it
-// was submitted, then GitHub's review id. The workflow orders a deciding review against the pull
-// request's newest by it.
-func (r PullRequestReview) Order() record.ReviewOrder {
-	return record.ReviewOrder{SubmittedAt: r.SubmittedAt, ID: r.ID}
 }
 
 // CheckRun is one latest-run identity in a checks settlement.

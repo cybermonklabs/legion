@@ -104,12 +104,13 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 // reviewer's completion): the architect has the one pr-closed-unmerged notice and decides.
 func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testing.T) {
 	t.Parallel()
+	const reviewID = 1
 	reviewer := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim}
 	approved := reviewer
-	approved.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
+	approved.Decision = &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: reviewID, Author: testReviewApp, Body: "ship it"}
 	approvedAndCompleted := approved
 	approvedAndCompleted.HandoffRecord, approvedAndCompleted.HandoffVersion, approvedAndCompleted.Summary = "review-1", 1, "reviewed"
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: reviewID, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}
 	mergeOfAnotherHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headTwo}
@@ -209,7 +210,12 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			if tc.reviewer.Decision != nil {
+				// The seeded approval predates the facts this case delivers.
+				withReviewSubmission(t, pool, engine, approval)
+			}
+			apply := applyFacts(t, pool, engine)
 			for i, fact := range tc.facts {
 				if result := apply(fmt.Sprintf("fact-%d", i), fact); result.Refusal != nil {
 					t.Fatalf("fact %d (%T) was refused: %+v", i, fact, result.Refusal)
@@ -272,7 +278,7 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	}
 
 	back("reviewer-back", claim.RoleReviewer, phase.Reviewing)
-	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)

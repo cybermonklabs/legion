@@ -133,8 +133,10 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a task's join ended, and its step starts", "issue", issue.Key, "tree", issue.Tree, "task", fact.Task,
 		"place", placeWords(w.Place), "role", role, "branch", fact.Branch, "needs", fact.Needs, "conflicts", fact.Conflicts, "unmerged", fact.Unmerged)
+	// The new entry has not started. Recount on the join's scope so an App review of
+	// the previous entry cannot return between clearing the wait and raising the entry.
 	if s.reviewRoundStands() {
-		if err := e.dropDismissedDecisions(ctx, tx, s); err != nil {
+		if err := e.recountAfterAttestation(ctx, tx, before); err != nil {
 			return intake.Result{}, err
 		}
 	}

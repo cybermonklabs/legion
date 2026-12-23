@@ -446,9 +446,15 @@ type Store interface {
 	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
 	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
-	// ClearPullRequestReviewRound clears deciding votes except the named review, if any.
-	// It leaves submission order and direct review history in place.
-	ClearPullRequestReviewRound(ctx context.Context, tx pgx.Tx, repo string, number int, keepReviewID int64) error
+	// SetLinkedReviewDecision writes only the displayed decision of a linked pull request.
+	SetLinkedReviewDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *ReviewDecision) error
+	// UpsertReviewFact records a submission or dismissal and reports whether the fact changed.
+	UpsertReviewFact(ctx context.Context, tx pgx.Tx, fact ReviewFact) (bool, error)
+	// ReviewFacts reads the facts of the named pull requests, with the App submission, if known.
+	ReviewFacts(ctx context.Context, tx pgx.Tx, prs []StepPullRequest) ([]ReviewFact, error)
+	// AdoptLegacyReviewFacts converts the old display and dismissals once, before writing the
+	// first fact or replacing the old display. Start is the effective start of the old round.
+	AdoptLegacyReviewFacts(ctx context.Context, tx pgx.Tx, pr StepPullRequest, decision *ReviewDecision, start time.Time) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
 	// stamps DraftChangedAt with recordedAt, the daemon's clock. It reports a changed flag; an
@@ -458,15 +464,12 @@ type Store interface {
 	// other field: the one write a list read's record calls for (workflow's basePush), which
 	// PutPullRequest refuses.
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error
-	// MovePullRequest writes to as the repository of the row of the pull request number of repo,
-	// repo compared without case, and no other field: the row keeps its key's number and everything
-	// it holds, and what it remembers of its settled heads follows it through their foreign key (on
-	// update cascade, migration 20261204192929). A pull request the record holds no row of moves
-	// nothing.
+	// MovePullRequest changes the stored repository of the pull request, matched without case.
+	// Its settled heads and review facts follow the key; its runs and App submissions keep the
+	// new repository too. A pull request the record does not hold moves nothing.
 	MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error
-	// DeletePullRequest deletes the row of the pull request number of repo, the table's key, and
-	// what it remembers of its settled heads with it; a pull request the record holds no row of
-	// deletes nothing.
+	// DeletePullRequest deletes the pull request and its settled heads and review facts.
+	// A pull request the record does not hold deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
 	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
 	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
@@ -1275,8 +1278,8 @@ type Store interface {
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error
-	// SetReviewRoundStart sets the clock for a new round, not the clock for its worker or waits.
-	SetReviewRoundStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) error
+	// SetReviewRoundStart sets the start and held approval of a new round, not its wait's clock.
+	SetReviewRoundStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time, held HeldReviewApproval) error
 	// WaitForJoin writes that the step at a running task's place waits for the join of its task's
 	// needs, since at, and answers the attempt of that join, one more than the task's last.
 	WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error)

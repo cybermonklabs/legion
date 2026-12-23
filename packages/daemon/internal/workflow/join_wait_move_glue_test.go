@@ -15,7 +15,7 @@ import (
 
 // joinWaitReviewersOwn is the reviewer's own review of pr, task's pull request, at head: the review
 // App's review with the daemon's record of submitting it for the reviewer's claim on task
-// (reviewersClaim), naming no entry (submittedAt), as the review submission route applies it.
+// (reviewersClaim) at its current entry.
 func joinWaitReviewersOwn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, pr record.PullRequest, id int64, state, head string) intake.PullRequestReview {
 	t.Helper()
 	var reviewer claim.Token
@@ -28,5 +28,6 @@ func joinWaitReviewersOwn(t *testing.T, pool *pgxpool.Pool, engine *Engine, key,
 		t.Fatalf("setup: task %s of %s records no reviewer's claim", task, key)
 	}
 	return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: id, SubmittedAt: stepClock.Add(time.Duration(id) * time.Minute),
-		State: state, CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "review " + state, Submitted: submittedAt(reviewer, head, 0)}
+		State: state, CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "review " + state,
+		Submitted: submittedAt(reviewer, head, currentFixtureReviewEntry)}
 }

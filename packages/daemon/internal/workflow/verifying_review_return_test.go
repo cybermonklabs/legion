@@ -45,7 +45,7 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 			}
 			startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 
-			rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+			rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
 			mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
 
@@ -129,7 +129,7 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	}
 	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
-	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
 	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
 	a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]
@@ -239,7 +239,7 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 			report.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer).Entry.Entry
 			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
 			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
+				Repo: waitRepo, Number: 45, ID: 1, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true,
 			}))
 			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
@@ -316,7 +316,7 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
 			before := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 			mustTake(t, "the request for changes at r's second step", apply("r-rejected", intake.PullRequestReview{
-				Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+				Repo: waitRepo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review.",
 			}))
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
@@ -522,7 +522,7 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 			if verifying && issueRecord(t, f.pool, f.issue.Key).OwnState != record.IssueVerifying {
 				t.Fatalf("premise: the issue's own state = %q, want verifying", issueRecord(t, f.pool, f.issue.Key).OwnState)
 			}
-			mustTake(t, "the rejection of A", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+			mustTake(t, "the rejection of A", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1,
 				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
 			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 			a, c := tasks["a"], tasks["c"]

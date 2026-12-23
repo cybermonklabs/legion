@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -34,10 +35,9 @@ func TestAnotherReviewerCannotClearChangeRequest(t *testing.T) {
 			names := []string{"request changes", "approve", "dismiss approval"}
 			for _, idx := range tc.order {
 				mustTake(t, names[idx], apply(names[idx], events[idx]))
-				if idx == 1 && tc.order[0] != 2 {
-					row := storedPullRequest(t, pool, linked.Repo, linked.Number)
-					if vote := row.ReviewerReviews[approval.Author].Decision; vote == nil || vote.ReviewID != approval.ID {
-						t.Fatalf("approval did not reach the fold: vote = %+v, want review %d", vote, approval.ID)
+				if idx == 1 {
+					if fact := mustStoreReview(t, pool, approval); fact.Dismissed != (tc.order[0] == 2) || !fact.CanWrite {
+						t.Fatalf("runner-up approval = %+v, want write access and dismissal only in the dismissal-first order", fact)
 					}
 				}
 			}
@@ -108,17 +108,69 @@ func TestApprovalsOnDifferentHeadsStayIndependent(t *testing.T) {
 	}
 }
 
+func TestAnOldSharedReviewFenceDoesNotOwnAnotherAuthorsRequest(t *testing.T) {
+	t.Parallel()
+	for _, copied := range []bool{false, true} {
+		name := "direct approval"
+		if copied {
+			name = "copied approval"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, _, base, pool := dismissalFixture(t, false, false)
+			own := storedPullRequest(t, pool, base.Repo, base.Number)
+			at := base.SubmittedAt.Add(time.Minute)
+			legacy := &record.ReviewDecision{State: "approved", Head: headOne, Person: true, ReviewID: 200}
+			execSQL(t, pool, `update pull_requests set review_applied = 200, review_applied_at = $3, review_applied_head = $4
+				where lower(repo) = lower($1) and number = $2`, own.Repo, own.Number, at, headOne)
+			if copied {
+				source := seedDismissalLink(t, pool, own.Repo)
+				execSQL(t, pool, `update pull_requests set review_seen = 200, review_seen_at = $3,
+					review_applied = 200, review_applied_at = $3, review_applied_head = $4,
+					review_decision = jsonb_build_object('reviewId', 200, 'state', 'approved', 'person', true, 'head', $4::text)
+					where lower(repo) = lower($1) and number = $2`, source.Repo, source.Number, at, headOne)
+			} else {
+				execSQL(t, pool, `update pull_requests set review_seen = 200, review_seen_at = $3
+					where lower(repo) = lower($1) and number = $2`, own.Repo, own.Number, at)
+			}
+			seedPhase(t, pool, record.PhaseRow{Issue: own.Issue, Role: claim.RoleReviewer, Decision: legacy})
+			apply := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			request := writerReview(base, own.Number, 100, headOne, 0)
+			request.State = "changes_requested"
+			mustTake(t, "the earlier request arrives", apply("earlier-request", request))
+			mustStoreReview(t, pool, request)
+			if got, want := decisionWords(reviewerDecision(t, pool)), "changes_requested/100@"+headOne; got != want {
+				t.Errorf("reviewer's decision = %s, want %s: the shared fence cannot name the author of the request", got, want)
+			}
+		})
+	}
+}
+
 func TestApprovalDoesNotClearAnUnattributedChangeRequest(t *testing.T) {
 	t.Parallel()
-	_, _, base, pool := dismissalFixture(t, false, false)
-	pr := storedPullRequest(t, pool, base.Repo, base.Number)
-	seedPhase(t, pool, record.PhaseRow{Issue: pr.Issue, Role: claim.RoleReviewer,
-		Decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, ReviewID: 100, Person: true}})
-	apply := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	pool := migratedPool(t)
+	seedReviewOf(t, pool, headOne, "green")
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	root := reviewRoot()
+	// A held round counts votes without settling on the old request.
+	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
+	if got := issuePhase(t, pool); got != phase.Held {
+		t.Fatalf("setup: issue phase = %s, want held from reviewing", got)
+	}
+	row := phaseRowOf(t, pool, claim.RoleReviewer)
+	row.Decision = &record.ReviewDecision{State: "changes_requested", Head: headOne, ReviewID: 100, Person: true}
+	seedPhase(t, pool, row)
+	base := intake.PullRequestReview{Repo: root.Repo, Number: 42, State: "approved",
+		Author: "maintainer", SubmittedAt: engine.now()}
+	apply := applyFactsRaw(t, pool, engine)
 	approval := writerReview(base, base.Number, 200, headOne, time.Minute)
 	approval.Author = "another-maintainer"
 	mustTake(t, "approve", apply("approve", approval))
 	if got, want := decisionWords(reviewerDecision(t, pool)), "changes_requested/100@"+headOne; got != want {
 		t.Errorf("reviewer's decision = %s, want %s", got, want)
+	}
+	legacy := writerReview(base, base.Number, 100, headOne, 0)
+	mustTake(t, "dismiss the legacy request", apply("dismiss-legacy", dismissalOf(legacy)))
+	if got, want := decisionWords(reviewerDecision(t, pool)), "approved/200@"+headOne; got != want {
+		t.Errorf("reviewer's decision after the exact dismissal = %s, want %s", got, want)
 	}
 }

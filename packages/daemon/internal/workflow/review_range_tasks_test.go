@@ -198,7 +198,7 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 // decides records the reviewer's own review of the entry of task's review step that stands, of
 // state at head, as the engine's review of it records it (Engine.review) on the reviewer's row
 // where task stands (phaseRowOn): the round's decision, at the head the daemon recorded with it
-// (reviewHead), and that head as the commit the review read, which a review of the entry that
+// in the App submission, and that head as the commit the review read, which a review of the entry that
 // stands moves (reviewedCommitStays). The review's handler then moves the task on its decision,
 // which the next startsAt of the test makes.
 func (r *rangeRig) decides(task, state, head string) {
@@ -231,7 +231,7 @@ func (r *rangeRig) decides(task, state, head string) {
 		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 		r.t.Fatal(err)
 	}
-	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
+	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: review.Submitted.Head}
 	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
 		r.t.Fatal(err)
 	}

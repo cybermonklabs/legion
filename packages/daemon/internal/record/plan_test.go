@@ -242,9 +242,12 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	tasks[0].Task, steps[0].Task, steps[1].Task = "c", "c", "c"
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
+	tasks[0].ReviewRoundStartedAt = new(planGivenAt.Add(time.Hour))
+	tasks[0].ReviewRoundHeld = HeldReviewApproval{Author: "maintainer", Head: "carried-head"}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
+		must(t, NewStore().SetReviewRoundStart(ctx, tx, planIssue, 1, "c", *tasks[0].ReviewRoundStartedAt, tasks[0].ReviewRoundHeld))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
 	})
 
@@ -253,6 +256,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	freshTask := tasks[0]
 	freshTask.Generation, freshTask.State, freshTask.Place = 2, TaskWaiting, TaskPlace{}
 	freshTask.Counts = ReturnCounts{}
+	freshTask.ReviewRoundStartedAt, freshTask.ReviewRoundHeld = nil, HeldReviewApproval{}
 	var freshSteps []PlanStep
 	for _, step := range steps {
 		step.Generation = 2
@@ -270,17 +274,19 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 }
 
 // A hand-over that carries its orphan's run (CarryPlan with carried true) carries where each task
-// stands: its state, its place and its counts, so the orphan goes on at the step it stood at. An
-// issue that ran before the release has no plan rows, and the carry writes none for it: it goes on
-// as today.
+// stands, including its review round's start and held approval, so the orphan goes on at the step
+// it stood at. An issue that ran before the release has no plan rows, and the carry writes none.
 func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
+	tasks[0].ReviewRoundStartedAt = new(planGivenAt.Add(time.Hour))
+	tasks[0].ReviewRoundHeld = HeldReviewApproval{Author: "maintainer", Head: "carried-head"}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
+		must(t, NewStore().SetReviewRoundStart(ctx, tx, planIssue, 1, "a", *tasks[0].ReviewRoundStartedAt, tasks[0].ReviewRoundHeld))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
 		must(t, NewStore().CarryPlan(ctx, tx, "LEGION-OLD", 1, 2, true))
 	})
@@ -300,6 +306,12 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 		}
 		if got := readPlan(t, tx, "LEGION-OLD", 2); got != nil {
 			t.Fatalf("the carry of an issue with no plan rows wrote %#v, want nothing", got)
+		}
+		at := planGivenAt.Add(2 * time.Hour)
+		must(t, NewStore().SetReviewRoundStart(ctx, tx, planIssue, 2, "a", at, HeldReviewApproval{}))
+		got := taskOf(t, tx, planIssue, 2, "a")
+		if got.ReviewRoundStartedAt == nil || !got.ReviewRoundStartedAt.Equal(at) || got.ReviewRoundHeld != (HeldReviewApproval{}) {
+			t.Errorf("round after a new start = %v, %+v; want %v and no held approval", got.ReviewRoundStartedAt, got.ReviewRoundHeld, at)
 		}
 	})
 }

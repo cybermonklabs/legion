@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -238,11 +239,34 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			pool, _, apply, root := reviewingWithLink(t)
 			mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 			mustSpend(t, moved.name, apply("moved", moved.fact))
-			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", moved.name+" of "+linkedPR)
+			pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+			if pr.ReviewDecision != nil && classify.ApprovalStands(*pr, pr.ReviewDecision.Head) {
+				t.Fatalf("after %s, the linked approval still stands: %+v", moved.name, pr.ReviewDecision)
+			}
+			mustStoreReview(t, pool, approveLinked)
 			mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
 			stillOpen(t, pool, root.Key, phase.Reviewing, "approval of own after push to linked")
 		})
 	}
+
+	t.Run("an approval counts again on return to the reviewed head", func(t *testing.T) {
+		t.Parallel()
+		pool, _, apply, root := reviewingWithLink(t)
+		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+		mustSpend(t, "push before synchronize", apply("push-away", intake.Push{Repo: deployLink.Repo, Branch: "fix/deploy",
+			Before: reviewLinkedHead, After: reviewLinkedHeadNext, Pusher: "a-writer", Sender: "a-writer"}))
+		sync := func(id, before, after string, at time.Time) {
+			t.Helper()
+			mustSpend(t, id, apply(id, intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
+				Before: before, HeadSHA: after, Sender: "a-writer", UpdatedAt: at}))
+		}
+		sync("synchronize away", reviewLinkedHead, reviewLinkedHeadNext, linkedAt.Add(time.Hour))
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "after leaving the approved head")
+		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
+		stillOpen(t, pool, root.Key, phase.Reviewing, "approval of own while the linked head differs")
+		sync("synchronize back", reviewLinkedHeadNext, reviewLinkedHead, linkedAt.Add(2*time.Hour))
+		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "after returning to the approved head")
+	})
 
 	t.Run("a head two pull requests share is one review of each", func(t *testing.T) {
 		t.Parallel()

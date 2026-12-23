@@ -101,13 +101,10 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
-	// ClearReviewRoundVotes retires the active votes at a new review step.
-	ClearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// ClearRejoinedReviewRoundVotes retains the vote for the person's approval carried into a rejoin.
-	ClearRejoinedReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// DropDismissedDecisions clears each decision of task's review round whose review GitHub
-	// dismissed, once the task's step leaves the attestation wait that kept it.
-	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// StartReviewRound records a new round. A rejoin can keep a person's approval.
+	StartReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rejoin bool) error
+	// RecountAfterAttestation updates the task's review decisions once its attestation wait ends.
+	RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.

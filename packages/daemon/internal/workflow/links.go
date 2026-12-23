@@ -90,6 +90,9 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		if err := e.linkRemoved(ctx, tx, *holder, link); err != nil {
 			return false, err
 		}
+		if err := e.recountLinkedReviewRound(ctx, tx, *holder); err != nil {
+			return false, err
+		}
 		name := prName(link.Repo, link.Number)
 		e.logOnCommit(ctx, "workflow: a link of an issue to a pull request moved to another issue", "from", holder.Key, "to", issue.Key, "pullRequest", name)
 		if _, err := e.judgeMergeWait(ctx, tx, holder.Key, nil, fmt.Sprintf("its link of %s moved to %s", name, issue.Key)); err != nil {
@@ -100,6 +103,9 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		if err := e.linkAdded(ctx, tx, issue, link, queueReads); err != nil {
 			return false, err
 		}
+	}
+	if err := e.recountLinkedReviewRound(ctx, tx, issue); err != nil {
+		return false, err
 	}
 	if queueReads {
 		// Decision 8: an unserved or unreadable link is read again at each change of the issue's

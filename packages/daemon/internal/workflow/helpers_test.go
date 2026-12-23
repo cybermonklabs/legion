@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -65,14 +68,13 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-// reviewerSubmitted is the daemon's record of a review submitted at head for LEGION-208's
-// reviewer, the claim the shared fixtures start it under (reviewClaim), as the review submission
-// route applies it (intake.PullRequestReview.Submitted): the reviewer's own review. It names no
-// entry, so it decides its round and moves no commit the reviewer read
-// (record.PhaseRow.ReviewedHead): a fixture whose proof reads that commit gives its review a record
-// with roundSubmitted.
+// currentFixtureReviewEntry asks the fixture to use the standing reviewer's entry.
+const currentFixtureReviewEntry = -1
+
+// reviewerSubmitted describes an App review by the shared reviewer's claim at its current entry.
+// Use submittedAt for an explicit entry, including zero to test a missing entry.
 func reviewerSubmitted(head string) *record.SubmittedReview {
-	return submittedAt(reviewClaim, head, 0)
+	return submittedAt(reviewClaim, head, currentFixtureReviewEntry)
 }
 
 // submittedAt is the daemon's record of a review submitted at head for by while by served entry.
@@ -96,6 +98,86 @@ func submittedBy(author, head string) *record.SubmittedReview {
 		return reviewerSubmitted(head)
 	}
 	return nil
+}
+
+// withReviewSubmission records the provenance ordinarily written by the App's submit route.
+// Tests that deliver webhooks with no inline submission are left untouched.
+func withReviewSubmission(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.Fact) intake.Fact {
+	t.Helper()
+	review, ok := fact.(intake.PullRequestReview)
+	if !ok || review.Submitted == nil || !review.Decides() {
+		return fact
+	}
+	ctx := t.Context()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		pr, err := engine.pullRequest(ctx, tx, review.Repo, review.Number)
+		if err != nil || pr == nil {
+			return err
+		}
+		submitted := *review.Submitted
+		if review.ID == 0 {
+			// Old fixtures omitted the GitHub ID for an otherwise ordinary App submission.
+			// Give each one a fresh ID without colliding with explicitly numbered reviews.
+			if err := tx.QueryRow(ctx, `select greatest(coalesce(max(review_id), 0), 1000000000000) + 1
+				from submitted_reviews where lower(repo) = lower($1)`, pr.Repo).Scan(&review.ID); err != nil {
+				return err
+			}
+		}
+		records := record.NewStore()
+		recorded, err := records.SubmittedReviewOf(ctx, tx, pr.Repo, review.ID)
+		if err != nil {
+			return err
+		}
+		if recorded != nil {
+			review.Submitted = nil // A redelivery gets its provenance from the stored submission.
+			return nil
+		}
+		if submitted.Entry == currentFixtureReviewEntry {
+			scope, found, err := engine.issueOfPullRequest(ctx, tx, *pr)
+			if err != nil || !found {
+				return err
+			}
+			entry, err := engine.entryRunOn(ctx, tx, scope.issue, scope.walk, claim.RoleReviewer)
+			if err != nil {
+				return err
+			}
+			submitted.Entry = entry.Entry.Entry
+			if place, placed := scope.walk.runPlace(claim.RoleReviewer); placed && submitted.Entry == 0 {
+				// Some fixtures pre-open the run but do not deliver a worker task. Give
+				// that run an entry without opening another run or giving it a task.
+				tag, err := tx.Exec(ctx, `update step_starts
+					set entry = (select coalesce(max(entry), 0) + 1 from step_starts where issue = $1 and role = 'reviewer')
+					where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5
+						and role = 'reviewer' and run = 'open' and entry = 0`,
+					pr.Issue, int64(scope.issue.Generation), place.Task, place.Kind, place.Place)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 0 {
+					entry, err := engine.entryRunOn(ctx, tx, scope.issue, scope.walk, claim.RoleReviewer)
+					if err != nil {
+						return err
+					}
+					submitted.Entry = entry.Entry.Entry
+				}
+			}
+		}
+		review.Submitted = &submitted
+		if submitted.Claim == "" || !reviewround.IsHead(submitted.Head) {
+			// Negative controls can carry provenance that the submit route cannot store.
+			return nil
+		}
+		event := record.ReviewApprove
+		if review.State == "changes_requested" {
+			event = record.ReviewRequestChanges
+		}
+		submitted.Request = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%d", strings.ToLower(pr.Repo), review.ID))))
+		submitted.Issue, submitted.Repo, submitted.Number = pr.Issue, pr.Repo, pr.Number
+		submitted.Event, submitted.ReviewID = event, review.ID
+		submitted.SubmittedAt, submitted.RecordedAt = review.SubmittedAt, engine.now()
+		return records.PutSubmittedReview(ctx, tx, submitted)
+	})
+	return review
 }
 
 // mergingEngine is an engine of a gated project with a fixed clock, which the tests that drive an
@@ -146,6 +228,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
+		fact = withReviewSubmission(t, pool, engine, fact)
 		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)

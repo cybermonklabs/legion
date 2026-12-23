@@ -513,7 +513,7 @@ func TestReviewRejectionAndCompletionKeepTheReportInEitherOrder(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			pr := f.pulls["c"]
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested",
 				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true,
 				Body: "Full rejection body.\nKeep the second paragraph."}
 			apply := applyFactsRaw(t, f.pool, f.engine)
@@ -576,7 +576,7 @@ func TestAMultiInputReviewCompletedBeforeItsRejectionRequestsAndAcceptsClarifica
 		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
 	mustTake(t, "the undecided completed read", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
 	pr := f.pulls["c"]
-	event := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c",
+	event := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c",
 		Author: "maintainer", AuthorCanWrite: true, Body: "A failed. B passed."}
 	mustTake(t, "the later multi-input rejection", applyFactsRaw(t, f.pool, f.engine)("rejected", event))
 	messages := attestationMessages(t, f.pool, f.issue.Key)
@@ -1518,7 +1518,7 @@ func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	seedPR(t, f.pool, merged)
 	reviewers := len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c"))
 	pr := f.pulls["c"]
-	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested",
 		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
 	mustTake(t, "the rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
 	tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
@@ -1802,7 +1802,7 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	seedPR(t, f.pool, merged)
 	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
 	pr := f.pulls["c"]
-	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+	rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested",
 		CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}
 	mustTake(t, "the joined rejection of merged work", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -1854,7 +1854,7 @@ func TestAnOwnReviewRejectionOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
 			})
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
-			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested",
 				CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "C fails."}
 			mustTake(t, "the rejection of C's own review", applyFactsRaw(t, f.pool, f.engine)("rejection", rejection))
 			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]

@@ -65,17 +65,13 @@ func TestRedTeam3AKeptApprovalYieldsToItsAuthorsNewerRequest(t *testing.T) {
 			newer := r.review(tc.id, "head-c", "changes_requested", "No, not yet.")
 			mustTake(t, "the maintainer's newer request", r.apply(fmt.Sprintf("review-%d", tc.id), newer))
 			got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision)
-			pull := f.pulls["c"]
-			vote := storedPullRequest(t, f.pool, pull.Repo, pull.Number).ReviewerReviews["maintainer"]
+			fact := mustStoreReview(t, f.pool, newer)
 			want := fmt.Sprintf("changes_requested/%d@head-c", tc.id)
 			if tc.id == 5 {
 				want = "none"
-				if !vote.Dismissed {
-					t.Errorf("the earlier-round request did not retire the old approval: %+v", vote)
-				}
 			}
-			if got != want || vote.Seen.ID != tc.id {
-				t.Errorf("after review %d C's row holds %s and the latest review seen is %d; want %s with review %d seen", tc.id, got, vote.Seen.ID, want, tc.id)
+			if got != want || fact.Dismissed {
+				t.Errorf("after review %d C's row holds %s and the stored request is %+v; want %s with an undismissed request", tc.id, got, fact, want)
 			}
 		})
 	}
@@ -388,9 +384,13 @@ func TestR4ACarriedRunKeepsItsReviewRoundClock(t *testing.T) {
 				if carried.StepWait != record.StepWaitJoin || carried.Place != c.Place {
 					t.Fatalf("setup: the carry left C at %+v waiting %q; want it where it stood, waiting for its join", carried.Place, carried.StepWait)
 				}
-				t.Logf("carried round start %v (before carry %v); wait start %v", carried.ReviewRoundStartedAt, c.ReviewRoundStartedAt, carried.StepWaitSince)
+				if c.ReviewRoundStartedAt == nil || carried.ReviewRoundStartedAt == nil || !carried.ReviewRoundStartedAt.Equal(*c.ReviewRoundStartedAt) {
+					t.Fatalf("carried round start = %v, want the original start %v, not the wait start %v",
+						carried.ReviewRoundStartedAt, c.ReviewRoundStartedAt, carried.StepWaitSince)
+				}
 			}
 			mustTake(t, "the approval after the requeue", r.apply("review-5", approval))
+			mustStoreReview(t, f.pool, approval)
 			got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision)
 			t.Logf("C's row holds %s", got)
 			if got != "approved/5@head-c" {
@@ -428,11 +428,9 @@ func TestR4KeptApprovalAndItsAuthorsNewerApproval(t *testing.T) {
 				mustTake(t, "the maintainer's second approval", r.apply("review-5", again))
 			}
 			got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision)
-			pull := f.pulls["c"]
-			vote := storedPullRequest(t, f.pool, pull.Repo, pull.Number).ReviewerReviews["maintainer"]
-			t.Logf("C's row holds %s; maintainer's vote %s dismissed=%t seen=%d", got, decisionWords(vote.Decision), vote.Dismissed, vote.Seen.ID)
-			if got != "approved/5@head-c" || decisionWords(vote.Decision) != got || vote.Dismissed || vote.Seen.ID != 5 {
-				t.Errorf("after the second approval C's row holds %s and the maintainer's vote is %+v; want approved/5@head-c with review 5 seen", got, vote)
+			fact := mustStoreReview(t, f.pool, again)
+			if got != "approved/5@head-c" || fact.Dismissed {
+				t.Errorf("after the second approval C's row holds %s and the stored approval is %+v; want approved/5@head-c with an undismissed review 5", got, fact)
 			}
 		})
 	}

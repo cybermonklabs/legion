@@ -51,35 +51,48 @@ func TestReviewVotesDoNotCrossRoundBoundaries(t *testing.T) {
 					Author: login, AuthorCanWrite: true, Body: "Review the widget.", SubmittedAt: at}
 			}
 			apply := applyFacts(t, pool, engine)
+			first := fact(1, "changes_requested", "first-reviewer", raised.Add(2*time.Minute))
+			implementationApproval := fact(4, "approved", "first-reviewer", raised.Add(32*time.Minute))
+			engine.cfg.Clock = func() time.Time { return raised.Add(35 * time.Minute) }
 			if tc.push {
 				mustTake(t, "another approval", apply("another approval", fact(3, "approved", "third-reviewer", raised.Add(time.Minute))))
 			}
 			if tc.request {
-				mustTake(t, "round-one request", apply("round-one request", fact(1, "changes_requested", "first-reviewer", raised.Add(2*time.Minute))))
+				mustTake(t, "round-one request", apply("round-one request", first))
 			}
 			if tc.sameAuthorApproves {
-				mustTake(t, "first reviewer approves", apply("first reviewer approves", fact(4, "approved", "first-reviewer", raised.Add(90*time.Minute))))
+				mustTake(t, "first reviewer approves", apply("first reviewer approves", implementationApproval))
 			}
-			var linked *record.PullRequest
+			var linked intake.PullRequestReview
 			if tc.request {
-				link := seedDismissalLink(t, pool, own.Repo)
-				linked = storedPullRequest(t, pool, link.Repo, link.Number)
-				order := record.ReviewOrder{ID: 10, SubmittedAt: raised}
-				linked.ReviewerReviews = map[string]record.ReviewerReview{"first-reviewer": {
-					Seen: order, Applied: order, Direct: &record.DirectReview{Order: order, Head: linked.HeadSHA}, Dismissed: true,
-				}}
-				seedPR(t, pool, *linked)
+				pr := seedDismissalLink(t, pool, own.Repo)
+				linked = fact(10, "approved", "first-reviewer", raised)
+				linked.Number, linked.CommitID = pr.Number, pr.HeadSHA
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := record.NewStore().UpsertReviewFact(t.Context(), tx, record.ReviewFact{Repo: linked.Repo, Number: linked.Number,
+						ReviewID: linked.ID, Author: linked.Author, State: linked.State, Head: linked.CommitID, CanWrite: true,
+						SubmittedAt: linked.SubmittedAt, RecordedAt: raised, Dismissed: true})
+					return err
+				})
+				if d := storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision; d != nil {
+					t.Fatalf("setup: the linked pull request must have no displayed decision before the round starts; got %+v", d)
+				}
 			}
+			engine.cfg.Clock = func() time.Time { return stepClock }
 			taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(2), record.StepWaitAgent)
-			if linked != nil {
-				old := storedPullRequest(t, pool, own.Repo, own.Number).ReviewerReviews["first-reviewer"]
-				if old.Seen.ID == 0 || old.Decision != nil || old.Dismissed {
-					t.Errorf("own pull request's vote after reset = %+v; want order without a vote", old)
+			if tc.request {
+				if old := mustStoreReview(t, pool, first); old.Dismissed {
+					t.Errorf("starting a new round changed the earlier own request: %+v", old)
 				}
-				fenced := storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewerReviews["first-reviewer"]
-				if fenced.Seen.ID != 10 || fenced.Applied.ID != 10 || fenced.Direct == nil || fenced.Decision != nil || fenced.Dismissed {
-					t.Errorf("linked pull request's vote after reset = %+v; want order and direct review without a vote or dismissal", fenced)
+				if tc.sameAuthorApproves {
+					mustStoreReview(t, pool, implementationApproval)
+				}
+				if old := mustStoreReview(t, pool, linked); !old.Dismissed || old.Head != linked.CommitID {
+					t.Errorf("starting a new round changed the linked approval's reviewed head or dismissal: %+v", old)
+				}
+				if d := storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision; d != nil {
+					t.Errorf("starting a new round restored the dismissed linked approval: %+v", d)
 				}
 			}
 			want := "none"
@@ -187,27 +200,54 @@ func TestReviewVoteDismissedByAnOlderDaemon(t *testing.T) {
 	linked := seedReviewerVoteLink(t, pool, base.Repo, true, base.SubmittedAt.Add(-time.Hour))
 	apply := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	approved := writerReview(base, linked.Number, 200, linkedOldHead, time.Minute)
-	mustTake(t, "approval", apply("approval", approved))
-	row := storedPullRequest(t, pool, linked.Repo, linked.Number)
-	row.DismissedReviewIDs = []int64{200}
-	row.ReviewDecision = nil
-	seedPR(t, pool, *row)
+	// The older daemon removed the displayed approval and kept its dismissal ID.
+	execSQL(t, pool, `update pull_requests set review_decision = null, dismissed_review_ids = array[200]::bigint[]
+		where lower(repo) = lower($1) and number = $2`, linked.Repo, linked.Number)
 	other := writerReview(base, linked.Number, 100, linkedOldHead, 0)
 	other.Author = "another-maintainer"
 	mustTake(t, "other approval", apply("other approval", other))
 	if got, want := decisionWords(storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision), "approved/100@"+linkedOldHead; got != want {
 		t.Errorf("linked pull request's decision = %s, want %s after the older daemon dismissed review 200", got, want)
 	}
+	// Upgrade must have adopted that ID before the older approval is redelivered.
+	mustTake(t, "the dismissed approval is redelivered", apply("approval-redelivered", approved))
+	if got := mustStoreReview(t, pool, approved); !got.Dismissed {
+		t.Errorf("the older daemon's dismissal is missing from review 200: %+v", got)
+	}
+	if got, want := decisionWords(storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision), "approved/100@"+linkedOldHead; got != want {
+		t.Errorf("redelivering review 200 changed the linked decision to %s, want %s", got, want)
+	}
 }
 
 func TestPerReviewerVoteIsPullRequestNews(t *testing.T) {
 	t.Parallel()
-	before := record.PullRequest{HeadSHA: headOne, ReviewSeen: record.ReviewOrder{ID: 200}}
-	after := before
-	after.ReviewerReviews = map[string]record.ReviewerReview{
-		"a-writer": {Seen: record.ReviewOrder{ID: 100}, Decision: &record.ReviewDecision{State: "changes_requested", ReviewID: 100, Head: headOne}},
+	_, _, base, pool := dismissalFixture(t, false, false)
+	linked := seedReviewerVoteLink(t, pool, base.Repo, true, base.SubmittedAt.Add(-time.Hour))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	at := issueRecord(t, pool, linked.Issue).MovedAt.Add(time.Minute)
+	engine.cfg.Clock = func() time.Time { return at }
+	apply := githubFacts(t, pool, engine)
+	newer := writerReview(base, linked.Number, 200, linkedOldHead, time.Minute)
+	apply("newer approval", newer)
+	before := issueRecord(t, pool, linked.Issue).MovedAt
+	if !before.Equal(at) {
+		t.Fatalf("setting up the newer approval marked the issue at %v, want %v", before, at)
 	}
-	if pullRequestNews(before, before) || !pullRequestNews(before, after) {
-		t.Fatal("a review that leaves the aggregate submission mark unchanged must still be news")
+	at = at.Add(time.Minute)
+	older := writerReview(base, linked.Number, 100, linkedOldHead, 0)
+	older.Author = "another-maintainer"
+	apply("older approval by another writer", older)
+	mustStoreReview(t, pool, older)
+	if got := decisionWords(storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision); got != "approved/200@"+linkedOldHead {
+		t.Fatalf("the runner-up changed the linked decision to %s, want approval 200 still selected", got)
+	}
+	moved := issueRecord(t, pool, linked.Issue).MovedAt
+	if !moved.Equal(at) {
+		t.Fatalf("adding the runner-up marked the issue at %v, want %v", moved, at)
+	}
+	at = at.Add(time.Minute)
+	apply("same older approval under a new delivery id", older)
+	if got := issueRecord(t, pool, linked.Issue).MovedAt; !got.Equal(moved) {
+		t.Errorf("redelivering the runner-up marked the issue at %v, want it to stay at %v", got, moved)
 	}
 }

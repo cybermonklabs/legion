@@ -46,6 +46,34 @@ func dismissalOf(review intake.PullRequestReview) intake.PullRequestReview {
 	return review
 }
 
+// storedReviewFacts reads committed review facts for one pull request, before any round selection.
+func storedReviewFacts(t *testing.T, pool *pgxpool.Pool, repo string, number int) []record.ReviewFact {
+	t.Helper()
+	var facts []record.ReviewFact
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		facts, err = record.NewStore().ReviewFacts(t.Context(), tx, []record.StepPullRequest{{Repo: repo, Number: number}})
+		return err
+	})
+	return facts
+}
+
+func mustStoreReview(t *testing.T, pool *pgxpool.Pool, review intake.PullRequestReview) record.ReviewFact {
+	t.Helper()
+	facts := storedReviewFacts(t, pool, review.Repo, review.Number)
+	for _, fact := range facts {
+		if fact.ReviewID != review.ID {
+			continue
+		}
+		if fact.Author != strings.ToLower(review.Author) || fact.State != review.State || !fact.SubmittedAt.Equal(review.SubmittedAt) {
+			t.Fatalf("%s#%d review %d = %+v, want %s by %s submitted at %s",
+				review.Repo, review.Number, review.ID, fact, review.State, review.Author, review.SubmittedAt)
+		}
+		return fact
+	}
+	t.Fatalf("%s#%d review %d is missing from %+v", review.Repo, review.Number, review.ID, facts)
+	return record.ReviewFact{}
+}
+
 // decisionWords is d as state/review id@head, "none" for no decision.
 func decisionWords(d *record.ReviewDecision) string {
 	if d == nil || d.State == "" {
@@ -143,14 +171,18 @@ func TestAReopenAtTheKeptReviewsHeadAppliesIt(t *testing.T) {
 // Linked #43 and #44 share one branch at headOne, beside own #42. Y approves #42 at headOne (300)
 // and decides both; X approves #43 at headTwo (100) and Z #44 at headTwo (200), each held back; GitHub
 // dismisses Z. The branch is pushed to headTwo, and each of #43 and #44 is closed and reopened at
-// headTwo, the push before or after those. #43 ends with X's approval and #44 with no decision, and
-// each takes its own kept review's order.
+// headTwo, the push before or after those. Each keeps its own fact. A ready #44's dismissal
+// prevents the same author's earlier review from counting on #43; a draft #44 supplies no copy.
 func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		pushFirst bool
-	}{{"push-before-lifecycle", true}, {"push-after-lifecycle", false}} {
+		draft     bool
+	}{
+		{"push-before-lifecycle", true, false}, {"push-after-lifecycle", false, false},
+		{"draft-push-before-lifecycle", true, true}, {"draft-push-after-lifecycle", false, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			apply, _, base, pool := dismissalFixture(t, false, false)
@@ -160,6 +192,13 @@ func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) 
 			second := *storedPullRequest(t, pool, base.Repo, 44)
 			second.Branch, second.Base = first.Branch, "release"
 			seedPR(t, pool, second)
+			if tc.draft {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					at := base.SubmittedAt.Add(-time.Minute)
+					_, err := record.NewStore().SetPullRequestDraft(t.Context(), tx, second.Repo, second.Number, true, at, at)
+					return err
+				})
+			}
 			raw := applyFactsRaw(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			x := writerReview(base, 43, 100, headTwo, 2*time.Minute)
 			z := writerReview(base, 44, 200, headTwo, 3*time.Minute)
@@ -169,8 +208,8 @@ func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) 
 			mustTake(t, "held-back Z", raw("Z", z))
 			mustTake(t, "Z dismissed", raw("DZ", dismissalOf(z)))
 			for _, n := range []int{43, 44} {
-				if p := storedPullRequest(t, pool, base.Repo, n); p.ReviewApplied.ID != y.ID {
-					t.Fatalf("setup: #%d applied %d, want the copy of %d", n, p.ReviewApplied.ID, y.ID)
+				if d := storedPullRequest(t, pool, base.Repo, n).ReviewDecision; d == nil || d.ReviewID != y.ID {
+					t.Fatalf("setup: #%d holds %s, want the copy of %d", n, decisionWords(d), y.ID)
 				}
 			}
 			push := func() {
@@ -185,7 +224,8 @@ func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) 
 				mustTake(t, "close", raw(fmt.Sprintf("close-%d", p.Number), intake.PullRequestClosed{
 					Repo: p.Repo, Number: p.Number, HeadSHA: headTwo, UpdatedAt: at, ClosedAt: at}))
 				mustTake(t, "reopen", raw(fmt.Sprintf("reopen-%d", p.Number), intake.PullRequestOpened{
-					Repo: p.Repo, Number: p.Number, Branch: p.Branch, Base: p.Base, HeadSHA: headTwo, UpdatedAt: at.Add(time.Minute), Reopened: true}))
+					Repo: p.Repo, Number: p.Number, Branch: p.Branch, Base: p.Base, HeadSHA: headTwo,
+					Draft: new(tc.draft && p.Number == second.Number), UpdatedAt: at.Add(time.Minute), Reopened: true}))
 			}
 			if !tc.pushFirst {
 				push()
@@ -195,11 +235,18 @@ func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) 
 			if a.State != record.PullRequestOpen || b.State != record.PullRequestOpen || a.HeadSHA != headTwo || b.HeadSHA != headTwo {
 				t.Fatalf("setup: final #43 %s at %s, #44 %s at %s; want both open at headTwo", a.State, a.HeadSHA, b.State, b.HeadSHA)
 			}
-			if got, other := decisionWords(a.ReviewDecision), decisionWords(b.ReviewDecision); got != "approved/100@"+headTwo || other != "none" {
-				t.Errorf("#43 holds %s and #44 %s; want X's approval 100 at headTwo on #43 and no decision on #44", got, other)
+			want := "none"
+			if tc.draft {
+				want = "approved/100@" + headTwo
 			}
-			if a.ReviewApplied.ID != x.ID || b.ReviewApplied.ID != z.ID {
-				t.Errorf("#43 and #44 applied %d and %d; want their own kept reviews %d and %d", a.ReviewApplied.ID, b.ReviewApplied.ID, x.ID, z.ID)
+			if got, other := decisionWords(a.ReviewDecision), decisionWords(b.ReviewDecision); got != want || other != "none" {
+				t.Errorf("#43 holds %s and #44 %s; want %s and no decision respectively", got, other, want)
+			}
+			if facts := storedReviewFacts(t, pool, first.Repo, first.Number); len(facts) != 1 || facts[0].ReviewID != x.ID || facts[0].Head != headTwo || facts[0].Dismissed {
+				t.Errorf("#43 stored %+v, want only its own undismissed approval %d at headTwo", facts, x.ID)
+			}
+			if facts := storedReviewFacts(t, pool, second.Repo, second.Number); len(facts) != 1 || facts[0].ReviewID != z.ID || facts[0].Head != headTwo || !facts[0].Dismissed {
+				t.Errorf("#44 stored %+v, want only its own dismissed approval %d at headTwo", facts, z.ID)
 			}
 		})
 	}
@@ -282,8 +329,8 @@ func TestANewerReviewTheRecordSawSupersedesAKeptApproval(t *testing.T) {
 			reviewNewest := func() {
 				mustTake(t, "newest submission", apply("V", v))
 				mustTake(t, "newest dismissal", apply("DV", dismissalOf(v)))
-				if p := storedPullRequest(t, f.pool, own.Repo, own.Number); p.ReviewSeen.ID != v.ID {
-					t.Fatalf("setup: the record did not take V: seen %d, want %d", p.ReviewSeen.ID, v.ID)
+				if fact := mustStoreReview(t, f.pool, v); !fact.Dismissed {
+					t.Fatalf("setup: V was not recorded as dismissed: %+v", fact)
 				}
 			}
 			if order == "newer-during-verifying" {

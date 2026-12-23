@@ -49,6 +49,10 @@ var listedFencedReads = []string{
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
 	return map[string]readCall{
+		"record Postgres.ReviewFacts": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ReviewFacts(ctx, tx, []StepPullRequest{{Repo: "acme/widgets", Number: 1}})
+			return err
+		},
 		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
 			return err

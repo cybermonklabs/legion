@@ -28,7 +28,12 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return nil
 	}
 	if role == claim.RoleReviewer {
-		if err := e.clearReviewRoundVotes(ctx, tx, issue, w.Task, pull, 0); err != nil {
+		s, err := e.scopeOf(ctx, tx, issue, w.Task)
+		if err != nil {
+			return err
+		}
+		s.walk = w
+		if err := e.startReviewRoundOn(ctx, tx, s, pull, false); err != nil {
 			return err
 		}
 	}
@@ -47,105 +52,103 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		row.Reviews = prepared.Reviews
 	}
-	return e.store.PutPhase(ctx, tx, phaseHandoff{}.onto(row))
+	cleared := phaseHandoff{}.onto(row)
+	if role == claim.RoleReviewer {
+		cleared.Decision = row.Decision // startReviewRoundOn has already projected the new round.
+	}
+	return e.store.PutPhase(ctx, tx, cleared)
 }
 
-// ClearReviewRoundVotes expires the votes when the engine or core opens a new review round.
-// A start deferred until the agent is free must not clear the votes cast during that wait.
-func (e *Engine) ClearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
-	return e.clearReviewRoundVotes(ctx, tx, issue, task, taskPull{}, 0)
+// StartReviewRound gives the next round its own start and, for a rejoin, the person's
+// approval that the core kept for the reviewer's report.
+func (e *Engine) StartReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rejoin bool) error {
+	return e.startReviewRound(ctx, tx, issue, task, taskPull{}, rejoin)
 }
 
-// ClearRejoinedReviewRoundVotes keeps the vote named by the persisted approval that the
-// workflow core carried into the new join. A normal round start keeps no vote.
-func (e *Engine) ClearRejoinedReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
-	scope, err := e.scopeOf(ctx, tx, issue, task)
+func (e *Engine) startReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pull taskPull, rejoin bool) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	row, err := e.phaseRowOn(ctx, tx, issue, scope.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	var keep int64
-	if d := row.Decision; d != nil && d.Person && d.State == "approved" {
-		keep = d.ReviewID
-	}
-	own, err := e.scopePullRequestRow(ctx, tx, scope)
-	if err != nil {
-		return err
-	}
-	return e.clearReviewRoundVotes(ctx, tx, issue, task, readPull(own), keep)
+	return e.startReviewRoundOn(ctx, tx, s, pull, rejoin)
 }
 
-func (e *Engine) clearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pull taskPull, keepReviewID int64) error {
+func (e *Engine) startReviewRoundOn(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, rejoin bool) error {
 	if !pull.read {
-		scope, err := e.scopeOf(ctx, tx, issue, task)
-		if err != nil {
-			return err
-		}
-		own, err := e.scopePullRequestRow(ctx, tx, scope)
+		own, err := e.scopePullRequestRow(ctx, tx, s)
 		if err != nil {
 			return err
 		}
 		pull = readPull(own)
 	}
-	if err := e.clearPullRequestRound(ctx, tx, pull.row, keepReviewID); err != nil {
-		return err
-	}
-	var keptPull *record.PullRequest
-	if keepReviewID != 0 {
-		keptPull = pull.row
-	}
-	if err := e.clearLinkedDecisions(ctx, tx, issue.Key, keptPull); err != nil {
-		return err
-	}
-	return e.store.SetReviewRoundStart(ctx, tx, issue.Key, issue.Generation, task, e.now())
-}
-
-func holdsRoundDecision(pr *record.PullRequest) bool {
-	if pr.ReviewDecision != nil {
-		return true
-	}
-	for _, vote := range pr.ReviewerReviews {
-		if vote.Decision != nil || vote.Dismissed {
-			return true
-		}
-	}
-	return false
-}
-
-func (e *Engine) clearPullRequestRound(ctx context.Context, tx pgx.Tx, row *record.PullRequest, keepReviewID int64) error {
-	if row == nil || !holdsRoundDecision(row) {
-		return nil
-	}
-	return e.store.ClearPullRequestReviewRound(ctx, tx, row.Repo, row.Number, keepReviewID)
-}
-
-// clearLinkedDecisions empties the decision of a review round each pull request issue links holds
-// of its own (record.PullRequest.ReviewDecision), as the reviewer's start on a new round empties
-// the decision on its row (clearHandoff).
-func (e *Engine) clearLinkedDecisions(ctx context.Context, tx pgx.Tx, issue string, keptPull *record.PullRequest) error {
-	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
-	for _, link := range links {
-		if link.Refused != "" {
-			continue
-		}
-		row, err := e.pullRequestRow(ctx, tx, link.Repo, link.Number)
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return err
+	}
+	pulls := roundPulls{own: pull.row}
+	if worksLinks(s) {
+		links, err := e.store.PullRequestLinksOf(ctx, tx, s.issue.Key)
 		if err != nil {
 			return err
 		}
-		if row == nil || row.Issue != issue || keptPull != nil && e.samePullRequest(*row, *keptPull) {
-			continue
+		for _, link := range links {
+			if link.Refused != "" || pull.row != nil && reviewKey(link.Repo, link.Number) == reviewKey(pull.row.Repo, pull.row.Number) {
+				continue
+			}
+			row, err := e.pullRequestRow(ctx, tx, link.Repo, link.Number)
+			if err != nil {
+				return err
+			}
+			if row != nil && row.Issue == s.issue.Key {
+				pulls.others = append(pulls.others, *row)
+			}
 		}
-		if err := e.clearPullRequestRound(ctx, tx, row, 0); err != nil {
+	}
+	at := e.now()
+	prior := reviewRoundStart(s, entry)
+	if !prior.Before(at) {
+		// The decision being migrated belongs to the old round even when both
+		// boundaries have the same clock reading.
+		prior = at.Add(-time.Microsecond)
+	}
+	if err := e.adoptReviewRound(ctx, tx, reviewer, pulls, prior); err != nil {
+		return err
+	}
+	var held record.HeldReviewApproval
+	if d := reviewer.Decision; rejoin && d != nil && d.Person && d.State == "approved" {
+		held = record.HeldReviewApproval{Author: d.Author, Head: d.Head}
+	}
+	if s.plan != nil {
+		if err := e.store.SetReviewRoundStart(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, at, held); err != nil {
 			return err
 		}
 	}
-	return nil
+	// Notice metadata is for the old round even if the new round selects the same review.
+	if reviewer.Decision != nil {
+		reviewer.Decision = nil
+		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
+			return err
+		}
+	}
+	for i := range pulls.others {
+		row := &pulls.others[i]
+		if row.ReviewDecision == nil {
+			continue
+		}
+		row.ReviewDecision = nil
+		if err := e.store.SetLinkedReviewDecision(ctx, tx, row.Repo, row.Number, nil); err != nil {
+			return err
+		}
+	}
+	_, err = e.writeReviewProjection(ctx, tx, s, &reviewer, &pulls, reviewCountScope{
+		start: at, held: held, appLogin: e.cfg.ReviewAppLogin,
+		commentReviews: e.cfg.CommentReviews, waitingToStart: true,
+	})
+	return err
 }
 
 // phaseHandoff is the handoff a role reported for one phase, which is the one list of the fields

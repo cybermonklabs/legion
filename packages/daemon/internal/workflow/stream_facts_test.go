@@ -52,7 +52,7 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 	engine.cfg.ReadMergeState = func(read PullRequestKey) { reads <- read }
 	publish := streamPublisher(t, pool, engine)
 
-	before := snapshot(t, pool)
+	before := snapshot(t, pool, "sjawhar/legion")
 	if before.PR == nil || before.PR.HeadChecks != record.HeadChecksConcluded || before.PR.ReviewsRequested == nil ||
 		*before.PR.ReviewsRequested != 1 || !before.PR.StateReadAt.Equal(readAt) {
 		t.Fatalf("the seeded pull request = %s, want its read of %s with the checks concluded and one review request", pullRequestText(before), head)
@@ -73,7 +73,7 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 		if !processedEvent(t, pool, id) {
 			t.Fatalf("the %s message was not applied as a fact: processed_events holds no %s", message.streamType, id)
 		}
-		if after := snapshot(t, pool); !reflect.DeepEqual(after, before) {
+		if after := snapshot(t, pool, "sjawhar/legion"); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the %s message changed the record: pull request %s before, %s after; %d outbox rows before, %d after",
 				message.streamType, pullRequestText(before), pullRequestText(after), before.Outbox, after.Outbox)
 		}

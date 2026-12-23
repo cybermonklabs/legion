@@ -235,8 +235,11 @@ func replayCheckRule(t *testing.T, r *replayRow, recorder, kind string, before b
 			t.Errorf("%s's merge-queue reads = %d, want 1: a dequeue applies whether older or newer than the recording", r.key, rec.MergeQueueReads)
 		}
 	case "review":
-		if recorder != "handoff" && rec.Decision != "approved" {
-			t.Errorf("%s's decision = %q, want approved: a review applies whether older or newer than the recording", r.key, rec.Decision)
+		if len(rec.Reviews) != 1 || !hasReplayPersonApproval(rec) {
+			t.Errorf("%s's stored reviews = %+v, want the writer's approval whether older or newer than the recording", r.key, rec.Reviews)
+		}
+		if recorder != "handoff" && (rec.Decision != "approved" || rec.DecisionID != replayReviewID) {
+			t.Errorf("%s's decision = %s/%d, want approved/%d", r.key, rec.Decision, rec.DecisionID, replayReviewID)
 		}
 	case "settlement":
 		if rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result") {
@@ -257,10 +260,29 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 	t.Helper()
 	gotRow, wantRow := got.row, want.row
 	got.row, want.row, got.MergeState, want.MergeState = "", "", "", ""
+	got.Reviews, want.Reviews = comparableReplayReviews(got.Reviews), comparableReplayReviews(want.Reviews)
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("the record of the run whose fact committed first differs from the run whose recorder did\n got: %+v\nwant: %+v\n got row: %s\nwant row: %s",
 			got, want, gotRow, wantRow)
 	}
+}
+
+// The matrix runs on separate pull requests at different times. Compare each review's meaning
+// and identity, not the repository, pull request number or clocks of the independent runs.
+func comparableReplayReviews(facts []record.ReviewFact) []record.ReviewFact {
+	comparable := slices.Clone(facts)
+	for i := range comparable {
+		comparable[i].Repo, comparable[i].Number = "", 0
+		comparable[i].SubmittedAt, comparable[i].RecordedAt = time.Time{}, time.Time{}
+	}
+	return comparable
+}
+
+func hasReplayPersonApproval(rec replayRecord) bool {
+	return slices.ContainsFunc(rec.Reviews, func(f record.ReviewFact) bool {
+		return f.ReviewID == replayReviewID && f.Author == "a-writer" && f.State == "approved" &&
+			f.Head == "head" && f.CanWrite && !f.Dismissed && !f.SubmittedAt.IsZero() && !f.RecordedAt.IsZero()
+	})
 }
 
 // c-unrecorded-replay's stream-order test, through startDaemon. One daemon boots for each path

@@ -58,7 +58,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		// the attempt. The latter keeps the current round and its votes.
 		if found && task.Wait == workflow.WaitJoin && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
 			task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
-			if err := c.flow.ClearRejoinedReviewRoundVotes(ctx, tx, *issue, task.ID); err != nil {
+			if err := c.flow.StartReviewRound(ctx, tx, *issue, task.ID, true); err != nil {
 				return err
 			}
 		}
@@ -105,7 +105,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	}
 	for _, old := range was.Tasks {
 		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
-			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID); err != nil {
+			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID); err != nil {
 				return err
 			}
 		}
