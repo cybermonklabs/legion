@@ -3,6 +3,8 @@ package claudebridge
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -266,5 +268,112 @@ func TestAHandoffRefusedAckOfAnotherAttemptOrNotInItsFormRetiresNothing(t *testi
 	writtenInOrder(t, r, otherUUID)
 	if n := r.writes(dispatchUUID); n != 0 {
 		t.Fatalf("Claude Code read the refused Send %d times:\n%s", n, claudeRead(r.recorded()))
+	}
+}
+
+// A person's Send marked handoff_record and rehand_uuid whose line Claude Code dropped for good at
+// a prompt_check result comes again from its client: the bridge announces a row id of its own for
+// it and, once the client acknowledges that row, asks for the Send's handoff record again, which
+// Dispatch now refuses for good. The Send is refused and never written again, and nothing of it
+// holds the queue: the person's Send G that then waits behind the next frame's running turn, past
+// 20 s, is never reported held behind_undecided, and goes to Claude Code once that turn ends. A
+// bridge that keeps the refused Send's row announcement reads it as a frame Claude Code may never
+// take, and reports each later Send that waits 20 s behind a running turn held behind an earlier
+// message whose arrival is not known.
+func TestASendHandedOverAgainWhoseHandoffRecordDispatchRefusesHoldsNoLaterSend(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	receipts := r.handoffReceipts("receipts")
+	send := func(script string) map[string]any {
+		line := handoffRecorded("send", dispatchUUID, script)
+		line["rehand_uuid"] = true
+		return line
+	}
+	inbox := r.dialInbox()
+	inbox.writeLine(send("script queued,started,init,result:self:0:pc,cancelled"))
+	receipts.handoffLine("send", dispatchUUID)
+	receipts.writeLine(map[string]string{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": "handoff"})
+	switch got := inbox.lineFor("the answer of send"); {
+	case got.ID == "send" && !got.OK && got.Error == errNotTaken.Error():
+	case got.ID == "send" && !got.OK && got.Code == codeUndecided:
+		refused := receipts.lineFor("the refused line of send")
+		for refused.Kind != JournalAckRefused || refused.ID != "send" {
+			refused = receipts.lineFor("the refused line of send")
+		}
+	default:
+		t.Fatalf("the Send got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
+	}
+	inbox.writeLine(send("say the refused Send ran"))
+	row := handedAgain(t, r, receipts, "send", dispatchUUID)
+	receipts.handoffLine("send", dispatchUUID)
+	receipts.writeLine(handoffRefusedAck("send", dispatchUUID))
+	if answer := inbox.lineFor("the answer to the Send whose handoff record Dispatch refused"); !plainRefusal(answer, "send") {
+		t.Fatalf("the Send whose handoff record Dispatch refused was answered %+v, want a plain refusal saying why; the bridge logged:\n%s", answer, r.log)
+	}
+	chain := r.dialInbox()
+	chain.writeLine(marked("running", otherUUID, runningScript))
+	r.takenByEchoOrRow("running")
+	gLine, gAttempt := guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	chain.writeLine(gLine)
+	r.logged("Envoy delivery g waits for the next step")
+	clock.advance(10 * unreadBound)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool {
+		return slices.Contains(attemptReasons(held.taken(), gAttempt), HeldBehindUndecided)
+	}) {
+		t.Fatalf("G, behind a running turn after the refused Send, was reported held behind_undecided:\n%s\nthe bridge logged:\n%s", heldCallsString(held.taken()), r.log)
+	}
+	r.release("run")
+	r.takenOnceSynced(chain, "running")
+	r.takenOnceSynced(chain, "g")
+	if n := r.writes(row); n != 0 {
+		t.Fatalf("Claude Code read the refused Send under row %s %d times:\n%s", row, n, claudeRead(r.recorded()))
+	}
+	writtenInOrder(t, r, dispatchUUID, otherUUID, gLine["uuid"].(string))
+}
+
+// A Send marked handoff_record whose handoff record Dispatch refuses for good while the bridge
+// saves its frame behind input Claude Code has not decided, before that held record is durable,
+// gets one answer on its line: the plain refusal, at once, and no undecided answer once the save
+// lands, since the line has left the queue. The journal keeps the refusal beside the saved frame,
+// so no later bridge hands that frame over (restoreHeld), and owes the refused line it carries.
+// A client holds nothing of a line it got a plain refusal of, so it acknowledges that refused line
+// with nothing more (receiptLine in packages/claude-envoy/src/legion-inbox.ts). A bridge that
+// records no refusal there leaves the saved frame for the next bridge to hand over.
+func TestARefusedHandoffRecordOfALineBeingSavedAnswersItOnceAndKeepsTheRefusal(t *testing.T) {
+	b, j := identityWriter(t)
+	attempt := JournalAttempt{ID: "send", UUID: dispatchUUID}
+	answer := make(chan InboxAnswer, 2)
+	deliverReconciled(t, b, delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", content: "words", receipts: true, handoffRecord: true, answer: answer})
+	if w := b.handingOff; w == nil || w.attempt != attempt {
+		t.Fatalf("the bridge asks for the handoff record of %+v, want the Send's", w)
+	}
+	b.handed = map[string]*handedFrame{otherUUID: {stepEnded: true, waiting: true}}
+	b.holdBehind()
+	if len(b.queue) != 1 || !b.queue[0].saving {
+		t.Fatalf("the queue is %+v, want the Send's frame being saved behind the undecided input", b.queue)
+	}
+	b.handoffRefused(receiptAck{ID: "send", UUID: dispatchUUID, Of: receiptHandoffRefused})
+	for b.journalFlight != nil {
+		settleJournal(t, b)
+	}
+	select {
+	case got := <-answer:
+		if want := (InboxAnswer{ID: "send", Error: errHandoffRefused.Error()}); got != want {
+			t.Fatalf("the Send's line was answered %+v, want the plain refusal %+v", got, want)
+		}
+	default:
+		t.Fatal("the Send's line has no answer once its handoff record is refused")
+	}
+	select {
+	case extra := <-answer:
+		t.Fatalf("the Send's line got a second answer %+v once its saved frame was durable", extra)
+	default:
+	}
+	owed := []JournalReceipt{{Attempt: attempt, Of: JournalAckRefused, Count: 1, Reason: errHandoffRefused.Error(), Outcome: receiptHandoffRefused}}
+	if got := j.Receipts(); !reflect.DeepEqual(got, owed) {
+		t.Fatalf("the journal owes %+v, want the refused line %+v beside the saved frame", got, owed)
+	}
+	if n := linesUnder(b, dispatchUUID); n != 0 {
+		t.Fatalf("the bridge wrote the refused Send %d times", n)
 	}
 }
