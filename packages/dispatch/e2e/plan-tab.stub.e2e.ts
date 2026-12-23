@@ -64,23 +64,25 @@ test("the Plan tab shows each plan task with the requirements it serves and the 
   await expect(tasks).toHaveCount(2);
 
   const routes = tasks.nth(0);
-  await expect(routes).toContainText("Add the routes.");
+  await expect(routes.getByRole("link", { name: "Add the routes.", exact: true })).toBeVisible();
   await expect(
     routes.getByTestId("plan-task-serves").getByRole("link", {
       name: "Every issue page shows a Plan tab.",
+      exact: true,
     })
   ).toHaveAttribute("href", `/issues/${scene.issue}/spec#b-r1`);
   await expect(routes.getByTestId("plan-task-needs")).toHaveText("Needsnone");
 
   const panel = tasks.nth(1);
-  await expect(panel).toContainText("Draw the panel.");
+  await expect(panel.getByRole("link", { name: "Draw the panel.", exact: true })).toBeVisible();
   await expect(
     panel.getByTestId("plan-task-serves").getByRole("link", {
       name: "The Plan tab shows the plan review's approval.",
+      exact: true,
     })
   ).toHaveAttribute("href", `/issues/${scene.issue}/spec#b-r2`);
   await expect(
-    panel.getByTestId("plan-task-needs").getByRole("link", { name: "Add the routes." })
+    panel.getByTestId("plan-task-needs").getByRole("link", { name: "Add the routes.", exact: true })
   ).toHaveAttribute("href", `/issues/${scene.issue}/artifacts/plan-md#b-t0`);
   const readBytes = (
     await Promise.all(pointerReads.map(async (r) => (await r.body()).length))

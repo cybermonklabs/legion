@@ -113,6 +113,44 @@ afterEach(() => {
   restore = undefined;
 });
 
+test("a Plan pointer to a deleted document names its deletion", async () => {
+  const gone = "dispatch://CORE-1/artifact/notes-md#b-r1";
+  const { names } = renderTab(plan(), [
+    {
+      attributes: [{ kind: "block[]", name: "needs", value: gone }],
+      from: 0,
+      id: "t1",
+      references: { asks: 0, comments: 0 },
+      to: 4,
+      token: "sha256:t1",
+      type: "plan_task",
+    },
+  ]);
+  names.mockResolvedValue({
+    targets: [
+      {
+        ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
+        kind: "block",
+        name: "Draw the panel.",
+        gone: false,
+      },
+      {
+        ref: gone,
+        kind: "block",
+        name: "",
+        gone: false,
+        deleted_at: "2026-10-01T00:00:00Z",
+        deleted_by: { kind: "user", id: "alice" },
+      },
+    ],
+  });
+  const task = within(await screen.findByTestId("plan-task"));
+  const needs = within(task.getByTestId("plan-task-needs"));
+  expect(
+    (await needs.findByRole("link", { name: "Deleted by alice", exact: true })).getAttribute("href")
+  ).toBe("/issues/CORE-1/artifacts/notes-md#b-r1");
+});
+
 test("the Plan tab requests each task and pointer name once without reading graphs", async () => {
   const { names, getReferences } = renderTab(plan(), [
     {

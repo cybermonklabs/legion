@@ -32,6 +32,25 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 	return decodeBody[displaymodel.ReferenceTargets](t, response).Targets, etag
 }
 
+func TestReferenceTargetsNamesPinnedDocumentVersions(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue, ref := createShipItSpec(t, handler, "CORE")
+	editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{
+		{"op": "replace", "find": "Ship it.", "with": "Ship it now."},
+	})
+	wanted := []string{ref, ref + "@v1", ref + "@v999"}
+	response := listRead(t, handler, referenceTargetsOf(wanted...), listReadOptions{trees: true})
+	wantStatus(t, "read pin names", response, http.StatusOK)
+	targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	if len(targets) != len(wanted) || targets[0].Gone || !strings.Contains(targets[0].Name, "Ship it now.") ||
+		targets[1].Gone || !strings.Contains(targets[1].Name, "Ship it.") || strings.Contains(targets[1].Name, "Ship it now.") ||
+		!strings.Contains(string(targets[1].TextTree), "Ship it.") || !targets[2].Gone || targets[2].Name != "" {
+		t.Fatalf("want current text, pinned text, and no text for a missing version; got %+v", targets)
+	}
+}
+
 func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
