@@ -17,6 +17,24 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_daemon_go_job_wrappers",
+    size = "small",
+    srcs = ["daemon-go-job-wrappers.test.ts"],
+    bun_args = ["scripts/e2e/lib/daemon-go-job-wrappers.test.ts"],
+    data = [
+        "daemon-go-job-fixtures.py",
+        "daemon_go_job_test_selection.py",
+        "//.github/scripts:ci-targets/targets.py",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
+        "//bazel:bazel_patterns.py",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_github_relay",
     size = "small",
     srcs = ["github-relay.test.ts"],

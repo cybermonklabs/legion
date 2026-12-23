@@ -25,7 +25,9 @@ def missing_requirements(graph, label, provided):
     service = label
     if graph.rules[label].kind == "timed_service_test":
         service, = graph.values(label, "service")
-    services = set(graph.values(service, "services")) - provided if graph.rules[service].kind == "service_test" else set()
+    services = set()
+    if graph.rules[service].kind in {"service_test", "service_test_binary"}:
+        services = set(graph.values(service, "services")) - provided
     return {"tags": sorted(tags), "services": sorted(services)}
 
 

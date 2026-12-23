@@ -51,7 +51,7 @@ def fixture_labels(graph, packages, notices):
     relevant = packages & {CLI}
     cli_declared = False
     for test, rule in sorted(graph.rules.items()):
-        if rule.kind != "go_test":
+        if rule.kind not in {"go_test", "go_test_binary"}:
             continue
         package = test.split(":", 1)[0]
         data = set(values(rule.attrs.get("data")))
