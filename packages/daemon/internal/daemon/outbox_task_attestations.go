@@ -16,7 +16,7 @@ import (
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
 // this operation in the outbox makes GitHub outages and an input still at work durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch. An input
+// without making network calls under the project barrier or resetting any agent's branch. An input
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs

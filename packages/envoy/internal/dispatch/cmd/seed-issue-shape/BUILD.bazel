@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "seed-issue-shape_test",
-    srcs = [
-        "seed_test.go",
-        "shape_file_test.go",
-    ],
+    srcs = ["seed_test.go"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [

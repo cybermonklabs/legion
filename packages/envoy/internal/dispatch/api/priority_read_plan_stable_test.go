@@ -21,18 +21,20 @@ const prioritiesReadPlanRatio float64 = planBuffersRatio
 
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds the full read and the summary with
 // the largest project named, `?project=<p>` and `?project=<p>&summary=true`, to R3: on the
-// corpus of production's counts (seedPrioritiesReadCorpus), each statement either request sends
-// reads at most twice the shared buffers on the generic plan that it reads on the plan made for
-// its values. A named project makes the second arm of priorityProjectFilter select the rows,
-// which TestPrioritiesReadKeepsItsPlans, reading no project, does not reach.
+// corpus of production's counts (seedPrioritiesReadCorpus), each statement of the read's own that
+// either request sends reads at most twice the shared buffers on the generic plan that it reads on
+// the plan made for its values. A named project makes the second arm of priorityProjectFilter
+// select the rows, which TestPrioritiesReadKeepsItsPlans, reading no project, does not reach. The
+// sight gate's resolve of what the caller sees, which each request sends beside the read's own
+// statements, is held to be exactly one (newPrioritiesRequest) and is no statement of the read.
 //
 // Each request goes through a server whose pool holds one connection under the plan named
 // (newPrioritiesReadServer), with JIT off, ten times (prioritiesReadWarmReads); the connection is
-// held to having run every statement under that plan, and then each statement the first request
-// sent runs on that connection, with the arguments it was sent with, under EXPLAIN (ANALYZE,
-// BUFFERS). The test prints the shared buffers of each statement's top node, hit and read, and
-// its time on both plans, their ratio, and both plans. Buffers are what a plan reads, not how
-// fast the machine reads them, so the bound holds on any machine.
+// held to having run every statement of the read under that plan, and then each statement of the
+// read the first request sent runs on that connection, with the arguments it was sent with, under
+// EXPLAIN (ANALYZE, BUFFERS). The test prints the shared buffers of each statement's top node, hit
+// and read, and its time on both plans, their ratio, and both plans. Buffers are what a plan
+// reads, not how fast the machine reads them, so the bound holds on any machine.
 //
 //nolint:paralleltest // its margin is no more than the three shared buffers that a catalog lookup alone added to a node's count, the case TestThePrioritiesReadWalksIssuesOnceOnTheCorpus records. On the corpus (PostgreSQL 18.6, 2026-12-14), the live priorities statement read 3 shared buffers on each plan, in the full read and in the summary with PRDA named, against its bound of at most 2 times: a margin of 3 buffers. Its full statements read 2428 against 2489 and its summary statements 397 against 1012. A test beside it would change the catalog the server shares: the package's parallel tests create and drop databases on the same Postgres server all the time, and one catalog lookup in a node's count takes the live priorities statement to its bound.
 func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
@@ -49,7 +51,10 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 		read := make([][]prioritiesReadStatement, len(servers))
 		plans := make([][]prioritiesStatementPlan, len(servers))
 		for index, served := range servers {
-			_, read[index], _ = served.warm(t, target)
+			// The rule is the read's, so it holds the read's own statements; the gate's one
+			// resolve beside them is held to be exactly one (newPrioritiesRequest) and to no ratio.
+			_, request := served.warm(t, target)
+			read[index] = request.own
 			served.requirePlansRun(t, read[index], prioritiesReadWarmReads)
 			for _, statement := range read[index] {
 				plans[index] = append(plans[index], served.explain(t, statement))
