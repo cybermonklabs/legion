@@ -306,7 +306,7 @@ func TestARegistrationCancelledWhileItWaitsForTheRegistryLockLeavesNothing(t *te
 	defer cancel()
 	ended := make(chan registered, 1)
 	go func() {
-		registration, err := Register(waiting, database.Pool, instance)
+		registration, err := Register(waiting, database.Pool, instance, nil)
 		ended <- registered{registration, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)

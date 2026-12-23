@@ -117,7 +117,7 @@ func TestTheCheckStatesPublicationCancelledInItsWaitLeavesNothing(t *testing.T) 
 // expiryAt is a compute whose CI record of acme/widgets#7 at head-7 leaves the bucket at expires.
 func expiryAt(expires time.Time) checkStatesComputed {
 	return checkStatesComputed{expiries: []checkStateExpiry{{repo: "acme/widgets", head: "head-7",
-		byPR: map[int]prExpiry{7: {earliest: expires, latest: expires}}}}}
+		byPR: map[checkStatePRRow]prExpiry{{repo: "acme/widgets", number: 7}: {earliest: expires, latest: expires}}}}}
 }
 
 // requireExpiry fails t unless acme/widgets#7's row keeps expires as when its CI record expires.
