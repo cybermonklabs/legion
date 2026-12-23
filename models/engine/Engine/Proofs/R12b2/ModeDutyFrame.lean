@@ -82,17 +82,13 @@ theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) (configured : s.native
       cases role <;> cases phase <;>
         first | exact (noWorker id key h).elim | simp [NativeTiming.meters,
           show s.fleet.fleet.engine.world.daemon.attempts id = some _ from h]
-  have release : (s.native.pendingRelease.bind fun queued =>
-      match s.fleet.fleet.release, f.fleet.release with
-      | .ready _, .active _ => none
-      | _, _ => some queued) = s.native.pendingRelease := by
-    rw [pending]
-    rfl
   change s.native.captureFleet s.fleet .tick f = s.native
   unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
   rw [configured, drain, RuleRunner.NativeState.captureReleasePendingTick,
-    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick, release]
-  simp [NativeDuties.State.captureFleet, NativeChoice.observesFleet, meter]
+    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick]
+  simp only [pending, Option.none_bind, Option.isSome_some, if_true, NativeDuties.State.captureFleet,
+    NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, if_false, meter]
+  rw [← pending, ← configured]
 
 #print axioms clockNativeFrame
 #print axioms emptyDutyFence
