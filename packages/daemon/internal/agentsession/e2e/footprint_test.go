@@ -80,9 +80,10 @@ func TestDriverMemoryCheckpointHistorySplit(t *testing.T) { checkpointHistoryMem
 
 func turnsMemory(t *testing.T, m mode) {
 	t.Helper()
-	r := newConfiguredRig(t, m, rigOptions{memoryProbe: true})
+	compare := os.Getenv("LEGION_HARNESS_E2E_COMPARE_SETTLING") == "1"
+	r := newConfiguredRig(t, m, rigOptions{memoryProbe: true, compareSettling: compare})
 	r.startAll()
-	r.sessionCountMemory(t, r.proc(r.driverRole()))
+	r.sessionCountMemory(t, r.proc(r.driverRole()), compare)
 }
 
 func checkpointHistoryMemory(t *testing.T, m mode) {
@@ -249,7 +250,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	}
 }
 
-func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
+func (r *rig) sessionCountMemory(t *testing.T, driver *proc, compare bool) {
 	t.Helper()
 	c := r.dial()
 	held := make([]uuid.UUID, 8)
@@ -258,21 +259,29 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	}
 	r.idleSessions(50 - len(held))
 	r.requireSessionCount(t, 50)
-	at50 := r.idleMemory(driver)
+	old50, at50 := r.idleReadings(driver, 50, compare)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
 	started := time.Now()
 	r.idleSessions(950)
 	r.requireSessionCount(t, 1000)
 	t.Logf("%s: idle preload reached 1,000 sessions (950 in %s); sampling the driver", r.mode, time.Since(started).Round(time.Millisecond))
-	var at1000 int64
-	if os.Getenv("LEGION_HARNESS_E2E_COMPARE_SETTLING") == "1" {
-		at1000 = r.compareIdleMemory(driver)
-	} else {
-		at1000 = r.idleMemory(driver)
-	}
+	old1000, at1000 := r.idleReadings(driver, 1000, compare)
 	busy1000 := r.memoryWithModelTurnsHeld(t, c, driver, held, 2)
 	delta50, delta1000 := busy50-at50, busy1000-at1000
+	if compare {
+		oldGrowth := (busy1000 - old1000) - (busy50 - old50)
+		growth := delta1000 - delta50
+		t.Logf("%s: busy growth over idle, former settling %d bytes; explicit collection %d bytes; difference %d bytes",
+			r.mode, oldGrowth, growth, growth-oldGrowth)
+		if diff := growth - oldGrowth; diff > 4<<20 || diff < -(4<<20) {
+			t.Errorf("the two readings of busy growth over idle differ by %s, outside the 4 MiB margin", mib(diff))
+		}
+		if (oldGrowth > 4<<20) != (growth > 4<<20) ||
+			(old1000-old50 > 16<<20) != (at1000-at50 > 16<<20) {
+			t.Error("the two memory readings disagree on a growth verdict")
+		}
+	}
 	t.Logf("%s: idle at 50: %s, idle at 1,000: %s (target %s); 8 held turns over idle: %s and %s",
 		r.mode, mib(at50), mib(at1000), mib(driverIdleTarget), mib(delta50), mib(delta1000))
 	if growth := delta1000 - delta50; growth > 4<<20 {
@@ -712,9 +721,12 @@ func (r *rig) idleMemory(p *proc) int64 {
 	return anonMemory(t, p.pid())
 }
 
-// Run only on request, with enough time for the former 130-second settling window. Take the
-// old reading first so that it does not benefit from the explicit collection.
-func (r *rig) compareIdleMemory(p *proc) int64 {
+// Take the old reading first so that it does not benefit from explicit collection.
+// The slow comparison runs only when requested for calibration, never in the Bazel test.
+func (r *rig) idleReadings(p *proc, sessions int, compare bool) (old, collected int64) {
+	if !compare {
+		return 0, r.idleMemory(p)
+	}
 	t := r.t
 	t.Helper()
 	testwait.Eventually(t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
@@ -723,13 +735,13 @@ func (r *rig) compareIdleMemory(p *proc) int64 {
 		time.Sleep(time.Second)
 		least = min(least, anonMemory(t, p.pid()))
 	}
-	collected := r.idleMemory(p)
-	t.Logf("%s: 1,000 idle sessions in pid %d: former settling %d bytes; explicit collection %d bytes; difference %d bytes",
-		r.mode, p.pid(), least, collected, collected-least)
-	if delta := collected - least; delta > 4<<20 || delta < -(4<<20) {
-		t.Fatalf("explicit collection and former settling differ by %s, outside the 4 MiB memory-growth margin", mib(delta))
+	collected = r.idleMemory(p)
+	t.Logf("%s: %d idle sessions in pid %d: former settling %d bytes; explicit collection %d bytes; difference %d bytes",
+		r.mode, sessions, p.pid(), least, collected, collected-least)
+	if delta := collected - least; delta > 16<<20 || delta < -(16<<20) {
+		t.Errorf("the two idle readings differ by %s, outside the 16 MiB idle-growth margin", mib(delta))
 	}
-	return collected
+	return least, collected
 }
 
 func waitForMemoryCondition(t *testing.T, what string, ready func() bool) {
