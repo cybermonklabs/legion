@@ -67,7 +67,9 @@ const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds
 // fixture is in. The controls: the merge queue's stay counted beside CI rather than under it reads
 // 600 s more than the visit; the public view keeps the issue out before any snapshot, while the
 // project is private, and when its pull request's repository is private.
-func stageVisitSegmentsAddUpToTheVisit(t *testing.T, store *telemetrytest.Store) {
+func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
 	f, inserts := visitSegmentsFixture(t)
 	f.send(store)
 	admin := store.Client(telemetrytest.Admin)

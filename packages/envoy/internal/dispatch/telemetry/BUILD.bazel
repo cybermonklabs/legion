@@ -192,8 +192,14 @@ CONTAINER_PARTS = {
     "telemetry_containers_11_test": [
         "TestIssueCIWaits",
     ],
-    "telemetry_containers_12_test": [
-        "TestIssueCIWaitReceiptsAndVisitSegments",
+    "telemetry_containers_ci_marker_test": [
+        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+    ],
+    "telemetry_containers_ci_receipts_test": [
+        "TestIssueCIWaitReceipts",
+    ],
+    "telemetry_containers_stage_segments_test": [
+        "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
         "TestIssueCIWaitMarksStaleOpenUnknown",

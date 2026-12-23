@@ -35,15 +35,13 @@ func TestIssueCIWaitIntervals(t *testing.T) {
 	)
 }
 
-func TestIssueCIWaitReceiptsAndVisitSegments(t *testing.T) {
+func TestIssueCIWaitReceipts(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
-		storeCase{"TestIssueCIWaitTreatsLaterMarkerAsUnknown", issueCIWaitTreatsLaterMarkerAsUnknown},
 		storeCase{"TestIssueCIWaitUnionsManyJobs", issueCIWaitUnionsManyJobs},
 		storeCase{"TestIssueCIWaitReconcilesRunAttemptByStart", issueCIWaitReconcilesRunAttemptByStart},
 		storeCase{"TestIssueCIWaitUnknownParentAttemptStaysUnknown", issueCIWaitUnknownParentAttemptStaysUnknown},
-		storeCase{"TestStageVisitSegmentsAddUpToTheVisit", stageVisitSegmentsAddUpToTheVisit},
 	)
 }
 
@@ -494,7 +492,9 @@ SELECT 'acme/widgets','9999999999999999999999999999999999999999',99,1,'completed
 
 // An oversize later delivery makes an open end unknown, even when its marker
 // has neither a head SHA nor a workflow attempt. An earlier marker must not.
-func issueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T, store *telemetrytest.Store) {
+func TestIssueCIWaitTreatsLaterMarkerAsUnknown(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
 	for i, kind := range []string{"job", "run"} {
 		t.Run(kind, func(t *testing.T) {
 			if i != 0 {
