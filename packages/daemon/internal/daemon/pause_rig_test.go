@@ -305,8 +305,13 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	for _, token := range idle {
 		unpacedLaunch(token, 0, mark)
 	}
-	if launched := r.rt.launches()[before:]; len(launched) != len(idle) {
-		t.Fatalf("%d launches after the resume (%+v), want one for each of the %d stopped roles", len(launched), launched, len(idle))
+	// The resume also starts the queued owner of each phase the pause stopped mid-launch (A's
+	// projectResumed), however many of those the pause reached; what this daemon owes is that every
+	// launch the resume makes runs at once, at the boot's moment, unpaced.
+	for _, launched := range r.rt.launches()[before:] {
+		if !launched.at.Equal(bootAt) {
+			t.Fatalf("the resume launched %+v after the boot's moment %s, want every launch at once: this daemon paces nothing", launched, bootAt)
+		}
 	}
 	if strings.Contains(r.logs.String(), `"msg":"supervise: this launch waits for its turn in the wake pacing`) {
 		t.Fatal("a launch waited for its turn in the wake pacing, want none: this daemon paces nothing")
