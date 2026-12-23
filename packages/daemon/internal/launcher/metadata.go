@@ -61,17 +61,18 @@ const (
 // answers; IdentityProvider is the cluster's identity provider,
 // `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
 // which with the pool makes the token exchange's audience. address, tokenFile, tokenURL,
-// readTimeout, idleTimeout and tlsTimeouts are a test's, which only this package's tests set: the
-// zero value of each is MetadataAddress, which a pod always listens on, the token the daemon mounts
-// (WorkloadIdentityDirName under the roles directory in an issue pod's container and under
-// FixedRoot in the controller's pod: Config.servedMetadata), Google's security token service,
-// metadataReadTimeout, metadataIdleTimeout, and the exchange's record of a TLS handshake timeout
-// as a pod makes it (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no
-// test holds the pod's, and names bounds short enough to wait out.
+// readTimeout, idleTimeout, tlsHandshakeTimeout and tlsTimeouts are a test's, which only this
+// package's tests set: the zero value of each is MetadataAddress, which a pod always listens on,
+// the token the daemon mounts (WorkloadIdentityDirName under the roles directory in an issue pod's
+// container and under FixedRoot in the controller's pod: Config.servedMetadata), Google's security
+// token service, metadataReadTimeout, metadataIdleTimeout, http.DefaultTransport's TLS handshake
+// timeout, and the exchange's record of a TLS handshake timeout as a pod makes it
+// (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no test holds the
+// pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
-	WorkloadPool, IdentityProvider string
-	address, tokenFile, tokenURL   string
-	readTimeout, idleTimeout       time.Duration
+	WorkloadPool, IdentityProvider                string
+	address, tokenFile, tokenURL                  string
+	readTimeout, idleTimeout, tlsHandshakeTimeout time.Duration
 	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the exchange's record: its Client
 	// is always legion, its Start always the launcher's, and its Stderr, where unset, the
 	// launcher's standard error.
@@ -271,7 +272,13 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 	if record.Stderr == nil {
 		record.Stderr = os.Stderr
 	}
-	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, &record)}
+	transport := http.DefaultTransport
+	if cfg.tlsHandshakeTimeout > 0 {
+		shortened := http.DefaultTransport.(*http.Transport).Clone()
+		shortened.TLSHandshakeTimeout = cfg.tlsHandshakeTimeout
+		transport = shortened
+	}
+	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(transport, &record)}
 	return &metadataServer{
 		ctx:       context.WithValue(ctx, oauth2.HTTPClient, exchange),
 		pool:      cfg.WorkloadPool,

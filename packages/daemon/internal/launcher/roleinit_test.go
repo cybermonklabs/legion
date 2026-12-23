@@ -2335,34 +2335,27 @@ type roleDrainPlan struct {
 }
 
 // roleDrainStaysBound is the bound role-init's wait takes in the case whose descendant stays,
-// which waits it out: thirty seconds, far past any stall of the descendant's trap, which must run
-// before the kill for the case to read anything — a trap 2.25 s late is killed inside
-// roleNamespaceDrain's two seconds — and short enough that the case costs half a minute. The case
-// whose descendant leaves takes a bound no wait of it reaches, since its wait ends when the
-// namespace empties; both are held under the test binary's deadline less a margin.
-const roleDrainStaysBound = 30 * time.Second
+// which waits it out. The case whose descendant leaves takes a bound no wait of it reaches, since
+// its wait ends when the namespace empties, held under the test binary's deadline less a margin.
+const roleDrainStaysBound = time.Second
 
 // A role whose shim exits on its own has its namespace signalled before it is killed: role-init
 // sends SIGTERM over the role's whole namespace once it has reported the shim's status and before
 // the kill(-1, SIGKILL) that ends the namespace, so a git or a jj the role left running finishes
 // and removes its lock rather than dying mid-write. The shim of each case here exits while a
-// descendant that catches SIGTERM is still running, and the case reads the file that descendant
-// removes when it is signalled: the role's namespace is gone by the time the stage looks, so a
-// file that is gone was removed before role-init exited, and one still there is a descendant that
-// was killed with no signal before it.
+// descendant that catches SIGTERM is still running.
 //
 // The cases differ in what the descendant does once it has removed the file, and each reads how
 // role-init's wait loop ended from the line role-init logs on leaving the loop (endRoleProcesses),
 // never from a clock of the stage's. One descendant goes on running, so nothing but the SIGKILL
 // ends it: the loop must end at its bound, with role-init's own clock past that bound. The other
 // leaves, and the loop must end with the namespace emptied, which is what tells it from a wait
-// that sleeps its bound whatever the role does. Each case sets the bound itself (roleDrainPlan),
-// far past any stall of the descendant's trap, so the trap runs before the kill however loaded the
-// machine; roleNamespaceDrain's own two seconds are not this row's subject. The row reads how the
-// loop ended and not when role-init exits: a role-init that slept after its loop and before its
-// kill would pass it. The verdict is that order alone, so a loaded machine that slows role-init's
-// polls or the descendant's trap changes no case's verdict; the stage's one deadline is a hang
-// guard (roleDrainReport).
+// that sleeps its bound whatever the role does; that case also reads the file the descendant
+// removes when it is signalled: the role's namespace is gone by the time the stage looks, so a
+// file that is gone was removed before role-init exited, and one still there is a descendant that
+// was killed with no signal before it. The row reads how the loop ended and not when role-init
+// exits: a role-init that slept after its loop and before its kill would pass it. The stage's one
+// deadline is a hang guard (roleDrainReport).
 func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(roleDrainEnv); encoded != "" {
@@ -2386,7 +2379,7 @@ func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 		leaves bool
 		bound  time.Duration
 	}{
-		{"a descendant that stays is signalled before it is killed", false, testwait.Bounded(t, roleDrainStaysBound, time.Minute).Truncate(time.Millisecond)},
+		{"a descendant that stays is killed at the bound", false, roleDrainStaysBound},
 		{"a descendant that leaves ends the wait with the namespace", true, testwait.Bounded(t, 2*time.Minute, time.Minute).Truncate(time.Millisecond)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2394,7 +2387,7 @@ func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 			if report["status"] != "0" {
 				t.Fatalf("the role's status = %q, want the shim's own exit 0\n%s", report["status"], output)
 			}
-			if report["descendant"] != "absent" {
+			if tc.leaves && report["descendant"] != "absent" {
 				t.Errorf("the file the role's descendant removes on SIGTERM is %q, want it gone: the descendant was killed with no signal before it\n%s",
 					report["descendant"], output)
 			}

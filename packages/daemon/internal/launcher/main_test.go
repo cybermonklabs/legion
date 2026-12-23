@@ -15,7 +15,7 @@ import (
 
 // helperChildVariables are the markers this package's helper children are re-executed with: the
 // test binary runs as a launcher's child (TestLauncherChild), as a launcher of its own
-// (TestLauncherProcess, TestLauncherPIDOneHelper), as PID 1 of a PID namespace of its own
+// (TestLauncherPIDOneHelper), as PID 1 of a PID namespace of its own
 // (runAsPIDOne's helpers), as a generation that waits for a SIGTERM
 // (TestLauncherTermDialer), as role-init in a role's namespaces (TestRoleInitHelper and the
 // helpers of roleinit_test.go, which register their own markers here), and as a role's shim,
@@ -25,7 +25,7 @@ import (
 // was started by a guarded test process, whose environment it inherits, so it holds nothing of
 // the pod's either.
 var helperChildVariables = []string{
-	launcherChildEnv, launcherProcessEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
+	launcherChildEnv, launcherTermDialerEnv, namespaceHelperEnv, pidOneHelperEnv,
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv,
 }
 
