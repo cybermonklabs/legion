@@ -139,16 +139,23 @@ const fieldNearMisses = [
   'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr="127.0.0.1:1"x',
   'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\""x path=/x',
   'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening addr=127.0.0.1:1',
+  'time=2026-12-18T17:51:17Z level=INFO msg=other addr=127.0.0.1:1 msg="dispatch: listening"',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" time=other',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" level=ERROR',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id=first trace_id=second',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id="" trace_id=""',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" __proto__=first __proto__=second',
 ];
-const quoted = 'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x';
+const quoted =
+  'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word msg=other path=/inside" path="/x path=/nested msg=ignored"';
 
 host.test("line_fields and fields read no text line with a field slog does not write", () => {
   expect(jq(fieldNearMisses.join("\n"), 'split("\\n") | map(line_fields)')).toEqual([]);
   const entries = fieldNearMisses.map((textPayload) => ({ severity: "ERROR", textPayload }));
   expect(jq(JSON.stringify(entries), "fromjson | map(fields)")).toEqual([]);
   expect(jq(quoted, "line_fields | {message, severity, path}")).toEqual({
-    message: 'a "quoted" word',
-    path: "/x",
+    message: 'a "quoted" word msg=other path=/inside',
+    path: "/x path=/nested msg=ignored",
     severity: "WARNING",
   });
 });

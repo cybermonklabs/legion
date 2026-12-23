@@ -54,6 +54,8 @@ test("a JSON value that is no object, a line of no form and a line still being w
     '{"time":"2026-12-18T17:51:17Z","level":"INFO"}',
     "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
     'time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening"x addr=127.0.0.1:17431 since_start_ms=40795',
+    'time=2026-12-18T17:51:17Z level=INFO msg=other addr=127.0.0.1:1 msg="dispatch: listening"',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" trace_id=first trace_id=second',
     json[0]?.slice(0, -1) ?? "",
     slogJson[0]?.slice(0, -1) ?? "",
     "",
