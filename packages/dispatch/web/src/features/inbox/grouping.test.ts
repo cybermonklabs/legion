@@ -14,8 +14,7 @@ import { issueAsk } from "./inbox-fixture";
 import type { InboxListRow } from "./list-row";
 
 const viewer = "alice";
-const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Later" };
-/** Every test here reads the clock once, so a snooze is either ahead of it or behind it. */
+const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Snoozed" };
 const now = Date.parse("2026-10-12T12:00:00Z");
 
 function ask(overrides: Partial<InboxRow>): InboxListRow {
@@ -47,7 +46,6 @@ test("every dimension reads the same word off an ask and off a thread", () => {
   expect(dimensionValue(agentThread, "urgency", viewer)).toBe("none");
   expect(dimensionValue(agentThread, "type", viewer)).toBe("agent");
   expect(dimensionValue(agentThread, "project", viewer)).toBe("none");
-  // Every thread is the reader's own, so the Assignee field puts them all under the reader.
   expect(dimensionValue(agentThread, "assignee", viewer)).toBe("alice");
 });
 
@@ -63,7 +61,6 @@ test("a sort puts its field first, none last, and orders a tie newest first", ()
     "p2-old",
     "none",
   ]);
-  // `newest` is the last write in each row, whatever its priority.
   expect(sortRows([p0, p2old, none, p2new], "newest", viewer).map((row) => rowKey(row))).toEqual([
     "none",
     "p2-new",
@@ -85,8 +82,6 @@ test("grouping bands by the chosen field, each field in its own order", () => {
   ];
   expect(keysOf(rows, "priority")).toEqual(["P0", "P2", "none"]);
 
-  // A thread row takes the type of the item its thread starts from, so an answered question's
-  // thread bands with the questions, and a comment thread and a message thread band apart.
   const typed = [
     agentListRow("agent"),
     thread({ thread_id: "message", kind: "message" }),
@@ -162,7 +157,7 @@ test("Waiting on bands by whose turn it is, and a thread waits on the reader", (
   expect(bands[0]?.rows.map(rowKey)).toEqual(["t1", "human"]);
 });
 
-test("None is one unheaded band, and a snoozed ask folds into Later under every grouping", () => {
+test("None is one unheaded band, and a snoozed ask folds into Snoozed under every grouping", () => {
   const rows = [
     ask({ id: "open" }),
     ask({ id: "deferred", snoozed_until: "2026-10-13T00:00:00Z" }),
@@ -172,14 +167,13 @@ test("None is one unheaded band, and a snoozed ask folds into Later under every 
     const bands = group(rows, by, { now, titles, viewer });
     const later = bands.at(-1);
     expect(later?.key).toBe("later");
-    expect(later?.label).toBe("Later");
+    expect(later?.label).toBe("Snoozed");
     expect(later?.rows.map(rowKey)).toEqual(["deferred"]);
   }
   const ungrouped = group(rows, "none", { now, titles, viewer });
   expect(ungrouped[0]?.key).toBe("all");
   expect(ungrouped[0]?.label).toBeUndefined();
   expect(ungrouped[0]?.rows.map(rowKey)).toEqual(["open", "t1"]);
-  // A snooze whose moment has passed is an ordinary row again.
   const returned = group([ask({ id: "back", snoozed_until: "2026-10-11T00:00:00Z" })], "none", {
     now,
     titles,
@@ -201,7 +195,6 @@ test("a field's counts are taken under the other fields' filters, not its own", 
     (row) => inFieldFilter(row, "priority", chosen.priority, viewer),
     viewer
   );
-  // Only the P1 rows are counted, and both urgencies of them are, so neither reads 0.
   expect(counts.get("blocking")).toBe(1);
   expect(counts.get("low")).toBe(1);
 });

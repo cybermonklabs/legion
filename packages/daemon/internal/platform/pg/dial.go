@@ -1,0 +1,74 @@
+package pg
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type Conn struct {
+	conn    *pgx.Conn
+	counter *classCounter
+	once    sync.Once
+}
+
+func Dial(ctx context.Context, config *pgx.ConnConfig, class Class, counts *Counts) (*Conn, error) {
+	var counter *classCounter
+	var started time.Time
+	if counts != nil {
+		counter, _ = counts.of(class)
+		started = time.Now()
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if counter != nil {
+		counter.observe(time.Since(started))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if counter != nil {
+		counter.inUse.Add(1)
+	}
+	return &Conn{conn: conn, counter: counter}, nil
+}
+
+func (c *Conn) release() {
+	c.once.Do(func() {
+		if c.counter != nil {
+			c.counter.inUse.Add(-1)
+		}
+	})
+}
+
+func (c *Conn) Close(ctx context.Context) error {
+	err := c.conn.Close(ctx)
+	c.release()
+	return err
+}
+
+func (c *Conn) IsClosed() bool {
+	closed := c.conn.IsClosed()
+	if closed {
+		c.release()
+	}
+	return closed
+}
+
+func (c *Conn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	return c.conn.BeginTx(ctx, options)
+}
+
+func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return c.conn.Exec(ctx, sql, storableArgs(args)...)
+}
+
+func (c *Conn) PID() uint32 { return c.conn.PgConn().PID() }
+
+func (c *Conn) ServerVersion() string { return c.conn.PgConn().ParameterStatus("server_version") }
+
+func (c *Conn) TxStatus() byte { return c.conn.PgConn().TxStatus() }
+
+func (c *Conn) Config() *pgx.ConnConfig { return c.conn.Config() }

@@ -27,19 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// recordingGitHub is a GitHub that answers every read the bot's print path makes of botRepo, the
-// App's installation and its token mint, and takes every write it is sent, recording each request.
-// A write is any request but a GET or a HEAD, the App's token mint, and a GraphQL request that is
-// no mutation: an enqueue or a dequeue is a GraphQL mutation, and a check run a POST. The App's
-// installation grants writes, so a write the path made would reach the fake, not be refused.
 type recordingGitHub struct {
-	t      *testing.T
-	base   string
-	mu     sync.Mutex
-	reads  []string
-	writes []string
-	// The fixture GitHub answers: each pull request, the runs of each merge group, the jobs and
-	// the failed-target files of each run, and each pull request's files.
+	t        *testing.T
+	base     string
+	mu       sync.Mutex
+	reads    []string
+	writes   []string
 	pulls    map[int]map[string]any
 	runs     map[string][]map[string]any
 	jobs     map[int64][]map[string]any
@@ -48,8 +41,14 @@ type recordingGitHub struct {
 	removals map[int][]map[string]any
 }
 
-// granted is every permission the fake's installation holds, writes among them.
 var granted = map[string]string{"actions": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "read", "issues": "write"}
+
+func ownTransport(t *testing.T) githubapp.Option {
+	t.Helper()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	return githubapp.WithHTTPClient(&http.Client{Transport: transport})
+}
 
 func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
 	t.Helper()
@@ -57,15 +56,13 @@ func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
 		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}, removals: map[int][]map[string]any{}}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base, ownTransport(t))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
 	return g, client
 }
 
-// pull makes #number at its test head a pull request of the fake, merged where mergedAt is not
-// zero, with its change's files.
 func (g *recordingGitHub) pull(number int, mergedAt time.Time, files ...string) {
 	pr := map[string]any{"number": number, "state": "open", "merged": false, "merged_at": nil, "changed_files": len(files),
 		"user": map[string]any{"login": "alice"}, "created_at": botPassAt.Add(-24 * time.Hour).Format(time.RFC3339),
@@ -88,10 +85,6 @@ func (g *recordingGitHub) failedCheckRemoval(number int, group string) {
 	})
 }
 
-// run makes run id, of the merge group at sha, completed with conclusion, its failed jobs failed,
-// the k-th of them with the job and check run id id*100+k, each completed with the step that runs
-// its configuration groups (mergebot.FailedTargetsStep) its one failed step. targets[id], where
-// set, is the file the first of them uploaded, named for its id.
 func (g *recordingGitHub) run(sha string, id int64, conclusion string, failedJobs ...string) {
 	g.runs[sha] = append(g.runs[sha], map[string]any{"id": id, "run_attempt": 1, "head_sha": sha, "status": "completed", "conclusion": conclusion,
 		"event": "merge_group", "path": ".github/workflows/ci.yaml", "created_at": botPassAt.Add(-time.Hour).Format(time.RFC3339),
@@ -106,7 +99,6 @@ func (g *recordingGitHub) run(sha string, id int64, conclusion string, failedJob
 	}
 }
 
-// requests is what the fake was sent: every read and every write, each as `METHOD path`.
 func (g *recordingGitHub) requests() (reads, writes []string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -146,7 +138,6 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Unlock()
 	if write {
-		// The fake takes the write, as a GitHub that granted it would.
 		g.encode(w, http.StatusCreated, map[string]any{"id": 1, "data": map[string]any{}})
 		return
 	}
@@ -167,7 +158,6 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}},
 		}}}})
 	case path == repo:
-		// A scoped token's mint reads the repository's id first.
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "full_name": botRepo})
 	case path == repo+"/installation":
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "app_slug": "merge-bot-test", "permissions": granted})
@@ -181,7 +171,6 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &asked)
 		minted := map[string]any{"token": "ghs_merge_bot_read", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": asked.Permissions}
 		if len(asked.RepositoryIDs) > 0 {
-			// A token scoped to the repository, as a write's mint asks for one.
 			minted["token"], minted["repository_selection"] = "ghs_merge_bot_scoped", "selected"
 			minted["repositories"] = []map[string]any{{"id": 1, "full_name": botRepo}}
 		}
@@ -220,7 +209,6 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		artifacts := []map[string]any{}
 		if zipped, held := g.targets[id]; held && r.URL.Query().Get("page") == "1" {
 			sum := sha256.Sum256(zipped)
-			// The failed-target file of the run's first failed job, named for its check run id.
 			artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("%s%d", mergebot.FailedTargetsArtifactPrefix, id*100),
 				"size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "expired": false, "workflow_run": map[string]any{"id": id}})
 		}
@@ -245,7 +233,6 @@ func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// zipOf is a zip holding one file, name, with data: an artifact as upload-artifact makes it.
 func zipOf(t *testing.T, name string, data []byte) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -263,21 +250,13 @@ func zipOf(t *testing.T, name string, data []byte) []byte {
 	return out.Bytes()
 }
 
-// Print mode records groups and outcomes without a GitHub write. The path built by cmd/dispatch
-// reads through the App adapter against a GitHub that records requests and accepts writes.
-// Cases cover a recorded group, a head removed from the queue, and observed merge-group runs.
-// Each requires the expected reads and records, so a path that stops early cannot pass merely
-// because it wrote nothing.
 func TestMergeBotPrintWritesNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// set up GitHub and the queue reads, and answers the evaluation the pass hands the bot.
-		setup func(t *testing.T, g *recordingGitHub, pool func(at time.Duration, groups ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation)
-		// reads are reads the case must have made, each `METHOD path`.
-		reads []string
-		// reached is the record the case must find.
+		name    string
+		setup   func(t *testing.T, g *recordingGitHub, pool func(at time.Duration, groups ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation)
+		reads   []string
 		reached func(t *testing.T, s *mergebotstore.Store)
 	}{{
 		name: "the group a pass records",
@@ -345,7 +324,7 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: mergebotgithub.New(client),
 				Now:     func() time.Time { return botPassAt },
 				Builder: paths, Tokens: paths, Writes: paths,
-				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 
@@ -367,14 +346,8 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 			row.reached(t, s)
 		})
 	}
-	// cmd/dispatch builds a print bot with every surface land uses: the staging store, the landing's
-	// reads and writes, and the window lease. Each case below gives such a bot a passed staging that
-	// land would merge now, runs the print path (Step) on it, and requires that print wrote nothing
-	// of the kind the case names. Its control then moves the same bot to land, which writes that, so
-	// print's silence is not that of a state where no path would write.
 	for _, row := range []struct {
-		name string
-		// wrote is each write of the case's kind that the bot has made.
+		name  string
 		wrote func(t *testing.T, r *stagingRig, g *landingGitHub) []string
 	}{{
 		name:  "a merge it journals of a staging land would merge",
@@ -409,8 +382,6 @@ func TestMergeBotPrintWritesNothing(t *testing.T) {
 	}
 }
 
-// printStep runs one step of r's bot as cmd/dispatch runs it (Step), after a window pass that
-// judged the rig's snapshot anew, and requires that the print path ran: it recorded print's group.
 func printStep(t *testing.T, r *stagingRig) {
 	t.Helper()
 	var now time.Time
@@ -419,9 +390,6 @@ func printStep(t *testing.T, r *stagingRig) {
 	}
 	evaluation := r.readiness.Evaluation
 	evaluation.Judgement, evaluation.PassAt = storetest.Judgement(t, r.p, now), now
-	// The rig's staging step took the repository's staging claim (its half cursor) moments ago. With
-	// a staging interval of a microsecond the claim is free at this step, as it is one interval later
-	// in a deployment, so a write print made behind the claim would run.
 	r.b.Intervals.Staging = time.Microsecond
 	r.b.OnEvaluation(t.Context(), stagingRepo, r.readiness.Snapshot, evaluation)
 	r.b.Step(t.Context())

@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Proves, on a booted server, that the real envoy-dispatch binary answers a question over HTTP and
-# streams it: it builds ./cmd/dispatch, starts it against DATABASE_URL with DISPATCH_ANSWERER=endpoint
-# pointed at a fake chat-completions model this script starts itself, seeds a project and an issue
-# through the API, asks a question of that issue over POST /api/v1/going/requests, and prints every
-# frame of GET /api/v1/going/requests/{id}/stream as `<elapsed ms> <event> <data>`, so two builds'
-# runs diff and the first text frame's arrival is a number on its own line.
-#
-# The model is a fake and no cloud model is ever called. It serves TLS, because
-# DISPATCH_CHAT_ENDPOINT is an absolute https URL with a host and no query or fragment
-# (cmd/dispatch/answerer.go, chatEndpoint): the script makes a self-signed certificate for
-# 127.0.0.1 with the IP in a subject alternative name, serves it from a small python3 server, and
-# gives the server SSL_CERT_FILE, which Go's crypto/x509 reads. The fake refuses any call that does
-# not present the bearer DISPATCH_CHAT_TOKEN_FILE holds, so a run that reports OK is one whose
-# token file reached the model.
-#
-# The server runs with a throwaway HOME, a made-up agent token and a trusted identity header, so it
-# reads no operator configuration and holds no credential; NATS is off. DATABASE_URL names the
-# server: the run makes a database of its own on it and drops it at the end, both because the
-# binary migrates whatever database it is given and because the pod's own test server
-# (LEGION_TEST_PG_DSN) hands its role no table of the database that DSN names.
 set -euo pipefail
 
 usage() {
@@ -42,10 +22,9 @@ done
 [[ "$DATABASE_URL" =~ ^(postgres(ql)?://[^/]+)/([^?]*)(\?.*)?$ ]] ||
   { printf 'DATABASE_URL is not a postgres:// URL with a database path\n' >&2; exit 2; }
 readonly pg_server="${BASH_REMATCH[1]}" pg_params="${BASH_REMATCH[4]}"
-for command in curl jq python3 openssl psql; do
+for command in curl jq python3 psql; do
   command -v "$command" >/dev/null || { printf '%s is required\n' "$command" >&2; exit 1; }
 done
-# psql is given DATABASE_URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$(dirname "$0")/lib/pg-url.sh"
 
@@ -55,9 +34,6 @@ model_pid=""
 database=""
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  # The run's own status, kept and handed back: waiting on a process this trap killed answers 143
-  # (SIGTERM), and under errexit that would end the trap and make 143 the status of a run that
-  # passed, so each step of the stopping is allowed to fail.
   local status=$?
   if [[ -n "$server_pid" ]]; then
     kill "$server_pid" 2>/dev/null || true
@@ -81,9 +57,6 @@ pg_url_run "$DATABASE_URL" psql -qtA -c "create database \"$database\"" >/dev/nu
   { printf 'the database %s could not be made on the server DATABASE_URL names\n' "$database" >&2; exit 1; }
 readonly database_url="${pg_server}/${database}${pg_params}"
 
-# refuse ends the run naming what was missing, with both logs, since either side may hold why. A
-# log is printed on stderr (>&2 first, so it duplicates the real stderr) and its own absence is
-# not: a refusal before either process started has nothing to print and still names its reason.
 refuse() {
   local reason
   for reason in "$@"; do
@@ -98,52 +71,37 @@ refuse() {
 
 if [[ -z "$binary" ]]; then
   binary="${workdir}/envoy-dispatch"
-  (cd "$(dirname "$0")/.." && go build -o "$binary" ./cmd/dispatch)
+  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch)
 fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "${root}/scripts/e2e/lib/port-file.sh"
 
-# The fake model serves TLS, so the endpoint can be the https URL the settings require. The
-# certificate is this run's own, in this run's own directory, and carries 127.0.0.1 as a subject
-# alternative name, which is what Go checks a served certificate against.
-readonly certificate="${workdir}/model-cert.pem"
-openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
-  -keyout "${workdir}/model-key.pem" -out "$certificate" \
-  -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' >"${workdir}/openssl.log" 2>&1 || {
-  printf 'the self-signed certificate could not be made:\n' >&2
-  cat "${workdir}/openssl.log" >&2
-  exit 1
-}
-
 cat >"${workdir}/model.py" <<'PY'
-"""The fake chat-completions model going-smoke.sh answers with: it serves TLS on a port the kernel
-chose, answers POST /chat/completions with a streamed completion whose text links the issue the
-server named in the items it was given, and refuses any call that does not present the bearer the
-script's token file holds, which is how the run proves the token file reached the call."""
+"""The fake Anthropic Messages model going-smoke.sh answers with: it serves plain HTTP on a port the
+kernel chose, answers POST /v1/messages with a streamed message whose text links the issue the server
+named in the items it was given, and refuses any call that does not present the key the script's key
+file holds, which is how the run proves the key file reached the call, or that asks for reasoning."""
 
 import argparse
 import http.server
 import json
 import os
-import ssl
 import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--port-file", required=True)
-parser.add_argument("--certificate", required=True)
-parser.add_argument("--key", required=True)
-# The bearer Dispatch must present, read from the file DISPATCH_CHAT_TOKEN_FILE names, so it is in
-# no command line.
-parser.add_argument("--token-file", required=True)
+# The key Dispatch must present, read from the file DISPATCH_COMMAND_BAR_MODEL_KEY_FILE names, so it
+# is in no command line.
+parser.add_argument("--key-file", required=True)
 parser.add_argument("--refusal", required=True)
 parser.add_argument("--status", type=int, default=0)
 parser.add_argument("--chunk", type=int, default=18)
 parser.add_argument("--pause", type=float, default=0.12)
 args = parser.parse_args()
-with open(args.token_file) as handle:
-    args.token = handle.read().strip()
+with open(args.key_file) as handle:
+    args.key = handle.read().strip()
 
 
 def say(message):
@@ -157,10 +115,17 @@ def refuse(message):
         out.write(message + "\n")
 
 
+def text_of(content):
+    """A message's text: a string, or the text of its blocks."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(block.get("text") or "" for block in content or [] if block.get("type") == "text")
+
+
 def items_of(messages):
     """The items the server named to the model, as the answerer renders them (going/answerer.go:
     writeItem)."""
-    text = "\n".join(message.get("content") or "" for message in messages if message.get("role") == "user")
+    text = "\n".join(text_of(message.get("content")) for message in messages if message.get("role") == "user")
     found, block, in_body = [], None, False
     for line in text.splitlines():
         if line == "--- item":
@@ -202,70 +167,73 @@ class Model(http.server.BaseHTTPRequestHandler):
         say(template % values)
 
     def answer(self, code, error):
-        body = json.dumps({"error": {"code": error, "message": "the fake model refused this call"}}).encode()
+        body = json.dumps({"type": "error", "error": {"type": error, "message": "the fake model refused this call"}}).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def frame(self, payload):
-        self.wfile.write(b"data: " + json.dumps(payload, separators=(",", ":")).encode() + b"\n\n")
+    def event(self, payload):
+        self.wfile.write(("event: %s\ndata: " % payload["type"]).encode() + json.dumps(payload, separators=(",", ":")).encode() + b"\n\n")
         self.wfile.flush()
 
     def stream(self, text):
-        """The completion, in several frames with a pause between them, then [DONE]."""
-        say("streaming %d characters in frames of %d, %.0f ms apart" % (len(text), args.chunk, args.pause * 1000))
+        """The message, its text in several deltas with a pause between them."""
+        say("streaming %d characters in deltas of %d, %.0f ms apart" % (len(text), args.chunk, args.pause * 1000))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
+        self.event({"type": "message_start", "message": {"id": "msg_going_smoke", "type": "message", "role": "assistant",
+                                                         "model": "going-smoke-fake", "content": [], "stop_reason": None,
+                                                         "usage": {"input_tokens": 400, "output_tokens": 1}}})
+        self.event({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
         for start in range(0, len(text), args.chunk):
-            self.frame({"choices": [{"delta": {"content": text[start:start + args.chunk]}}]})
+            self.event({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text[start:start + args.chunk]}})
             time.sleep(args.pause)
-        self.frame({"choices": [{"delta": {}, "finish_reason": "stop"}]})
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        self.event({"type": "content_block_stop", "index": 0})
+        self.event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": len(text) // 4}})
+        self.event({"type": "message_stop"})
 
     def do_GET(self):
-        self.answer(404, "no_such_route")
+        self.answer(404, "not_found_error")
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-        if self.path != "/chat/completions":
-            refuse("a call to %s, which is not /chat/completions" % self.path)
-            return self.answer(404, "no_such_route")
-        presented = self.headers.get("Authorization", "")
-        token = presented[len("Bearer "):] if presented.startswith("Bearer ") else ""
-        if not token:
-            refuse("a call carrying no Authorization: Bearer header")
-            return self.answer(401, "no_bearer")
-        if token != args.token:
-            refuse("a call whose bearer is not the one DISPATCH_CHAT_TOKEN_FILE holds")
-            return self.answer(401, "wrong_bearer")
-        say("a call of model %s, presenting the token file's bearer" % body.get("model"))
+        if self.path != "/v1/messages":
+            refuse("a call to %s, which is not /v1/messages" % self.path)
+            return self.answer(404, "not_found_error")
+        key = self.headers.get("X-Api-Key", "")
+        if not key:
+            refuse("a call carrying no X-Api-Key header")
+            return self.answer(401, "authentication_error")
+        if key != args.key:
+            refuse("a call whose key is not the one DISPATCH_COMMAND_BAR_MODEL_KEY_FILE holds")
+            return self.answer(401, "authentication_error")
+        if (body.get("thinking") or {}).get("type") != "disabled":
+            refuse("a call that asks for reasoning: thinking %s" % body.get("thinking"))
+            return self.answer(400, "invalid_request_error")
+        say("a call of model %s, presenting the key file's key" % body.get("model"))
         if args.status:
             say("answering %d, as --model-status asked" % args.status)
-            return self.answer(args.status, "simulated_failure")
+            return self.answer(args.status, "api_error")
         items = items_of(body.get("messages") or [])
         issues = [item for item in items if item.get("kind") == "issue"]
         if not issues:
             say("the items this call carried: %s" % [(item.get("kind"), item.get("id")) for item in items])
             refuse("a call whose items named no issue to cite")
-            return self.answer(502, "no_issue_item")
+            return self.answer(502, "api_error")
         say("citing %s by the href the server gave it: %s" % (issues[0].get("id"), issues[0].get("href")))
         self.stream(answer_text(issues[0]))
 
 
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(args.certificate, args.key)
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
-server.socket = context.wrap_socket(server.socket, server_side=True)
 port = server.server_address[1]
 with open(args.port_file + ".tmp", "w", encoding="ascii") as out:
     out.write("%d\n" % port)
 os.rename(args.port_file + ".tmp", args.port_file)
-say("serving TLS at https://127.0.0.1:%d" % port)
+say("serving http://127.0.0.1:%d" % port)
 server.serve_forever()
 PY
 
@@ -322,12 +290,11 @@ else:
     print("first text frame: %d ms" % summary["first_text_ms"])
 PY
 
-readonly model_token="going-smoke-not-a-credential-${RANDOM}"
-printf '%s\n' "$model_token" >"${workdir}/chat-token"
+readonly model_key="going-smoke-not-a-credential-${RANDOM}"
+printf '%s\n' "$model_key" >"${workdir}/model-key"
 python3 "${workdir}/model.py" \
   --port-file "${workdir}/model-port" \
-  --certificate "$certificate" --key "${workdir}/model-key.pem" \
-  --token-file "${workdir}/chat-token" --refusal "${workdir}/model-refusal" --status "$model_status" \
+  --key-file "${workdir}/model-key" --refusal "${workdir}/model-refusal" --status "$model_status" \
   >"${workdir}/model.log" 2>&1 &
 model_pid=$!
 
@@ -343,20 +310,13 @@ case $model_waited in
     ;;
   *) printf 'the fake model did not serve within %d seconds\n' "$port_file_seconds" >&2; exit 1 ;;
 esac
-readonly model_origin="https://127.0.0.1:${model_port}"
+readonly model_origin="http://127.0.0.1:${model_port}"
 printf 'going-smoke: the fake model serves %s\n' "$model_origin"
 
-# held-port.py opens 127.0.0.1:0 and hands the socket to the server, so the port the kernel chose
-# stays held until the server serves on it; it then runs as the server, so $! is the server's PID.
-# The settings reach it through the environment a subshell exports, never through env's
-# arguments: DATABASE_URL can hold a password, and a process's arguments are any user's to read.
 mkdir "${workdir}/home"
 settings=(
   "HOME=${workdir}/home"
   "DATABASE_URL=${database_url}"
-  # Go's crypto/x509 reads SSL_CERT_FILE for its roots, which is how the server trusts this run's
-  # own certificate without any setting of Dispatch's own.
-  "SSL_CERT_FILE=${certificate}"
   DISPATCH_AGENT_TOKEN=going-smoke-not-a-credential
   DISPATCH_IDENTITY=header:X-Dispatch-User
   DISPATCH_IDENTITY_HEADER_TRUSTED=1
@@ -365,10 +325,11 @@ settings=(
 )
 if ((no_model == 0)); then
   settings+=(
-    DISPATCH_ANSWERER=endpoint
-    "DISPATCH_CHAT_ENDPOINT=${model_origin}"
-    DISPATCH_CHAT_MODEL=going-smoke-fake
-    "DISPATCH_CHAT_TOKEN_FILE=${workdir}/chat-token"
+    DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
+    "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT=${model_origin}"
+    DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=going-smoke-fake
+    "DISPATCH_COMMAND_BAR_MODEL_KEY_FILE=${workdir}/model-key"
+    DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=300000
   )
 fi
 (
@@ -394,7 +355,6 @@ case $waited in
 esac
 readonly base="http://127.0.0.1:${port}"
 
-# The held socket queues a request until the server serves it, so each poll is bounded.
 for _ in $(seq 1 300); do
   if curl -fsS --max-time 2 "${base}/healthz" >/dev/null 2>&1; then
     break
@@ -416,21 +376,17 @@ api() {
 
 capability="$(api "${base}/api/v1/going/capability" | tr -d '[:space:]')" ||
   refuse 'the capability route could not be read'
-[[ "$capability" == '{"model_configured":true}' ]] ||
-  refuse "the capability route answered ${capability}, want {\"model_configured\":true}"
+want_capability='{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}'
+[[ "$capability" == "$want_capability" ]] ||
+  refuse "the capability route answered ${capability}, want ${want_capability}"
 printf 'going-smoke: capability %s\n' "$capability"
 
-# The seed is one project and one issue whose own text is worth citing, written through the API as
-# the identity header's person, which is who asks the question below.
 readonly project="GOING${RANDOM}"
 readonly title="The pager handover at the end of the night watch"
 readonly spec="# The pager handover
 
 The night watch hands the pager to the morning shift before it leaves, and writes one handover line naming every alarm it silenced.
 A watch that leaves with the pager still in hand is the one failure this rule exists to prevent."
-# Keyword search ands a query's own words (websearch_to_tsquery), and the issue row holds its
-# title, so the question is asked in the title's words: that is what puts the issue itself among
-# the hits the answerer shows the model, beside its spec.
 readonly question="What is the pager handover at the end of the night watch?"
 
 api -X POST "${base}/api/v1/projects" \
@@ -444,12 +400,9 @@ issue_key="$(jq -er '.key' <<<"$issue")" || refuse "the seeded issue answered no
 readonly issue_key
 printf 'going-smoke: seeded %s %s\n' "$issue_key" "$title"
 
-# The answer's first step is a keyword search of the project, and the stand-in model refuses a call
-# whose items name no issue: so the question is asked once that search finds the issue, which the
-# server's search index holds a moment after the POST answered, and not at a guess of a time.
 findable=""
 for _ in $(seq 1 100); do
-  if api -G "${base}/api/v1/search" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
+  if api -G "${base}/api/v1/search/results" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
     --data-urlencode "keywords_only=true" |
     jq -e --arg href "/issues/${issue_key}" '[.results[]? | select(.kind == "issue" and .href == $href)] | length > 0' >/dev/null; then
     findable=yes
@@ -465,7 +418,6 @@ run="$(api -X POST "${base}/api/v1/going/requests" \
 run_id="$(jq -er '.id' <<<"$run")" || refuse "the run answered no id: ${run}"
 printf 'going-smoke: run %s ends_at %s\n' "$run_id" "$(jq -er '.ends_at' <<<"$run")"
 
-# Every frame as it arrives, so two builds' runs diff.
 if ! curl -fsS -N -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
   "${base}/api/v1/going/requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
   refuse "the stream of run ${run_id} could not be read"

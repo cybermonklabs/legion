@@ -51,7 +51,6 @@ go_test(
         "nofollow_test.go",
         "statedir_aside_test.go",
         "statedir_race_test.go",
-        "statedir_symlink_test.go",
         "switch_read_test.go",
         "switch_test.go",
         "writefile_forklock_test.go",

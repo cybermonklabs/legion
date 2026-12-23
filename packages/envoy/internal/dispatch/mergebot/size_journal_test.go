@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// GitHub's maximum is not a bot input. This read exists only in the fixture so a
-// negative control can plant a forbidden read at the Bot.recordGroup boundary.
 type maximumEntriesReads struct {
 	*fakeReads
 	maximum int
@@ -23,10 +21,6 @@ type maximumEntriesReads struct {
 
 func (r maximumEntriesReads) MaximumEntries() int { return r.maximum }
 
-// Through the store and the bot, a group holds the first N ready heads before and after a journal
-// of 100 failed heads, while GitHub's maximum is 4 or 50: with N = 8, eleven ready heads make a
-// group of 8; with N = 12, thirteen make a group of 12. A size read from GitHub's maximum, a size
-// fixed at 4 or 10, and a size that follows the failure rate each fail a case.
 func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -43,7 +37,7 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 			now := &clock{now: botPassAt}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: row.n}, Store: s,
 				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: row.maximum}, Now: now.Now,
-				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+				Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 			prs := readyPulls(row.heads)

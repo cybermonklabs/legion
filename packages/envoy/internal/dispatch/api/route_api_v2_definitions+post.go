@@ -12,6 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/definitions", Auth: authAny,
+		Sight: sightUntilPrivate,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -52,14 +53,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: definitionRead{}},
 		OAuthScopes: v2PersonScope,
-		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
-		// document it names as any read does, and writes nothing of theirs (definitions.go).
-		Scope: scopeSession,
-		// A repeat whose key kept an answer is answered that answer, unless the definition
-		// committed and the key kept no success - its answer lost, or a 5xx after the commit -
-		// when it is answered the definition the key's recovery point names, read now
-		// (replayDefinition), at both /api/v1 and /api/v2.
-		Replay: replayKeptOrRecovered(s, s.replayDefinition),
+		Scope:       scopeSession,
+		Replay:      replayKeptOrRecovered(s, s.replayDefinition),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal,

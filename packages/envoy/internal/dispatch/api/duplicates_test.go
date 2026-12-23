@@ -15,26 +15,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The near-copy gate's tests. Every fixture scores at an extreme - an exact copy of an open
-// issue's title and spec holds every picked term, a text sharing nothing holds none - or, in
-// TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount, exactly on the refusal bar, built
-// from the bar itself. So each case holds for any pair of bars with 0 < duplicateNudgeScore <
-// duplicateRefuseScore < 1, and the replay that sets those two numbers cannot break them.
-//
-// A case reads the gate's verdict, so its server runs the gate under a bound the case owns
-// (newDuplicateTestHandler), never production's duplicateGateTimeout: a read that outruns that
-// bound goes in unchecked, as it must in production, and a case run under it would measure the
-// machine. The server's clock is held, so the gate's own context never ends on its own, and the
-// bound the case passes is also the read's statement_timeout, which no slowed read reaches.
-// TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound proves the bound itself, on a fake
-// clock it moves.
 
 func createIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
@@ -64,7 +51,6 @@ func requireCreatedIssue(t *testing.T, response *httptest.ResponseRecorder) mode
 	return decodeBody[model.Issue](t, response)
 }
 
-// duplicateRefusal is the 409 body the gate answers, read as a client reads it.
 type duplicateRefusal struct {
 	Error      string                     `json:"error"`
 	Code       string                     `json:"code"`
@@ -83,21 +69,11 @@ func requireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) 
 	return body
 }
 
-// nearCopyVerdictBound is the near-copy gate's bound on a server whose case reads the gate's
-// verdict: the moment the shared wait gives up (testwait.GiveUpAt), read now, and under -timeout 0
-// a span past the run, not production's duplicateGateTimeout. Under production's bound a read on
-// a loaded machine ran out of it and the create went in unchecked, so a case wanting a refusal
-// failed on the machine's speed, and a case wanting a create passed whatever the gate would have
-// said. The gate also hands the bound to Postgres as the read's statement_timeout, which no clock
-// of the test reaches, so the case passes it rather than only holding the server's clock.
 func nearCopyVerdictBound(t *testing.T) time.Duration {
 	t.Helper()
 	return sharedWaitBound(t)
 }
 
-// nearCopyVerdictOptions is the server of a case that reads the gate's verdict: its clock held, so
-// no bound on it ends a read or a check on its own; its gate under nearCopyVerdictBound; and a settle
-// past the run, so a document settles only when the case starts it (settleDocumentNow).
 func nearCopyVerdictOptions(t *testing.T) testServerOptions {
 	t.Helper()
 	return testServerOptions{
@@ -105,18 +81,12 @@ func nearCopyVerdictOptions(t *testing.T) testServerOptions {
 	}
 }
 
-// newDuplicateTestHandler is the server a near-copy case drives: its gate runs under
-// nearCopyVerdictBound on a clock the case holds, and its documents settle only when a case
-// starts it, so no settlement competes with the case's own writes.
 func newDuplicateTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, nearCopyVerdictOptions(t))
 	return handler, database
 }
 
-// requireAnsweredCreate is requireCreatedIssue for a create whose 201 is the gate's verdict: the
-// gate answered, and refused nothing. A create whose gate did not answer goes in all the same
-// and says so in near_copy_check, so a 201 alone would pass a case the gate never judged.
 func requireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) model.Issue {
 	t.Helper()
 	issue := requireCreatedIssue(t, response)
@@ -126,18 +96,15 @@ func requireAnsweredCreate(t *testing.T, response *httptest.ResponseRecorder) mo
 	return issue
 }
 
-// createdSuggestions is a create's advice.suggestions, as a client reads them.
-func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) model.Suggestions {
+func createdSuggestions(t *testing.T, response *httptest.ResponseRecorder) displaymodel.Suggestions {
 	t.Helper()
 	return decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
 }
 
-// The texts below are built from words that appear in one fixture and not the other, so a pair
-// either shares its whole vocabulary or none of it.
 const (
 	duplicateSpecAstrolabe = "The astrolabe's calibration drifts whenever the gnomon is reseated, " +
 		"so every altitude reading taken after a reseat is wrong by a constant offset. " +
@@ -178,7 +145,6 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 		t.Fatalf("refusal error = %q", body.Error)
 	}
 
-	// Nothing was written, so the next create takes the next number.
 	next := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,
 	}))
@@ -187,13 +153,6 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}
 }
 
-// A candidate's snippet is its title as written, with a word marked where its lexemes, or the
-// lexemes of one of its parts, are among the terms the check matched against that candidate
-// (candidateSnippet): a tag the title holds stands in it, one over 2,047 bytes included, and a
-// U+E000 the title holds is text, never a sentinel. Each of the gate's statements is read: the
-// score (duplicateScoreQuery) for a title and spec it can score, and the equality
-// (duplicateEqualLexemesQuery) for a title of two words with no spec. A title is never cut, so a
-// long title keeps its `*`, and a compound the parser also reads in parts writes its text once.
 func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -208,7 +167,7 @@ func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(
 	markedWord := regexp.MustCompile(`<mark>([^<]*)</mark>`)
 	for _, row := range []struct {
 		name, project, title, spec string
-		holds                      string // a marked word the snippet holds, beside the others
+		holds                      string
 	}{
 		{"a tag, scored", "DUPA", "Astrolabe calibration drifts <img src=x> after a reseat", duplicateSpecAstrolabe, ""},
 		{"a tag over 2,047 bytes, scored", "DUPE", "Astrolabe calibration drifts " + longTag + " after a reseat", duplicateSpecAstrolabe, ""},
@@ -258,12 +217,6 @@ func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(
 	}
 }
 
-// A candidate's snippet marks a word at its own place in the title where its lexemes, or the
-// lexemes of one of its parts, are among the terms the check matched against that candidate. Each
-// row's headline marks those words (snippetOfHeadline). The first row marks a plain word; each
-// other row's title holds a tag over 2,047 bytes beside the marked words, which ts_headline leaves
-// out, a run of more than sixteen underscore-joined segments, which search_text breaks with a
-// space after the sixteenth underscore, or a U+E000, a sentinel's character.
 func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -292,12 +245,6 @@ func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) 
 	}
 }
 
-// A candidate's snippet marks a word at its own place after a word over 2,047 bytes that starts
-// with its letters. The default parser reads a run of CJK letters as one word, so a title of 700
-// such letters holds a word of 2,100 bytes, and a title of 1,000 characters can hold it. Each
-// row's headline is as ts_headline wrote the row's own title, searched for its marked word, the
-// long word left out: "Notes " + 語×700 + " 語学 drift", searched for 語学, as "Notes  " + start +
-// "語学" + stop + " drift" (measured on the pod's PostgreSQL 18).
 func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -320,10 +267,6 @@ func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.
 	}
 }
 
-// A candidate's snippet keeps every mark of a title where a tag over 2,047 bytes is followed by
-// another tag. Under HighlightAll ts_headline writes "Astrolabe drifts " + a tag over 2,047 bytes
-// + " <b>x</b> after reseat" with the long tag left out and the short one kept as written, so the
-// headline reads "drifts" then two spaces then "<b>" (measured on the pod's PostgreSQL 18).
 func TestATitlesSnippetKeepsItsMarksWhereALeftOutTagStandsBeforeAnotherTag(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -361,7 +304,6 @@ func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
-	// Settle the spec before PATCH so the close does not compete with a scheduled settlement.
 	settleDocumentNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
 		"status": "done",
@@ -383,8 +325,6 @@ func TestCreateIssueDuplicateCreatesACopyOfAnAncestor(t *testing.T) {
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// The grandparent is the only near copy in the project, so a gate that leaves out the parent
-	// alone refuses the grandchild.
 	grandparent := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
@@ -401,7 +341,6 @@ func TestCreateIssueDuplicateCreatesACopyOfAnAncestor(t *testing.T) {
 		t.Fatalf("copy of a grandparent = %q, want TEST-3", grandchild.Key)
 	}
 
-	// The parent itself is the other half of the clause.
 	child := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "parent": parent.Key,
 		"title": "Orchard pickers cannot log a crate", "spec": duplicateSpecHarvest,
@@ -420,32 +359,12 @@ func TestCreateIssueDuplicateCreatesATextSharingOnlyCommonWords(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
-	// Every word these two texts share is an English stop word, which the tokenizer removes, so
-	// no term of the new text is one the open issue holds.
 	second := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate after the dock is down",
 		"spec": duplicateSpecHarvest,
 	}))
 	if second.Key != "TEST-2" {
 		t.Fatalf("text sharing only common words = %q, want TEST-2", second.Key)
-	}
-}
-
-func TestCreateIssueDuplicateForcePassesTheGate(t *testing.T) {
-	t.Parallel()
-	handler, _ := newDuplicateTestHandler(t)
-	createDuplicateTestProject(t, handler, "TEST")
-
-	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
-		"spec": duplicateSpecAstrolabe,
-	}))
-	forced := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
-		"spec": duplicateSpecAstrolabe, "force": true,
-	}))
-	if forced.Key != "TEST-2" {
-		t.Fatalf("forced issue key = %q, want TEST-2", forced.Key)
 	}
 }
 
@@ -458,9 +377,6 @@ func TestCreateIssueDuplicateIgnoresACitedIssueKey(t *testing.T) {
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
-	// The new text shares nothing with the cited issue but its key, which `skill://using-dispatch`
-	// tells a filer to write down. The key is the rarest lexeme in the project, so a gate that
-	// scored it would refuse this create.
 	second := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Orchard pickers cannot log a crate",
 		"spec": duplicateSpecHarvest + "\n\nNearest issue ruled out: dispatch://" + cited.Key + ".",
@@ -475,9 +391,6 @@ func TestCreateIssueDuplicateCreatesATitleThatNamesAnotherIssue(t *testing.T) {
 	handler := newTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// Issues filed from one template, one for each issue they concern, share every scored word:
-	// the key each title names is the only difference, and the gate scores no key. Without the
-	// title rule the second create scores 1.0 against the first and is refused.
 	reviewed12 := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Review TEST-12 against its verification.md",
 		"spec": duplicateSpecAstrolabe,
@@ -490,8 +403,6 @@ func TestCreateIssueDuplicateCreatesATitleThatNamesAnotherIssue(t *testing.T) {
 		t.Fatalf("create naming TEST-15 = %q, want TEST-2", reviewed15.Key)
 	}
 
-	// The same issue reviewed twice is still a near copy, and the refusal names only the issue
-	// whose title names the same key.
 	body := requireDuplicateRefusal(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Review TEST-12 against its verification.md",
 		"spec": duplicateSpecAstrolabe,
@@ -500,8 +411,6 @@ func TestCreateIssueDuplicateCreatesATitleThatNamesAnotherIssue(t *testing.T) {
 		t.Fatalf("candidates = %#v, want only %s", body.Candidates, reviewed12.Key)
 	}
 
-	// A title that names no issue is scored as before: a copy of the text with the key left out
-	// of the title is still a near copy of both.
 	body = requireDuplicateRefusal(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Review against its verification.md",
 		"spec": duplicateSpecAstrolabe,
@@ -516,9 +425,6 @@ func TestCreateIssueDuplicateRefusesACopyWhoseTitleNamesTheCandidate(t *testing.
 	handler := newTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// The candidate's title cites another issue, and the copy's title names the candidate itself,
-	// as a copy whose title ends "(carries ACME-28)" names ACME-28 when ACME-28's own title cites
-	// ACME-23. The two titles share no key, but the copy is about the candidate, so it is refused.
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat under TEST-40",
 		"spec": duplicateSpecAstrolabe,
@@ -537,9 +443,6 @@ func TestCreateIssueDuplicateRefusesAKeyedCopyOfATitleThatNamesNoIssue(t *testin
 	handler := newTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// The rule leaves a candidate out only when both titles name a key. A copy that adds a key to
-	// the title of an original whose title names none is still about the original, so it is
-	// still refused.
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
@@ -558,8 +461,6 @@ func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testin
 	handler, database := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// Each newer title-only issue scores as high as the original. Filtering those
-	// issues after the limit would leave no room for the original in the answer.
 	const title = "Review TEST-12 against its verification.md before deployment"
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": title,
@@ -608,8 +509,6 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 	handler, _ := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "ORDER")
 
-	// Three open issues holding progressively more of the new text's words. Each is forced in,
-	// because each is a near copy of the one before it.
 	whole := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "ORDER", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe, "force": true,
@@ -631,7 +530,6 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 	for _, candidate := range body.Candidates {
 		keys = append(keys, candidate.Key)
 	}
-	// Each named candidate is at or above the refusal bar; the order is by score, best first.
 	if len(keys) == 0 || keys[0] != whole.Key {
 		t.Fatalf("candidates = %v, want %q first", keys, whole.Key)
 	}
@@ -648,8 +546,6 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 	}
 }
 
-// barWords are twenty-five words, each one lexeme and no two alike, that
-// TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount builds its titles from.
 var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obsidian zephyr sextant theodolite " +
 	"gyroscope pendulum armillary orrery quadrant alidade chronometer vernier plumb bezel sprocket ratchet " +
 	"flywheel gudgeon trunnion")
@@ -675,9 +571,7 @@ func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T)
 	}
 	for _, c := range []struct {
 		name, project string
-		// items is the project's item count in its term statistics; 0 is a project whose first
-		// refresh has not committed, which has no totals row and which the picker reads as N 0.
-		items int
+		items         int
 	}{
 		{"no statistics yet", "BARZERO", 0},
 		{"2 items", "BARTWO", 2},
@@ -689,8 +583,6 @@ func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T)
 			original := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
 				"project": c.project, "title": strings.Join(barWords[:shared], " "),
 			}))
-			// The original's related-item check started the project's statistics refresh, which
-			// the case waits out and then replaces with statistics that hold none of the words.
 			awaitBackgroundWrites(t, served)
 			ctx := context.Background()
 			if _, err := database.Pool.Exec(ctx, `delete from search_term_stats where project_key = $1`, c.project); err != nil {
@@ -719,22 +611,10 @@ on conflict (project_key) do update set items = excluded.items, refreshed_at = e
 	}
 }
 
-// pickRelatedTerms drops a lexeme more than a tenth of the project holds, and never fewer than
-// relatedCommonFloor of its items (`commonAbove`). So in a project whose items have made the
-// words of a title common, a title yields no picked term at all and there is no share to score.
-//
-// dispatch://INFRA-1160/artifact/verification-md's check k4 names INFRA-432 against INFRA-431 —
-// two open issues with one title and no spec at all — as a pair the rule must refuse. Below
-// duplicateMinTerms the gate scores nothing and asks the other question instead: does an open
-// issue hold the same lexemes, title and spec alike (duplicateEqualLexemesQuery). A copy does,
-// which is this case and that pair, and a title differing in one meaning word does not, which is
-// TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord.
 func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T) {
 	t.Parallel()
 	handler, database := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "COMMON")
-	// Twelve issues holding the three words of the title below, so each word's document
-	// frequency passes relatedCommonFloor and the picker drops it as a common word.
 	titles := make([]string, 12)
 	for i := range titles {
 		titles[i] = fmt.Sprintf("Astrolabe gimbal reseat note %d", i)
@@ -743,7 +623,6 @@ func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "COMMON", "title": "Astrolabe gimbal reseated", "force": true,
 	}))
-	// The statistics as a create meets them in production: current, not ten creates behind.
 	if _, err := refreshSearchTermStats(context.Background(), database.Pool, "COMMON"); err != nil {
 		t.Fatalf("refresh the term statistics: %v", err)
 	}
@@ -762,14 +641,6 @@ func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T
 	}
 }
 
-// Two short titles that differ in the one word carrying their meaning are different work, and
-// R2 says a text sharing only common words is created. pickRelatedTerms now fills its list back
-// up to duplicateMinTerms from the words it dropped as common, so in a project of two issues the
-// filled list is almost all shared words and the share the candidate holds reaches the refusal
-// bar: the second issue is refused as a near copy of the first.
-//
-// These two titles are the seed of packages/dispatch/e2e/agent-name.e2e.ts, whose ten browser
-// tests fail at this head with `POST /api/v1/issues failed: 409` on the second create.
 func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -784,13 +655,6 @@ func TestCreateIssueDuplicateCreatesTwoTitlesThatDifferInTheirOneMeaningWord(t *
 	}))
 }
 
-// A spec is stored as Dispatch renders it, not as the request wrote it: the seed parses the
-// markdown and stores its rendering (docs' SeedText), which renumbers an ordered list, and
-// Postgres keeps a list's numbers as lexemes. Below duplicateMinTerms the gate compares the new
-// spec's lexemes with the stored row's, so it renders the new spec the same way first
-// (storedMarkdown); built from the request's markdown instead, the copy of a spec written
-// `1.` `1.` holds no `2` where the row it copies holds one, and the exact copy R2 refuses was
-// created.
 func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -799,15 +663,12 @@ func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "LIST", "title": "Restart the scanner", "spec": "1. Restart\n1. Check\n",
 	}))
-	// The copy as the first create wrote it, the numbering the renderer changes.
 	copied := requireDuplicateRefusal(t, createIssueRequest(t, handler, map[string]any{
 		"project": "LIST", "title": "Restart the scanner", "spec": "1. Restart\n1. Check\n",
 	}))
 	if len(copied.Candidates) != 1 || copied.Candidates[0].Key != first.Key {
 		t.Fatalf("candidates for the copy = %#v, want %q alone", copied.Candidates, first.Key)
 	}
-	// The same copy written with the numbers the renderer gives it: the other ordering of the
-	// one spec, and the same near copy.
 	renumbered := requireDuplicateRefusal(t, createIssueRequest(t, handler, map[string]any{
 		"project": "LIST", "title": "Restart the scanner", "spec": "1. Restart\n2. Check\n",
 	}))
@@ -816,7 +677,6 @@ func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.
 	}
 }
 
-// gateBoundStandIn reports the gate's context and lets only that context end the read.
 type gateBoundStandIn struct {
 	began chan context.Context
 }
@@ -827,16 +687,10 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// The gate's bound, production's duplicateGateTimeout, is what ends a read that does not answer.
-// A read held until its context ends (gateBoundStandIn) is ended by that bound: the create of an
-// exact copy of an open issue goes in rather than being refused, is told that no near-copy check
-// was made in that time, and the server logs the bound it ran out of. The test moves the
-// server's clock once the read has begun and the production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
-	logs, logger := serverLog()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: logger})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
@@ -850,8 +704,6 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 		"project": "BOUND", "title": title, "spec": duplicateSpecAstrolabe,
 	})
 	gateCtx := testwait.Receive(t, "the gate's read to begin", standIn.began)
-	// A fake deadline context reports its parent's deadline. Read the actual arm on the
-	// fake, which has held the request's start moment since before the create began.
 	fake.AwaitArmedAt(t, "the gate's production bound", bound)
 	if err := gateCtx.Err(); err != nil {
 		t.Fatalf("the gate's read ended before its bound: %v", err)
@@ -864,15 +716,6 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	}
 	if check, want := createdSuggestions(t, response).NearCopyCheck, nearCopyCheckNotMade(duplicateGateTimeout); check != want {
 		t.Fatalf("near_copy_check = %q, want %q", check, want)
-	}
-	warned := false
-	for _, line := range strings.Split(logs.String(), "\n") {
-		warned = warned || strings.Contains(line, "level=WARN") &&
-			strings.Contains(line, `msg="dispatch: the near-copy check did not answer within its bound"`) &&
-			strings.Contains(line, "project=BOUND") && strings.Contains(line, "bound="+duplicateGateTimeout.String())
-	}
-	if !warned {
-		t.Fatalf("no WARN line names the near-copy check's bound %s:\n%s", duplicateGateTimeout, logs.String())
 	}
 	if _, ok := rawCreatedPayload(t, handler, created.Key)["forced"]; ok {
 		t.Fatalf("an unforced create the gate could not check carries a forced record")

@@ -1,7 +1,3 @@
-// responsible.go finds the person a request for a shared human-tier secret is listed for: the
-// person responsible for the agent that made it. Anyone signed in still decides such a request
-// (record.MayDecide); this only chooses whose Dispatch Inbox lists it (PendingForApprover), so a
-// person who has nothing to do with the agent is not asked.
 package requests
 
 import (
@@ -51,15 +47,16 @@ func issueKeyOfClaim(claim string) string {
 // responsiblePerson is whose Inbox lists a request req's enrollment e made for a shared
 // human-tier secret, as a canonical login, in this order: the person the session acts for,
 // req.Operator (a person's sign-in, the person who approved its machine login, or, for a person's
-// pod, the person its login carried while BROKER_POD_OPERATORS still maps the pod's account to
-// that person, which requester reads at each request); for a fleet machine's own session, the
-// person its account's entry names (BROKER_VM_EXCHANGE_ACCOUNTS, Exchange.MappedProjects); for a
-// pod, assignee, the person its claim's issue is assigned to. "" when none names a person, and
-// then the request is listed for everyone signed in, so no request waits where nobody sees it. A
-// person's pod has no claim. So after the setting drops its account, or maps it to another
-// person, a request it makes is everyone's. Create calls this once, as it makes the request, and
-// stores the answer (credential_requests.notify), so a request made before such a change keeps
-// the Inbox it was listed in.
+// pod, the person its login carried while the pod still acts for them, which requester reads at
+// each request: BROKER_POD_OPERATORS maps the pod's account to that person, or its role
+// namespace's roster group admits them); for a fleet machine's own session, the person its
+// account's entry names (BROKER_VM_EXCHANGE_ACCOUNTS, Exchange.MappedProjects); for a pod,
+// assignee, the person its claim's issue is assigned to. "" when none names a person, and then
+// the request is listed for everyone signed in, so no request waits where nobody sees it. A
+// person's pod has no claim. So once it acts for no person (unmappedPersonPod), a request it makes
+// is everyone's. Create calls this once, as it makes the request, and stores the answer
+// (credential_requests.notify), so a request made before the pod stopped acting for its person
+// keeps the Inbox it was listed in.
 func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assignee string) string {
 	person := req.Operator
 	if person == "" {
@@ -115,10 +112,6 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)
 	defer cancel()
-	// The read runs on its own goroutine so the bound holds even for a reader that does not
-	// watch its context; its answer, if it comes later, goes into the buffered channel and is
-	// dropped. A panic in it is the read's error, as a failed read's is (panicText): net/http
-	// recovers a panic only on a handler's own goroutine, so one here would end the broker.
 	type answer struct {
 		assignee string
 		err      error
@@ -141,8 +134,6 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 		}
 		return a.assignee
 	case <-bounded.Done():
-		// The bound, and not the caller, ended the read when the caller's own context is
-		// still live.
 		return unread(bounded.Err(), ctx.Err() == nil)
 	}
 }

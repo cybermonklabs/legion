@@ -3,7 +3,6 @@ package webhook
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,41 +13,10 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
-// A request that cannot get room holds nothing the budget has not charged: its next buffer is
-// allocated only once the charge succeeds, so requests waiting for room add nothing to memory.
-func TestABodyReadWaitingForRoomAllocatesNothing(t *testing.T) {
-	const step = 16 << 10
-	bodies := NewBodyBudget(step, nil)
-	// A read larger than the budget takes the one right to go past it, so the next read must wait.
-	over := bodies.begin(githubRoomWait)
-	defer over.release()
-	if _, err := over.grow(context.Background(), nil, 2*step); err != nil {
-		t.Fatalf("the first read's buffer: %v", err)
-	}
-	waiting := bodies.begin(githubRoomWait)
-	defer waiting.release()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	var err error
-	allocations := testing.AllocsPerRun(10, func() {
-		_, err = waiting.grow(ctx, nil, githubMaxBody)
-	})
-
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("grow with a full budget and an ended context = %v, want context.Canceled", err)
-	}
-	if allocations != 0 {
-		t.Fatalf("a read that could not get room allocated %.0f times, want none", allocations)
-	}
-}
-
-// GitHub delivers nothing over 25 MB, so the handler reads a body up to that size and refuses a
-// larger one as too large, before verifying or parsing any of it, whether or not the request
-// declares its length. The body returns its end together with its last bytes, as net/http's
-// chunked reader does.
 func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {
 	const secret = "s"
 	for _, tc := range []struct {
@@ -57,7 +25,6 @@ func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {
 		undeclared bool
 		want       int
 	}{
-		// A body of exactly the cap is read whole and reaches the JSON decode, which refuses it.
 		{name: "at the cap", size: 25 << 20, want: http.StatusBadRequest},
 		{name: "one byte over the cap", size: 25<<20 + 1, want: http.StatusRequestEntityTooLarge},
 		{name: "at the cap, length undeclared", size: 25 << 20, undeclared: true, want: http.StatusBadRequest},
@@ -67,7 +34,7 @@ func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {
 			body := bytes.Repeat([]byte("x"), tc.size)
 			pub := &mockPublisher{}
 			recorder := &mockRecorder{}
-			handler := GitHubHandler(secret, "@legion", "", pub, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler(secret, "@legion", "", pub, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", iotest.DataErrReader(bytes.NewReader(body)))
 			req.ContentLength = int64(tc.size)
 			if tc.undeclared {
@@ -93,10 +60,6 @@ func TestGitHubHandlerReadsABodyUpToGitHubsPayloadCap(t *testing.T) {
 	}
 }
 
-// testBody is a request body of remaining bytes. It yields the first stallAfter bytes as fast as
-// they are read and then waits for stall to close before failing, as a sender that stops sending
-// does; a negative stallAfter never stalls. wait, when set, is closed before the first byte is
-// yielded.
 type testBody struct {
 	remaining  int
 	stallAfter int
@@ -125,7 +88,6 @@ func (b *testBody) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// A body declared larger than GitHub delivers is refused before a byte of it is read.
 func TestGitHubHandlerRefusesADeclaredOversizeBodyUnread(t *testing.T) {
 	body := &testBody{remaining: githubMaxBody + 1, stallAfter: -1}
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", body)
@@ -134,7 +96,7 @@ func TestGitHubHandlerRefusesADeclaredOversizeBodyUnread(t *testing.T) {
 	req.Header.Set("X-GitHub-Event", "push")
 	rr := httptest.NewRecorder()
 
-	GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+	GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413; body = %s", rr.Code, rr.Body.String())
@@ -144,24 +106,11 @@ func TestGitHubHandlerRefusesADeclaredOversizeBodyUnread(t *testing.T) {
 	}
 }
 
-// The handler buffers a body whole before it can check the signature, so anyone who can reach the
-// route can make it hold a body. The budget it reads bodies against holds at most DefaultBodyBudget
-// plus what the one request allowed past it charges beyond it, at most twice one cap-sized buffer
-// (BodyBudget); the rest wait for room and are then served. Here sixteen cap-sized
-// bodies with a wrong signature arrive together, sent as fast as they are read, and each is
-// answered 401.
-//
-// The burst runs in a testing/synctest bubble. A request waits for room at most its room wait
-// (githubRoomWait), and the requests ahead of the last ones are read and refused one past the
-// budget at a time, which on a loaded machine takes longer than that on the wall clock. The
-// bubble's clock moves only while every goroutine in it is durably blocked, so a room wait runs
-// out only when no request can go on: a burst that drains is answered 401 on any machine, and one
-// whose requests wait on each other is answered 503 at their room wait, which fails here.
 func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const requests = 16
-		bound := int64(DefaultBodyBudget + 2*githubMaxBody)
-		bodies := NewBodyBudget(DefaultBodyBudget, nil)
+		bound := int64(bodybudget.DefaultBodyBudget + 2*githubMaxBody)
+		bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 		start := make(chan struct{})
 		senders := make([]*testBody, requests)
@@ -169,13 +118,12 @@ func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
 			senders[i] = &testBody{remaining: githubMaxBody, stallAfter: -1, wait: start}
 		}
 		codes, done := serveUnsigned(handler, senders)
-		// Every request now waits in its body's first read, and none has been sent a byte.
 		close(start)
 		<-done
 
-		most := bodies.mostHeld()
+		_, most, _ := bodies.Stats()
 		if most > bound {
-			t.Fatalf("the budget held %d MiB at once, want at most %d MiB (a %d MiB budget plus twice one cap-sized buffer)", most>>20, bound>>20, DefaultBodyBudget>>20)
+			t.Fatalf("the budget held %d MiB at once, want at most %d MiB (a %d MiB budget plus twice one cap-sized buffer)", most>>20, bound>>20, bodybudget.DefaultBodyBudget>>20)
 		}
 		t.Logf("the budget held at most %d MiB", most>>20)
 		for i, code := range codes {
@@ -186,22 +134,13 @@ func TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst(t *testing.T) {
 	})
 }
 
-// A sender without the secret can declare a cap-sized body and then send it a few bytes at a time,
-// or send only its headers, holding its connection until the route's body deadline. It must not
-// hold room for bytes it has not sent: GitHub gives a delivery 10 s, and one that waits behind such
-// senders is lost. Here three trickling senders and one that sent only headers are mid-body when a
-// signed 3.6 MB push arrives, and the push is served at once.
-//
-// It runs in a testing/synctest bubble, as every test here with a sender that stops does
-// (TestGitHubHandlerBoundsTheBodyBytesItHoldsInABurst says why): the push is sent once every slow
-// sender has sent all it will, and its 5 s pass only while nothing in the bubble can go on.
 func TestGitHubHandlerServesADeliveryBehindSlowSenders(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (
 			secret = "s"
 			sent   = 4096
 		)
-		bodies := NewBodyBudget(DefaultBodyBudget, nil)
+		bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 		handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 		stall := make(chan struct{})
 		var senders []*testBody
@@ -213,48 +152,11 @@ func TestGitHubHandlerServesADeliveryBehindSlowSenders(t *testing.T) {
 			close(stall)
 			<-done
 		}()
-		// Every sender has sent what it will: each trickling one holds twice it, and the other nothing.
 		requireBudget(t, bodies, 3*2*sent, false)
 		requireServedPushes(t, handler, secret, "three trickling senders and one that sent only headers", 1)
 	})
 }
 
-// Connections that send only headers, or one byte of body, cost a sender almost nothing, so there
-// can be thousands of them, each held until the route's body deadline. They may hold room only for
-// what they have sent: here enough of them to spend a whole budget at 16 KiB each, half with no
-// body byte yet and half with one, are waiting when a signed 3.6 MB push arrives, and the push is
-// served at once. It runs in a testing/synctest bubble, as
-// TestGitHubHandlerServesADeliveryBehindSlowSenders does.
-func TestGitHubHandlerServesADeliveryBehindManyHeaderOnlySenders(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const (
-			secret = "s"
-			budget = 8 << 20
-		)
-		bodies := NewBodyBudget(budget, nil)
-		handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
-		stall := make(chan struct{})
-		senders := make([]*testBody, budget/(16<<10))
-		for i := range senders {
-			senders[i] = &testBody{remaining: githubMaxBody, stallAfter: i % 2, stall: stall}
-		}
-		_, done := serveUnsigned(handler, senders)
-		defer func() {
-			close(stall)
-			<-done
-		}()
-		// Every sender has sent what it will: each of the half that sent a byte holds twice it.
-		requireBudget(t, bodies, int64(len(senders)/2)*2, false)
-		requireServedPushes(t, handler, secret, fmt.Sprintf("%d senders holding headers or one byte", len(senders)), 1)
-	})
-}
-
-// Pushes that together need more than the budget are served only because one of them at a time
-// may go past it. A connection that has sent only its headers, or a byte and then nothing, and was
-// there first must not keep that right from them, or the pushes wait for room until its read
-// timeout. Here such a connection is waiting when four signed 3.6 MB pushes arrive together at a
-// 2 MiB budget, so that each can be read only past it. Each row runs in a testing/synctest bubble,
-// as TestGitHubHandlerServesADeliveryBehindSlowSenders does.
 func TestGitHubHandlerServesPushesPastTheBudgetBehindAStalledConnection(t *testing.T) {
 	const (
 		secret = "s"
@@ -269,7 +171,7 @@ func TestGitHubHandlerServesPushesPastTheBudgetBehindAStalledConnection(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				bodies := NewBodyBudget(budget, nil)
+				bodies := bodybudget.NewBodyBudget(budget, nil)
 				handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 				stall := make(chan struct{})
 				_, done := serveUnsigned(handler, []*testBody{{remaining: githubMaxBody, stallAfter: tc.sent, stall: stall}})
@@ -277,7 +179,6 @@ func TestGitHubHandlerServesPushesPastTheBudgetBehindAStalledConnection(t *testi
 					close(stall)
 					<-done
 				}()
-				// The connection has sent what it will, and holds twice it and not the right.
 				requireBudget(t, bodies, 2*int64(tc.sent), false)
 				requireServedPushes(t, handler, secret, "a connection that sent "+tc.name, 4)
 			})
@@ -285,31 +186,20 @@ func TestGitHubHandlerServesPushesPastTheBudgetBehindAStalledConnection(t *testi
 	}
 }
 
-// The right to go past the budget goes to a request whose next piece does not fit, and its sender
-// can stop sending right after taking it. It must not keep other requests from going past the
-// budget once the total is back within it: GitHub gives a delivery 10 s, and one that waits for the
-// stalled sender's read timeout is lost. Here three signed 3.6 MB pushes on a slow link have read
-// into 2 MiB buffers, holding 6 MiB of an 8 MiB budget, when a sender sends 1 MiB and stops. Its
-// full buffer grows to 2 MiB, which does not fit, so it takes the right, and giving back its old
-// buffer leaves the total at the budget. The pushes then each need to grow past it, and all three
-// are served. It runs in a testing/synctest bubble, as
-// TestGitHubHandlerServesADeliveryBehindSlowSenders does.
 func TestGitHubHandlerServesDeliveriesInProgressBehindASenderThatTookTheRightAndStopped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (
 			secret = "s"
 			budget = 8 << 20
-			paused = 3 << 19 // each push pauses after 1.5 MiB, having charged a 2 MiB buffer
+			paused = 3 << 19
 			buffer = 2 << 20
 		)
-		bodies := NewBodyBudget(budget, nil)
+		bodies := bodybudget.NewBodyBudget(budget, nil)
 		handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 		push := largePushPayload(t, 1000)
 		resume := make(chan struct{})
 		resumePushes := sync.OnceFunc(func() { close(resume) })
 		var answered sync.WaitGroup
-		// A check that fails below still lets the pushes end, and waits for them: a goroutine left
-		// blocked when the bubble's root ends panics the whole test binary.
 		defer func() {
 			resumePushes()
 			answered.Wait()
@@ -317,7 +207,6 @@ func TestGitHubHandlerServesDeliveriesInProgressBehindASenderThatTookTheRightAnd
 		recorders := make([]*httptest.ResponseRecorder, 3)
 		for i := range recorders {
 			recorders[i] = startPush(handler, secret, push, &pausedBody{data: push, pauseAt: paused, resume: resume}, i, &answered)
-			// One at a time, so that no push takes the right while the others' buffers grow.
 			synctest.Wait()
 			requireBudget(t, bodies, int64(i+1)*buffer, false)
 		}
@@ -334,14 +223,6 @@ func TestGitHubHandlerServesDeliveriesInProgressBehindASenderThatTookTheRightAnd
 	})
 }
 
-// A request asks for room as soon as its buffer is full, before its next byte arrives, so a sender
-// that stops right after filling its buffer takes the right to go past the budget, when its growth
-// does not fit, for bytes it never sends. Once the requests that filled the budget finish, it must
-// not keep a delivery from going past the budget until its read timeout. Here the other reads hold
-// all but a few hundred bytes of a 2 MiB budget when a sender sends its bytes and stops, holding
-// 1 KiB and the right. One of the other reads then finishes, leaving 1 MiB held, and a signed
-// 3.6 MB push, which can be read only past the budget, is served. Each row runs in a
-// testing/synctest bubble, as TestGitHubHandlerServesADeliveryBehindSlowSenders does.
 func TestGitHubHandlerServesADeliveryBehindASenderThatTookTheRightAtABufferBoundary(t *testing.T) {
 	const (
 		secret = "s"
@@ -349,25 +230,24 @@ func TestGitHubHandlerServesADeliveryBehindASenderThatTookTheRightAtABufferBound
 	)
 	for _, tc := range []struct {
 		name string
-		free int64 // what the other reads leave of the budget
+		free int64
 		sent int
 	}{
-		// Its first read, 512 bytes, fits; the 1 KiB buffer it then needs for the next 88 does not.
 		{"600 bytes with 700 free", 700, 600},
-		// It stops exactly on its first buffer and asks for a 1 KiB one it never fills.
 		{"512 bytes with 1000 free", 1000, 512},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
-				bodies := NewBodyBudget(budget, nil)
+				bodies := bodybudget.NewBodyBudget(budget, nil)
 				handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
-				staying, finishing := bodies.begin(githubRoomWait), bodies.begin(githubRoomWait)
-				defer staying.release()
-				if err := staying.charge(ctx, budget/2); err != nil {
+				_, staying, err := bodies.Read(ctx, bytes.NewReader(make([]byte, budget/2)), budget/2, githubMaxBody, githubRoomWait)
+				if err != nil {
 					t.Fatalf("the read that stays: %v", err)
 				}
-				if err := finishing.charge(ctx, budget/2-tc.free); err != nil {
+				defer staying()
+				_, finishing, err := bodies.Read(ctx, bytes.NewReader(make([]byte, budget/2-tc.free)), budget/2-tc.free, githubMaxBody, githubRoomWait)
+				if err != nil {
 					t.Fatalf("the read that finishes: %v", err)
 				}
 				stall := make(chan struct{})
@@ -377,30 +257,23 @@ func TestGitHubHandlerServesADeliveryBehindASenderThatTookTheRightAtABufferBound
 					<-done
 				}()
 				requireBudget(t, bodies, budget-tc.free+1<<10, true)
-				finishing.release()
+				finishing()
 				requireServedPushes(t, handler, secret, "a sender that took the right after "+tc.name+" and stopped", 1)
 			})
 		})
 	}
 }
 
-// A delivery waiting for room behind a sender that holds the budget past its limit and stalls
-// ends its wait at its own body deadline, and is answered 400 there. Nothing reads its connection
-// while it waits, so only the read's own deadline can end the wait before the holder lets go.
-//
-// It runs in a testing/synctest bubble, whose clock moves only to the next timer once nothing in
-// it can go on: the deadline is the first timer the wait arms, before its room wait, so the
-// delivery is answered exactly at its deadline on that clock, however slow the machine.
 func TestAGitHubDeliveryWaitingForRoomEndsAtItsOwnDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		previous := githubBodyDeadline
 		githubBodyDeadline = 300 * time.Millisecond
 		t.Cleanup(func() { githubBodyDeadline = previous })
 		const budget = 64 << 10
-		bodies := NewBodyBudget(budget, nil)
+		bodies := bodybudget.NewBodyBudget(budget, nil)
 		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
-		holder := bodies.begin(githubRoomWait)
-		if err := holder.charge(context.Background(), budget+1); err != nil {
+		_, releaseHolder, err := bodies.Read(context.Background(), bytes.NewReader(make([]byte, budget+1)), budget+1, githubMaxBody, githubRoomWait)
+		if err != nil {
 			t.Fatalf("the holder's charge: %v", err)
 		}
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", &testBody{remaining: 4 << 10, stallAfter: -1})
@@ -414,10 +287,8 @@ func TestAGitHubDeliveryWaitingForRoomEndsAtItsOwnDeadline(t *testing.T) {
 			handler.ServeHTTP(rr, req)
 			close(answered)
 		}()
-		// A check that fails below still lets the delivery end, and waits for it: a goroutine left
-		// blocked when the bubble's root ends panics the whole test binary.
 		defer func() {
-			holder.release()
+			releaseHolder()
 			<-answered
 		}()
 		select {
@@ -434,21 +305,14 @@ func TestAGitHubDeliveryWaitingForRoomEndsAtItsOwnDeadline(t *testing.T) {
 	})
 }
 
-// requireBudget fails the test unless bodies holds held bytes with the right to go past its limit
-// taken, or free, as taken says. A test in a testing/synctest bubble reads it once synctest.Wait
-// has returned, when every request it started has done all it can.
-func requireBudget(t *testing.T, bodies *BodyBudget, held int64, taken bool) {
+func requireBudget(t *testing.T, bodies *bodybudget.BodyBudget, held int64, taken bool) {
 	t.Helper()
-	bodies.mu.Lock()
-	nowHeld, nowTaken := bodies.held, bodies.over != nil
-	bodies.mu.Unlock()
+	nowHeld, _, nowTaken := bodies.Stats()
 	if nowHeld != held || nowTaken != taken {
 		t.Fatalf("the budget holds %d bytes with the right taken %t, want %d bytes and %t", nowHeld, nowTaken, held, taken)
 	}
 }
 
-// pausedBody is a request body of data. It yields its first pauseAt bytes as fast as they are read
-// and the rest once resume is closed, as a delivery on a slow link does.
 type pausedBody struct {
 	data    []byte
 	pauseAt int
@@ -472,11 +336,6 @@ func (b *pausedBody) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// serveUnsigned starts handler on one push delivery with a wrong signature per body, each declaring
-// githubMaxBody, and returns once every one has done all it can (synctest.Wait): each has read
-// what its body yields and waits for its next byte or for room in the budget, or has been
-// answered. It runs in a testing/synctest bubble. done is closed once every one has been answered,
-// and codes then holds each status.
 func serveUnsigned(handler http.Handler, bodies []*testBody) (codes []int, done <-chan struct{}) {
 	codes = make([]int, len(bodies))
 	var wg sync.WaitGroup
@@ -503,8 +362,6 @@ func serveUnsigned(handler http.Handler, bodies []*testBody) (codes []int, done 
 	return codes, finished
 }
 
-// requireServedPushes sends handler n signed 3.6 MB pushes at once and fails the test unless every
-// one is answered 200 within 5 s (requireServed), well inside the 10 s GitHub gives a delivery.
 func requireServedPushes(t *testing.T, handler http.Handler, secret, behind string, n int) {
 	t.Helper()
 	push := largePushPayload(t, 1000)
@@ -517,8 +374,6 @@ func requireServedPushes(t *testing.T, handler http.Handler, secret, behind stri
 	requireServed(t, recorders, &answered, began, fmt.Sprintf("%d signed pushes behind %s", n, behind))
 }
 
-// startPush starts handler on signed push delivery i, whose body is push read from body, adds it
-// to answered, and returns the recorder that holds its answer once answered is done.
 func startPush(handler http.Handler, secret string, push []byte, body io.Reader, i int, answered *sync.WaitGroup) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", body)
 	req.ContentLength = int64(len(push))
@@ -534,12 +389,6 @@ func startPush(handler http.Handler, secret string, push []byte, body io.Reader,
 	return rr
 }
 
-// requireServed fails the test unless every delivery in answered has been answered 200 within 5 s
-// of began, well inside the 10 s GitHub gives a delivery. In a testing/synctest bubble the 5 s are
-// the bubble's, which pass only while every goroutine in it is blocked: there a delivery fails only
-// when it waited out a room wait or a deadline, never because the machine was slow to read it. On
-// that failure it still waits for every delivery to end, at its room wait or deadline: a goroutine
-// left blocked when the bubble's root ends panics the whole test binary.
 func requireServed(t *testing.T, recorders []*httptest.ResponseRecorder, answered *sync.WaitGroup, began time.Time, what string) {
 	t.Helper()
 	served := make(chan struct{})

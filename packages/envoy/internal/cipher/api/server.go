@@ -1,5 +1,3 @@
-// Package api is the broker's HTTP surface: routes_table.go lists every route with the
-// authentication it needs, and this file authenticates callers and writes responses.
 package api
 
 import (
@@ -193,6 +191,16 @@ type Deps struct {
 	// Deps, so an unready pod serves no route to anyone. Nil is a broker with no proxy, and every
 	// rig that wires none.
 	ProxyReady func() error
+	// PolicyReady reports whether this pod should still take traffic under the committed policy
+	// head: nil while it can decide under the head, or while no pod that can serves at its own
+	// address yet, and an error once the head is of a profile generation, profile file or
+	// configuration its own cannot reach and such a pod serves there. While it errs GET /healthz
+	// answers 503 POLICY_STALE, so readiness hands the pod's traffic, the edge's included, to a
+	// pod that can decide; until then the pod answers each decision 503 POLICY_STALE, which
+	// callers retry, rather than leave its address with no ready pod, which they would not. It is
+	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
+	// last beat read. Nil is a broker that never falls behind a head of that kind.
+	PolicyReady func() error
 	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
 	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
 	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
@@ -315,9 +323,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.LauncherLimits != nil {
 		limits = *deps.LauncherLimits
 	}
-	// The two buckets POST /v1/secrets/{name}/reread is served from. A Deps that carries a rate
-	// is served from the rate's own pair, which it moves at each count the serving clock gives;
-	// one that does not gets a fixed pair, at the limits it pinned or their defaults.
 	var rereadLimiter *ratelimit.Keyed
 	var rereadBucket *ratelimit.Bucket
 	if deps.RereadRate != nil {
@@ -327,10 +332,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.RereadOverallLimit != nil {
 			rereadOverall = *deps.RereadOverallLimit
 		}
-		// Derived from the shared bucket resolved just above, and only when the caller named no
-		// bucket of its own: a caller that passes one - the rows that drive the per-address
-		// bucket on its own - keeps what it passed, exactly as every other optional dep here is
-		// defaulted rather than overridden.
 		reread := RereadLimitFor(rereadOverall)
 		if deps.RereadLimit != nil {
 			reread = *deps.RereadLimit
@@ -367,11 +368,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		// A broker with no provider serves neither the OAuth routes nor the document that names
-		// them, and one whose provider composes no device grant (no BROKER_MACHINE_LOGIN_URL,
-		// so no page for a person to type a code into) serves no device authorization route:
-		// the row is simply not mounted, so the path is a 404 rather than a route answering an
-		// error no client could act on.
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
 			continue
 		}
@@ -403,12 +399,9 @@ func (s *server) handle(route apiRoute) http.HandlerFunc {
 		recorder := answer.FromContext(r.Context())
 		who, ok := s.authenticate(w, r, route)
 		if !ok {
-			// A refusal raised in authentication names no caller, none having been established.
 			recorder.NoteCaller(answer.CallerUnauthenticated, "")
 			return
 		}
-		// The caller is named before the hold step, so its refusal, and the reads it makes, name
-		// the caller the credential proved.
 		recorder.NoteCaller(who.answerCaller(route.Handler))
 		if route.Handler.hold != nil && route.Handler.hold(s, w, r, who) {
 			return
@@ -459,12 +452,6 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if !ok {
 			return caller{}, false
 		}
-		// Being listed is not being allowed: the caller's name answers which powers it holds and
-		// this row declares the one it needs, so a caller listed for introspection alone never
-		// relays a person's decision. ACCOUNT_NOT_LISTED and this are different facts — an
-		// account the broker does not know at all, and a known caller reaching past its own
-		// routes — so each has its own code. The refusal names the caller and the route, and
-		// nothing of the token presented.
 		if refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
 			return caller{}, false
 		}
@@ -485,17 +472,6 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		}
 		return s.edgeListenerCaller(w, r)
 	case authSignIn:
-		// The page's routes and the sign-in's spend the bucket the account class spends, so no
-		// caller drives them unmetered either. GET /approve/{record} with no session does one
-		// record read and hands the caller a valid __Host-broker-signin cookie; GET
-		// /signin/callback with that cookie's own state makes the broker send a token request to
-		// its sign-in provider, with the broker's client credentials, and write the failed
-		// sign-in row; and POST /approve and POST /signin/logout each read and write a session's
-		// row. GET /signin/status spends it in its own handler, being public, and the page's
-		// stylesheet spends nothing: it is bytes of the binary, and every page is read under it.
-		// The spend comes before the page reads anything, and its refusal is the page's own
-		// 429, under the page's headers, since a browser is told nothing about a ServiceAccount
-		// token: only the Retry-After is the one refuseAccountAddress would have written.
 		if !s.accountAddressAllows(r) {
 			s.deps.Approval.WriteRateLimited(w, ratelimit.RetryAfterSeconds(s.accountLimiter.Every()))
 			return caller{}, false
@@ -569,6 +545,8 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 	case errors.Is(err, proof.ErrInvalid), errors.Is(err, proof.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
 		return caller{}, false
+	case rosterUnavailable(w, "verify launcher proof", err):
+		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify launcher proof", err)
 		return caller{}, false
@@ -577,18 +555,9 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "this route needs a launcher proof, not a session proof")
 		return caller{}, false
 	}
-	// By the key the proof proved and not by the launcher id alone: a login writes its own key
-	// and pod uid onto the credential row (enroll.Service.IssueTokenLoginTx), so a login landing
-	// between the proof's own lookup and this read moves the row out from under the proof, and a
-	// read by id alone would hand the handler whatever identity the row then holds. A login bound
-	// to no pod takes one row per subject on either schema, and a pod's own re-login moves its own
-	// row under the same id, so the pair is right on either (enroll.Service.CredentialForKey).
 	cred, err := s.deps.Enroll.CredentialForKey(r.Context(), subject.LauncherID, subject.Thumbprint)
 	switch {
 	case errors.Is(err, enroll.ErrNoCredential):
-		// The key that proved this request holds the row no longer, so it authenticates nothing —
-		// the same answer this call site gives every credential that is not valid, rather than the
-		// 503 of a store that cannot answer.
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
 		return caller{}, false
 	case err != nil:
@@ -605,12 +574,18 @@ func (s *server) launcherCaller(w http.ResponseWriter, r *http.Request) (caller,
 // stop. Every other bad proof is PROOF_INVALID on both.
 func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCode, notLiveMessage string) (caller, bool) {
 	subject, err := s.proofSubject(r)
+	if roster := (*enroll.RosterRefusal)(nil); errors.As(err, &roster) && !roster.Stale {
+		slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
+			"enrollment", roster.Enrollment, "person", roster.Person, "namespace", roster.Namespace, "reason", roster.Reason)
+	}
 	switch {
 	case errors.Is(err, proof.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, notLiveCode, notLiveMessage)
 		return caller{}, false
 	case errors.Is(err, proof.ErrInvalid):
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", err.Error())
+		return caller{}, false
+	case rosterUnavailable(w, "verify proof", err):
 		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify proof", err)
@@ -684,10 +659,11 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the
 // credential accountAuth's routes take, and answers the caller BROKER_API_ACCOUNTS names it:
-// its name and its powers, which authenticate then checks against the route's. The token is
-// verified as identityAccount verifies it; a sound one naming an account BROKER_API_ACCOUNTS does
-// not name, or whose entry does not name the issuer that signed it (issuerNamed), is 403
-// ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not the credential.
+// its name and its powers, which authenticate then checks against the route's, and the account
+// the token proved. The token is verified as identityAccount verifies it; a sound one naming an
+// account BROKER_API_ACCOUNTS does not name, or whose entry does not name the issuer that signed
+// it (issuerNamed), is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not
+// the credential.
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	verified, ok := s.identityAccount(w, r)
 	if !ok {
@@ -701,7 +677,7 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if !issuerNamed(w, verified, listed.Issuers, "ACCOUNT_NOT_LISTED", "BROKER_API_ACCOUNTS entry") {
 		return caller{}, false
 	}
-	return caller{account: listed}, true
+	return caller{account: listed, proved: verified.Account}, true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the
@@ -855,25 +831,21 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 	return true
 }
 
-// serviceCaller authenticates a service's own projected ServiceAccount token for authenticate,
-// the credential serviceAuth's routes take, and answers the login that token made as one
-// machine.ServiceAccount, which serviceAuth hands the handler. It is the token login's own
-// check (machine.Service.VerifyServiceToken), so a route of this class and a daemon's token
-// login accept exactly the same credential: the same verifier, the same hour-from-issue bound
-// on a copied token, and the same list, issuers and all. An account the list does not name, or
-// whose entry does not name the issuer that signed its token, is 403 ACCOUNT_NOT_LISTED, the
-// credential being sound and the broker's list refusing; a broker that trusts no Kubernetes token
-// issuer answers 401 ACCOUNT_TOKENS_OFF, as this class's routes then authenticate no one. No
-// refusal repeats the token. A token whose check reached no verdict because the issuer's key set
-// could not be read, or its discovery document has not been read, is no refusal: 503
-// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable).
+// serviceCaller authenticates a service's projected ServiceAccount token for serviceAuth. It
+// shares token verification, the lifetime bound and service-login mapping with token login, but
+// refuses a role-pod account without asking the cluster or its roster group. An unlisted account
+// or an entry that excludes the token's issuer is 403 ACCOUNT_NOT_LISTED. A broker that trusts no
+// Kubernetes token issuer answers 401 ACCOUNT_TOKENS_OFF. An issuer that cannot be read answers
+// 503 ISSUER_UNAVAILABLE with Retry-After. No refusal repeats the token.
 //
-// A verified account that BROKER_POD_OPERATORS maps to a person (machine.ServiceAccount.Person)
-// is 403 PERSON_ACCOUNT, and the refusal names the account. A mapped account is a person's
-// account, and it is never a service's caller. So a person's pod calls no route of this class.
-// The refusal is the same for a token bound to a pod and for a token bound to no pod.
+// A verified account mapped to a person, or a role-pod account with no exact service-login entry,
+// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	account, err := s.deps.MachineLogin.VerifyServiceToken(r.Context(), bearer(r))
+	account, err := s.deps.MachineLogin.VerifyServiceCaller(r.Context(), bearer(r))
+	if errors.Is(err, machine.ErrPersonAccount) {
+		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
+		return caller{}, false
+	}
 	switch {
 	case errors.Is(err, machine.ErrTokenLoginsOff):
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no Kubernetes token issuer, so no service authenticates with a ServiceAccount token")
@@ -885,7 +857,7 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_TOO_LONG_LIVED", "the ServiceAccount token lives longer than an hour from its issue")
 		return caller{}, false
 	case errors.Is(err, machine.ErrAccountNotListed):
-		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS for the issuer that signed its token")
+		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS for the issuer that signed its token, and is no person's pod's")
 		return caller{}, false
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the caller's ServiceAccount token", err)
@@ -896,7 +868,7 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	}
 	if account.Person != "" {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
-			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, and a person's account calls no service route", account.Subject))
+			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
 		return caller{}, false
 	}
 	return caller{service: account}, true
@@ -1123,7 +1095,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 type stateResponse = wire.StateResponse
 
 // healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
-// intermediate and it can reach Postgres. No refusal has a type of its own: each is the ordinary
+// intermediate, it can reach Postgres and the committed policy head is one it can reach. No
+// refusal has a type of its own: each is the ordinary
 // broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".
@@ -1131,18 +1104,10 @@ type healthResponse struct {
 }
 
 func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
-	// A draining pod fails its health check before anything else, the Postgres ping included: the
-	// answer has to flip the moment the process begins stopping, whatever the database is doing,
-	// because this is what takes the pod out of its Service's endpoints while it goes on serving
-	// the requests already routed to it. The refusal is an ordinary broker error object rather
-	// than a healthResponse with some other status, so a caller reads the same {code, error}
-	// shape every other refusal has.
 	if s.deps.Draining != nil && s.deps.Draining() {
 		writeError(w, http.StatusServiceUnavailable, "SHUTTING_DOWN", "the broker is shutting down and is no longer taking new traffic")
 		return
 	}
-	// Then a proxy with nothing to sign a bound host's leaf with (Deps.ProxyReady), before the
-	// ping: such a pod would fail every bound handshake whatever its database says.
 	if s.deps.ProxyReady != nil {
 		if err := s.deps.ProxyReady(); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "NO_INTERMEDIATE", err.Error())
@@ -1156,6 +1121,12 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
 		return
+	}
+	if s.deps.PolicyReady != nil {
+		if err := s.deps.PolicyReady(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }
