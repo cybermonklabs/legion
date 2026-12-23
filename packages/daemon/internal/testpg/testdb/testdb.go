@@ -46,13 +46,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// SkipMessage is what a test is skipped with when there is no Postgres to run it against, and
-// failed with on GitHub Actions (ServerDSN). It is exported for the packages whose own check says
-// the same thing (internal/daemon's state fixtures). Elsewhere it names the Bazel run of the test's
-// target, whose postgres service starts //bazel/postgres:server (PostgreSQL 18 with pg_textsearch
-// preloaded, bazel/postgres/pg_server.sh) and sets the variable, and no container: a container
-// that publishes a port Docker chooses can fail its start
-// (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server LEGION_TEST_PG_DSN names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run the test against. Use an isolated database, never the sessions database that OMP_SESSION_SQL_DSN_FILE names.\n" +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server and set the variable:\n" +
 	"  export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable' && legion-testpg ensure\n" +

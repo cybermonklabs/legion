@@ -1,14 +1,3 @@
-// The container half of the fixture: a nats-server of a published release image, for a test of a
-// release itself (StartContainer); the pool is the target's service and starts no container. The
-// containers run through the Testcontainers NATS module in a helper process, Envoy's
-// internal/testnats/cmd/natsimage, which owns their start, its wait, the loopback ports their
-// servers bind on the Docker daemon's network, their logs and their removal. The daemon's test
-// binaries start themselves again (internal/daemon's idle rig), so they link no testcontainers-go,
-// whose package init each start would pay (.github/scripts/testcontainers_links.py): a test binary
-// starts the helper at most once, on its first container, calls it through Go's net/rpc
-// (net/rpc/jsonrpc) over its standard input and output, and closes its input at the end of Main.
-// The helper removes every container it started when its input ends, also when this process is
-// killed first, since its input then closes with it, and those of starts still running then.
 //
 // A target whose tests start a container holds the helper in its data and names its runfiles path
 // in LEGION_TEST_NATS_IMAGE_HELPER. It is a requires-docker test (bazel/sh/defs.bzl): it loads the
@@ -132,10 +121,6 @@ func nkeyConfig(users []NkeyUser) string {
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(entries, ", "))
 }
 
-// startContainer has the image helper run a container of release, its configuration config when
-// it is not empty, its log written to log, and checks that the server reports release: an image
-// the helper names for one release that runs another would otherwise pass for it. deadline, zero for
-// none, is when the helper gives up reaching the server it started.
 func startContainer(release, config, log string, deadline time.Time) (*ContainerServer, error) {
 	helper, err := imageHelperClient()
 	if err != nil {

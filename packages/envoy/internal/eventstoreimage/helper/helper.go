@@ -45,8 +45,6 @@ const (
 // them in the Keeper ServerConfig embeds. A reader (KindReader) is ReaderImage ("" for the
 // command's own) with the configuration file at the host path ReaderConfig and the environment
 // Env, on the network of the store whose id is Store, or on the host's network where Store is "".
-// Log is the file the reader's output goes to; a store's servers log to none, and its start names
-// none.
 //
 // Helper.Act does Action to one container of the start whose id is Store: of a store, the
 // ClickHouse server Server names (StartReply.Servers' Name); of a reader, the reader, with Server
@@ -87,16 +85,6 @@ func (a StartArgs) What() string {
 	return a.Action + " of the " + a.Kind + " " + a.Server
 }
 
-// StartReply is what Helper.Start ran: ID, which Helper.Stop takes. For a store: ClickHouse's HTTP
-// URL, its native interface's host:port and NATS's client URL, each at the server's own address on
-// the store's network, which publishes no port, and NATS's URL and ClickHouse's native host:port as
-// a reader on that network reaches them, by their aliases; with two replicas, ClickHouse's URL and
-// native host:port are the first server's, the native host:port a reader reaches is at a name that
-// resolves to every server that runs, and Servers names each server. For a reader on a store's
-// network: its HTTP server's host:port at its own address there; a reader on the host's network
-// serves at the address its Env names, and Address is "". Helper.Act answers, for a server it
-// started, Servers holding that server alone with its addresses now, which a start again can
-// change; for a stop or a kill, nothing.
 type StartReply struct {
 	ID string
 
@@ -111,9 +99,6 @@ type StartReply struct {
 	Address string
 }
 
-// Server is one ClickHouse server of a store: its name on the store's network, which its replica
-// macro and its interserver host also carry, and its HTTP URL and native host:port at its own
-// address on that network.
 type Server struct {
 	Name   string
 	URL    string
@@ -123,8 +108,6 @@ type Server struct {
 // StartID is the id Helper.Stop takes.
 func (r StartReply) StartID() string { return r.ID }
 
-// Starter runs args, the reader's output going to log (nil for a store), and answers the reply
-// and the removal of what it ran; on an error it has removed whatever it started.
 type Starter = containerhelper.Starter[StartArgs, StartReply]
 
 // Actor does args' Action to the container args name, and answers the reply.

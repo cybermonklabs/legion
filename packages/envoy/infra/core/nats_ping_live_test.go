@@ -66,10 +66,6 @@ const (
 	staleConnection = "Stale Connection"
 )
 
-// startHubOn runs the hub's image on config with its monitoring open on a port the kernel chooses
-// (-m -1), on config itself rather than on a configuration a probe could read and then again on
-// config (calloutRig.startOn says why). It returns the client URL and the monitoring endpoint, as
-// the server logged it bound them.
 func startHubOn(t *testing.T, config string) (uri, monitor string) {
 	t.Helper()
 	ctr, uri := testnats.StartImageReady(t, testnats.HubImage, config, []string{"-js", "-m", "-1"})

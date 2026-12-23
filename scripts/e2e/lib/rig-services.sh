@@ -13,13 +13,6 @@ session_environment_names() {
   done
 }
 
-# The container publishes no host port: Docker's allocator chooses a published port without asking
-# the kernel whether another program holds it
-# (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). The run's
-# clients are processes of this machine, which reach a Docker network only where the Docker daemon
-# shares this machine's network, as a rootful Docker on this Linux machine does: a DOCKER_HOST, or
-# with none set the current Docker context's endpoint, that is no local socket is refused before
-# the start, and an address this machine cannot dial fails the start.
 start_docker_postgres() {
   local address daemon=${DOCKER_HOST:-}
   if [ -z "$daemon" ]; then
@@ -48,9 +41,6 @@ start_docker_postgres() {
   pg_url="postgres://legion:$(cat "$work/postgres-password")@$address:5432"
 }
 
-# address_answers HOST PORT succeeds when HOST:PORT accepts a TCP connection from this machine
-# within 10 seconds: a connect to an address nothing routes would wait out the kernel's SYN
-# retries, minutes.
 address_answers() {
   timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
 }

@@ -78,8 +78,6 @@ go_test(
             "path": "$(rlocationpath :pgmigrate_test_trapchild)",
         }],
     })},  # keep
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL), which
-    # testpg makes their databases on.
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/clock",

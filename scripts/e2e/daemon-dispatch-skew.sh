@@ -154,8 +154,6 @@ if [ "$job" = true ]; then
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
 
-# The tests reach Postgres at its address on the Docker daemon's bridge network, which a daemon of
-# another machine gives too, so an address there could be another host's.
 docker_daemon=${DOCKER_HOST:-}
 if [ -z "$docker_daemon" ]; then
   docker_daemon=$(docker context inspect --format '{{.Endpoints.docker.Host}}') ||
@@ -190,8 +188,6 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-# It publishes no port: Docker's allocator chooses a published host port without asking the kernel
-# (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md).
 docker run --detach --name "$pg" --network bridge --shm-size=1g -e POSTGRES_PASSWORD=ci "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"

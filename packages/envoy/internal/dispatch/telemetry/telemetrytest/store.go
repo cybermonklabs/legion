@@ -334,12 +334,6 @@ func (s *Store) ProvisionCI(t testing.TB) {
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
 }
 
-// streamSettings are the listener's stream settings the store's streams are made with: the bus's
-// defaults, and an environment that names no credential, as the test's NATS takes none, and that
-// allows a NATS not on this machine's loopback (internal/bus's AllowRemoteEnvVar, spelled here
-// since internal/dispatch reaches internal/bus only through Envoy's public packages): the store's
-// NATS in a container is dialled at its address on the store's Docker network, which publishes no
-// port (internal/eventstoreimage), and internal/bus refuses that address otherwise.
 var streamSettings = testnatsstream.Settings{Environment: func(name string) (string, bool) {
 	if name == "ENVOY_ALLOW_REMOTE_NATS" {
 		return "1", true
@@ -411,8 +405,6 @@ func (s *Store) takeDown(t testing.TB, name, action string) {
 	s.down[name] = true
 }
 
-// StartServer starts the store's server name again, on the disk it had, and returns once it
-// answers /ping. A container may answer at another bridge address after the restart.
 func (s *Store) StartServer(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)

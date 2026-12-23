@@ -7,25 +7,6 @@
 // and a test binary starts it at most once, on its first store, and keeps it until the binary ends
 // (telemetrytest, storeimage.go). It is internal/testnats/cmd/natsimage's shape for the store, and
 // both serve internal/containerhelper's lifecycle.
-//
-// It serves the helper package's service over its standard input and output, which removes every
-// container and network it started when that input ends or the command is signalled. A store is a
-// Docker network of its own with NATS (the start's configuration, half a CPU and 256 MiB) at
-// natsAlias and ClickHouse (the start's server and users configuration, capped at 1 GiB) at
-// clickHouseAlias; a start answers once ClickHouse answers /ping. A store of two replicas has two
-// ClickHouse servers, each at its own name (replicaNames) and at clickHouseAlias, which Docker's
-// DNS resolves to every one that runs, as the deployment's headless Service resolves to both its
-// replicas, and one Keeper at keeperAlias (the start's Keeper configuration, half a CPU and 256
-// MiB), which a stop or a kill of a server leaves running. An action (act) stops a server, kills
-// it, or starts it again on the disk it had, and kills a reader. A reader is Redpanda Connect on a
-// store's network or on the host's, its output written to the start's Log file as it comes. No
-// container publishes a port (testbridge.NoPublish): a start, and an action that starts a server
-// again, answers each server's own address on the store's network, where the test dials it, and
-// the reader reaches the servers by their aliases there.
-//
-// It is a test fixture: nothing deployed runs it. It sits outside internal/dispatch, whose
-// packages reach Envoy's internal ones only through its public ones (.golangci-boundaries.yml), so
-// it takes internal/testnats' and internal/testbridge's own.
 package main
 
 import (
@@ -86,9 +67,6 @@ const (
 // keeperConfigPath is where the Keeper container reads the start's Keeper configuration.
 const keeperConfigPath = "/etc/clickhouse-keeper/keeper.xml"
 
-// The ports the servers listen on in their containers: NATS's client port, ClickHouse's HTTP and
-// native interfaces, and the reader's HTTP server, at the address telemetrytest gives it on a
-// store's network, 0.0.0.0:4195.
 const (
 	natsPort             = "4222"
 	clickHouseHTTPPort   = "8123"
@@ -112,11 +90,6 @@ const (
 	readerMemory       = 256 << 20
 )
 
-// startDeadline bounds a ClickHouse server's start until it answers /ping, and the Keeper's until
-// it answers ruok. It is the 60 s that testcontainers' WithWaitStrategy puts on every wait it is
-// given (testcontainers-go v0.41.0, options.go), the bound the store's NATS start keeps, and no
-// measurement of ClickHouse's start sets a longer one: ClickHouse 26.8 answers /ping within about
-// 10 s of its start on a dev box.
 const startDeadline = 60 * time.Second
 
 // stopGrace is how long a stop (helper.ActionStop) waits for a server to end after SIGTERM before
@@ -147,7 +120,6 @@ type runningStore struct {
 	servers map[string]*testcontainers.DockerContainer
 }
 
-// start runs args' store or reader.
 func start(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	switch args.Kind {
 	case helper.KindStore:
@@ -158,10 +130,6 @@ func start(ctx context.Context, args helper.StartArgs, log *os.File) (helper.Sta
 	return helper.StartReply{}, nil, fmt.Errorf("a start runs a %s or a %s, not %q", helper.KindStore, helper.KindReader, args.Kind)
 }
 
-// act does args' action to one container of a running start: a server of a store (Store, Server)
-// stopped, killed, or started again, after which it answers that server's addresses at its own
-// address on the store's network, which Docker can assign anew at each start; or a reader (Store,
-// the reader's id) killed.
 func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) {
 	ctr, bridge, err := actedOn(args)
 	if err != nil {
@@ -186,9 +154,6 @@ func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) 
 	return helper.StartReply{}, fmt.Errorf("an action is %s, %s or %s, not %q", helper.ActionStop, helper.ActionKill, helper.ActionStart, args.Action)
 }
 
-// actedOn is the container args' action is done to, with the network of its store: a server of a
-// running store, or a running reader, which takes a kill alone (a reader killed is started anew,
-// as a pod's container is) and is answered with no network.
 func actedOn(args helper.StartArgs) (*testcontainers.DockerContainer, *testcontainers.DockerNetwork, error) {
 	stores.Lock()
 	defer stores.Unlock()
@@ -246,10 +211,6 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 	}
 }
 
-// startStore runs args' NATS and ClickHouse in containers on a network of their own, where a
-// reader reaches them at natsAlias and clickHouseAlias, and answers their addresses there: one
-// server, or, with args.Replicas 2, a Keeper and then two servers that keep their replicated state
-// in it.
 func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
 	if args.Replicas < 0 || args.Replicas > len(replicaNames) {
 		return helper.StartReply{}, nil, fmt.Errorf("a store has one ClickHouse server or %d replicas, not %d", len(replicaNames), args.Replicas)
@@ -281,8 +242,6 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 		tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
 		testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory)),
 		testbridge.NoPublish(),
-		// The line nats-server logs once its listeners are up, in place of the NATS module's own
-		// wait, a dial of a published client port.
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")))
 	started = append(started, natsContainer)
 	if err != nil {
@@ -365,8 +324,6 @@ func startServer(ctx context.Context, args helper.StartArgs, bridge *testcontain
 	return testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image), options...)
 }
 
-// serverAddresses are the server name's addresses at its own address on bridge, as Docker reports
-// it now, once it answers /ping there.
 func serverAddresses(ctx context.Context, name string, server *testcontainers.DockerContainer, bridge *testcontainers.DockerNetwork) (helper.Server, error) {
 	address, err := testbridge.Address(ctx, server, bridge.Name)
 	if err != nil {
@@ -383,9 +340,6 @@ func serverAddresses(ctx context.Context, name string, server *testcontainers.Do
 	return addresses, nil
 }
 
-// awaitPing waits within startDeadline for url, ClickHouse's /ping at its address on the store's
-// network, to answer 200: the command's own dial, since ClickHouse publishes no port for a wait of
-// testcontainers' to read.
 func awaitPing(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, startDeadline)
 	defer cancel()
@@ -424,9 +378,6 @@ func removeNetwork(bridge *testcontainers.DockerNetwork) error {
 	}
 }
 
-// startReader runs args' reader on args' configuration file, its output appended to log: on the
-// network of the store args name, where it reaches the servers by their aliases and the start
-// answers its own address, or, where args name no store, on the host's.
 func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	if log == nil {
 		return helper.StartReply{}, nil, errors.New("a reader's start names the file its output goes to (Log)")

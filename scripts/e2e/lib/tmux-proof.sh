@@ -8,12 +8,6 @@
 # run's traps, and checks and starts nothing until the caller calls proof_prerequisites and
 # proof_rig.
 #
-# The caller sets, before it sources this file: root, release (the release tree under test) and
-# release_variable (the input that names it, for refusals), work, evidence, project, ptoken,
-# profile, state, omp_home, profile_agent, repo, deployment_tag, deployment_label, role_issue, and
-# proof_name, the run's name in its last line (`<proof_name> e2e: PASS`). It defines
-# write_instructions, which proof_rig calls, and writes $evidence/issues.txt once it files an issue,
-# which tells cleanup that the run may have branches to remove.
 # A scenario with resources of its own may define cleanup_scenario before creating them.
 pg_url=
 testpg_dir=

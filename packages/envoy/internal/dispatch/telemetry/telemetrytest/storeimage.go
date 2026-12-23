@@ -1,19 +1,3 @@
-// The container half of the store: the store's servers and its reader, where a test runs its own,
-// run in containers through Testcontainers in a helper process, internal/eventstoreimage, which
-// owns their start, their waits, their addresses, the reader's log and their removal. The test
-// binaries of cmd/dispatch and cmd/listener start themselves again, so this package links no
-// testcontainers-go, whose package init each start would pay (.github/scripts/testcontainers_links.py):
-// a test binary starts the helper at most once, on its first start of a container, and calls it
-// through Go's net/rpc (net/rpc/jsonrpc) over its standard input and output. The helper removes
-// every container and network it started when its input ends, which it does when this test binary
-// ends, also when it is killed, and those of starts still running then; each test's cleanup
-// removes its own before. The Postgres a test of the store runs Dispatch on is the one its target's
-// postgres service starts (DispatchDatabaseURL), in no container.
-//
-// A target whose tests start a container this way holds the helper in its data and names its
-// runfiles path in TELEMETRY_STORE_IMAGE_HELPER; a test given running servers (EnvOptions) needs
-// neither.
-
 package telemetrytest
 
 import (
@@ -33,24 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// dispatchDatabaseURLEnv names the Postgres server a test is given: internal/dispatch/store/storetest's
-// DatabaseURLEnv and internal/testpg's, spelled here rather than imported, since storetest pulls
-// Dispatch's whole store and internal/dispatch reaches internal/testpg only through its testdb
-// (.golangci-boundaries.yml).
 const dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// noDispatchDatabase is what DispatchDatabaseURL says where DISPATCH_TEST_DATABASE_URL is unset,
-// in the words of internal/testpg's URL.
 const noDispatchDatabase = dispatchDatabaseURLEnv + " is unset, so there is no Postgres to run the test against: " +
 	"run bazel test <the test's target>, whose postgres service (services = [\"postgres\"] in its BUILD.bazel) starts one and sets the variable. " +
 	"In a Legion pod with legion-testpg on PATH, start the pod's own server (legion-testpg ensure) and set " + dispatchDatabaseURLEnv + " to the URL LEGION_TEST_PG_DSN names."
 
-// DispatchDatabaseURL is the connection URL of an empty Postgres database of t's own, for a test
-// that runs Dispatch beside the store, dropped when t ends and bounded by t's deadline, made on the
-// server DISPATCH_TEST_DATABASE_URL names, as internal/testpg's URL makes it: the target's own
-// //bazel/postgres:server (services = ["postgres"]), whose settings Dispatch's processes need
-// (bazel/postgres/pg_server.sh). With the variable unset it fails t under Bazel, whose target has
-// lost its server, and on GitHub Actions (testdb.SkipOutsideCI), and skips t elsewhere.
 func DispatchDatabaseURL(t testing.TB) string {
 	t.Helper()
 	server := os.Getenv(dispatchDatabaseURLEnv)

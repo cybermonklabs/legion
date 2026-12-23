@@ -27,12 +27,6 @@ go_library(
     ],
 )
 
-# The helper the event store's fixture (internal/dispatch/telemetry/telemetrytest, storeimage.go)
-# starts once per test binary for its containers, which a test starts unless its target gives both
-# server URLs (TELEMETRY_CLICKHOUSE_URL and TELEMETRY_NATS_URL, from a clickhouse service and
-# nats_event_store) or a replica's port (TELEMETRY_REPLICA_NATIVE_PORT, from clickhouse_replicas);
-# TELEMETRY_STORE_IMAGE_HELPER names it to such a test. Built without the race detector, as a
-# fixture the tests run rather than code they test.
 # keep
 go_binary(
     name = "eventstoreimage",

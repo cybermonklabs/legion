@@ -44,9 +44,6 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 	image := smokeImage(t)
 	net, natsURL := startSmokeNATS(t)
 
-	// The stream's owner, as a listener or Dispatch is, creates the stream, narrows it and closes
-	// before the listener starts, so no keeper of its own runs beside the listener's. Its
-	// environment is bridgeNATS's: the container's address is its own on its Docker network.
 	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1), bus.WithEnvironment(bridgeNATS))
 	if err != nil {
 		t.Fatalf("create the stream as its owner: %v", err)

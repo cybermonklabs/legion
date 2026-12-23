@@ -473,10 +473,6 @@ func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env .
 // `envoy-infra buckets` does before a deployment's first listener starts: no listener creates one,
 // and a listener started without them waits at its start. It acts once per server, so a test that
 // deletes a bucket and starts a listener again on the same server finds the bucket still missing.
-// It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one and with the listener's leave to reach a NATS off this machine's loopback where env gives it
-// (ENVOY_ALLOW_REMOTE_NATS=1), and closes that connection before it returns, so the listener finds
-// the server's connections as the test left them.
 func provisionListenerServer(t *testing.T, uri string, env []string) {
 	t.Helper()
 	replicas := 1

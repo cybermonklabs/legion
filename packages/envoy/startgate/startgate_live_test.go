@@ -39,10 +39,6 @@ const (
 	liveBootstrapRelease = "/tmp/bootstrap-release"
 )
 
-// startLiveGate starts the gate as the entrypoint of a container of testnats.HubImage, on a store
-// laid out as layout, built on this machine and copied in at liveStore before the gate starts, with
-// none of the image's ports published (testbridge.NoPublish): the gate opens no listener. The
-// container is removed when the test ends. It returns the container and the store as built here.
 func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, string) {
 	t.Helper()
 	// A directory's copy lands as the directory of its own name in the parent of the path it is

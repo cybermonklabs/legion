@@ -17,9 +17,6 @@ drop_role_environment() {
   [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 
-# The rig's Postgres and NATS are no containers: a port Docker publishes is one its allocator
-# chooses without asking the kernel
-# (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md).
 start_postgres() {
   testpg_dir=$work/testpg
   port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||

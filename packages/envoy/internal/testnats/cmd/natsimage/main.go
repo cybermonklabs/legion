@@ -6,24 +6,6 @@
 // and a test binary starts it at most once, on its first container, and keeps it until the binary
 // ends (packages/daemon/internal/testnats, container.go).
 //
-// It serves the helper package's service over its standard input and output, which removes every
-// container it started when that input ends or the command is signalled. A container is the
-// release's image (imageOf), with the NATS module's JetStream and debug and protocol trace, its
-// configuration at /etc/nats.conf when the start gives one, capped at one CPU and 512 MiB, its
-// server's log written to the start's Log file as it comes; a start answers once the server has
-// logged that it is ready, with the client and monitoring addresses it logged it bound. A release
-// whose binary TESTNATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
-// startProcess), with the same JetStream, trace, monitoring endpoint and configuration, on a
-// machine that has no Docker.
-//
-// The container runs on the Docker daemon's network (NetworkMode host), and its server binds its
-// client and monitoring ports on 127.0.0.1 and ports the kernel chooses there (-p -1, -m -1): a
-// port Docker publishes on a host port of its own choosing is one its allocator picks, without
-// asking the kernel whether another program holds it, and ten taken ports in a row fail the start
-// (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). So the
-// test binary runs in the daemon's network namespace, and a start elsewhere fails naming it
-// (reached); a configuration a start gives opens no other listener.
-//
 // It is a test fixture: nothing deployed runs it, and it lives under internal/testnats so nothing
 // outside this module imports it.
 package main
@@ -66,8 +48,6 @@ func imageOf(release string) (string, bool) {
 	return image, true
 }
 
-// The lines nats-server logs, in 2.10 and 2.15 alike, once it has bound its client port and its
-// monitoring port, each with the address and port it bound; it logs both before it is ready.
 var (
 	clientListening  = regexp.MustCompile(`Listening for client connections on (\S+:\d+)`)
 	monitorListening = regexp.MustCompile(`Starting http monitor on (\S+:\d+)`)
@@ -113,13 +93,6 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 	return reply, func() error { return testcontainers.TerminateContainer(ctr) }, nil
 }
 
-// reached answers the client URL and the monitoring endpoint of the server ctr runs, at the
-// addresses and ports it logged it bound, once this process has read the monitoring endpoint's
-// /varz there: a daemon whose network is not this process's (a DOCKER_HOST on another machine,
-// Docker Desktop's machine, a rootless Docker) runs the server where this process does not reach,
-// and the start names that rather than each test. The read waits until deadline, the caller's
-// test's deadline less its margin, or with none until ctx ends, since how long a loaded machine
-// takes to answer is not what the start measures.
 func reached(ctx context.Context, ctr testcontainers.Container, deadline time.Time) (string, string, error) {
 	logs, err := ctr.Logs(ctx)
 	if err != nil {

@@ -1,18 +1,5 @@
 //go:build natslive
 
-// A server here runs on the Docker daemon's network (NetworkMode host) and binds its client port,
-// and its monitoring port where a caller opens it with -m -1, on a loopback address of its own
-// (testport.LoopbackIP) and a port the kernel chooses there (-a, -p -1); the start reads both from
-// the server's log. A port Docker publishes on a host port of its own choosing is one its allocator
-// picks, without asking the kernel whether another program holds it, and ten taken ports in a row
-// fail the start, "address already in use"
-// (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). So the
-// test runs in the daemon's network namespace, as with CI's test Docker, the job's own Docker or a
-// rootful Docker on this Linux machine, and a start elsewhere fails naming it (reachable); and a
-// configuration given here opens no other listener, which on that network would be the machine's
-// port. StartImageIsolated runs a server on a bridge network instead, for a test that needs the
-// container's own loopback and fixed ports.
-
 package testnats
 
 import (
@@ -36,8 +23,6 @@ import (
 
 const imageConfigPath = "/etc/nats/nats-server.conf"
 
-// The lines nats-server logs, in 2.10 and 2.15 alike, once it has bound its client port and its
-// monitoring port, each with the address and port it bound; it logs both before it is ready.
 var (
 	clientListening  = regexp.MustCompile(`Listening for client connections on (\S+:\d+)`)
 	monitorListening = regexp.MustCompile(`Starting http monitor on (\S+:\d+)`)
@@ -57,33 +42,16 @@ func StartImageConfig(t testing.TB, image, config string, serverArgs []string, a
 	return ctr, uri
 }
 
-// StartImageReady runs the container StartImageConfig runs, on config, and returns it with its
-// client URL once nats-server logs that it is ready, with no client's wait: for a configuration
-// that admits no probe from outside (an auth callout holds a client with no credential, and a
-// task's configuration may name no user the probe could be). nats-server 2.15.1 and 2.15.3 log
-// that line once its client listener is open. Such a test starts the container on its final
-// configuration rather than stop it and start it again on another: a server started again binds
-// a port the kernel chooses anew, which the URL returned here does not name.
-// options go after the start's own (startImage): a volume mount, say, for a store a later
-// container of the same test reads again.
 func StartImageReady(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
 	return startImage(t, image, config, serverArgs, options...)
 }
 
-// ImageMonitor is the monitoring endpoint, http://<address>:<port>, of the server a container of
-// StartImageConfig or StartImageReady runs, whose serverArgs open monitoring with -m -1: the
-// address and port the server logged it bound.
 func ImageMonitor(t testing.TB, ctr *tcnats.NATSContainer) string {
 	t.Helper()
 	return "http://" + loggedAddress(t, ctr, monitorListening, "monitoring")
 }
 
-// StartImageIsolated runs image on config with serverArgs, as StartImageReady does, on Docker's
-// default bridge network rather than the daemon's, publishing none of its ports
-// (testbridge.NoPublish), and returns it once nats-server logs that it is ready. Its loopback and
-// its ports are its own, as an ECS task's are, so serverArgs may name fixed ports; nothing outside
-// the container reaches them, and the test reaches the server through Exec alone.
 func StartImageIsolated(t testing.TB, image, config string, serverArgs []string) *tcnats.NATSContainer {
 	t.Helper()
 	ctr, err := tcnats.Run(context.Background(), image, imageStart(config, serverArgs, "", left(t))...)
@@ -138,14 +106,6 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 	return ctr, "nats://" + address
 }
 
-// imageStart is the options of each start here: the arguments -c imageConfigPath and then args,
-// config at imageConfigPath, the network mode network ("" for Docker's default bridge), one CPU and
-// 512 MiB, as every container the repository's tests and proofs start is capped on a shared host
-// (a test server holds a few small streams), no port published (testbridge.NoPublish), and a wait
-// up to ready for the server's ready line: the time left of the test's wait on a server's own fact
-// (left), in place of testcontainers' own 60 s for the strategy and again for the log line, since
-// how long Docker takes to start a container on a loaded machine is not what any caller measures.
-// That line replaces the NATS module's own wait, a dial of a published client port.
 func imageStart(config string, args []string, network container.NetworkMode, ready time.Duration) []testcontainers.ContainerCustomizer {
 	return []testcontainers.ContainerCustomizer{
 		testcontainers.WithCmd(append([]string{"-c", imageConfigPath}, args...)...),
@@ -164,9 +124,6 @@ func imageStart(config string, args []string, network container.NetworkMode, rea
 	}
 }
 
-// loggedAddress is the address and port, <address>:<port>, that the server ctr runs logged it
-// bound, in the last line of its log that line matches; what names the listener in a failure. The
-// start returned once the server logged that it was ready, which it logs after its listeners.
 func loggedAddress(t testing.TB, ctr testcontainers.Container, line *regexp.Regexp, what string) string {
 	t.Helper()
 	logs, err := ctr.Logs(context.Background())
@@ -185,12 +142,6 @@ func loggedAddress(t testing.TB, ctr testcontainers.Container, line *regexp.Rege
 	return string(found[len(found)-1][1])
 }
 
-// reachable fails t unless this process opens a TCP connection to address, where a server on the
-// Docker daemon's network logged it listens for clients: a daemon whose network is not this
-// process's (a DOCKER_HOST on another machine, Docker Desktop's machine, a rootless Docker) runs
-// it where this process does not reach, and the start names that here rather than in each test.
-// The dial waits for the time left of the test's wait on a server's own fact (left), since how
-// long a loaded machine takes to answer is not what the start measures.
 func reachable(t testing.TB, address string) {
 	t.Helper()
 	conn, err := (&net.Dialer{Timeout: left(t)}).Dial("tcp", address)

@@ -1,15 +1,3 @@
-// Package testbridge runs a test's container with none of its ports published, and reads the
-// address the test dials it at on its Docker network. A port Docker publishes on a host
-// port of its own choosing is one its allocator picks, the port after its last choice, without
-// asking the kernel whether another program holds it; ten taken ports in a row fail the start,
-// "address already in use"
-// (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). A
-// bridged container has a network namespace and an address of its own, so its servers keep their
-// fixed ports there and nothing asks this machine for one.
-//
-// It is the one place a test's container takes this from, so that each container a test starts
-// publishes nothing the same way. It links testcontainers-go, so a package whose test binary
-// starts itself again does not import it (docs/testing/containers-a-test-starts.md).
 package testbridge
 
 import (
@@ -21,22 +9,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-// DefaultBridge is the Docker network a container joins where its request names none.
 const DefaultBridge = "bridge"
 
-// NoPublish is a request option under which Docker publishes none of the container's ports.
-// Testcontainers turns each port a request exposes, or each port the image declares where the
-// request exposes none, into a binding to a host port Docker chooses, in a pre-create hook of its
-// own. The pre-create hook NoPublish adds runs after that one, clears the bindings, and turns off
-// PublishAllPorts, under which Docker would publish every exposed port on a host port it chooses.
-// A request's hooks are given no host configuration, so NoPublish wraps the request's host
-// configuration modifier, which testcontainers calls with the configuration it then creates the
-// container with, and keeps that configuration for its hook.
-//
-// It calls the modifier the request already holds first, so it goes after the option that sets it
-// (testcontainers.WithHostConfigModifier replaces the modifier, and its hook then fails the start).
-// Testcontainers applies the request's deprecated host fields (NetworkMode, Resources and the rest)
-// only where a request sets no modifier, so a request under NoPublish sets them in its modifier.
 func NoPublish() testcontainers.CustomizeRequestOption {
 	return func(req *testcontainers.GenericContainerRequest) error {
 		modify := req.HostConfigModifier
@@ -63,8 +37,6 @@ func NoPublish() testcontainers.CustomizeRequestOption {
 	}
 }
 
-// Address is the IP address ctr has on the Docker network named network, as Docker reports it at
-// the call: a container started again can have another address there.
 func Address(ctx context.Context, ctr testcontainers.Container, network string) (string, error) {
 	info, err := ctr.Inspect(ctx)
 	if err != nil {

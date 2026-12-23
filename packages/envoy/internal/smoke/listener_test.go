@@ -31,10 +31,6 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// capped limits a smoke container to cpus CPUs and mib MiB, as every container the repository's
-// tests start is capped on a shared host. NATS holds the smoke's few messages; the listener serves
-// one client. A smoke container also takes testbridge.NoPublish after it: it publishes no port,
-// and the test dials it at its own address on its network.
 func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	return testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
 		hostConfig.NanoCPUs = cpus * 1_000_000_000
@@ -42,10 +38,6 @@ func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	})
 }
 
-// bridgeNATS is the environment of the test's own clients of the smoke's NATS: leave to reach a
-// NATS off this machine's loopback, which the container's address on its Docker network is
-// (internal/bus refuses it otherwise), and nothing else, so no credential or proxy of the process
-// environment reaches a server that takes any client.
 func bridgeNATS(name string) (string, bool) {
 	if name == bus.AllowRemoteEnvVar {
 		return "1", true
@@ -193,11 +185,6 @@ func smokeImage(t *testing.T) string {
 	return image
 }
 
-// startSmokeNATS starts a NATS container on the server the hub runs, on a Docker network of its
-// own, where it publishes no port, provisions the buckets the listener copies there, and returns
-// the network and the server's client URL at the container's own address on it, where the test
-// reaches it. The listener half (startSmokeListener) comes apart from it so that a test can prepare
-// the stream before the listener's start reads it.
 func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -215,8 +202,6 @@ func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, string) {
 		network.WithNetwork([]string{"nats"}, net),
 		capped(1, 512),
 		testbridge.NoPublish(),
-		// The line nats-server logs once its listeners are up, in place of the NATS module's own
-		// wait, a dial of a published client port.
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
 	)
 	testcontainers.CleanupContainer(t, natsC)
@@ -234,9 +219,6 @@ func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, string) {
 	return net, natsURL
 }
 
-// startSmokeListener starts image, the listener image smokeImage returned, on net beside the NATS
-// container startSmokeNATS started and provisioned there, and returns the listener's base URL at
-// its own address on net once its /healthz says healthy.
 func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) string {
 	t.Helper()
 	ctx := context.Background()
