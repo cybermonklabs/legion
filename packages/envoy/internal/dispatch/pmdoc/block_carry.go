@@ -94,8 +94,8 @@ type CarryWholeError struct{ Cause string }
 func (e *CarryWholeError) Error() string { return "carry needs the whole rendering: " + e.Cause }
 
 const (
-	// causeBlocksNotMeasured: the layout's records, which the carry units are measured with, are
-	// not measured (MeasureBlocks).
+	// causeBlocksNotMeasured: the layout holds no carry units, neither the census its render
+	// recorded nor measured records (carryUnits).
 	causeBlocksNotMeasured = "the layout's blocks are not measured"
 )
 
@@ -263,11 +263,11 @@ func (l *Layout) carryUnits() ([]blockCarryUnit, bool) {
 	return records.carryUnits, true
 }
 
-// WalkAskWordings visits the immutable wording records in document order and reports whether l's
-// records are measured (MeasureBlocks): a layout whose records are not visits none and answers
-// false. A nil wording records an ask the wording reader cannot parse, rather than a missing
-// record. Kept blocks share these facts through their carry units; only rendered blocks extract
-// their wording again.
+// WalkAskWordings visits the immutable wording records in document order and reports whether l
+// holds its blocks' carry units (carryUnits): the census its render recorded, or its measured
+// records. A layout holding neither visits none and answers false. A nil wording records an ask
+// the wording reader cannot parse, rather than a missing record. Kept blocks share these facts
+// through their carry units; only rendered blocks extract their wording again.
 func (l *Layout) WalkAskWordings(visit func(id string, wording *AskWording)) bool {
 	units, ok := l.carryUnits()
 	for _, block := range units {
@@ -283,8 +283,8 @@ func (l *Layout) WalkAskWordings(visit func(id string, wording *AskWording)) boo
 // TypedFactsTree supplies the typed-node index's inputs in document preorder without reading
 // live blocks: decision attributes, ask wording for copied-answer matching, and each holder's
 // direct trailing readings. Attributes and wording are borrowed immutable records. This
-// synthetic tree is for fact extraction only, not rendering or schema validation. A layout whose
-// records are not measured (MeasureBlocks) answers nil and false.
+// synthetic tree is for fact extraction only, not rendering or schema validation. A layout holding
+// no carry units (carryUnits) answers nil and false.
 func (l *Layout) TypedFactsTree() (*Node, bool) {
 	units, ok := l.carryUnits()
 	if !ok {
@@ -500,8 +500,8 @@ func writeCarryBlock(r *renderer, node *Node, prefix string) (writing carryWriti
 }
 
 // CarryAskNodes returns immutable agreement facts without reading a live block. A repeated id is
-// refused exactly as a whole-tree ask walk refuses it, including the empty id, and a layout whose
-// records are not measured (MeasureBlocks) answers nil and false too.
+// refused exactly as a whole-tree ask walk refuses it, including the empty id, and a layout holding
+// no carry units (carryUnits) answers nil and false too.
 func (l *Layout) CarryAskNodes() (map[string]*Node, bool) {
 	units, ok := l.carryUnits()
 	if !ok {

@@ -177,8 +177,9 @@ func askAttributeMask(names []string) (uint32, bool) {
 // MarkedCheckBlocks is the index of each top-level block holding a check block that carries a
 // mark (CheckMarksOf), in document order: the blocks whose checks may hold a mark an approval
 // carry takes off, where the approved version's check of the same id lacked it (docs'
-// checkMarksCase), and the blocks a document holding no mark at all has none of. ok is false
-// where the layout is nil or its records are not measured (MeasureBlocks), and the caller reads
+// checkMarksCase), and the blocks a document holding no mark at all has none of. A layout whose
+// records are not measured answers from the carry census its render recorded
+// (censusMarkedChecks). ok is false where the layout is nil or holds neither, and the caller reads
 // the tree itself.
 func (l *Layout) MarkedCheckBlocks() (blocks []int, ok bool) {
 	records := l.measuredRecords()
@@ -198,8 +199,8 @@ func (l *Layout) MarkedCheckBlocks() (blocks []int, ok bool) {
 // MarkedCheckIDs is the block ids of the check blocks top-level block index holds that carry a
 // mark (CheckMarksOf), in document order: none for a block holding no marked check. A check block
 // carrying no id of its own stands under "". What it answers is the layout's own slice, which the
-// caller only reads. ok is false where the layout is nil or its records are not measured
-// (MeasureBlocks).
+// caller only reads. A layout whose records are not measured answers from the carry census its
+// render recorded. ok is false where the layout is nil or holds neither.
 func (l *Layout) MarkedCheckIDs(index int) (ids []string, ok bool) {
 	records := l.measuredRecords()
 	if records == nil {

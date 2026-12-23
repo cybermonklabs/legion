@@ -37,7 +37,10 @@ func measureLayout(t testing.TB, markdown string, layout *Layout, doc *Node) {
 // sameLayout reports whether got and want record one document alike, markdown being its rendering
 // and doc its tree: everything the render records and the records of the blocks' bytes, each
 // layout measured from doc where it is not measured yet. A layout a splice of a measured layout
-// answered is measured already, so its carried records are what is compared.
+// answered is measured already, so its carried records are what is compared. A measured layout's
+// carry units are its records' (carryUnits), which a carry census beside them holds again
+// (TestACarryCensusAnswersAsTheMeasuredLayout) and a splice of a measured layout does not keep,
+// so the census is compared where both layouts hold one.
 func sameLayout(t testing.TB, got, want *Layout, markdown string, doc *Node) bool {
 	t.Helper()
 	if got == nil || want == nil {
@@ -47,6 +50,10 @@ func sameLayout(t testing.TB, got, want *Layout, markdown string, doc *Node) boo
 	measureLayout(t, markdown, want, doc)
 	gotView, wantView := *got, *want
 	gotView.records, wantView.records = nil, nil
+	gotView.census, wantView.census = nil, nil
+	if got.census != nil && want.census != nil && (len(*got.census) > 0 || len(*want.census) > 0) && !reflect.DeepEqual(*got.census, *want.census) {
+		return false
+	}
 	return reflect.DeepEqual(gotView, wantView) && reflect.DeepEqual(got.recorded(), want.recorded())
 }
 
@@ -75,11 +82,14 @@ func TestALayoutMeasuresItsBlocksOnTheFirstReadThatNeedsThem(t *testing.T) {
 	if _, ok := layout.QuestionBlocks(); ok {
 		t.Error("QuestionBlocks answers an unmeasured layout")
 	}
-	if _, ok := layout.MarkedCheckBlocks(); ok {
-		t.Error("MarkedCheckBlocks answers an unmeasured layout")
+	// The marked checks are carry facts, which the census the render recorded answers before the
+	// records are measured (carryUnits), as the measured layout answers them below.
+	if blocks, ok := layout.MarkedCheckBlocks(); !ok || !slices.Equal(blocks, []int{4}) {
+		t.Errorf("the census's marked checks stand in blocks %v (%v); want block 4", blocks, ok)
 	}
-	if _, ok := layout.MarkedCheckIDs(0); ok {
-		t.Error("MarkedCheckIDs answers an unmeasured layout")
+	censusIDs, censusOK := layout.MarkedCheckIDs(4)
+	if _, ok := layout.MarkedCheckIDs(0); !ok || !censusOK || len(censusIDs) == 0 {
+		t.Errorf("the census answers the marked check of block 4 as %v (%v), and block 0's (%v)", censusIDs, censusOK, ok)
 	}
 	if _, ok := layout.AskAttributeBlocks([]string{"state"}); ok {
 		t.Error("AskAttributeBlocks answers an unmeasured layout")
@@ -145,6 +155,9 @@ func TestALayoutMeasuresItsBlocksOnTheFirstReadThatNeedsThem(t *testing.T) {
 	}
 	if blocks, ok := layout.MarkedCheckBlocks(); !ok || !slices.Equal(blocks, []int{4}) {
 		t.Errorf("the measured layout's marked checks stand in blocks %v (%v); want block 4", blocks, ok)
+	}
+	if ids, ok := layout.MarkedCheckIDs(4); !ok || !slices.Equal(ids, censusIDs) {
+		t.Errorf("the measured layout's marked check of block 4 is %v (%v); the census's %v", ids, ok, censusIDs)
 	}
 
 	// A splice of a measured layout carries the records into the new one and measures the

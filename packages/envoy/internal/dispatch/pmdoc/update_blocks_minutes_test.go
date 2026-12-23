@@ -11,7 +11,9 @@ import (
 // its id at its place in the whole document the write stores, not at its place among the blocks
 // the write writes. Two plan tasks share one id, as a browser's paste leaves them until a
 // settlement stamps them, and the edit changes the second; two rows with unique ids are the
-// controls. It is not parallel: CreateStagedForTest changes what the whole package creates.
+// controls. Each seed is written as a build before size was creatable stored it, since this
+// build refuses to set a size outside the bound. It is not parallel: CreateStagedForTest and
+// UseManifestForTest change what the whole package creates.
 func TestUpdateDocumentBlocksPairsAMinutesValueByItsPlaceInTheDocument(t *testing.T) {
 	plan := func(id, size, body string) string {
 		return ":::plan_task{#" + id + ` size="` + size + `"}` + "\n" + body + ".\n:::\n\n"
@@ -37,13 +39,19 @@ func TestUpdateDocumentBlocksPairsAMinutesValueByItsPlaceInTheDocument(t *testin
 		}
 		var docs [2]*crdt.Doc
 		var frags [2]*crdt.YXmlFragment
+		restoreManifest, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince-1))
+		if err != nil {
+			t.Fatal(err)
+		}
 		for i := range docs {
 			docs[i] = crdt.New()
 			frags[i] = docs[i].GetXmlFragment("prosemirror")
 			if err := updateDocument(docs[i], frags[i], seed); err != nil {
+				restoreManifest()
 				t.Fatalf("%s: writing the seed: %v", row.name, err)
 			}
 		}
+		restoreManifest()
 		held, err := Read(frags[0])
 		if err != nil || len(held.Children) != 2 {
 			t.Fatalf("%s: reading the seed: %v", row.name, err)

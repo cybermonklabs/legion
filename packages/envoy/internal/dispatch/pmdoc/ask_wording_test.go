@@ -7,9 +7,10 @@ import (
 )
 
 // TestALayoutKeepsEachAskWordingOnce holds the ask wording records of a layout
-// (Layout.WalkAskWordings): none until its records are measured, then every readable ask's
-// wording; a digest hit that still compares every field; the same record for an ask a splice keeps
-// and a new one for the ask it renders; and a record that holds none of the source tree's nodes.
+// (Layout.WalkAskWordings): every readable ask's wording, from the census the render recorded
+// before its records are measured and the same wordings once they are; a digest hit that still
+// compares every field; the same record for an ask a splice keeps and a new one for the ask it
+// renders; and a record that holds none of the source tree's nodes.
 func TestALayoutKeepsEachAskWordingOnce(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
@@ -21,8 +22,14 @@ func TestALayoutKeepsEachAskWordingOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if layout.WalkAskWordings(func(id string, _ *AskWording) { t.Errorf("an unmeasured layout visits the wording of %s", id) }) {
-		t.Error("an unmeasured layout says its records are measured")
+	census := map[string]*AskWording{}
+	if !layout.WalkAskWordings(func(id string, wording *AskWording) {
+		if _, seen := census[id]; seen {
+			t.Errorf("the census visits the wording of %s twice", id)
+		}
+		census[id] = wording
+	}) {
+		t.Error("a layout holding its render's census says it holds no carry units")
 	}
 	wordings := func(layout *Layout) map[string]*AskWording {
 		found := map[string]*AskWording{}
@@ -35,6 +42,9 @@ func TestALayoutKeepsEachAskWordingOnce(t *testing.T) {
 	facts := wordings(layout)
 	if len(facts) != 2 || facts["a1"] == nil || facts["a2"] == nil {
 		t.Fatalf("the layout's wording records are %v, want both readable asks", facts)
+	}
+	if len(census) != len(facts) || !census["a1"].Equal(facts["a1"]) || !census["a2"].Equal(facts["a2"]) {
+		t.Errorf("the census's wordings %v differ from the measured layout's %v", census, facts)
 	}
 	_, parts := layout.AddedBytesForTest()
 	if parts["ask wording digests"] <= 0 {
