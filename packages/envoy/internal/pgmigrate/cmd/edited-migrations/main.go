@@ -62,12 +62,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// stores are the migration sets the check compares, each a directory of the repository, with the
-// rule its landed migrations are held to (pgmigrate.EditRule). former is the directory a store's
-// set had before it moved, which a base commit from before the move holds it under; "" for a store
-// that never moved. isNew marks a store a base from before it existed lacks: the event store's,
-// whose migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file
-// it applied is refused here before a deployment refuses it.
 var stores = []struct {
 	name, dir, former string
 	rule              pgmigrate.EditRule
@@ -307,7 +301,6 @@ func newIn(root string, base *changeBase, dir, former string, others []string) (
 	return len(head), nil
 }
 
-// othersDirs are the directories, and the former directories, of every store but name.
 func othersDirs(name string) []string {
 	var dirs []string
 	for _, store := range stores {

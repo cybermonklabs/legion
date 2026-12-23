@@ -266,7 +266,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 // readers read a claim's role by the role grammar. So neither role field of the release is an
 // enumerated field: EnumeratedFields holds no row of either, the record of the state at the
 // entry's number holds no domain of either, and a caller at that number is served a release whose
-// asked role and stopped claim are of a role the deployment defines, as the daemon wrote them.
+// asked role and stopped claim are of a role the issue's plan defines, as the daemon wrote them.
 func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 	at := entryNumber(projectReleaseContract)
 	if roles := entryNumber(deploymentRolesContract); at <= roles {

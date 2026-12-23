@@ -115,6 +115,7 @@ def _pmdoc_base_module_files_impl(ctx):
         src = files.get("files/" + _MODULE + name)
         if src == None:
             continue
+
         # Hand the workspace-only module proxy two declared local files. Their bytes still
         # come from the change base, never from the checkout at the head.
         out = ctx.actions.declare_file(ctx.label.name + "/" + name)

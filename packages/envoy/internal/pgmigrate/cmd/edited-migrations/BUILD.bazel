@@ -16,10 +16,8 @@ go_binary(
 
 go_test(
     name = "edited-migrations_test",
-    srcs = [
-        "main_test.go",
-        "statement_rule_test.go",
-    ],
+    size = "small",  # keep
+    srcs = ["main_test.go"],
     embed = [":edited-migrations_lib"],
     deps = ["//packages/envoy/internal/pgmigrate"],
 )

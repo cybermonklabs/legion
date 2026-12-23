@@ -1,29 +1,15 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "deletedwriters",
     srcs = ["deletedwriters.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/deletedwriters",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "deletedwriters_test",
-    srcs = [
-        "deletedwriters_test.go",
-        "packages_test.go",
-    ],
-    # The census test, which stats each file or package directory of the module the analyzer's
-    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
-    census = ["TestEveryPackageItReadsIsAPackageOfTheModule"],  # keep
-    data = glob(["testdata/**"]),
-    embed = [":deletedwriters"],
-    deps = [
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

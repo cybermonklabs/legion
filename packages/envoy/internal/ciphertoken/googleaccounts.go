@@ -24,8 +24,6 @@ type GoogleAccounts struct {
 	readers map[string]*GoogleAccount
 }
 
-// errNoAccount is a Read that names no account: a GoogleAccount with no ServiceAccount reads this
-// machine's own identity, which no caller of GoogleAccounts asks for.
 var errNoAccount = errors.New("no service account to read the identity token of")
 
 // Read is a new identity token of account for Audience, minted for this call alone

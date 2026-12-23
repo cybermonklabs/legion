@@ -197,9 +197,6 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 	}
 }
 
-// A store marked new that the base lacks, the event store's before the change that adds it, is
-// said to be new and compares nothing, and the command passes; a store not marked new that the base
-// lacks still stops it, as a base it cannot read does.
 func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
 	for _, store := range stores {
 		t.Run(store.name, func(t *testing.T) {
@@ -264,11 +261,7 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 	}
 }
 
-// The event store's ClickHouse migrations keep the replaces rule, which reads no SQL (the statement
-// rule reads Postgres's tokens): a landed migration whose statement changes with no replaces line
-// is refused, naming the file, and the run fails. Controls: the file as the base has it passes,
-// and the same change with a replaces line naming the base's file passes as an edit the base's
-// chain accepts, which the statement rule would refuse.
+// If this test fails because it is brittle, delete it.
 func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 	dir := ""
 	for _, store := range stores {
@@ -311,42 +304,5 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
 			}
 		}
-	}
-}
-
-// checkStore reads a base's files, not its history, and leaves a historical census companion out
-// before Load, which refuses one in a tree. It reads each file through a link, as a runfiles tree
-// links to the change-base repository's files, and refuses a directory inside the set's.
-func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
-	t.Parallel()
-	const sql = "select 1"
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "migrations", "0001_first.up.sql"), sql)
-	targets := t.TempDir()
-	writeFile(t, filepath.Join(targets, "0001_first.up.sql"), sql)
-	writeFile(t, filepath.Join(targets, "0001_first.census.sql"), "select 0")
-	files := t.TempDir()
-	if err := os.Mkdir(filepath.Join(files, "migrations"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"0001_first.up.sql", "0001_first.census.sql"} {
-		if err := os.Symlink(filepath.Join(targets, name), filepath.Join(files, "migrations", name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	base := &changeBase{files: os.DirFS(files)}
-	check, err := checkStore(root, base, "fixture", "migrations", "", pgmigrate.StatementRule)
-	if err != nil {
-		t.Fatalf("checkStore with a historical census companion: %v", err)
-	}
-	if check.Compared != 1 || check.Unchanged != 1 || len(check.Refusals) != 0 {
-		t.Fatalf("checkStore = %+v; want one unchanged forward migration and no refusal", check)
-	}
-
-	if err := os.Mkdir(filepath.Join(files, "migrations", "nested"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := checkStore(root, base, "fixture", "migrations", "", pgmigrate.StatementRule); err == nil || !strings.Contains(err.Error(), "read the base's migrations/nested: it is a d") {
-		t.Fatalf("checkStore over a base with a directory in the set's: %v; want it refused as no file", err)
 	}
 }

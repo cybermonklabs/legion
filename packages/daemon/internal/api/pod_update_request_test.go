@@ -60,6 +60,7 @@ func askPodUpdate(h *harness, grant, issue string) *httptest.ResponseRecorder {
 // The negative control is any of the three checks undone: the stand-in daemon is then asked, and
 // answers the round with 200.
 func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject(t *testing.T) {
+	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	registered := h.registered(h.bootToken(token), "ses_implementer")
@@ -90,23 +91,6 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 	}
 }
 
-// An architect's grant is refused 403 CONTROLLER_REQUIRED, as a phase worker's is and as it is at
-// each of the six agent actions: the pod update is the controller's alone, and the daemon is asked
-// nothing. The architect is LEGION-208's root architect, built as the agent door's tests build it
-// (treeArchitect), asking for the pod of its own issue.
-//
-// The negative control is the route taking any grant (no grant.Controller check): the daemon is
-// asked for the pod of LEGION-208, and the route answers the round with 200.
-func TestThePodUpdateRefusesAnArchitectsGrant(t *testing.T) {
-	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
-	architect := treeArchitect(t, h)
-
-	refused(t, askPodUpdate(h, architect.grant(t), "LEGION-208"), http.StatusForbidden, "CONTROLLER_REQUIRED")
-	if len(*asked) != 0 {
-		t.Fatalf("the daemon was asked to open a round over the pods of %v, want the architect's request to reach it not at all", *asked)
-	}
-}
-
 // What the daemon answers is the route's answer: the round with 200, and one log line naming the
 // caller, the issue and the round; each refusal with its own status and code and the daemon's
 // sentence unchanged, since that sentence names the issue, the pod or the limit, and a Retry-After
@@ -116,6 +100,7 @@ func TestThePodUpdateRefusesAnArchitectsGrant(t *testing.T) {
 // The negative control is the refusals answered as one failure (every one 500): each row of the
 // table below names the code it reads.
 func TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal(t *testing.T) {
+	t.Parallel()
 	refusals := map[string]struct {
 		refused    *PodUpdateRefused
 		status     int

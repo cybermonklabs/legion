@@ -1,14 +1,10 @@
-// A step line of merged PRs not yet in production, so blockages show. Pure: takes the population
-// of tracked merges (already facet-filtered) and a window, and returns cumulative-count points
-// clipped to that window.
 import type { DeliveryPR, DeliveryWaitingPR } from "../../../api/types";
 
 export interface WaitingPoint {
-  at: string; // ISO
+  at: string;
   count: number;
 }
 
-/** A merge the line counts: when it merged and when it shipped, null while it waits. */
 export type WaitingMerge = Pick<DeliveryPR, "merged_at" | "deployed_at"> | DeliveryWaitingPR;
 
 interface WaitingEvent {
@@ -17,11 +13,6 @@ interface WaitingEvent {
   delta: 1 | -1;
 }
 
-/** The line over `window`. `merges` must hold every merge the line could count, not only those
- *  inside `window`: the server's `waiting` (merged before the read window, not shipped by its
- *  start) and every tracked merge of the read window, whatever the brush. A merge before the
- *  window's start that is still waiting there raises the line's first point, so the brush narrows
- *  the line's time range and never its population. */
 export function waitingSeries(
   merges: readonly WaitingMerge[],
   window: { start: string; end: string }
@@ -47,7 +38,6 @@ export function waitingSeries(
   for (const event of events) {
     count += event.delta;
     if (event.at < startMs) {
-      // Before the window: what is still waiting at its start is where the line begins.
       points[0] = { at: window.start, count: Math.max(count, 0) };
       continue;
     }
@@ -55,8 +45,6 @@ export function waitingSeries(
     lastMs = event.at;
   }
 
-  // Compared as instants: the server's timestamps and a brush's toISOString() spell one instant
-  // differently (fractional seconds, offset), so their strings never match.
   if (points.length === 1 || lastMs !== endMs) points.push({ at: window.end, count });
   return points;
 }

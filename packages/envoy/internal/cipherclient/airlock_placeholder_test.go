@@ -17,11 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 )
 
-// placeholderBroker is a broker's token endpoint that records each trade's form and whether it
-// carried a DPoP proof, and answers each with answer.
 func placeholderBroker(t *testing.T, status int, answer map[string]any) (*httptest.Server, *[]url.Values, *[]string) {
 	t.Helper()
 	var forms []url.Values
@@ -41,8 +40,6 @@ func placeholderBroker(t *testing.T, status int, answer map[string]any) (*httpte
 	return server, &forms, &proofs
 }
 
-// placeholderClient is a client of broker trading the run's token held in a file, on a transport
-// of the test's own.
 func placeholderClient(t *testing.T, broker string) *Client {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -60,9 +57,6 @@ func placeholderClient(t *testing.T, broker string) *Client {
 	return client
 }
 
-// tradeProofRefusal is why proof is not a DPoP proof that a broker's token endpoint at tokenURL
-// takes for a trade signed with key, or "" when it is one: dpopprooftest.TradeRefusal's checks,
-// and the key the proof carries and is signed by is key.
 func tradeProofRefusal(proof, tokenURL string, key *ecdsa.PublicKey) string {
 	why, signer := dpopprooftest.TradeRefusal(proof, tokenURL)
 	if why == "" && (signer == nil || !signer.Equal(key)) {
@@ -71,7 +65,6 @@ func tradeProofRefusal(proof, tokenURL string, key *ecdsa.PublicKey) string {
 	return why
 }
 
-// c8Answer is the token endpoint's answer to a result entry's run asking for the placeholder.
 func c8Answer(held string) map[string]any {
 	return map[string]any{
 		"access_token": held, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
@@ -81,11 +74,6 @@ func c8Answer(held string) map[string]any {
 	}
 }
 
-// TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder: the run's trade asks for the
-// proxy placeholder, declines the launcher credential and carries a DPoP proof of the client's
-// key that the token endpoint takes (signed by that key, for a POST to the endpoint, just now);
-// the grant it reads back is the placeholder, its grant, its end and the release. A refusal is a
-// RefusedError, and an answer that is no placeholder - an access token - is refused.
 func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.T) {
 	t.Parallel()
 	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
@@ -123,6 +111,49 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 	minting, _, _ := placeholderBroker(t, http.StatusOK, token)
 	if grant, err := placeholderClient(t, minting.URL).AirlockPlaceholder(t.Context()); err == nil {
 		t.Fatalf("AirlockPlaceholder against an access token's answer = %+v; want it refused as no placeholder", grant)
+	}
+}
+
+// TestAirlockPlaceholderRefusesAPlaceholderOutsideTheResultGrantsForm: a placeholder that is not
+// the result grant's prefix and exactly placeholder.Length characters of placeholder.Alphabet, as
+// the broker mints one, is refused with no grant, as ErrPlaceholderForm and nothing more, so the
+// refusal, which `agent-secrets result-grant` prints, quotes no part of the answered placeholder.
+// The answer holds the placeholder in each member the client holds to it, so each row reaches the
+// form's check. Each row but R7 breaks one clause of the form and keeps the others: R1 to R3 the
+// prefix, R4 and R5 the length, R6 the alphabet, and R8 and R9 the result grant's kind, with a
+// well-formed placeholder of another kind. R7 is the attack the check stops, a line break and a
+// workflow command after a well-formed placeholder.
+// TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder is the control: its placeholder
+// is of the form, and is answered.
+func TestAirlockPlaceholderRefusesAPlaceholderOutsideTheResultGrantsForm(t *testing.T) {
+	t.Parallel()
+	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
+	results := placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
+	tail := held[len(results):]
+	changed := []byte(held)
+	changed[len(results)/2]++
+	for _, c := range []struct{ row, name, held string }{
+		{"R1", "the tail alone", tail},
+		{"R2", "a middle byte of the prefix changed", string(changed)},
+		{"R3", "a space before", " " + held},
+		{"R4", "one character too few", held[:len(held)-1]},
+		{"R5", "one character too many", held + "c"},
+		{"R6", "a line break in place of the last character", held[:len(held)-1] + "\n"},
+		{"R7", "a line break and a workflow command after it", held + "\n::warning::planted"},
+		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
+		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
+	} {
+		t.Run(c.row, func(t *testing.T) {
+			t.Parallel()
+			broker, _, _ := placeholderBroker(t, http.StatusOK, c8Answer(c.held))
+			grant, err := placeholderClient(t, broker.URL).AirlockPlaceholder(t.Context())
+			if grant != nil || !errors.Is(err, ErrPlaceholderForm) {
+				t.Fatalf("%s, %q: AirlockPlaceholder = %+v, %v; want no grant and ErrPlaceholderForm", c.name, c.held, grant, err)
+			}
+			if err.Error() != ErrPlaceholderForm.Error() {
+				t.Errorf("%s, %q: the refusal = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, err, ErrPlaceholderForm)
+			}
+		})
 	}
 }
 
