@@ -197,11 +197,7 @@ func (w *window) checkSend(msg *nats.Msg) error {
 	if begins := w.sizeCheckBegins.Load(); begins != nil {
 		(*begins)()
 	}
-	tooLarge := w.client.checkSend(msg)
-	if err := w.expired(); err != nil {
-		return err
-	}
-	return tooLarge
+	return w.client.checkSend(msg)
 }
 
 func (w *window) pin(wait time.Duration) error {
