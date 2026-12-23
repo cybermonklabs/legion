@@ -50,7 +50,6 @@ import {
   awaitPreparationQuiet,
   installEventFeedFlushWatcher,
   type PreparationQuiet,
-  preparationQuietFromClick,
   type RequestWindowRecord,
   type WindowApiRequest,
   windowRequestLine,
@@ -159,11 +158,9 @@ test.describe("awaited saves", () => {
               : null;
           let preparationQuiet: PreparationQuiet | undefined;
           if (pageKind === "today") {
-            // Both servers' pages reach the act's last steps, and its click, with the
-            // conversation's read mark settled and the refresh scheduler in the same state: a
-            // second past the preparation's last fetch, so the flush defers no read on one side
-            // that it sends at once on the other, and neither side writes its read mark inside
-            // the act's request window.
+            // Both servers' pages reach the act's last steps, and its click, with the refresh
+            // scheduler in the same state: a second past the preparation's last fetch, so the
+            // flush defers no read on one side that it sends at once on the other.
             preparationQuiet = await awaitPreparationQuiet(page);
           }
           await prepared.ready?.();
@@ -365,10 +362,7 @@ test.describe("awaited saves", () => {
               },
               page_issue: pageIssue,
               playwright_ms: hundredths(playwrightMs),
-              preparation_quiet:
-                preparationQuiet === undefined
-                  ? undefined
-                  : preparationQuietFromClick(preparationQuiet, clickPageNow),
+              preparation_quiet: preparationQuiet,
               quiet_before_ms: hundredths(quietBeforeMs),
               request_window: requestWindow,
               requests,
