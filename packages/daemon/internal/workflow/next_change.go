@@ -131,7 +131,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	// event, so dispatchIssue matches the event by it and records it with no move, however far
 	// the record has gone on by the time the event comes back. An echo with no UUID, the write a
 	// Dispatch that does not serve the marked route takes on PATCH, takes the path of any todo, where
-	// a child whose change runs keeps that change (ReenterChild's keepNextChange).
+	// a child keeps its running change (ReenterChild).
 	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
 		return nil, err
 	}

@@ -24,5 +24,5 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 ## Working with Legion
 
-- **Move issue status in Dispatch.** If Dispatch refuses a move on your issue or a sibling, tell the architect above you which issue and status you tried to change, why you tried, and what Dispatch returned.
+- **The architect above you moves your issue and each sibling.** It changes their status in Dispatch. Send requests for those changes to that architect, with the reason and any refusal.
 - **In `skill://brainstorming`,** never run `dispatch request-approval`.

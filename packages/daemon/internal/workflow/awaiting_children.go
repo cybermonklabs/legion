@@ -557,7 +557,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
 	back := returnClause(returns)
-	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
+	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open. Let each child finish, close it, move it to icebox, or move it out from under %[1]s to an issue outside its tree or to no parent. "+startChildWords+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
@@ -1181,8 +1181,8 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 // KeepWaitChildren adds to the children issue's wait was on (record.ChildrenWait.Children) each of
 // open, the children the admission pass finds open under it while it waits (admit's
 // childrenWaits), in awaiting_children or beside another task's work, that the list does not hold
-// yet: a child filed or released under the parent during the wait holds the wait as one the move
-// named does, and the return names each of them that merged (ReturnFromChildren). The wait keeps
+// yet. A child that opens during the wait holds it like any other open child. The return names
+// each of them that merged (ReturnFromChildren). The wait keeps
 // its owner. It answers whether it wrote. It moves nothing and marks no movement, since the parent
 // stays where it stands.
 func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
@@ -1225,7 +1225,7 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	var ending string
 	if requester == claim.RoleArchitect {
-		ending = fmt.Sprintf("Act on the children: release one that should run, or move one out from under %s to an issue outside its tree or to no parent. %s %s",
+		ending = fmt.Sprintf(startChildWords+" You can also move a child out from under %s to an issue outside its tree or to no parent. %s %s",
 			issue.Key, otherProjectChild, endChildWords)
 	} else {
 		ending = fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", issue.Key)

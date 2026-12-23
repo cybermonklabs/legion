@@ -127,9 +127,9 @@ const (
 //
 // The second issue has no check after the merge: its production check reports pending, then pass,
 // and it closes at that pass. The third issue's record is written before the boot at its review,
-// each column of this release at its default: after its merge it stays open, as the first did. The
-// fifth issue is the third's child: the architect that owns it sets it done after its merge, while
-// its check after the merge has no pass, and the daemon sets that back and tells the architect.
+// each column of this release at its default: after its merge it stays open, as the first did.
+// The fifth issue is the third's child. Its missing pass keeps it in verifying and holds the
+// third's close. A person's close in Dispatch ends the child's wait but records no check pass.
 //
 // The second run's project runs no production check. Its fourth issue has no Verification
 // document: it closes at the first read after its merge. Its sixth issue holds both checks, and a
@@ -175,8 +175,15 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		r.on(third)
 		r.walkReview(doneByChecksSprocketPull, doneByChecksSprocketHead)
 		thirdToItsMerge(r, third)
-		fifth := fifthSetBack(r, third)
+		fifth := fifthWaitsForItsChecks(r, third)
 		thirdWaitsForTheFifth(r, third, fifth)
+		var closed createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+fifth, map[string]string{"status": record.DoneStatus}, http.StatusOK, &closed)
+		r.awaitApplied("the person's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == closed.LastSeq })
+		r.awaitIssue(fifth, "the person's close", inPhase(phase.Done))
+		if got := r.issueRow(fifth); got.DispatchStatus != record.DoneStatus || got.ClosedOnChecksAt != nil {
+			t.Fatalf("the person's close left %s at %q, closed on checks at %v; want done without a check pass", fifth, got.DispatchStatus, got.ClosedOnChecksAt)
+		}
 		firstThroughItsNextChange(r, first, look)
 		if got := r.d.state().Issues[second]; got.Phase != phase.Done {
 			t.Errorf("%s stands in %s at the run's end, want done since its production check's pass", second, got.Phase)
@@ -587,13 +594,9 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-// fifthSetBack is the fifth issue, a child a person files under the third once the third waits in
-// verifying, walked from its first phase to its merge, its pull request approved and signed off by
-// the tree's architect. Then the tree's architect writes done on the child while its check after
-// the merge has no pass. Dispatch takes the done of an architect of an issue above the child, the daemon
-// sets it back, and the child stays in verifying with the status testing. The architect that wrote
-// the done, the third's, is told why. It answers the fifth issue's key.
-func fifthSetBack(r *doneByChecksRig, third string) string {
+// The fifth issue must still wait after its merge because its after-merge check has no pass.
+// Its presence lets the test observe the third issue waiting on an open child.
+func fifthWaitsForItsChecks(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
 	r.on(third)
@@ -608,33 +611,10 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
 	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
 	r.awaitIssue(fifth, "its merge", inVerifying)
-	toldOn := func(key string) int {
-		count := 0
-		for _, notice := range r.architectNotices(key, "close-waits") {
-			if strings.Contains(notice.Payload, fifth) {
-				count++
-			}
-		}
-		return count
-	}
-	before := toldOn(third)
-	architect := r.worker(claim.RoleArchitect)
-	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
-	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
-	r.awaitIssue(fifth, "the architect's done", inVerifying)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
-		func() bool { return toldOn(third) > before })
-	var status string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
-		var err error
-		status, err = r.dispatchStatus(fifth)
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch to show "+fifth+" in testing after its merge", func() bool {
+		status, err := r.dispatchStatus(fifth)
 		return err == nil && status == "testing"
 	})
-	if got := toldOn(fifth); got != 0 {
-		t.Errorf("%s's own architect got %d close-waits notices, want none", fifth, got)
-	}
-	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
-		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
 	return fifth
 }
 

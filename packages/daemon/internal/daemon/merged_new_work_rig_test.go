@@ -291,8 +291,7 @@ func (r *mnwRig) apply(source string, fact intake.Fact) {
 // trusts (dispatchCall's identity).
 const mnwPerson = "smoke"
 
-// mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"
-// is a Dispatch user's event, and "controller" the controller's set_status, a route's own write.
+// mnwMove is the decoded Dispatch event for a person's or the project's controller's move.
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: mnwRank(key),
 		HandedOver: true, ResolvedRepo: liveRepo}
@@ -300,7 +299,8 @@ func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchI
 	case "person":
 		fact.PersonActor = mnwPerson
 	case "controller":
-		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
+		fact.ActorSession, fact.StatusChanged = "ses_controller", true
+		fact.StatusMoveSeq, fact.Requester = seq, claim.RoleController
 	}
 	return fact
 }

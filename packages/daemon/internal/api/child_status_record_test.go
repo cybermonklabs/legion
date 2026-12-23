@@ -237,7 +237,10 @@ func TestVerificationParkKeepsItsWaitForAControllerWrite(t *testing.T) {
 				})
 				if byController {
 					statuses.moved(statusChild, status)
-					event := intake.OwnStatusWrite(statuses.issues[statusChild], claim.RoleController, "")
+					event := intake.ObservedIssue(statuses.issues[statusChild])
+					event.Observed, event.Type, event.StatusChanged = false, "issue.updated", true
+					event.ActorSession, event.Requester = "session-controller", claim.RoleController
+					event.StatusMoveSeq = event.Seq
 					if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "controller-park", event, handlers...); err != nil {
 						t.Fatalf("apply the controller's park: %v", err)
 					}

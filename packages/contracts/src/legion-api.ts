@@ -1645,7 +1645,7 @@ const legionContract = z.object({
   caller: z.number().int().positive().optional(),
 });
 
-/** `api.BlockedIssue` (`record.BlockedIssue`, and `api.HeldChild` on a wave release) — one issue
+/** `api.BlockedIssue` (`record.BlockedIssue`) — one issue
  * Legion waits on another issue for, one it has still to start or one it started that gave its
  * admission slot back for the wait, and the issues it waits on that are not done, in the order
  * Dispatch lists them. A blocker the daemon has not yet observed as an issue of its own counts as

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -57,7 +56,7 @@ func TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere(t *testing.T) {
 	}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.Adopt(ctx, tx, queued, root, intake.AdoptedChild{Issue: queued.Key, Parent: liveRoot})
+		return engine.Adopt(ctx, tx, queued, root)
 	})
 	if got := issueRecord(t, pool, member); got.Tree != liveRoot || got.Generation != 4 {
 		t.Fatalf("the adopted member stands in tree %s at generation %d, want %s at generation 4", got.Tree, got.Generation, liveRoot)

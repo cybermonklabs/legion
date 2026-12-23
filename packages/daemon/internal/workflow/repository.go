@@ -142,9 +142,8 @@ const setRepositoryHint = "the issue header's Repository picker, or dispatch iss
 // Dispatch, which resolves the issue to either. An issue whose repository a role App does not
 // reach is told which App and that GitHub answers for the repository neither as installed nor as
 // present, since one answer covers a repository that does not exist and one the App is not
-// installed on, and nothing of that refusal is kept: installing the App, or correcting the name,
-// admits the issue at its next preparation, which is why the note asks for either and for a move
-// back to todo.
+// installed on. Recheck at the next preparation, so an issue already in todo needs an issue
+// update, not another status write.
 func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved string, refused Resolution) (bool, error) {
 	if refused.Unread {
 		if note := e.cfg.NoteUnread; note != nil {
@@ -153,10 +152,11 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 		return false, nil
 	}
 	note := "Legion did not admit this issue: " + refused.Refusal + ". Set its repository (" + setRepositoryHint + "), or the default repository of project " +
-		e.cfg.Project + ", in Dispatch, and move it to todo again."
+		e.cfg.Project + ", in Dispatch. Leave the issue in todo. Legion checks the repository again on the next update to this issue."
 	if refused.LeftOut {
 		note = "Legion did not admit this issue: " + refused.Refusal + ". GitHub answers for " + resolved +
-			" neither as installed nor as present: install the App on it, or correct the repository (" + setRepositoryHint + "), and move the issue to todo again."
+			" neither as installed nor as present. Install the App on it or correct the repository (" + setRepositoryHint + "). " +
+			"If you install the App, save the repository on the issue in Dispatch to request another check. Leave the issue in todo."
 	}
 	return e.noteOnce(ctx, tx, key, resolved, note)
 }
@@ -402,10 +402,8 @@ func (e *Engine) noteOnce(ctx context.Context, tx pgx.Tx, key, resolved, note st
 // for it as one a role App reaches. The architect is told what the issue is told, since no list of
 // the project's repositories is there to choose from: any repository both role Apps are
 // installed on records an issue, so what is wrong is the name or the installation. The notice is
-// queued on that parent when the record holds it in root's tree, so the owner walk takes it to the
-// parent's own architect while that claim holds its role, the one that releases the parent's
-// children, and on up the tree once it does not; a parent the record does not hold in the tree has
-// no architect of it, and the notice goes on root, the tree's architect.
+// queued on the recorded parent if it is in the tree, so the architect that can act on the child
+// gets it. Otherwise the notice goes to the tree's root architect.
 func (e *Engine) refuseChild(ctx context.Context, tx pgx.Tx, root record.Issue, key, parent, resolved string, refused Resolution) error {
 	noted, err := e.RefuseRecording(ctx, tx, key, resolved, refused)
 	if err != nil || !noted {
@@ -423,5 +421,8 @@ func (e *Engine) refuseChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: child not recorded; GitHub does not answer for its repository as one Legion's Apps reach", "issue", key, "tree", root.Key, "resolved", resolved, "reason", refused.Refusal)
 	return e.notice(ctx, tx, on, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s was not recorded under your tree: %s; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name), then release it again.", key, refused.Refusal)})
+		Reason: fmt.Sprintf("Legion did not record %s under your tree: %s. "+
+			"Set the child's repository to one with both Legion GitHub Apps installed: dispatch issue-update --issue %s --repo owner/name. Use the name as GitHub spells it. "+
+			"If the repository is correct, install the missing App before saving the repository. "+
+			"Leave the child in todo. Legion checks the repository again when Dispatch sends the update.", key, refused.Refusal, key)})
 }

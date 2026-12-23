@@ -360,13 +360,6 @@ func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect clai
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
 }
 
-// ArchitectOfTreeIn is ArchitectOfTree over members, the records of issue's tree that the caller
-// read already (Store.TreeIssues), so a request that judges more of the tree than its owner reads
-// the tree once (api's childOfTree).
-func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
-}
-
 // architectOfTree is the rule of ArchitectOfTree, with members the records of issue's tree, read
 // only where the architect is not the tree root's.
 func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {

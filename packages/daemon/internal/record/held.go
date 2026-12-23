@@ -337,14 +337,9 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // The state and the controller's tick both read it, over the same candidates and the same facts,
 // so one issue reads one word wherever it is read.
 //
-// Status is the daemon's own status field throughout, never DispatchStatus: it is what
-// OutOfWorkflow reads, and what the linger's hand-over of a closed tree's members reads, so a
-// word that says a tree is closed and a release that acts on it agree. The linger tree_closed
-// reads is the one still running at the moment the pass read the record (Lingering,
-// LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// park arms one (workflow's beginLinger) and nothing but a re-admission or a request on the root
-// clears it (admit's readmit and continueChange), so the broader reading would give every parked
-// tree's member tree_closed and leave tree_parked unreachable.
+// Status is the daemon's own status field, not DispatchStatus: the reason describes what holds
+// the daemon's work. The pass reads the linger at LineFacts.Now (Lingering); checking only for
+// a deadline (Issue.Lingers) would leave a parked tree's members tree_closed after it expires.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	// Each of these is read where its own word is, and not before it: the ancestry scan and

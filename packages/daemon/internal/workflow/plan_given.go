@@ -102,16 +102,15 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
 // the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
-// released says the version waits at generation 0 for a release by the giver's tree
-// (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
-// tree (compareVersion).
+// adopting says the version waits at generation zero for a queued root's first step
+// in the giver's tree.
 // unattested is each task compareVersion refuses because no step attests its work, and warned each
 // such task the version in force holds unchanged, which planGiven logs once the version is taken
 // (warnUnattested).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
-	released   bool
+	adopting   bool
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
@@ -159,10 +158,8 @@ func (g givenVersion) writesAnew(task string) bool {
 // daemon recorded since, waits at generation 0 only while that issue stands before its first step
 // with no plan rows at its own generation (waitsAtZero); once its first step took a plan, it is of
 // a run that started without it, and is refused PLAN_STALE_GENERATION. A plan given at generation
-// 0 for an issue the record holds in another tree, by an architect of the tree whose release would
-// take it to a first step (fact.Adopting, releasedToFirstStep), waits there while the record still
-// holds it outside that tree, whatever its own generation holds, and its linger is the giver's
-// tree's; once the release took it, it waits as any plan given at generation 0 does.
+// 0 for a queued root in another tree waits for its first step under the prospective owner
+// (fact.Adopting). Until admission joins it, the prospective tree's linger applies.
 //
 // Before the first step, a former owner's plan is set aside when it can be passed over
 // without omitting work. A retained plan is compared as the current plan, not as a fresh start.
@@ -225,18 +222,14 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	// The route gives generation 0 to an issue it found unrecorded, or recorded in another tree
-	// that the giver's release would adopt (fact.Adopting), and such a plan waits at generation 0
-	// for the issue's first step; recorded is a plan of the issue's own generation. released is
-	// the second kind, while the record still holds the issue outside the giver's tree: its run
-	// there is a new generation, whose first step takes the newest plan its owner gave, so no plan
-	// of the generation the record holds now keeps it waiting (releasedToFirstStep).
+	// An unrecorded child or a queued root that will join another tree waits at generation zero
+	// for its first step. A recorded plan belongs to the issue's current generation.
 	given := givenVersion{issue: issue, recorded: issue != nil && fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
 	if issue != nil && !given.recorded {
-		if given.released, err = e.releasedToFirstStep(ctx, tx, *issue, fact.Adopting); err != nil {
+		if given.adopting, err = e.planAwaitsAdoption(ctx, tx, *issue, fact.Adopting); err != nil {
 			return givenVersion{}, nil, err
 		}
-		waits := given.released
+		waits := given.adopting
 		if !waits {
 			if waits, err = e.waitsAtZero(ctx, tx, *issue); err != nil {
 				return givenVersion{}, nil, err
@@ -270,7 +263,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		// A plan waiting for a release runs in the giver's tree, so that tree's linger is the one
 		// that refuses it, and the one the refusal names, not the linger a parked tree's close armed.
 		judged := *issue
-		if given.released {
+		if given.adopting {
 			judged.Tree = fact.Adopting
 		}
 		lingers, err := record.TreeLingers(ctx, e.store, tx, judged.Tree)
@@ -359,10 +352,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return nil, err
 	}
 	judged := given.issue
-	if given.released {
-		released := *judged
-		released.Tree = fact.Adopting
-		judged = &released
+	if given.adopting {
+		future := *judged
+		future.Tree = fact.Adopting
+		judged = &future
 	}
 	if given.stored != nil && judged != nil && (!given.recorded || beforeItsWork(*judged)) {
 		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *judged)

@@ -447,7 +447,7 @@ var heldSentences = map[record.HeldReason]heldSentence{
 	}},
 	record.HeldAncestry: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its Dispatch chain reaches live work above it: " + heldBy + ". " +
-			"It stands as that tree's unreleased work."
+			"Legion has not yet adopted it as a child of that tree."
 	}},
 	record.HeldRootAwaitingPerson: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree's root, " + heldBy + ", has handed work to a person, " +

@@ -188,7 +188,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedClosing,
 		},
 		{
 			name: "a root a hand-over carried in that brought no design gate",
@@ -196,7 +196,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in implementing, in the run a hand-over carried it into, and that hand-over brought no design gate. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedClosing,
 		},
 		{
 			name: "a root a hand-over carried in that has moved on to a phase of that run",
@@ -204,7 +204,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in testing, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedClosing,
 		},
 		{
 			name: "a root a hand-over carried into accepting, the architect's own phase",
@@ -212,7 +212,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in accepting, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedOwnClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedOwnClosing,
 		},
 		{
 			name: "a root a hand-over carried in held",
@@ -220,7 +220,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in held, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedHeldClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedHeldClosing,
 		},
 		{
 			name: "a root a hand-over carried into merging whose pull request has merged",
@@ -228,7 +228,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, GateCarried: true, PhaseFinished: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedMergedClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedMergedClosing,
 		},
 		{
 			name: "a root a hand-over carried into merging whose pull request has not merged",
@@ -236,7 +236,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 				Carried: true, GateCarried: true, Gate: record.TreeGate{Steps: specGated}},
 			want: "LEGION-208 is yours and stands in merging, in the run a hand-over carried it into, with the design gate that hand-over brought. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch and resume the tree from that phase. " +
-				"Decompose nothing and release no child." + carriedClosing,
+				"Keep the existing breakdown. Do not set any child to todo in this turn." + carriedClosing,
 		},
 		{
 			name: "a root whose one gated step a person has approved, so its gate is open",

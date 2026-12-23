@@ -112,9 +112,7 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
-// movedBy names who moved the issue of fact out of the workflow, for the notice a close publishes
-// to a kept turn (closedTurnNotice). A legacy daemon write records the role instead of the
-// original session; a direct Dispatch move also names the session that made it.
+// movedBy names who moved the issue out of the workflow, for the close notice to a kept turn.
 func movedBy(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "":

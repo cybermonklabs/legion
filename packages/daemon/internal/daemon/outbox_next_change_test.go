@@ -622,10 +622,8 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	t.Run("O20 another write's unsettled row at the reading, fenced, the request at the read after the fence", func(t *testing.T) {
 		t.Parallel()
 		r := newNextChangeRig(t, markedAnswer{landed: true})
-		// A controller's set_status todo whose answer was lost holds the reading the row reads (api's
-		// sendOwnWrite records its row before it sends). The row's request does not go there, since
-		// its event would then take the controller's asker: it posts that write's fence, reads the
-		// issue again past it, and goes at the new reading under a row of its own.
+		// The seed models an unsettled write left by an earlier daemon. The new request must
+		// fence it first so its own event cannot acquire the earlier write's requester.
 		controller := record.OwnWriteAsker{Issue: nextChangeKey, ReadingSeq: nextChangeSeq, Status: "todo", Requester: claim.RoleController,
 			Operation: "legion:set_status:" + nextChangeKey + ":unsettled"}
 		recordOwnWriteIn(t, r.pool, controller)

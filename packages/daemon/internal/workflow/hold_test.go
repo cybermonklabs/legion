@@ -429,16 +429,14 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 // A todo written on a held root whose tree does not linger releases the hold, which is the
 // effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
 // the hold came from, the hold is cleared, and that phase's role is started with its task,
-// carrying the daemon's own reason, which names the status write that made the release — no
-// caller of the status route names one. The release writes the Dispatch status of the phase the
-// issue ends in, as a phase transition writes it, so the board shows the phase the issue works
+// carrying the daemon's reason for the release. The workflow then writes the status of the
+// phase the issue returns to, so the board shows the phase the issue works
 // and a later todo on the same issue is a status change again. Nothing else moves: the
 // generation, the pass, the rounds, the conflict rounds, the backward moves, the cap count and
 // the admission slot all stand as they were.
 //
-// A person's move in the Dispatch dashboard and the daemon's own write — which the controller's
-// set_status and an operator's `legion issue status` both reach the record as — are the same event
-// here, so each is a row. Each row then fails the worker again, which holds the issue a second
+// A person's Dispatch move and a daemon-authored status event both reach this door.
+// Each row then fails the worker again, which holds the issue a second
 // time, and writes todo again: the second release runs as the first did, because the first
 // recorded the event it took with the recorded status kept rather than leaving the record to
 // say the issue is todo.

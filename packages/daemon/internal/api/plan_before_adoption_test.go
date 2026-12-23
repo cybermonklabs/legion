@@ -166,6 +166,58 @@ func TestAQueuedRootsPlanWaitsForItsDispatchParentChange(t *testing.T) {
 	}
 }
 
+func TestAQueuedRootCanRegisterItsPlanBeforeTodo(t *testing.T) {
+	const key, version = "LEGION-214", 1
+	for _, status := range []string{"backlog", "triage", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			a := newAdoptionHarness(t, 2)
+			a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+				Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 1, Status: status, DispatchStatus: status,
+				Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+			a.shows(key, status, adoptionTree, 2, true)
+			a.statuses.documents = map[string]string{childDoc: key}
+			a.statuses.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: version}}
+			a.statuses.plans = map[string]dispatch.DocumentVersion{}
+			a.statuses.givePlan(childDoc, version, taskBlock("a", "planner implementer reviewer"))
+
+			if answer := registerPlan(a.harness, a.architect.grant(t), key, childDoc, version); answer.Code != http.StatusOK {
+				t.Fatalf("register_plan while %s is in %s = %d %s, want 200", key, status, answer.Code, answer.Body)
+			}
+			if waiting := a.planAt(key, 0); waiting == nil || waiting.Version.ArtifactID != childDoc || waiting.Version.Version != version || waiting.Version.GivenBy != a.architect.token {
+				t.Fatalf("plan waiting at generation 0 = %+v, want version %d of %s given by %s", waiting, version, childDoc, a.architect.token)
+			}
+			if before := recordedChild(t, a.harness, key); before == nil || before.Tree != key || before.Status != status || before.Phase != phase.Done || before.Generation != 1 {
+				t.Fatalf("before todo %s = %#v, want a parked root of its own in %s at generation 1", key, before, status)
+			}
+
+			// Returning the labelled root to todo re-admits it; adoption advances its generation again.
+			const adoptedGeneration = 3
+			a.applyTodo(key)
+			a.assertJoinedAndPlanning(key, adoptedGeneration)
+			running := a.planAt(key, adoptedGeneration)
+			if running == nil || running.Version.ArtifactID != childDoc || running.Version.Version != version || running.Version.GivenBy != a.architect.token {
+				t.Fatalf("the adopted child's plan = %+v, want version %d of %s given by %s", running, version, childDoc, a.architect.token)
+			}
+			if task, ok := running.TaskOf("a"); !ok || task.State != record.TaskRunning {
+				t.Fatalf("the adopted child's task a = %+v (found %t), want running", task, ok)
+			}
+		})
+	}
+}
+
+func TestPlanRegistrationDoesNotTakeAQueuedRootDispatchShowsDone(t *testing.T) {
+	a := newAdoptionHarness(t, 2)
+	const key = "LEGION-214"
+	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+		Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
+		Rank: "B", HandedOver: true, LastDispatchSeq: 1})
+	a.shows(key, "done", adoptionTree, 2, true)
+	refused(t, registerPlan(a.harness, a.architect.grant(t), key, childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if waiting := a.planAt(key, 0); waiting != nil {
+		t.Fatalf("the closed root received a waiting plan: %+v", waiting.Version)
+	}
+}
+
 func TestPlanRegistrationDoesNotWaitForAdoptionOfARecordedMember(t *testing.T) {
 	a := newAdoptionHarness(t, 2)
 	const other, key = "LEGION-700", "LEGION-701"

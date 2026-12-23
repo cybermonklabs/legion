@@ -301,7 +301,7 @@ func childNotices(rows []effect) []record.Notice {
 	var notices []record.Notice
 	for _, notice := range payloadsOf[record.Notice](rows) {
 		switch notice.Kind {
-		case "child-closed", "child-status", "status-reasserted":
+		case "child-closed", "child-status":
 			notices = append(notices, notice)
 		}
 	}

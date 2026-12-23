@@ -352,13 +352,9 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus {
+	if !waits && controller && fact.Status == record.DoneStatus {
 		var err error
-		if controller {
-			waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		} else {
-			waits, err = e.closesByChecks(ctx, tx, issue)
-		}
+		waits, err = e.mergedThisGeneration(ctx, tx, issue)
 		if err != nil {
 			return false, err
 		}

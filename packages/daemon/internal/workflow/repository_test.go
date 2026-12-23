@@ -76,7 +76,7 @@ func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 	apply("child-todo", childTodo(1, "acme/tools"))
-	// The release records the child; the waiting line is what starts its first phase.
+	// The todo event records the child. The waiting line starts its first phase.
 	startUnblockedChildren(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	child := issueRecord(t, pool, "LEGION-209")
 	if child == nil || child.Repo != "acme/tools" || child.DefaultBranch != "release/v7.1" || child.Phase != phase.Planning {
@@ -93,10 +93,11 @@ func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing
 		name, resolved, note, reason string
 	}{
 		{name: "none", resolved: "",
-			note:   "Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project LEGION, in Dispatch, and move it to todo again.",
+			note:   "Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project LEGION, in Dispatch. Leave the issue in todo. Legion checks the repository again on the next update to this issue.",
 			reason: "its repository resolves to none"},
 		{name: "left out", resolved: "acme/gadgets",
-			note:   "Legion did not admit this issue: the review App is not installed on acme/gadgets. GitHub answers for acme/gadgets neither as installed nor as present: install the App on it, or correct the repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), and move the issue to todo again.",
+			note: "Legion did not admit this issue: the review App is not installed on acme/gadgets. GitHub answers for acme/gadgets neither as installed nor as present. Install the App on it or correct the repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name). " +
+				"If you install the App, save the repository on the issue in Dispatch to request another check. Leave the issue in todo.",
 			reason: "the review App is not installed on acme/gadgets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2278,8 +2278,7 @@ func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload recor
 	return statusRefusalTold(r, row, payload, cause)
 }
 
-// reassertRule judges the daemon setting its own status back over one a session wrote
-// (record.ReassertStatusRow).
+// reassertRule checks whether a queued set-back still has a status to restore.
 type reassertRule struct{}
 
 // firstAttempt asks the question of this kind's own before the row's first write: whether the
@@ -2320,16 +2319,12 @@ func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payloa
 
 // setBackOwed says whether the set-back payload still has a write to make: no event after the
 // write it undoes (payload.ObservedSeq) changed the issue's status, other than the daemon's own
-// (intake.StatusChange.DaemonActor). A later status change is a move this row must not write
-// over: the owning architect's move of a child, which the workflow takes as a person's, a
-// person's, or the session's own next status, which a set-back of its own answers. The workflow
-// drops the row itself as it applies such a change's event (workflow's retireSupersededSetBacks),
-// and only Dispatch's log can say that such a change came before that event reaches the daemon,
-// since the row runs within milliseconds of the write it undoes. A comment, a message or a write of
-// the status the issue already shows changes no status, so the set-back still writes
-// (intake.StatusChangeOf). The write itself stays fenced on the sequence of the issue read made
-// before this check (writeStatus), so a change that lands after that read is refused
-// ISSUE_CHANGED, and the retry asks this again. For that reason the first attempt asks this only
+// (intake.StatusChange.DaemonActor). The workflow drops the row when it applies a later status
+// change (retireSupersededSetBacks). Before that event reaches the workflow, only Dispatch's
+// log can show the change. A comment, a message or a write of the current status does not
+// supersede the row (intake.StatusChangeOf).
+// The write is fenced on the sequence read before the check. Dispatch refuses a write if a
+// change lands after that read, so the retry checks again. The first attempt asks this only
 // when that read shows an event after the write the row undoes (reassertRule.firstAttempt). A row
 // with no sequence, which an earlier release queued, is owed its write as that release judged it,
 // and reads no events. It answers the events it read, nil where it read none.
@@ -2531,9 +2526,7 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 // whatever its retries), and answers the read made after it: the request's status where it
 // landed first, which the row then sets back; the status before it otherwise, off which no request
 // fenced on ObservedSeq can now move it. Once Dispatch is past ObservedSeq, the request's outcome is
-// final whatever its key's answer says, so nothing here sends it again or reads its key. A
-// session's set-back observes the session's own write at its sequence, so it never matches, and
-// every other row and read is answered as it stands.
+// final whatever its key's answer says, so nothing here sends it again or reads its key.
 func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (dispatch.Issue, error) {
 	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
 		return issue, nil

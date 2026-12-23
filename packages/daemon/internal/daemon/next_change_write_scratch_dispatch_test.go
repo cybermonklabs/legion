@@ -9,10 +9,9 @@
 // promoted the change into planning, so the write's event comes back after the record moved on from
 // todo. Each test then puts the write, the proxy's answer to it (doneByChecksProxy) and the event in
 // the order its case names. Where Dispatch marks the write with its UUID, the event moves nothing: no
-// generation, change, phase, status, gate or hold of the child, and no re-entry notice. Where the
-// proxy answers the router's 404, as a Dispatch that does not serve the route does, the row writes on
-// PATCH at its read sequence with no UUID and waits for nothing, and the event takes the path of a
-// todo with no write id, which keeps the child's running change (the workflow's keepNextChange).
+// generation, change, phase, status, gate or hold of the child, and no re-entry notice.
+// If Dispatch does not serve the marked route, the row writes on PATCH at its read sequence.
+// An unmarked todo must not open another generation on a child whose next change already runs.
 package daemon
 
 import (
@@ -477,13 +476,8 @@ func (r *nextChangeWriteRig) awaitPatchedTodo(after int64) doneByChecksEvent {
 	return found
 }
 
-// keptRunningChange fails the test unless the child kept its running change through event, the
-// event of the todo the row wrote on PATCH, which carries no UUID, after the change's promotion.
-// The daemon applies that event, which takes the path of a todo with no write id: a todo on a
-// child whose next change runs asks for the work that change does already (the workflow's
-// keepNextChange). The child stands as it stood once promoted, with the phase rows it had then,
-// and no architect was told of a re-entry (movedNothing). The identity of the change's todo is kept
-// and never matched: no event carries it.
+// The PATCH event has no write ID, so it exercises the running-change guard rather than the
+// marked-write fence. The stored identity must remain unmatched.
 func (r *nextChangeWriteRig) keptRunningChange(event doneByChecksEvent) {
 	t := r.t
 	t.Helper()

@@ -21,15 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child of a running tree whose record never left todo, while its phase went on to implementing,
-// is the shape 12 issues of a deployment stood in: the board read todo for hours of work (read
-// 2026-11-07, dispatch://INFRA-714 R2). The repair takes it: the status of the issue's phase is
-// written to Dispatch and the record is put level with it in the same transaction, so the next run
-// finds nothing to repair. The tree's own lifecycle is what says it runs, not the root's slot
-// (dispatch://INFRA-980): a running root can hold no slot, as while it waits on another issue
-// (blockers.waitsOf), so a repair that read the root's slot passed such a child over, which is
-// why the deployment's twelve stood.
-func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
+// The repair must leave a child's observed todo alone even when the child is implementing
+// and its record never took the phase's status.
+func TestTheStatusRepairLeavesAChildAtDispatchTodo(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -47,34 +41,22 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	client := &outboxDispatch{issue: dispatch.Issue{Key: stranded.Key, Status: "todo"}, statusApplied: true}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
-		t.Fatalf("apply the tick: %v", err)
-	}
-	if got := outboxRows(t, pool); got != 1 {
-		t.Fatalf("the tick left %d outbox rows, want the one status row the repair queued for the stranded child", got)
-	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox: %v", err)
-	}
-	if len(client.statuses) != 1 || client.statuses[0] != "in_progress" {
-		t.Fatalf("Dispatch was written %v, want the in_progress of the child's phase", client.statuses)
-	}
-	if got := readIssue(t, pool, stranded.Key); got == nil || got.Status != "in_progress" {
-		t.Fatalf("the stranded child's record = %+v, want the status of its phase", got)
-	}
-
-	// The board carries the issue's phase now. The record's own DispatchStatus still reads todo
-	// until Dispatch's event of that write arrives, so the next turn queues the row again and the
-	// outbox writes nothing more — the cost TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite
-	// records, which the repair of a stranded child pays once, not a second write over a person.
-	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-2", intake.ControllerTick{}, engine); err != nil {
-		t.Fatalf("apply the second tick: %v", err)
-	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the outbox after the second tick: %v", err)
-	}
-	if len(client.statuses) != 1 {
-		t.Fatalf("Dispatch was written %v, want the one in_progress: it already shows the phase's status", client.statuses)
+	for _, tick := range []string{"tick", "tick-2"} {
+		if _, err := intake.ApplyFact(ctx, pool, "controller", tick, intake.ControllerTick{}, engine); err != nil {
+			t.Fatalf("apply %s: %v", tick, err)
+		}
+		if got := outboxRows(t, pool); got != 0 {
+			t.Fatalf("%s left %d outbox rows, want none: repair must leave the child's todo alone", tick, got)
+		}
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("drain the outbox after %s: %v", tick, err)
+		}
+		if len(client.statuses) != 0 || client.issue.Status != "todo" {
+			t.Fatalf("%s left Dispatch at %q after writes %v, want todo and no writes", tick, client.issue.Status, client.statuses)
+		}
+		if got := readIssue(t, pool, stranded.Key); got == nil || got.Phase != phase.Implementing || got.Status != "todo" || got.DispatchStatus != "todo" {
+			t.Fatalf("%s left the child at %+v, want implementing with both statuses still todo", tick, got)
+		}
 	}
 }
 

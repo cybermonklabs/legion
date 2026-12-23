@@ -199,10 +199,8 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	return issue
 }
 
-// assertNoWrite holds the stand-in Dispatch to no write made in the pass itself: the reconcile
-// calls no write of the client. A write the path queues through the outbox, a session's set-back
-// among them, is the delivered event's own, and the rig runs no outbox, so no row of one reaches
-// this stand-in (the reconcile's own doc says so).
+// assertNoWrite checks the reconcile pass itself. The rig does not run the outbox, so
+// effects queued by an applied event cannot reach this client.
 func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()

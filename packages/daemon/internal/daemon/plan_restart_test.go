@@ -692,9 +692,8 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 // newestIssueEventSeq is the sequence of key's newest issue event in Dispatch's log, decoded as
 // the daemon's consumer decodes it (issueFactsOf). The record's LastDispatchSeq counts issue
 // events alone (intake.IsIssueEvent), while Dispatch's last_seq also counts the documents the
-// daemon writes on the issue, close-wait.md among them, which no issue event follows. A wait for
-// the record to reach what Dispatch shows compares it with this sequence, never with last_seq,
-// whichever of the reassertion's echo and such a document lands first.
+// daemon writes on the issue, close-wait.md among them. A wait for the status echo must compare
+// the record with the newest issue event rather than the document's sequence.
 func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
 	r.t.Helper()
 	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
@@ -718,51 +717,56 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 	if want := []string{fmt.Sprintf("%s step 1 starts 1 run open", task)}; !reflect.DeepEqual(starts, want) {
 		t.Fatalf("the child's persistent starts before todo = %v, want %v", starts, want)
 	}
-	identity := func(when string) {
+	testwait.Eventually(t, "the earlier status writes to finish", func() bool {
+		return outboxRowsOfKind(t, r.st.Pool(), child, record.OutboxKindDispatchStatus) == 0
+	})
+	// Hold status rows so an unwanted write-back cannot run and disappear before the check.
+	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
+	move := func(status string, after int64) int64 {
 		t.Helper()
-		r.runningChildIdentity(child, before, starts, when)
-	}
-	todo := func() createdIssue {
-		t.Helper()
-		was := readIssue(t, r.st.Pool(), child).LastDispatchSeq
 		var written createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, http.StatusOK, &written)
-		if written.LastSeq <= was {
-			t.Fatalf("the child's todo sequence = %d, want strictly newer than %d", written.LastSeq, was)
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": status}, http.StatusOK, &written)
+		if written.LastSeq <= after {
+			t.Fatalf("the child's %s sequence = %d, want strictly newer than %d", status, written.LastSeq, after)
 		}
-		return written
+		return written.LastSeq
 	}
-	reasserted := func(when string, written createdIssue) {
+	keptTodo := func(when string, seq int64) {
 		t.Helper()
 		testwait.Eventually(t, "the child's "+when+" todo to reach the record", func() bool {
-			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= written.LastSeq
+			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= seq
 		})
-		// An applied todo preserves identity without waiting for status reassertion and its echo.
-		identity("after " + when + " todo")
-		testwait.Eventually(t, "the child's "+when+" reassertion and Dispatch echo", func() bool {
-			var shown struct {
-				Status string `json:"status"`
-			}
-			if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
-				t.Fatal(err)
-			}
-			newest := r.newestIssueEventSeq(child)
-			got := readIssue(t, r.st.Pool(), child)
-			return shown.Status == "in_progress" && newest > written.LastSeq &&
-				got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
-		})
-		identity("after " + when + " reassertion and echo")
+		r.runningChildIdentity(child, before, starts, "after "+when+" todo")
+		got := readIssue(t, r.st.Pool(), child)
+		if got.Status != "in_progress" || got.DispatchStatus != "todo" {
+			t.Fatalf("after %s todo: record status = %q, Dispatch copy = %q, want in_progress and todo", when, got.Status, got.DispatchStatus)
+		}
+		if rows := outboxRowsOfKind(t, r.st.Pool(), child, record.OutboxKindDispatchStatus); rows != 0 {
+			t.Fatalf("after %s todo: status rows = %d, want none", when, rows)
+		}
+		var shown struct {
+			Status string `json:"status"`
+		}
+		if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil || shown.Status != "todo" {
+			t.Fatalf("after %s todo: Dispatch status = %q, error %v; want todo", when, shown.Status, err)
+		}
 	}
-	reasserted("live", todo())
-	var offline createdIssue
+	live := move("todo", readIssue(t, r.st.Pool(), child).LastDispatchSeq)
+	keptTodo("live", live)
+	var offline int64
 	var boots int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
 		"boot:"+r.cfg.Project+":%").Scan(&boots); err != nil {
 		t.Fatal(err)
 	}
-	r.restartWith(func() { offline = todo() })
+	r.restartWith(func() {
+		// Make the offline todo a new status change, not another write of the current status.
+		active := move("in_progress", live)
+		offline = move("todo", active)
+	})
 	r.waitBoots(boots + 1)
-	reasserted("boot-recovered", offline)
+	keptTodo("boot-recovered", offline)
+	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
 
 	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
 		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: child, Defect: strconv.FormatInt(defect, 10),
@@ -1051,7 +1055,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		t.Fatalf("the delayed creation echo = %+v, want Dispatch's daemon actor with no session", echo)
 	}
 	r.runningChildIdentity(child, promoted, starts, "after delayed creation todo echo")
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's status work and reassertion echoes to settle", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the promotion's in_progress status and Dispatch echo", func() bool {
 		shown, err := client.IssueRow(context.Background(), child)
 		if err != nil {
 			t.Fatal(err)
@@ -1061,7 +1065,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		return shown.Status == "in_progress" && newest > echo.Seq &&
 			got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
 	})
-	r.runningChildIdentity(child, promoted, starts, "after delayed creation reassertion and echo")
+	r.runningChildIdentity(child, promoted, starts, "after the promotion's in_progress echo")
 	for _, call := range r.rt.Calls() {
 		if call.Spec.Issue == child && call.Spec.Role == claim.RolePlanner && (call.Method == "Spawn" || call.Method == "Resume") {
 			t.Fatalf("the obsolete planner started: %+v", call)

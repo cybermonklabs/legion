@@ -362,9 +362,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // the controller when a slot it released is still free after that (wakeForFreeSlot), in the pass
 // the pass rule below gives each fact, its own or the owed pass (intake.OwedPass). The workflow
 // handler runs first: it records every live-tree child, leaving admission to record only a
-// still-unrecorded root or orphan. A release's adoption of children it cannot adopt
-// (adoptChildren) is the one fact admission refuses. A Dispatch issue fact's Reread is written
-// first (applyReread), before anything of the fact itself is recorded or promoted. The entry
+// still-unrecorded root or orphan. A Dispatch issue fact's Reread is written first (applyReread),
+// before the fact is recorded or admission promotes an issue. The entry
 // sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
 // (convergeEntries). The linger deadline (intake.LingerDeadline) does nothing at all but end its
 // pass. Every fact, those two included, ends at endPass: the project's admission block, judged

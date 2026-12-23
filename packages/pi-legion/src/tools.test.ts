@@ -3986,6 +3986,10 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
+  expect(declared).toContain("read_record");
+  for (const retired of ["set_status", "release_children", "rerun_child"]) {
+    expect(declared).not.toContain(retired);
+  }
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -4053,18 +4057,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     "discard_give_up",
   ]);
 });
-
-test.each(["set_status", "release_children", "rerun_child"])(
-  "the legion tool does not advertise %s",
-  (operation) => {
-    const tool = toolFor(claimSession("architect"));
-    const { properties } = z.toJSONSchema(tool.parameters as z.ZodType);
-    const op = properties?.op;
-    const advertised = typeof op === "object" ? op.enum : undefined;
-    expect(advertised).toContain("read_record");
-    expect(advertised).not.toContain(operation);
-  }
-);
 
 // An agent action from an architect's session, named whole with its issue and role, is refused by
 // the operation's name as every operation outside its kind's list is, before a grant is minted or

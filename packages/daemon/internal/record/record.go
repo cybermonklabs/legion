@@ -637,11 +637,8 @@ func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 // (admit's readmit and continueChange, the latter after the request's merge read where it waits
 // for one), so a tree whose linger expired long ago, and a root a person parked, each still answer
 // Lingers.
-// Where a rule asks whether the tree is being torn down now, rather than whether it ever left
-// the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
-// parked root's member as tree_parked once that root's linger has run out, and the route that
-// takes a closed or a parked tree's member into a live tree (workflow's AdoptionRefusal), which
-// opens only once no linger is left to run.
+// The held list (HeldReasonOf) reads the active linger so a parked root's member can move from
+// tree_closed to tree_parked as the deadline passes, without another record write.
 //
 // The zero moment reads every armed linger as still running, which is the conservative answer: a
 // reader with no clock of its own leaves the member where it stands rather than reading its tree
@@ -653,12 +650,9 @@ func Lingering(issue Issue, now time.Time) bool {
 // ParkedPastLinger says whether root, the record of a tree's root, has its tree parked at now: the
 // root stands in backlog or icebox, the two statuses of OutOfWorkflowStatuses that stop work
 // without finishing it, and its linger has run out (Lingering), so nothing of the tree runs and
-// nothing will before the root is re-admitted. The held list reads a member of such a tree
-// tree_parked (HeldReasonOf), and a release takes such a member, with every record of its tree
-// beneath it, into the tree whose architect releases it (workflow's AdoptionRefusal): both read
-// this, so the word and the release agree about one root. Status is the daemon's own status field,
-// which OutOfWorkflow reads, never DispatchStatus. It is not ParkedTree, the parked-decision
-// relay's rule, which reads a root in done as parked too and a root still in its linger as well.
+// nothing will before the root is re-admitted. The held list (HeldReasonOf) uses the daemon's
+// Status, not DispatchStatus, to describe why the daemon is holding work. Unlike ParkedTree,
+// the parked-decision relay's rule, this excludes done roots and roots still in their linger.
 func ParkedPastLinger(root Issue, now time.Time) bool {
 	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
 }

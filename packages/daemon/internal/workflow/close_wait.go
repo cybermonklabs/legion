@@ -1906,17 +1906,6 @@ func requestLeftOpen(request record.Defect) string {
 		request.ID, request.Person, request.Issue)
 }
 
-// closesByChecks says whether issue, a child, closes by its checks and not by its owning
-// architect's done: its current generation merged, it is verifying, or it is working a next
-// change. A root is answered false: its own architect closes it through close_root, which asks
-// the same rule.
-func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	return e.mergedThisGeneration(ctx, tx, issue)
-}
-
 // mergedThisGeneration guards an agent's done: verifying and an open next change keep the
 // close with the checks even when a change has no merge of its own. A root's close_root and
 // the status doors for an agent use the same guard.

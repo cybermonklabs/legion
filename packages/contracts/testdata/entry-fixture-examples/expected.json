@@ -11,6 +11,13 @@
     },
     {
       "contract": 103,
+      "answer": "refusal",
+      "noBody": false,
+      "keyPaths": ["code", "error"],
+      "domains": {}
+    },
+    {
+      "contract": 103,
       "answer": "state",
       "noBody": false,
       "keyPaths": [
@@ -50,6 +57,7 @@
       "noBody": false
     },
     { "id": "no-content", "routes": ["POST /legion/v1/claims/exit"], "since": 46, "noBody": true },
+    { "id": "refusal", "routes": [], "since": 46, "noBody": false },
     { "id": "note", "routes": ["POST /legion/v1/issues/note"], "since": 102, "noBody": false }
   ],
   "enumeratedFields": [

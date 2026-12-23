@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,7 +35,9 @@ import (
 //     empty status would otherwise pass this walk, and the row it queued could never be written:
 //     the outbox writes a status only where Dispatch shows the row's observed or target status
 //     (daemon's (*outbox).status), which an empty observed status never matches;
-//  4. the status recorded and the phase's status agree, so there is nothing to correct;
+//  4. Dispatch shows todo for a child, or the recorded status and the phase's status agree.
+//     A child can continue its run or check wait after an accepted todo. Leave that status alone
+//     even if the daemon lost a write of its phase status; the next phase change reports it.
 //  5. a sign_off or a close_root of the issue is under way in the daemon's API
 //     (issuelock.Locks.Accepting): the route holds the issue's lock from its read of Dispatch
 //     until its fact commits, and between its own write in Dispatch and that commit the record
@@ -119,6 +122,9 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 		}
 		want := PhaseStatus(issue.Phase)
 		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
+			continue
+		}
+		if issue.DispatchStatus == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			continue
 		}
 		if e.cfg.IssueLocks.Accepting(issue.Key) {

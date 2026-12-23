@@ -147,8 +147,8 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 		}{
 			{"a listing", ListedIssue(dispatch.IssueSummary{Key: "ACME-1", Status: "retro", Title: "ACME-1", Rank: "A", LastSeq: 9})},
 			{"a detail read", ObservedIssue(read)},
-			{"a route's own write", OwnStatusWrite(read, "", "")},
-			{"a route's own close", OwnStatusWrite(closed, "", "")},
+			{"a route's own write", OwnStatusWrite(read, "")},
+			{"a route's own close", OwnStatusWrite(closed, "")},
 		} {
 			if tc.fact.StatusChanged {
 				t.Errorf("%s says StatusChanged, want false: it carries no changed list", tc.name)

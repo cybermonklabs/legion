@@ -552,16 +552,13 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 	r.note("drove %s's move to no parent: the Dispatch stand-in shows it backlog with no parent, and its own issue.updated envelope, status backlog, no parent", p)
 	r.takesTheFreeSlot(h)
 	if r.recorded(p) != nil {
-		t.Fatalf("the daemon records %s, want it unrecorded: it was never released", p)
+		t.Fatalf("the daemon records %s, want it unrecorded: it stayed in backlog", p)
 	}
 	r.note("read back: the daemon records no %s", p)
 }
 
-// Step 9 (a root that ran). H2 moves to backlog, freeing its slot. R ran as a tree of its own: the
-// store holds a tree lifecycle under its key, as R's promotion would have opened. P4 is a child of
-// T on Dispatch alone, in backlog, never released and never recorded. R, labelled todo under P4, is
-// not held under T, which could never release it into its tree: it queues as its own root and
-// takes a free slot and an architect of its own.
+// R has already run as its own tree, as its tree lifecycle records. Its Dispatch ancestry
+// under the live tree T must not keep it from taking a free slot as a root.
 func (r *childAdoptionLive) aRootThatRanKeepsQueueing() {
 	p, root := r.key(16), r.key(17)
 	r.frees(r.key(10), r.key(9), "the root step 8 slotted")
@@ -576,12 +573,8 @@ func (r *childAdoptionLive) aRootThatRanKeepsQueueing() {
 	r.takesTheFreeSlot(root)
 }
 
-// Step 10 (a recorded ancestor moved). R moves to backlog, freeing its slot. Q is a member of T,
-// parked in backlog. P5, on Dispatch alone, is in backlog under Q, never released and never
-// recorded. H5, a labelled todo issue under P5, is held out of the line under T, the root its
-// chain reaches through Q, while two slots stand free. A person then moves Q to no parent, and
-// Dispatch's event of Q says so: though the daemon records Q, the event reads H5's chain again, and
-// H5 queues as its own root and takes a free slot and an architect of its own.
+// Q's Dispatch event must reconsider H5 even though the daemon already records Q. Until Q
+// leaves T, H5's Dispatch ancestry through Q keeps it from taking either free slot.
 func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() {
 	q, p, h := r.key(18), r.key(19), r.key(20)
 	r.frees(r.key(17), r.key(16), "the root step 9 slotted")

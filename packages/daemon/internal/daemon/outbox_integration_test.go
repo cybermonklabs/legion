@@ -736,15 +736,9 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
-// The daemon's re-assert of its own status over one a session wrote is the other row queued at a
-// status the issue is not meant to be at (workflow's sessionStatusWrite): the session set the
-// issue done, backlog or icebox, the record kept the daemon's status, and this row sets Dispatch
-// back. One interleaved change — the agent's next comment is enough — refuses its first write, and
-// the retry must write again. Before, it asked the ordinary rule, whose record.OutOfWorkflow is
-// true for exactly those three statuses, so the re-assert was dropped and the session's own close
-// stood; and the retry applied its read, which carries no actor, so the engine took the session's
-// close for a person's, lingered the tree and freed its slot. Neither happens now: the read
-// decides whether to write and nothing else.
+// A queued set-back must retry a refused write even when Dispatch shows done, backlog or
+// icebox. Its re-read decides whether to retry. Applying that read as a person's move could
+// end the recorded run.
 func TestTheDaemonsReassertIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1042,9 +1036,7 @@ func TestAMigratedStatusRowRunsUnderItsOwnRule(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"backlog","personHandover":true}`},
 		{name: "an unmarked close, as a merge queued one", issue: "LEGION-214", want: record.CloseStatusRow, wanted: true,
 			payload: `{"status":"done","observedStatus":"in_progress","reason":"merged"}`},
-		// A write of done observed at done matches the re-assert arm and the close arm alike. The
-		// re-assert arm is first and wins, which is right for the row main queued in that shape:
-		// its sessionStatusWrite re-asserting the daemon's own done over a session's.
+		// An old row can match both arms. Treat it as a set-back, not a new close.
 		{name: "a write that matches the re-assert arm and the close arm", issue: "LEGION-216",
 			want: record.ReassertStatusRow, wanted: true,
 			payload: `{"status":"done","observedStatus":"done"}`},

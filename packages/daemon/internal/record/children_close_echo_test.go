@@ -49,7 +49,7 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 // a stale marked next-change todo from a genuine newer todo (workflow's keepStaleTodo).
 // A consumed source or an exact write identity proving the next change ended before the close
 // lets it record the reading with committed done kept, so the row is no longer newer than the record.
-// A daemon actor alone proves nothing: rerun_child also writes an unmarked todo.
+// A daemon actor alone does not identify the exact next-change write.
 // Until the record takes it, a newer todo holds a member's parent whatever Dispatch status the
 // record last applied: before the close echo, after it, and over a todo the record already applied,
 // which the record alone would close as no newer status (closedByRecord). A child that is a tree

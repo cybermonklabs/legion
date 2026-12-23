@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -89,6 +90,11 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			}
 			if after := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(after, writes) {
 				t.Fatalf("%s's status writes after the %s's todo = %+v, want the original writes only: %+v", waitChild, tc.asker, after, writes)
+			}
+			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
+			rig.fact(intake.ControllerTick{})
+			if after := statusWrites(t, rig.pool, waitChild); len(after) != 0 {
+				t.Fatalf("a controller tick queued %s's status writes %+v over Dispatch's todo, want none", waitChild, after)
 			}
 		})
 	}

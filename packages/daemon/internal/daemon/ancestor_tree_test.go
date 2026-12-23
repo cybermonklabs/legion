@@ -476,11 +476,8 @@ func (l *ancestryLine) waiting(key string) bool {
 	return waiting
 }
 
-// A labelled todo issue whose chain reaches a running tree through a recorded member of it is held
-// under that tree's root, as release_children's walk of the chain reaches the root. Once a person
-// moves that member out from under the tree, the member's own event, though the workflow records
-// it, reads the held issue's chain again, and the issue takes the free slot: release_children
-// would no longer reach it from the tree, so nothing would ever release it.
+// The ancestor's event must reconsider the held issue immediately. Its saved chain would
+// otherwise keep it off the waiting line after the ancestor moves out of the running tree.
 func TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, member, parent, child = "LEGION-168", "LEGION-170", "LEGION-169", "LEGION-214"
@@ -529,10 +526,8 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 }
 
-// A labelled todo issue whose Dispatch chain reaches a running tree past a recorded root parked out
-// of the workflow (INFRA-214's state: a once-queued root a person moved under the tree and did not
-// release) is held under the running tree, whose release would reach it: the parked root, not
-// live, is passed over rather than ending the chain, whether it is the issue's parent or further up.
+// A parked root does not end the ancestry search. A live tree higher on the chain still
+// keeps the queued issue off the waiting line.
 func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	const tree, parked, parent, child = "LEGION-168", "LEGION-180", "LEGION-169", "LEGION-214"

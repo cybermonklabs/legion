@@ -1795,9 +1795,6 @@ type Store interface {
 	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
 	// whose read sequence is below its issue's record's, and answers how many it deleted.
 	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
-	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
-	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
 	// HandedOverRoot is issue's record as a root a hand-over created, nil for none;
 	// PutHandedOverRoot records it.
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)

@@ -11,20 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// OwnWriteAsker is one status write the daemon makes in Dispatch fenced on a reading, a row of
-// own_write_askers, with who asked for it: the issue, the sequence of the reading the write is
-// fenced on (ReadingSeq), the status it writes, who asked (RequesterPerson, claim.RoleController
-// or claim.RoleArchitect, and "" for the daemon's own write, which no caller asked for), Person,
-// the person who asked through the operator's grant, empty for every other asker, Operation, the
-// write's identity: the Idempotency-Key a write a caller asked for is sent under (api's
-// sendOwnWrite), or the identity of the daemon's own writer (the outbox's row, an acceptance's
-// request), and LandedSeq, the sequence of the write's last event on the issue as Dispatch answered
-// the write, 0 until then. API writes keep the sequence after Dispatch confirms they landed.
-// That includes a direct close rollback, which names no asker. The outbox and the original
-// acceptance write name no asker and do not keep LandedSeq. Dispatch
-// records every such write as the daemon's, so its writer records the row before the write goes,
-// and a real event of the issue past the reading takes it (intake's ApplyFact): the write's own
-// event, or the route's own fact at its sequence.
+// OwnWriteAsker reserves the Dispatch sequence a daemon status write is fenced on. Intake uses
+// Requester and Person to recover the caller when Dispatch's event names only the daemon.
+// Operation distinguishes writes with no requester. Direct acceptance rollbacks keep LandedSeq,
+// the last sequence Dispatch returned; the original acceptance write and outbox writes leave it
+// at zero. A real issue event or the route's own fact takes the row once it passes ReadingSeq,
+// because the fenced write can no longer land.
 type OwnWriteAsker struct {
 	Issue      string
 	ReadingSeq int64

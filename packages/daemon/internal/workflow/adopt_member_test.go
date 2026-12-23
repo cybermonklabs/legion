@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -57,7 +56,7 @@ func TestAnAdoptedQueuedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.Adopt(ctx, tx, queued, live, intake.AdoptedChild{Issue: queued.Key, Parent: live.Key})
+				return engine.Adopt(ctx, tx, queued, live)
 			})
 			if got := issueRecord(t, pool, member); got.Tree != live.Key || got.Generation != 4 {
 				t.Fatalf("the adopted member stands in tree %s at generation %d, want %s at generation 4", got.Tree, got.Generation, live.Key)

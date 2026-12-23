@@ -910,13 +910,8 @@ func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testin
 	}
 }
 
-// One lookup of the entries answers for a repository, and every reader takes it from that lookup:
-// what an issue on it is recorded with (ResolveRepository), whether release_children waits for it
-// (repositoryUnread), and whether the preparation of a todo issue on it reads GitHub itself
-// (prepareUnrecorded). A repository an entry records issues on is answered from that entry, under
-// either name of a configured pair, and its preparation asks GitHub nothing of its installations;
-// one no entry records issues on is answered unread and its preparation reads both role Apps, and
-// release_children waits for it only while GitHub's reads for it went unanswered (the marker).
+// Both repository resolution and admission preparation must use the same lookup, including a
+// configured rename. Preparation reads the role Apps only when the lookup has no entry.
 func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -935,15 +930,12 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 		name, resolved string
 		recorded       bool
 		resolution     workflow.Resolution
-		// unread is release_children's answer, and reads how many installation reads the
-		// preparation of a todo issue on the repository makes of its own.
-		unread bool
-		reads  int
+		reads          int
 	}{
 		{name: "a repository an entry records issues on", resolved: "acme/widgets", recorded: true, resolution: recorded},
 		{name: "the pair's other name, which no read of its own names", resolved: "acme/widgets-legacy", recorded: true, resolution: recorded},
 		{name: "a repository GitHub did not answer for", resolved: "acme/gadgets",
-			resolution: workflow.Resolution{Refusal: "GitHub has not been read for acme/gadgets yet", Unread: true}, unread: true, reads: len(appauth.Roles)},
+			resolution: workflow.Resolution{Refusal: "GitHub has not been read for acme/gadgets yet", Unread: true}, reads: len(appauth.Roles)},
 		{name: "a repository no entry names", resolved: "other/thing",
 			resolution: workflow.Resolution{Refusal: "GitHub has not been read for other/thing yet", Unread: true}, reads: len(appauth.Roles)},
 	} {
@@ -953,9 +945,6 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 			}
 			if got, err := w.ResolveRepository(tc.resolved); err != nil || got != tc.resolution {
 				t.Fatalf("ResolveRepository(%s) = %+v, %v; want %+v", tc.resolved, got, err, tc.resolution)
-			}
-			if got := w.repositoryUnread(tc.resolved); got != tc.unread {
-				t.Fatalf("repositoryUnread(%s) = %v, want %v", tc.resolved, got, tc.unread)
 			}
 			asked := len(installs.asks())
 			fact := intake.DispatchIssue{Key: "LEGION-7", Seq: 1, Status: "todo", Title: "todo", Rank: "A", HandedOver: true, ResolvedRepo: tc.resolved}
@@ -1040,8 +1029,8 @@ func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *
 				if got := installs.asks(); len(got) != reads {
 					t.Errorf("the preparation of %s under %s (boot %v) asked GitHub %v, want %d installation reads", fact.Key, tc.parent, boot, got, reads)
 				}
-				if got := w.repositoryUnread(repo); got != tc.bound {
-					t.Errorf("after the preparation of %s under %s (boot %v), %s unread = %v, want %v", fact.Key, tc.parent, boot, repo, got, tc.bound)
+				if _, unread := w.unread[repo]; unread != tc.bound {
+					t.Errorf("after the preparation of %s under %s (boot %v), %s unread = %v, want %v", fact.Key, tc.parent, boot, repo, unread, tc.bound)
 				}
 			}
 		})
@@ -1099,16 +1088,6 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			}
 		})
 	}
-}
-
-func (w *workflowRuntime) repositoryUnread(resolved string) bool {
-	if _, recorded := w.repositories.lookup(resolved); recorded {
-		return false
-	}
-	w.recoveringMu.Lock()
-	defer w.recoveringMu.Unlock()
-	_, waiting := w.unread[strings.ToLower(resolved)]
-	return waiting
 }
 
 // An issue the workflow does not record, such as an operator's claim, works the repository Dispatch

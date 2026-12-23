@@ -125,7 +125,7 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 }
 
 // issuePodUpdate is the controller's request for the replacement of one issue's pod
-// (PodUpdateRequest). It takes the controller's grant alone, as issues/status does: an
+// (PodUpdateRequest). It requires a controller grant: an
 // architect's or a phase worker's grant is refused `403 CONTROLLER_REQUIRED`. An issue of another
 // project is refused `404 NO_CLAIM` before the daemon is asked anything, since this daemon runs no
 // claim of it. While the daemon's project release holds every start it is refused

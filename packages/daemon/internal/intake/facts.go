@@ -80,10 +80,9 @@ type DispatchIssue struct {
 	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
 	// authority to confirm never-merged work.
 	DaemonActor bool
-	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
-	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
-	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
-	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
+	// PersonActor is the nonempty ID of a Dispatch user who changed the issue.
+	// A later request of that person takes over a request waiting for its merge read
+	// (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
 	// system actor, for an event naming no actor, for a view, and for a listing whose issue's event
 	// log shows no person's status change; a listing whose log shows a person's newest status change
 	// carries that person (the daemon's reconcileListing). A Dispatch user's own event is
@@ -213,9 +212,8 @@ type DispatchIssue struct {
 	// transaction that decides, has not applied the event at StatusMoveSeq (workflow's
 	// statusMoved): the consumer can apply that change while a preparation reads the log, and a
 	// proof at or below the record's sequence is spent however new the observation that carries
-	// it. History grants this proof only to a change dispatch.Actor.Person() made, never to
-	// another session or a historical daemon echo, and comments, edits and same-status writes
-	// prove no move. No other decoded event sets it.
+	// it. A Dispatch user's status change or an attributed controller change carries this
+	// proof; a comment, edit or same-status write does not.
 	StatusMoveSeq int64
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
@@ -372,20 +370,13 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 	return links, true
 }
 
-// OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
-// decodes it (decodeDispatchEvent): written is the issue Dispatch answered that write with
-// (dispatch.Client.SetStatusAtKeyed), the state the event carries, at the event's sequence, and its
-// actor is the daemon's own session. An API route that writes a status applies it in the request,
-// so the record does not wait for the event to come back through the consumer; the event, at a
-// sequence no later than this one, then finds its fence. requester is who asked the route for the
-// write (DispatchIssue.Requester), and personActor the person who asked through the operator's
-// grant, "" for any other asker (DispatchIssue.PersonActor): Dispatch records every such write as
-// the daemon's, so only the route can say who asked, and its event, applied first, takes the same
-// asker and StatusMoveSeq from the row the route recorded before the write (takeOwnWriteAsker).
-func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
+// OwnStatusWrite is the daemon's event for the status it restores after a failed acceptance.
+// Apply it before the Dispatch echo arrives. The echo then meets the same sequence fence.
+// Requester is the architect for a sign-off rollback and empty for a close rollback.
+func OwnStatusWrite(written dispatch.Issue, requester claim.Role) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
-	event.Requester, event.PersonActor = requester, personActor
+	event.Requester = requester
 	if written.Status == "done" {
 		event.Type = "issue.closed"
 	}
@@ -396,8 +387,8 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor st
 // no event's type or actor: what a boot's reconcile records or prepares from. The listing serves no
 // links, so it says nothing of them (DispatchIssue.LinksKnown). A recorded issue's preparation
 // gives the fact the write and the author of the status change it shows, read from the issue's
-// event log, where it reads one (the daemon's listedWrite), and sets StatusMoveSeq only to the
-// sequence of a person's actual status change within that read's bounds.
+// event log, where it reads one (the daemon's listedWrite), and uses the sequence of an
+// attributed Dispatch user or controller status change within that read's bounds.
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -465,12 +456,6 @@ type Handover struct {
 }
 
 func (f Handover) namedIssue() (string, bool) { return f.Issue, true }
-
-// AdoptedChild names the queued root and its parent in the admission pass's recorded view.
-type AdoptedChild struct {
-	Issue  string
-	Parent string
-}
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 

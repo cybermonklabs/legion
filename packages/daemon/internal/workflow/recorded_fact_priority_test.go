@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -14,7 +13,7 @@ import (
 // RecordedFact is a fact the daemon builds from its own record, for a run no live event brought,
 // and it copies the stored priority: the record its run writes keeps the issue's own priority
 // rather than reading as none until the next Dispatch observation. Its two callers are the
-// re-entry of a child set back to todo (ReenterChild, which admission's promotion of a stranded
+// re-entry of a child moved to todo (ReenterChild, which admission's promotion of a stranded
 // child runs) and the adoption of a queued root's todo members into a live tree (Adopt).
 
 func TestAReenteredChildKeepsItsOwnPriority(t *testing.T) {
@@ -41,11 +40,11 @@ func TestAnAdoptedTodoMemberKeepsItsOwnPriority(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedAt(t, pool, root, phase.Implementing)
 	queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
-		Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Priority: record.P2}
+		Title: "queued", Parent: &root.Key, Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Priority: record.P2}
 	seedIssue(t, pool, queued)
 	engine := stepEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.Adopt(ctx, tx, queued, root, intake.AdoptedChild{Issue: queued.Key, Parent: root.Key})
+		return engine.Adopt(ctx, tx, queued, root)
 	})
 	if got := issueRecord(t, pool, "LEGION-300"); got == nil || got.Tree != root.Tree || got.Generation != 3 || got.Priority != record.P2 {
 		t.Fatalf("the adopted member = %+v, want it in %s at generation 3 at P2, the priority its record held", got, root.Tree)
@@ -86,11 +85,11 @@ func TestTheDaemonBuiltFactsKeepAnInheritedPriority(t *testing.T) {
 		root := stepRoot(t, pool, phase.Implementing)
 		seedAt(t, pool, root, phase.Implementing)
 		queued := record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION",
-			Title: "queued", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Resolved: inherited}
+			Title: "queued", Parent: &root.Key, Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "W", LastDispatchSeq: 1, Resolved: inherited}
 		seedIssue(t, pool, queued)
 		engine := stepEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.Adopt(ctx, tx, queued, root, intake.AdoptedChild{Issue: queued.Key, Parent: root.Key})
+			return engine.Adopt(ctx, tx, queued, root)
 		})
 		if got := issueRecord(t, pool, "LEGION-300"); got == nil || got.Tree != root.Tree || got.Resolved != inherited {
 			t.Fatalf("the adopted member = %+v, want it in %s with the inherited %+v its record held", got, root.Tree, inherited)

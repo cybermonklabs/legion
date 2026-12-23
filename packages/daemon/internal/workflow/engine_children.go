@@ -143,8 +143,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	// A re-admission clears the failed-launch count once at the next start. Retained
-	// daemon writes can still identify the old architect retry, which did not clear it.
+	// Admission clears the failed-launch count once at the next start of a re-admitted run.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err

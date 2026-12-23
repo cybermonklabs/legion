@@ -73,11 +73,6 @@ func TestADispatchDepartureOfARunningRootStartsItsLinger(t *testing.T) {
 			if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
 				t.Fatalf("queued status writes = %+v; want none after the Dispatch departure", writes)
 			}
-			for _, notice := range payloadsOf[record.Notice](rows) {
-				if notice.Kind == "status-reasserted" {
-					t.Fatalf("unexpected status reassertion notice %+v", notice)
-				}
-			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
 		})
 	}

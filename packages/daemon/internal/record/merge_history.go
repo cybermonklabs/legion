@@ -171,10 +171,7 @@ func ClosedHistory(issue Issue, pending *PendingMergeRead) bool {
 // next change, whose first step takes no earlier generation's plan, and a closed issue
 // (ClosedHistory) waits for the read of its merge, while every other issue runs as today. It does
 // not read a person's confirmation that the work never merged, which RouteRequest takes and so
-// spends; its answer is the one RouteRequest gives a request that carries none. Two readers ask it
-// before any request is made: register_plan, which takes a plan for such an issue at generation 0
-// to wait for that first step (api's planOwner), and the workflow, which judges whether that plan
-// waits there (workflow's waitsAtZero and releasedToFirstStep).
+// spends; its answer is the one RouteRequest gives a request that carries none.
 func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
 	pending, history, err := MergeReadsOf(ctx, store, tx, issue.Key)
 	if err != nil || history.Class == MergeHistoryAnswered {

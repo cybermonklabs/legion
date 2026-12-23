@@ -381,11 +381,9 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 // of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
 // the issue, ends the change, so the record names no change open, and marks the request
 // closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
-// no pull request: the issue stands in verifying again. So does the request of the controller's
-// set_status or of an architect's rerun_child whose write's echo, the daemon's own event naming no
-// asker, applies before the route's own fact: the route recorded who asked before its write, and
-// the echo takes that asker, whether the change starts at once or the request waits for its merge
-// read.
+// no pull request: the issue stands in verifying again. This also holds when replay delivers
+// a daemon status event before its synchronous fact. The event recovers the requester from its
+// persisted write, whether the change starts immediately or waits for a merge read.
 //
 // The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
 // it. Another person's done closes the issue and ends the change but leaves the request open, and
@@ -460,22 +458,18 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 	})
 
-	// The route records who asked before its Dispatch write (record.Store.RecordOwnWriteAsker), at
-	// the reading the write is fenced on, the child's sequence 1. Dispatch's echo of the write, the
-	// daemon's own event naming no asker, applies first, at the write's sequence 2, and takes the
-	// row (intake's ApplyFact); the route's own fact then comes at that same sequence and changes
-	// nothing. The request keeps its asker, the controller's set_status or an architect's
-	// rerun_child, whether the change starts at once or the request waits for its merge read, and
-	// the owner's withdrawal with evidence ends it.
+	// Replaying an older pending status write still recovers its requester. The Dispatch
+	// event at sequence 2 takes the row recorded at sequence 1; the synchronous fact
+	// arriving at the same sequence leaves the request unchanged.
 	for _, tc := range []struct {
 		name, asker string
 		role        claim.Role
 		merged      bool
 	}{
 		{name: "the controller's request whose echo applies first starts the change", asker: "controller", role: claim.RoleController, merged: true},
-		{name: "an architect's rerun_child whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
+		{name: "a stored architect request whose echo applies first starts the change", asker: "architect", role: claim.RoleArchitect, merged: true},
 		{name: "the controller's request whose echo applies first waits for its merge read", asker: "controller", role: claim.RoleController},
-		{name: "an architect's rerun_child whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
+		{name: "a stored architect request whose echo applies first waits for its merge read", asker: "architect", role: claim.RoleArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1042,9 +1036,8 @@ func setBackOnItsChange(t *testing.T, rig *waitRig, key string, before record.Is
 	}
 }
 
-// A request through the operator's grant (`legion issue status`) names no person: a person's own
-// done ends it without a pull request. An accepted session's done closes the child but cannot
-// withdraw that request.
+// A retained request that names no person can be ended with no pull request by a person's
+// Dispatch done. A session's accepted done closes the child but does not withdraw that request.
 func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

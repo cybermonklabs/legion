@@ -62,9 +62,9 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 	assertHeldForChildren(t, pool, spParent, "while "+spChild+" is open in Dispatch")
 	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: spParent + " passed its last step, and Legion holds it before its retro " +
 		"while these Dispatch children of it are open: " + spChild + " (backlog). " +
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it. " +
+		"A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. " +
+		"To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch. " +
+		"A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " +
 		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +

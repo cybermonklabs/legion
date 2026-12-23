@@ -1,7 +1,10 @@
 package workflow
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -116,6 +119,16 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			}
 			if got := rig.statusWrites(waitChild, "testing"); got != 0 {
 				t.Fatalf("testing writes after resuming verification = %d, want none", got)
+			}
+			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
+			// A full tick also judges check results. Run its repair alone so a valid done
+			// write from passing checks cannot satisfy or fail the repair assertion.
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := rig.engine.statusRepairTick(ctx, tx)
+				return err
+			})
+			if after := statusWrites(t, rig.pool, waitChild); len(after) != 0 {
+				t.Fatalf("status repair queued %s's writes %+v over Dispatch's todo, want none", waitChild, after)
 			}
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)

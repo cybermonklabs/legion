@@ -1139,7 +1139,10 @@ func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
 	})
 	installs.setMissing(false, "review zeta/tools")
 	deliver(t, w, client, issue(handed, "zeta/tools", "todo", true, "", 1))
-	if !w.repositoryUnread("zeta/tools") {
+	w.recoveringMu.Lock()
+	_, unread := w.unread["zeta/tools"]
+	w.recoveringMu.Unlock()
+	if !unread {
 		t.Fatal("zeta/tools is not unread after the preparation whose installation read failed")
 	}
 	if _, err := intake.ApplyFact(context.Background(), w.pool, "test", z.Key+"-todo-1", prepared, w.handlers...); err != nil {
@@ -1589,7 +1592,10 @@ func TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor(t *testi
 	if got := recordedIssue(t, w, key); got != nil {
 		t.Fatalf("%s recorded as %+v by the boot's listing, want it left for the recovery: the boot reads GitHub for no repository", key, got)
 	}
-	if !w.repositoryUnread(from) {
+	w.recoveringMu.Lock()
+	_, unread := w.unread[from]
+	w.recoveringMu.Unlock()
+	if !unread {
 		t.Fatalf("%s is not left unread by the boot's listing (unread %q), want it left for the recovery", from, w.unreadReasons())
 	}
 	// The boot is over: the refresher starts, and its first job records the `to`, which a record

@@ -1566,17 +1566,8 @@ func (w *workflowRuntime) leaveUnread(repo ghrepo.Repository, reason string) {
 		"repo", repo.String(), "reason", reason)
 }
 
-// leaveForRecovery leaves repo, a repository no entry records issues on that a todo issue of the
-// boot's listing resolves to, unread without a read of GitHub (prepareListed says why). It writes the
-// marker leaveUnread writes, under the same rules, so it is one kind of unread repository and not
-// a second: the refresher's recovery (recoverRepositories) lists the issues on it and its own
-// preparation reads GitHub, as for a repository whose reads went unanswered, and lets it go only
-// where settleRecovery would let that one go. The issue's apply at the boot says nothing, records
-// nothing and is noted for that recovery (noteUnread). No release wait is held on the repository
-// at the boot, since a restart loses them all, so a recovery that lets it go — its issue having
-// left todo before GitHub answered — tells an architect only of a child released after the boot,
-// and what its notice says is true of that child: no todo issue labelled for Legion or under a
-// parent of its own project names the repository any longer.
+// leaveForRecovery uses the same marker as an unanswered GitHub read so that the refresher
+// prepares the boot's deferred todo issues in its regular recovery pass.
 func (w *workflowRuntime) leaveForRecovery(repo ghrepo.Repository) {
 	if _, held := w.markUnread(repo, unreadAtBoot); held {
 		return

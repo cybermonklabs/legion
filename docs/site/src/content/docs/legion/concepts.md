@@ -96,10 +96,10 @@ The daemon wakes it when something needs a judgment no tree owns:
 The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
 controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
-slot is never a reason for the controller to take an issue: it takes only what a person hands over
-and the clear defects Legion's agents report.
+daemon's status repair, which restores the Dispatch status when it disagrees with an issue's phase.
+It leaves a child's observed `todo` in place. A longer interval slows repair.
+A free slot is never a reason for the controller to take an issue: it takes only what a person
+hands over and the clear defects Legion's agents report.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
 defect with a clear fix itself, in a separate pull request of its tree, from the repository's
@@ -114,7 +114,8 @@ The controller files that issue, with the `legion` label only when your answer a
 it. An architect also files the children of its own issue.
 
 The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
-an issue. It reads pull requests as the review App.
+an issue. Dispatch identifies the controller's status changes only in projects listed in
+`DISPATCH_PARENT_STATUS_RULE_PROJECTS`. The controller reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -125,7 +126,7 @@ admission to close. The architect:
 2. extends your issue's spec in place, writing each open question as an ask block for you to
    answer;
 3. decides how many pull requests deliver the work best, and files any child issues that takes;
-4. asks you to approve the spec (the [design gate](#the-design-gate)) and, once you approve, sets the children to `todo` in Dispatch;
+4. asks you to approve the spec (the [design gate](#the-design-gate)) and, once you approve, registers each child's plan before setting that child to `todo` in Dispatch;
 5. decides what to do when a phase gets stuck, a task keeps coming back from review, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
@@ -142,11 +143,11 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
 starts an architect on that child; no agent starts one. That architect owns the child to its close
-as the root's architect owns the root: it files the child's own children, moves them to `todo` in Dispatch, decides when a phase of the child gets stuck, and accepts the child.
-It registers no design
+as the root's architect owns the root: it files its own children, registers their plans before moving them to `todo` in Dispatch, decides when a phase of its issue gets stuck, and accepts its issue.
+The architect above it moves the child's own status in Dispatch. The child's architect registers no design
 gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
-child's first phase starts, the architect above it keeps the child.
+child's first phase starts, the architect above it is the child's only architect.
 
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
 The child's dependencies, the tree's design gate and admission capacity still apply.
@@ -274,6 +275,8 @@ gives that version to Legion with the `legion` tool's `register_plan` before the
 starts.
 For a child, register its plan before setting it to `todo` in Dispatch: the next admission pass can start its first step.
 Legion keeps a plan registered for a child it has not recorded yet and uses the newest version when it starts the child.
+The architect of a live tree can also register a plan for a recorded root that has never run, once someone moves it under that tree in Dispatch.
+Legion saves the plan at generation 0. The child's first step can use it after Legion adopts the root at `todo`.
 Legion runs only the plan's steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
@@ -303,7 +306,7 @@ Unmerged work that the record still attributes to the task from an earlier run a
 A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
 but done or left, with a reason that names the task and its work: removing that work needs a
 recorded disposition of it, which this release cannot take, so keep the task in the plan.
-A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
+A plan registered before the issue starts again or joins a live tree is judged against the work that run would carry.
 Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
@@ -351,7 +354,7 @@ it finds unmet as a defect to the architect of the tree's root; a parent that ge
 something holds its acceptance is held before its merge and its retro, and its architect is told
 what holds it: an issue beneath it still in the workflow and not in `verifying`, a root of another
 tree whose design rests on its approval and is still in the workflow, or an open Dispatch child of
-it, one never released included. Legion starts the two together by itself once none of them holds
+it, including one not yet set to `todo`. Legion starts the two together by itself once none of them holds
 it.
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
 
@@ -454,10 +457,8 @@ names them: a root in `awaiting_person`; a root at `admitted` whose design gate 
 opened, whose architect is writing the design; and a root that arrived from another tree
 carrying the row it held there, which the line starts whatever its links say.
 Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-an unfinished `blocked_by` dependency in any project, or an open child the daemon has released
-into the tree and runs.
-A wait on an open child the architect filed and has not released is not one, because releasing
-that child is the tree's own work.
+an unfinished `blocked_by` dependency in any project, or an open child already running in the tree.
+A wait on a child whose start the architect still needs to request is not one: registering its plan and setting it to `todo` in Dispatch are the tree's own work.
 A parent whose phases started and that an open child holds is different: its phase stops, and it
 waits in `awaiting_children` with no slot and in no line until no child under it is open, as
 "The children do the work first" above says.

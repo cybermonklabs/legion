@@ -89,7 +89,7 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 	if written.LastSeq <= 0 || !s.ownDispatchIssue(written.Key) {
 		return nil
 	}
-	event := intake.OwnStatusWrite(written, requester, "")
+	event := intake.OwnStatusWrite(written, requester)
 	fact := intake.ObservedIssue(written)
 	fact.Delivered = &event
 	if s.prepare != nil {

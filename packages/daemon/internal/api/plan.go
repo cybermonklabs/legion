@@ -365,14 +365,14 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 	return credential.Grant{}, 0, "", false
 }
 
-// A queued root can use the plan only after its Dispatch parent change reaches admission.
-// The workflow checks adoption against the record under the fact lock.
+// A root that has never run can receive its first plan before it joins the live tree.
+// Dispatch establishes the ancestry; the workflow checks the recorded root under the fact lock.
 func (s *server) planMayAwaitAdoption(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue) bool {
 	outside := func() bool {
 		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
 		return false
 	}
-	if s.dispatch == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" {
+	if s.dispatch == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return outside()
 	}
 	// The read and the walk answer their own failures; they write to held, so that this route
@@ -381,7 +381,7 @@ func (s *server) planMayAwaitAdoption(w http.ResponseWriter, r *http.Request, gr
 	read := s.cachedIssueReader(registerPlanRoute)
 	shown, found := read(held, r, issue.Key)
 	if found {
-		if shown.Status != "todo" {
+		if shown.Status == record.DoneStatus {
 			return outside()
 		}
 		if s.treeChain(held, r, issue.Key, shown, grant.Tree, read) {

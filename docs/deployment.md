@@ -19,6 +19,14 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Dispatch status changes
+
+Before deploying Legion, set `DISPATCH_PARENT_STATUS_RULE_PROJECTS` on the Dispatch server.
+List every project Legion runs by key, separated by commas, for example `ACME,BETA`.
+Only in listed projects does Dispatch identify controller status changes and enforce who may move a Legion child.
+Without that identification, Legion reverses a controller's attempt to pause a root awaiting verification.
+When adding a project, follow the [Dispatch rollout instructions](site/src/content/docs/dispatch/server/processes.md).
+
 ## Rebuilt role resources
 
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.

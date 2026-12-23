@@ -84,7 +84,7 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 		}
 
 		// The fact api's recordOwnStatusWrite applies for a write Dispatch answered at a sequence.
-		event := intake.OwnStatusWrite(written, "", "")
+		event := intake.OwnStatusWrite(written, "")
 		fact := intake.ObservedIssue(written)
 		fact.Delivered = &event
 		applyCopyFact(t, w, "api", "status/own-write", fact)
@@ -93,16 +93,9 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 }
 
-// Every kind of reading of Dispatch writes the blockers it carries at its own sequence, before the
-// decisions that read them, so admission starts no issue an unfinished blocker holds. In each case
-// W waits on B and B is unfinished: an issue event of W names B, while the copy shows B in
-// progress; the first boot's listing, which refills the project's rows of the copy, lists W
-// waiting on B and B in progress; the periodic turn re-reads B; and the release's read of W, as it
-// adopts W into a live tree, shows W waiting on B. In the first three W is a labelled todo root on
-// the waiting line with a slot free for it; in the fourth the tree's root waits on W, its open
-// child, in awaiting_children and holds no slot (dispatch://INFRA-3320 R11), so both slots stand
-// free. In each W takes a slot only if the pass of the same fact reads a copy in which W waits on
-// nothing.
+// Each reading of Dispatch writes its blockers before the admission pass. The issue event and
+// the boot listing show W waiting on B. The periodic read shows B waiting on another issue.
+// The reparenting event shows W still waiting on B after W joins a live tree.
 //
 // The turn re-reads a blocker only while the copy shows it unfinished
 // (TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn), so its case holds B todo in the copy,

@@ -1201,7 +1201,7 @@ GROUPS = [
         "TestTheStateEventsOfOneTransactionArePublishedAsOneMessage",
         "TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow",
         "TestTheStateRouteAnswersWhenThePoolHasOneConnection",
-        "TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo",
+        "TestTheStatusRepairLeavesAChildAtDispatchTodo",
         "TestTheSweepAfterALeasesLapseStartsItsLaneAgainWithoutARestart",
         "TestTheSweepQueuesNoReconcileWhileTheProjectIsPaused",
         "TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther",

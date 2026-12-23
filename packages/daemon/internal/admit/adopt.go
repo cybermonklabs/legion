@@ -8,19 +8,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // adoption is a queued root and its destination in the current admission pass.
 type adoption struct {
 	issue, target record.Issue
-	child         intake.AdoptedChild
 }
 
 // adoptQueuedRoots moves every todo root of this project, waiting in admission's queue or not yet
 // handed to Legion, into the live tree its recorded parent runs in, when that root never ran as a
-// tree of its own (workflow's AdoptionRefusal, Engine.Adopt): a person made it a child of that tree,
+// tree of its own: a person made it a child of that tree,
 // so it takes no slot and no architect as a root of its own, and runs in the tree as any of its
 // todo children does: a slot and its own architect come with its first phase start (workflow's
 // Engine.StartFirstPhase). A candidate is a recorded root of this project in todo whose parent is
@@ -100,9 +98,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 				return passRead{}, fmt.Errorf("read whether %s joins the tree of %s: %w", issue.Key, target.Key, err)
 			}
 			if canAdopt {
-				// The sweep reads no Dispatch, so a candidate it adopts carries only its
-				// recorded parent: what it waits on is the mirror's, which enterChild reads.
-				candidates = append(candidates, adoption{issue: issue, target: target, child: intake.AdoptedChild{Issue: issue.Key, Parent: *issue.Parent}})
+				candidates = append(candidates, adoption{issue: issue, target: target})
 			}
 		}
 		adopted := false
@@ -110,7 +106,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if slices.ContainsFunc(candidates, func(other adoption) bool { return other.issue.Key == candidate.target.Key }) {
 				continue
 			}
-			if err := a.engine.Adopt(ctx, tx, candidate.issue, candidate.target, candidate.child); err != nil {
+			if err := a.engine.Adopt(ctx, tx, candidate.issue, candidate.target); err != nil {
 				return passRead{}, fmt.Errorf("adopt %s into the tree of %s: %w", candidate.issue.Key, candidate.target.Key, err)
 			}
 			adopted = true
