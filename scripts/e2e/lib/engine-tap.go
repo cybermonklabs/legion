@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,12 +30,13 @@ const (
 type engineSchemas map[string]*jsonschema.Schema
 
 type recordedEvent struct {
-	Subject     string      `json:"subject"`
-	EventID     string      `json:"event_id"`
-	EventSeq    json.Number `json:"event_seq"`
-	Type        string      `json:"type"`
-	PayloadKeys []string    `json:"payload_keys"`
-	Payload     any         `json:"payload"`
+	Subject      string      `json:"subject"`
+	EventID      string      `json:"event_id"`
+	EventSeq     json.Number `json:"event_seq"`
+	Type         string      `json:"type"`
+	PayloadKeys  []string    `json:"payload_keys"`
+	EnvelopeKeys []string    `json:"envelope_keys,omitempty"`
+	Payload      any         `json:"payload"`
 }
 
 func main() {
@@ -103,8 +105,11 @@ func subscribe(ctx context.Context, stdout io.Writer, out *json.Encoder, server,
 	if err != nil {
 		return fmt.Errorf("connect to scratch NATS: %w", err)
 	}
+	var callbacks sync.Mutex
 	stopped := false
-	sub, err := conn.Subscribe(dispatchSubject, func(msg *nats.Msg) {
+	_, err = conn.Subscribe(dispatchSubject, func(msg *nats.Msg) {
+		callbacks.Lock()
+		defer callbacks.Unlock()
 		if stopped {
 			return
 		}
@@ -117,12 +122,12 @@ func subscribe(ctx context.Context, stdout io.Writer, out *json.Encoder, server,
 		conn.Close()
 		return fmt.Errorf("subscribe to %s: %w", dispatchSubject, err)
 	}
-	done := make(chan struct{})
-	sub.SetClosedHandler(func(string) { close(done) })
 	defer func() {
 		conn.Close()
-		// Even a forced close may leave a callback writing its current row.
-		<-done
+		// Close may leave a callback running or about to start.
+		callbacks.Lock()
+		stopped = true
+		callbacks.Unlock()
 	}()
 	if err := conn.FlushTimeout(tapTimeout); err != nil {
 		return fmt.Errorf("flush subscription to %s: %w", dispatchSubject, err)
@@ -202,6 +207,7 @@ func recordMessage(out *json.Encoder, schemas engineSchemas, subject string, dat
 	}
 	outer, _ := wire.(map[string]any)
 	wrapped := isTransportEnvelope(outer)
+	tail, engine := strings.CutPrefix(subject, enginePrefix)
 	if wrapped {
 		wire = outer["payload"]
 		if text, ok := wire.(string); ok {
@@ -213,6 +219,9 @@ func recordMessage(out *json.Encoder, schemas engineSchemas, subject string, dat
 
 	event, object := wire.(map[string]any)
 	row := recordedEvent{Subject: subject}
+	if engine && wrapped {
+		row.EnvelopeKeys = sortedKeys(outer)
+	}
 	row.EventID, _ = event["event_id"].(string)
 	if row.EventID == "" && wrapped {
 		row.EventID, _ = outer["event_id"].(string)
@@ -233,20 +242,57 @@ func recordMessage(out *json.Encoder, schemas engineSchemas, subject string, dat
 		row.Payload = wire
 	}
 	payload, _ := row.Payload.(map[string]any)
-	row.PayloadKeys = make([]string, 0, len(payload))
-	for key := range payload {
-		row.PayloadKeys = append(row.PayloadKeys, key)
-	}
-	slices.Sort(row.PayloadKeys)
+	row.PayloadKeys = sortedKeys(payload)
 
 	// Write directly to the file so the rig can read every row, including the one that fails validation.
 	if err := out.Encode(row); err != nil {
 		return fmt.Errorf("%s: write JSONL: %w", subject, err)
 	}
-	if tail, engine := strings.CutPrefix(subject, enginePrefix); engine && schemas != nil {
+	if engine && schemas != nil {
+		if wrapped {
+			if field := firstExtraTransportField(outer, row.EnvelopeKeys); field != "" {
+				return fmt.Errorf("%s: transport envelope: extra field %q", subject, field)
+			}
+		}
 		return schemas.validate(subject, tail, wire)
 	}
 	return nil
+}
+
+func sortedKeys(values map[string]any) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func firstExtraTransportField(wrapper map[string]any, keys []string) string {
+	for _, key := range keys {
+		switch key {
+		case "event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "trace_id", "payload":
+			continue
+		}
+		switch value := wrapper[key].(type) {
+		case nil:
+			continue
+		case string:
+			if value == "" {
+				continue
+			}
+		case []any:
+			if len(value) == 0 {
+				continue
+			}
+		case map[string]any:
+			if len(value) == 0 {
+				continue
+			}
+		}
+		return "/" + pointerEscaper.Replace(key)
+	}
+	return ""
 }
 
 func isTransportEnvelope(outer map[string]any) bool {
@@ -268,8 +314,8 @@ func isTransportEnvelope(outer map[string]any) bool {
 
 func (schemas engineSchemas) validate(subject, tail string, wire any) error {
 	// The subject decides what this consumer should receive, not the type claimed by the body.
-	_, ownerAndType, _ := strings.Cut(tail, ".")
-	_, typ, _ := strings.Cut(ownerAndType, ".")
+	project, ownerAndType, _ := strings.Cut(tail, ".")
+	owner, typ, _ := strings.Cut(ownerAndType, ".")
 	schema := schemas[typ]
 	if schema == nil {
 		return fmt.Errorf("%s: no engine event definition for %q", subject, typ)
@@ -282,6 +328,17 @@ func (schemas engineSchemas) validate(subject, tail string, wire any) error {
 			}
 		}
 		return fmt.Errorf("%s: %s.engine: %w", subject, typ, err)
+	}
+	event, _ := wire.(map[string]any)
+	if event["project"] != project {
+		return fmt.Errorf("%s: /project %q does not match subject project %q", subject, event["project"], project)
+	}
+	var issueKey any
+	if owner != "project" {
+		issueKey = owner
+	}
+	if event["issue_key"] != issueKey {
+		return fmt.Errorf("%s: /issue_key %v does not match subject owner %q", subject, event["issue_key"], owner)
 	}
 	return nil
 }

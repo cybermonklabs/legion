@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"slices"
@@ -29,8 +30,9 @@ func testEngineTapControl(t *testing.T) {
 	}
 	defer pub.Close()
 
-	const engine = "notifications.dispatch.engine.X.X-1.work.report_recorded"
-	const issue = "notifications.dispatch.issue.X.X-1.work.report_recorded"
+	const engine = "notifications.dispatch.engine.DEMO.DEMO-1.work.report_recorded"
+	const leakedIssue = "notifications.dispatch.engine.X.X-1.work.report_recorded"
+	const issue = "notifications.dispatch.issue.DEMO.DEMO-1.work.report_recorded"
 	// The control's X subject is synthetic; the schema requires a longer project key in the body.
 	body := `{"event_id":"dispatch-1","event_seq":1,"type":"work.report_recorded","issue_key":"DEMO-1","project":"DEMO","revision":7,"run_epoch":2,"mode":"a2","mode_epoch":3,"committed_at":"2026-01-01T00:00:00Z","payload":{"obligation_id":"00000000-0000-4000-8000-000000000001","request_id":"00000000-0000-4000-8000-000000000002","session_attempt":"00000000-0000-4000-8000-000000000003","outcome":"pass","work_round":2,"late":false}}`
 	withEvidence := strings.TrimSuffix(body, "}}") + `,"evidence":{"link":"https://example.test/proof"}}}`
@@ -53,15 +55,37 @@ func testEngineTapControl(t *testing.T) {
 	if row := tap.await(issue, "dispatch-1"); !slices.Contains(row.PayloadKeys, "evidence") {
 		t.Fatalf("issue subject did not retain its evidence: %+v", row)
 	}
-	publish(engine, withEvidence)
+	publish(leakedIssue, withEvidence)
+	requireTapRejection(t, tap, leakedIssue, "/payload/evidence")
+	if n := tap.count(leakedIssue, "dispatch-1"); n != 1 {
+		t.Fatalf("tap.jsonl has %d rejected reports, want 1", n)
+	}
+
+	wrappedTap := r.startTapAt(true, "tap-wrapper.jsonl")
+	wrapped, err := json.Marshal(map[string]any{
+		"event_id": "dispatch-1", "source": "dispatch", "topic": engine, "payload": body,
+		"payload_summary": "synthetic answer text",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish(engine, string(wrapped))
+	requireTapRejection(t, wrappedTap, engine, "/payload_summary")
+	if !slices.ContainsFunc(wrappedTap.readRows(), func(row engineTapRow) bool {
+		return row.Subject == engine && row.EventID == "dispatch-1" && slices.Contains(row.EnvelopeKeys, "payload_summary")
+	}) {
+		t.Fatal("tap-wrapper.jsonl did not record the rejected wrapper's keys")
+	}
+	t.Log("tap-control: accepted valid reports and refused both the evidence field and the transport summary")
+}
+
+func requireTapRejection(t *testing.T, tap *engineTapProcess, subject, field string) {
+	t.Helper()
 	tap.waitForExit()
 	var exit *exec.ExitError
-	if err := tap.err; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(tap.log.String(), "evidence") || !strings.Contains(tap.log.String(), engine) {
-		t.Fatalf("invalid engine report: want exit 1 naming %s and evidence, got %v: %s", engine, err, tap.log.String())
+	log := tap.log.String()
+	if err := tap.err; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(log, field) || !strings.Contains(log, subject) {
+		t.Fatalf("invalid engine report: want exit 1 naming %s and %s, got %v: %s", subject, field, err, log)
 	}
-	if n := tap.count(engine, "dispatch-1"); n != 2 {
-		t.Fatalf("tap.jsonl has %d engine reports, want the valid and the rejected envelope", n)
-	}
-	t.Log(strings.TrimSpace(tap.log.String()))
-	t.Logf("tap-control: accepted the valid engine report and recorded the issue report; refused the extra field evidence on %s (exit 1)", engine)
+	t.Log(strings.TrimSpace(log))
 }

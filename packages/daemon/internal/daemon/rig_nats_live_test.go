@@ -66,8 +66,7 @@ const (
 	rigNATSBinEnv = "LEGION_E2E_NATS_BIN"
 )
 
-// rigGrants is live-rig-grants.go's answer: the machine the listener's set is scoped to, and the three
-// sets core renders for production's users.
+// rigGrants holds the production user grants at the pin and the engine proof's local fixtures.
 type rigGrants struct {
 	Machine           string                         `json:"machine"`
 	Listener          natsGrant                      `json:"listener"`

@@ -1423,6 +1423,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
+	if route.Method != http.MethodGet && s.deps.EngineAnswerLoss != nil {
+		handler = withEngineAnswerLoss(handler)
+	}
 	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
 	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
 	// records what every layer answered - a keyed replay, a refused login, an early answer the

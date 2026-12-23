@@ -1,15 +1,14 @@
 //go:build ignore
 
-// live-rig-grants prints, as one JSON object, the NATS grants the daemon's live-proof rig gives
-// each user of its nats-server (packages/daemon/internal/daemon/RIG.md): the listener's own user, a
-// session that presents no credential, and Dispatch's user, each with its allow and deny lists.
+// live-rig-grants prints the pinned NATS permissions for the listener, sessions and Dispatch.
+// The monitor grant and Dispatch credential profiles are fixtures of this checkout.
 //
 // lib/live-rig.sh copies this file into the packages/envoy/infra module of the tree of
 // testenvoy.PinnedGrantsRevision, the envoy-infra release the deployment repository renders its
 // hub's users with (envoy-cluster/Pulumi.yaml), and runs it there. That is not the listener's
 // commit, testenvoy.PinnedRevision: production moves the two pins apart, and the grants changed
-// between them (packages/daemon/internal/testenvoy/pinned.go says how each is read). So every set
-// is that release's own code, read where the deployment repository reads it:
+// between them (packages/daemon/internal/testenvoy/pinned.go says how each is read). The pinned
+// grants are read where the deployment reads them:
 // core.ListenerHostPermissions is the set a listener's own user holds, which every listener but
 // the one that takes GitHub's webhook carries; core.SessionPermissions the hub's no_auth_user,
 // which the issue pods' sessions connect as, presenting nothing; core.DispatchPermissions
