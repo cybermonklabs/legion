@@ -58,11 +58,6 @@ func publishGates(t *testing.T, rig *legionStatusRig, credential string, body ma
 	return key
 }
 
-// The merge bot admits a head by the open its issue's publication stored
-// (mergebotstore.DesignGate), so Dispatch stores open only from the issue's Legion daemon's own
-// broker token. Any other publication on an issue with no verdict, a bearer whose body names the
-// daemon's session included, is stored as one that carried no open. Each stored publication
-// records who published it.
 func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -93,9 +88,6 @@ func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T)
 	}
 }
 
-// Only the daemon of the issue's own project sets its gate verdict. Another project's daemon may
-// write the issue's other records as itself (isIssueDaemon), but its publication of the issue's
-// design gates stores no open, whatever its body carries.
 func TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -141,10 +133,6 @@ func TestDesignGatePublicationDistinguishesMissingAndNullOpen(t *testing.T) {
 	}
 }
 
-// The merge bot admits a head by its issue's stored verdict, so no write but the daemon's own
-// changes it: a later publication by another credential, whatever open it carries, and a PATCH
-// /api/v2/issues/{key} of design_gates leave the daemon's closed verdict, its presence and its
-// publisher as they were.
 func TestOnlyTheDaemonChangesAStoredGateVerdict(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

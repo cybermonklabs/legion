@@ -82,29 +82,6 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 	return task
 }
 
-// An issue the release before held with no phase for its hold (held_from null) stood at held
-// itself, and the rule of held decided its slot. The step-run upgrade keeps that: its plan of one
-// task stands held at no act with the origin of its hold unknown (plan_tasks.hold_origin_unknown),
-// and the first reconciling write (Engine.WriteIssue) derives held from no phase, so it stands at
-// held, never at admitted, the phase its task's place at no act derives. Under a rule where held
-// keeps a slot and admitted none it keeps its slot, and under the rule the other way round it keeps
-// none. The issue held from admitted, whose task stands at the same no act, keeps its known origin
-// and stands at admitted under both rules, so no act is no unknown origin. The state route serves
-// no heldFrom for the hold of no known origin and admitted for the other. Admission's
-// TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep covers the promotion and its
-// held notice on this task datum. The owner's escalation and its stop of the task keep the unknown
-// origin, each with its reason on the issue's copy, read back. The way back keeps the copies, each
-// null held_from with it, and the plan of the hold from admitted, and gives each hold of no phase
-// back the record the release before held of it, a hold with no plan rows, which that release's
-// writer takes as given. The roll forward, with no write of the release before between, writes
-// their plans of one task again from the copies, held where the copy names no reason and stopped
-// where it names task-stopped, and knows the origin unknown again, of the held task and of the
-// stopped one, which stand as they stood.
-//
-// The fault it catches is an unknown origin read as the admitted of no act (its control:
-// record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
-// under which that issue stands held from admitted, at admitted, and keeps no slot under the rule
-// where held keeps one).
 func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *testing.T) {
 	t.Parallel()
 	st, pool, pending := storeBeforeTheStepRuns(t)
@@ -176,25 +153,6 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 }
 
-// The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that
-// carries the run copies it to the new generation (record.Store.CarryPlan), and a copy that starts
-// the plan from its start holds none; the store's release of the hold (record.Store.ReleaseTask,
-// which ReleaseHeldTasks makes) and a move of the task (record.Store.MoveTask) end it with the hold,
-// the released task waiting at no act for its first act, where no act ran. The normal ends of a
-// held root's hold take a task held at no act the same way, whether its hold's origin is unknown or
-// admitted: a person's todo on the root (releaseHeldRoot) and the architect's retry (retryOrEscalate)
-// each end the hold into the wait for the task's first act (waitAtNoAct), its hold's reason and
-// origin gone, so the issue stands at admitted with no hold, where the design gate, the waiting line
-// and admission start its first step; the todo's re-admission waits on the task for that start, and
-// no phase is read from the issue's copy into it. The table refuses the one hold the unknown origin
-// cannot stand beside, a hold for children, which stands at a retro or a merge
-// (plan_tasks_hold_origin_unknown_check).
-//
-// The fault it catches is a release of a hold at no act that leaves the task running at no act,
-// where no role works. Its control replaces ReleaseTask's expression below with 'running', under
-// which the released issue's task runs at no act:
-//
-//	case when running_kind = '' then 'waiting' else 'running' end
 func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {
 	t.Parallel()
 	st, pool, pending := storeBeforeTheStepRuns(t)

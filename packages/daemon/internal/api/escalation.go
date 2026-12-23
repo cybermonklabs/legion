@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// EscalateRequest is `POST /legion/v1/escalations`' body (entry 20261130065724, architect-escalation):
-// an architect's grant; RequestID, the UUID the architect's call names itself by, which the call
-// keeps across its retries; and Reason, the architect's words and evidence for what it needs of
-// the controller: an action on an agent, or a move of a tree to the backlog.
 type EscalateRequest struct {
 	GrantID   string `json:"grantId"`
 	RequestID string `json:"requestId"`

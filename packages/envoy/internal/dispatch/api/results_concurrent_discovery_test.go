@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds runs two reads of an issue
-// whose pull request 41 is open at headCommit, where k1 holds a pass and k3 a fail, and whose k1
-// holds a pass at unheadedCommit, for which GitHub names pull request 61 of the issue, open and
-// headed there, which no envelope announced. Read A is a writer's; read B is, in one subtest of
-// each row, a writer's and a read-only caller's, on a Dispatch of its own. The test holds each read
-// at a point of its read-through of unheadedCommit (server.resultsReadingThrough, resultsClaiming,
-// resultsClaimed) to make each order the rows name, and reads B's answer through the route.
-//
-// In every row where A's ask succeeds, B's answer is the oracle, the answer a read alone gives once
-// the head is learned: pull request 61 is a basis and a subject of both checks, the pass at
-// unheadedCommit stands there, k1 answers yes and k3 no. The control is that oracle itself: an
-// answer of B's with pull request 61 missing from its bases and subjects, or with read_failed,
-// fails the row.
 func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

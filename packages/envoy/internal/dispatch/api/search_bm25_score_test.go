@@ -20,31 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Each path of the bm25 read orders its body list by its own score (searchBM25Path): the wide
-// read by the score each kind's ordered scan of the index over every kind answers from its
-// postings (bm25_get_current_score on searchBM25Index), except for each kind's first
-// searchBM25RescoreDepth candidates in that scan's order, which it scores from their text
-// (searchBM25BodyScan), and the narrow read by each candidate's score computed from its text on
-// that index (bm25_text_bm25query_score), since its scans' scores are on each kind's own
-// statistics. The two scores can order two candidates apart: pg_textsearch 1.5.1's index scores an
-// unspilled row on its exact document length, and the text score on a rounded one, which is
-// 1,048 for every length from 1,048 to 1,175
-// tokens. The near issue says the word 30 times in about 1,060 tokens, and the far one 31 times in
-// about 1,160. The text score reads one length for both and ranks the far issue's 31 first; the
-// index reads the far issue's 100 more tokens and ranks the near issue first. The test holds the
-// fixture to that, since a fixture both scores order alike cannot tell a read by the index's score
-// from a read by the text's, and then holds each path's body list, read through bm25ReadOn, to the
-// fixture's two issues and their two spec documents, every match it holds, in the order of its own
-// scores, with the read's own keys after the score (written_at desc, kind, id). Each kind's two
-// candidates are inside the wide read's depth, so both lists hold them in the texts' order, which
-// is not the index's; TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText holds a candidate
-// past the depth to the scan's score.
-//
-// Controls: with the wide read taking every candidate's score from its scan, as it did before the
-// rescore, its body list holds the near issue before the far one and this test fails; with the
-// narrow read taking its scans' scores, its list holds the near issue first and this test fails;
-// with the read's outer query keeping issues alone, both lists lack the documents and this test
-// fails.
 func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -146,27 +121,6 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 	}
 }
 
-// The wide read scores each kind's first candidates in its scan's order, as many as its depth
-// (searchBM25RescoreDepth), from their text, every other candidate keeps the scan's score, and the
-// body list orders them all by the score each holds (searchBM25BodyScan). The fixture's three
-// comments are in one length of pg_textsearch 1.5.1's rounding, 1,048 for every length from 1,048 to
-// 1,175 tokens, so their text scores read one length for
-// all three and rank them by how often each says the word: long32 (32 times) before long31 (31)
-// before short30 (30). The index scores an unspilled row on its exact length, and short30 is about
-// 115 tokens shorter than the other two, so the scan answers short30, long32, long31. The test holds
-// the fixture to both orders first, since a fixture whose two orders agree cannot tell one depth
-// from another. The comments are written short30, long31, long32, an order neither score gives, so
-// a read that took the first written for the first in the scan's order cannot pass. Read with a
-// depth of 2, long32, inside the depth, takes its text score and the first place, and long31, past
-// the depth, keeps its scan's score and the last place, below short30, though its text score is
-// above short30's; read at searchBM25RescoreDepth, all three take their text scores, in the texts'
-// order.
-//
-// Controls: with the wide read taking every candidate's score from its scan, as it did before the
-// rescore, both reads answer the scan's order and this test fails; with the read rescoring every
-// candidate whatever its depth, the read of depth 2 answers the texts' order and this test fails;
-// with the rescore numbering its rows by written_at, the read of depth 2 rescores short30 and long31
-// and this test fails.
 func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "RESCORE", "Rescore survey", "Readings of the old pump house.")
@@ -254,8 +208,6 @@ func bm25BodyList(read searchBM25Read) []string {
 	return body
 }
 
-// Check every setting in the production list against a distinct startup value. Omitting one reset
-// is the control: it must leave exactly that setting changed.
 func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -369,14 +321,6 @@ func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
 	return body, title
 }
 
-// Missing the GIN count index does not change how the wide read scores (searchBM25Wide): each
-// kind's body scan reads the index over every kind, its first searchBM25RescoreDepth candidates
-// take the score of the text that scan's own row holds and every other candidate the scan's score
-// (searchBM25BodyScan), so the read looks no body candidate's text up again by its ctid
-// (candidate_text, which only a title-only candidate needs). Each of the fixture's candidates holds
-// the word in its text, so a read that looked texts up would read one text for each. Control: with
-// the read scoring each candidate from its text looked up by its ctid, as
-// legion-envoy-v40.3.0 did, it reads every candidate's text and this test fails.
 func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXS")
@@ -397,12 +341,6 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 	}
 }
 
-// Missing the GIN count index does not change how the narrow read scores either
-// (searchBM25Narrow): each kind's body scan reads its kind's own index, whose scores are on its
-// kind's statistics, so the read scores every candidate from its text on the index over every
-// kind, and every candidate once. Each of the fixture's candidates holds the word in its text, so
-// a read that took its scans' scores would read no text. Control: with the narrow body scans taking
-// their scans' scores (bm25_get_current_score), the read reads no text and this test fails.
 // If this test fails because it is brittle, delete it.
 func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
@@ -428,11 +366,6 @@ func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	}
 }
 
-// Without the all-kind index, candidates are ordered by their own kind's BM25 score and the
-// ordered body scan supplies that score without rereading candidate text. The weaker comment is
-// newer, so ordering by time alone puts it first. The plan must contain the text-score fallback,
-// but it must not run for these body candidates. Selecting null::float8 as the scan score is a
-// control: the fallback reads text and the test fails.
 func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXK")
@@ -461,9 +394,6 @@ func TestBM25ReadScoresBuiltKindWhileAllKindIndexIsMissing(t *testing.T) {
 	}
 }
 
-// A hit found by both the body and title scans keeps its body score during grouping. The fallback
-// stays in the plan but does not read text for that hit. Grouping by kind, id and score is a
-// control: the title row becomes a separate group, its text is read and the test fails.
 // If this test fails because it is brittle, delete it.
 func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	t.Parallel()
@@ -491,9 +421,6 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 	}
 }
 
-// A title-only candidate has no body-scan score, so it still needs its own kind's text-score
-// fallback when the all-kind index is missing. Other issues fill the body scan's candidate depth.
-// Removing the fallback is a control: its text is not read and the test fails.
 // If this test fails because it is brittle, delete it.
 func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	t.Parallel()
@@ -534,10 +461,6 @@ func TestBM25TitleOnlyCandidateUsesKindTextFallback(t *testing.T) {
 	}
 }
 
-// A present search opens its transaction with the BM25 plan settings even when no search index is
-// built and the read has no statement. The empty read must still restore those settings before the
-// page statement, just as a nonempty read does. As a control, skipping the reset for an empty read
-// makes the test fail on the settings that remain off.
 func TestEmptyBM25ReadRestoresPlanSettings(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXP")

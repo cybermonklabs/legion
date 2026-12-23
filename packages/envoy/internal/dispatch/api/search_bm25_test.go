@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Both the ranked read and its count must use the conversation file's owner,
-// including for asks, rather than treating a null project as public.
 func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,8 +79,6 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 	}
 }
 
-// A stale search_items project label must not expose or count the private
-// owner, even before the worker updates the indexed row.
 func TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -103,12 +99,6 @@ func TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale(t *testing.T) {
 	}
 }
 
-// Each kind a search asks for keeps its own best contracts.SearchKindDepth matches
-// (searchBM25ReadSQL), however many better matches another kind holds. More comments hold the
-// word, and hold it more often, than the read takes of the two asked kinds together, and one ask
-// holds it once: the ask is still a hit, the one below the comments' best, and the pages reach it.
-// One read of every asked kind's best matches together took comments alone, and no page held the
-// ask, though the same search asking for asks alone found it.
 func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -133,9 +123,6 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	}
 }
 
-// A fill with no record leaves whether search_items holds every item unknown, so a search of the
-// present refuses as it does for a fill still running, 503 SEARCH_ITEMS_NOT_FILLED, on both
-// versions (searchItemsReady), where the store's missing row read as a missing resource, 404.
 func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -152,12 +139,6 @@ func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
 	}
 }
 
-// Postgres's tsquery parser holds each dash before a word as a NOT on a stack of 32 operators and
-// refuses a query past it, so search answers 400 INVALID_QUERY exactly where Postgres refuses the
-// query as search gives it (searchWebsearchText), which a 500 answered before
-// (searchQueryTooComplex): for each spelling and each count of dashes from 28 to 34, the route
-// answers 200 where websearch_to_tsquery reads the query and 400 where it refuses it, and both
-// happen in every spelling. An OR in capitals is an operator on that stack too.
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -193,12 +174,6 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	}
 }
 
-// A search of the present reads search_items, which the server fills in the background on a
-// database whose items were written before the table existed. Until that fill has finished, the
-// table holds part of the corpus, so a search refuses with 503 SEARCH_ITEMS_NOT_FILLED instead of
-// answering, and counting, that part as the whole (searchItemsReady). The fill's own row says so:
-// this test marks it unfinished and takes the issue's item out, as the state the fill leaves part
-// way through. Once the fill has finished, the same search answers the issue.
 func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -235,13 +210,6 @@ func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
 	}
 }
 
-// A bare number names the issue of that number in the project searched, and that issue is a hit
-// whether or not its own text holds the number as a word: its vector holds the key whole
-// ('rcond-1'), not the number. The answer's total counts it, as every hit the page holds is counted
-// (searchBM25Totals), for a keyword search and a meaning search alike. A total that counted the
-// vector's matches alone answered total 0 beside the one hit. The server has an embedder: without
-// one, the search that does not ask for keywords only falls back to the keyword statement and the
-// test would not reach the meaning statement, so it requires that answer not to be marked degraded.
 func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -261,9 +229,6 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	}
 }
 
-// A dash inside a quoted phrase is the phrase's own, as websearch_to_tsquery reads it: `"red -ferry"`
-// is the phrase red ferry, which the comment holds (scanSearchQuery). A build that read the dash as
-// an excluded word answered no result for the comment that holds the phrase.
 func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -283,11 +248,6 @@ func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 	}
 }
 
-// `"red ferry"` and `"red -ferry"` are one query to websearch_to_tsquery, the phrase red ferry, so
-// search answers them alike, hit for hit and score for score. The issue's spec holds the phrase and
-// its title holds red alone, so a reading that took the dash inside the quotes as an exclusion
-// ranked by red alone, and the title list, which holds a title that holds every word ranked by,
-// gave the issue a place the first query does not (readSearchQuery).
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	t.Parallel()
@@ -313,13 +273,6 @@ func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	}
 }
 
-// A search reads a query's operators as Postgres reads them (readSearchEngine): each case's
-// ranked words, conditions and operator forms are the reading searchEngineReadingSQL gives. A
-// query of plain words ranks by its own text and asks for no condition; one that writes an
-// operator or a double quote has its websearch_to_tsquery as its conditions and ranks by its own
-// words whose lexeme is one of its positive part's. Ranking by the words rather than the lexemes is
-// what `university -spec` holds: the English stemmer reads univers as univ, so a lexeme stemmed
-// again asks for a word no item holds.
 // If this test fails because it is brittle, delete it.
 func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 	t.Parallel()
@@ -397,13 +350,6 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 	}
 }
 
-// Each query the review of the conditions found refusing what it matches finds, through the route,
-// the comment its own websearch_to_tsquery matches, and keeps out each comment that tsquery does
-// not match: one that holds a word or a phrase the query excludes, or that holds only part of a
-// quoted phrase. Each refused comment holds a word the query ranks by, so the bm25 read takes it as
-// a candidate, which the test checks first by a search of those words alone: only the query's
-// conditions keep it out. A refused comment that holds none of those words is kept out whatever
-// the conditions do.
 func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -484,11 +430,6 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	}
 }
 
-// A word Postgres reads as a phrase of its parts - a snake_case name, a hyphenated word, an issue
-// key - is a plain word, not an operator (searchEngineReadingSQL), so a query of such words matches
-// an item holding any of them, as a query of plain words does, and the answer names no operator.
-// Read as websearch_to_tsquery's phrase, `search_items fill` required both words and answered
-// nothing for an item that held only fill.
 func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -509,13 +450,6 @@ func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
 	}
 }
 
-// Only OR in capitals is an operator (searchWebsearchText): an or in any other case is a word, as
-// in a sentence. websearch_to_tsquery reads an or in any case between two words as OR, so
-// `lantern or harbor ferry` asked for lantern, or harbor and ferry together, which the comment
-// that holds harbor alone does not hold; read as plain words it holds one of them, and the answer
-// names no operator. `lantern OR harbor ferry` keeps that reading. A query of or alone, or of
-// -or, holds no lexeme, so it answers no hit. A word that begins with or - an address, a host or
-// a path - is a word of its own, so a search of it finds the comment that holds it.
 func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -559,11 +493,6 @@ func TestSearchReadsALowercaseOrAsAWord(t *testing.T) {
 	}
 }
 
-// At a past time a lowercase or is a word too. The keyword legs at a cut read the query's tsquery
-// (searchQOpenerIn), which there requires each plain word, so `lantern or harbor` finds the
-// comment that held both words at the cut and not the one that held lantern alone; read as OR, it
-// found both. A query of or alone holds no word, so it answers no hit: runSearch's no-word check
-// at a cut (nodesSQL) finds none.
 func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "CUTOR", "Plain or at a cut", "The keeper's list.")
@@ -589,9 +518,6 @@ func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 	}
 }
 
-// An issue stands above a matching document of its own (searchBM25FusedSQL):
-// the issue's text holds its spec's, so both match, and BM25 alone ranks the shorter spec document
-// above the issue. The comment, which holds the word in four words, keeps its place above both.
 func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -617,12 +543,6 @@ func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
 	}
 }
 
-// A meaning hit meets the conditions the query writes, as a keyword hit does: the issue the meaning
-// list finds for each query holds the phrase's words apart, or holds the word the query excludes,
-// so no search answers it, by keywords or by meaning (searchBM25MeaningPage). Another issue meets
-// each query's conditions, so the search answers from them and runs no broadened read (readBM25),
-// which holds no hit to a condition. The control finds the first issue by a word it holds, so its
-// absence comes from the conditions.
 func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	t.Parallel()
 	const title = "Red fast ferry sentinel"
@@ -656,11 +576,6 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	}
 }
 
-// The bm25 read, the capped count and the statement that ranks the page from their answers read
-// one snapshot (beginSearchScan's REPEATABLE READ): an issue whose status a write changes after the
-// count is answered as the read saw it, with the status it had, and counted. The control runs the
-// same statements in a READ COMMITTED transaction, where the page sees the write the read did not:
-// the issue comes back done from a search for triage issues, the answer the snapshot rules out.
 func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

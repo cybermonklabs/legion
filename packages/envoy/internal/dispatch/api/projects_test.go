@@ -25,12 +25,6 @@ type projectResponse struct {
 	CreatedAt       string `json:"created_at"`
 }
 
-// Every project names a person, whoever creates it and however the create is made: the column
-// refuses nothing (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql),
-// because the person a question reaches ends at the project's default. The create resolves it in
-// three steps — the login the call names, the person creating the project, the person its
-// credential acts for — a caller that reaches the end of them is refused, whichever step answers
-// must name somebody who has signed in, and no write clears a stored default.
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectNamesAPerson(t *testing.T) {
 	t.Parallel()
@@ -123,12 +117,6 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 	}
 }
 
-// An agent session creates a project with its bearer, as it creates an issue: the project is
-// listed like any other, and its project.created event names the session that created it. The
-// session acts for nobody, so the call names the person the project's unowned work lands on,
-// which every project has (createProject, projects.go); the create's answer names that person,
-// and the list does not, since the person-scoped GET /api/v1/settings/project-default-assignees
-// is the one read of a project's default.
 func TestASessionBearerCreatesAProject(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -173,11 +161,6 @@ func TestASessionBearerCreatesAProject(t *testing.T) {
 	}
 }
 
-// A key that already exists is refused whoever asks: a session's bearer and a signed-in person's
-// cookie each get 409 PROJECT_EXISTS, and the project keeps the name it was created with. The
-// bearer acts for nobody, so it names the person whose cookie this server issues; that person is
-// seeded here because establishing their session records no `people` row (newCookieServerOn),
-// and a create names somebody who has signed in.
 func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -210,9 +193,6 @@ func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 	}
 }
 
-// Every route that takes a project key refuses a bad one with the same description of the rule,
-// so an agent learns the rule once, whichever route it called. The rule is contracts'
-// PROJECT_KEY_RULE, generated into Go, which the dispatch command's own refusal gives too.
 func TestEveryRouteRefusesABadProjectKeyInOneWording(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -236,8 +216,6 @@ func TestEveryRouteRefusesABadProjectKeyInOneWording(t *testing.T) {
 	}
 }
 
-// A bad key or an empty name is 400 INVALID_PROJECT for a session as for a person, and the
-// refusal names which of the two is wrong: an agent reads it as the whole answer.
 func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -286,10 +264,6 @@ func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 	}
 }
 
-// A name a reader sees whole is accepted even where it holds a format character doing visible
-// work - a joiner building an emoji, a flag's tag characters, a direction mark in mixed text, a
-// soft hyphen - or a combining mark on a letter, and in any script, Hangul included. No route
-// renames a project, so refusing one leaves its maker no way to the name they meant.
 func TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -324,10 +298,6 @@ func TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson(t *testi
 	}
 }
 
-// The 🫩 row above tests the unassigned-code-point rule only while Go's tables predate Unicode 16;
-// Go 1.27's assign U+1FAE9 as a symbol. This test finds, in the running Go's own tables, a code
-// point of plane 3 (outside the noncharacter and default-ignorable ranges) they leave unassigned,
-// so it keeps testing that rule on whatever toolchain runs it, and fails if none is left to find.
 func TestACodePointGoLeavesUnassignedIsVisibleForABearerAndAPerson(t *testing.T) {
 	t.Parallel()
 	unassigned := rune(-1)
@@ -354,9 +324,6 @@ func TestACodePointGoLeavesUnassignedIsVisibleForABearerAndAPerson(t *testing.T)
 	}
 }
 
-// A project name is capped as an issue title is: any bearer can write one into the project list
-// every dashboard reads, and no route renames a project. The cap counts UTF-16 units after the
-// trim, so a name at it is created and one unit over is CAP_EXCEEDED, for a session as for a person.
 func TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

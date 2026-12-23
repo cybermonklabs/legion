@@ -82,14 +82,6 @@ func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string 
 	return named[0]
 }
 
-// A search whose client closes it while its meaning statement waits, as the web bar closes each
-// search it replaces while a person types, is no server fault: its request line reads 499, it
-// writes one debug line and no level=ERROR line, and it is still answered the 500 it met, which a
-// client still reading takes for the failure it is. The line names the search's key and shape,
-// noted before the statement ran. The statement waits on embeddings, which the test holds
-// (holdMeaningStatements), so the close lands while the statement runs, which is when the bar's
-// did.
-//
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -141,14 +133,6 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-// A cancel the client did not cause leaves the request's own context live, so writeHandlerError
-// still answers it 500 with its ERROR line and the request line reads 500: a handler's context
-// the server cancelled, a handler's own deadline, and a failure of the handler's own after its
-// client closed, which is no cancel at all. A request its own client closed, the last row, is the
-// one that reads 499 with the debug line in place of the ERROR line. Each request is served
-// through the line's recorder and the compression layer, as a route's error is, so the walk to
-// the recorder crosses a layer, with and without a body being compressed.
-//
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 	for _, test := range []struct {
@@ -195,15 +179,6 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 	}
 }
 
-// A keyed write runs its handler on a context its client's close does not end
-// (context.WithoutCancel in keyedWrites), so a client that closes while the write waits leaves it
-// to finish: the write commits, its key stores the answer, which a repeat under the key is
-// replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
-// the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs. The lock is SHARE, which stops every write of projects and no read of it: the sight
-// gate reads projects to resolve the caller's viewer before the write, and an ACCESS EXCLUSIVE
-// lock would stop that read instead, before the keyed layer is reached.
-//
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
@@ -272,14 +247,6 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	}
 }
 
-// No line a request writes carries a value of a header that names its caller: the header
-// identity's email, a bearer token, a cookie. The header identity's case is the one that writes
-// an ERROR line: its email holds a NUL, which the people table refuses, so the person's record
-// fails and writeHandlerError logs that failure, the path CodeQL's go/clear-text-logging traced
-// from the header to the ERROR line. The bearer's and the cookie's are refused 401 with the
-// request line alone. Each case first finds its request line, so a run that logged nothing
-// cannot pass.
-//
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
 	const canary = "c4815-credential-canary"
@@ -318,9 +285,6 @@ func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
 	}
 }
 
-// A refusal formatted with %v loses its class but keeps the document text it quotes.
-// Reads and keyed writes log only error types, the handler's call site and the route pattern.
-//
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T) {
 	const address = "person-7@example.com"
@@ -425,8 +389,6 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 	}
 }
 
-// The footnote read uses the stored-markdown parser and must not log the value it refuses.
-//
 //nolint:paralleltest // captureLog replaces the default logger with logtest.SetDefault.
 func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
 	const address = "person-7@example.com"

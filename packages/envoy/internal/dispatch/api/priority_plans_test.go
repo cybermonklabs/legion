@@ -23,24 +23,7 @@ const planRuns = 10
 
 const planBuffersRatio = 2
 
-// TestPrioritiesReadKeepsItsPlans runs the priorities read, the whole body and the summary, ten
-// times on one held connection of the server's own pool, through the server's own read
-// (readPriorities), and holds every statement of every run to at most planBuffersRatio times the
-// shared buffers, hit plus read, that the same statement touches on a second connection set to
-// plan_cache_mode = force_custom_plan. It holds every run's answer, as the route encodes it, to be
-// the second connection's byte for byte.
-//
-// The plans are the ones the two connections ran, read from the notices auto_explain sends on
-// them (explainedStatements), so the reading adds no run of a statement and changes no plan
-// choice: the held connection's plan cache is the one a deployment's connections build. auto_explain
-// is loaded into each connection's session (LOAD), which the test database's superuser may do,
-// and reports each statement's top plan node, whose buffer counts cover the nodes below it.
-//
-// A run that reports a statement the baseline did not, misses one, or reports from another
-// connection fails, so a run that read nothing cannot pass, and each run's counts are printed.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.

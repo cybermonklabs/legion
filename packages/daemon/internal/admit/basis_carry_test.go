@@ -90,8 +90,6 @@ func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A carried hand-over moves all checks of its run, including a recorded pass and a closed
-// not_run that still holds the close. A generation-zero check belongs to no carried run.
 func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -251,7 +249,6 @@ func (s carryState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, nil, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s carryState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
@@ -261,7 +258,6 @@ func (s carryState) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []
 	return observed, nil, err
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (carryState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
@@ -312,13 +308,6 @@ func sameBasis(got *record.GateBasis, want record.GateBasis) bool {
 		got.RegisteredAt.Equal(want.RegisteredAt) && got.Pending == nil
 }
 
-// A child that a linger hands over carries a step that an ancestor's approval opened with its
-// basis, the person's approval of an earlier version that the step keeps apart, and its rest on
-// the ancestor, while the ancestor is neither done nor accepted: the child reads the step as open
-// on that basis in its record, in the state GET /legion/v1/state serves (which read_record reads)
-// and in its catch-up, and the ancestor's sign-off waits for it as it waited for the old root. The
-// carry writes no view fact, so the child's tasks name no ancestor's requirements: its merger is
-// resumed on a task that names no ancestor, though the old root's spec was a view.
 func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -393,12 +382,6 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 	}
 }
 
-// A basis is only on an ancestor that is neither done nor accepted (R1), so a hand-over after the
-// ancestor is done, or accepted, carries no row for the step that rests on it: the child's
-// catch-up reports that step unregistered, and its architect registers the child's own document
-// for it. Every other step of the old root comes as before. Done is what the daemon's mirror of
-// Dispatch shows, and accepted is retro there, or retro or merging in the daemon's record, which
-// says so alone where the mirror still shows the ancestor at work.
 func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *testing.T) {
 	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -447,14 +430,6 @@ func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *test
 	}
 }
 
-// A step that waits on the ancestor's open approval request comes closed and registered on the
-// old root's document with no basis: the wait was the old root's registration, on one request, and
-// the child's architect registers again. A step whose basis a new version of the old root's
-// document ended comes as the old root held it, closed on the person's approval it kept. Either
-// keeps the rests the old root had (record.DesignGate.RestsOn), each from the first time a basis on
-// that ancestor opened the step, while the ancestor is neither done nor accepted: the child rests on
-// it as the old root did. A wait that never opened the step leaves no rest, and a rest on an
-// accepted ancestor does not come with the step.
 func TestAHandOverCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(t *testing.T) {
 	t.Parallel()
 	ended := record.CloseBasis(carriedOnBasis())

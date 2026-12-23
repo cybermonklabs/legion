@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/onepassword_rig_test.go
-//
-// The 1Password store as the secret forms' tests write it: one vault of onepasswordtest.Fake,
-// which every writer the forms open reaches through op signed in as ada@example.com, behind a
-// client that counts each call and fails the ones a test asks it to. A 1Password item's value
-// comes with the item's read, so a value read is no call of its own: the rig counts and refuses
-// the forms' value reads at the writer itself, wrapping each 1Password writer a form opens
-// (openSecretBackend). The forms open their store with the options the rig armed
-// (testStores.onepassword), as they do for every other store.
 package main
 
 import (

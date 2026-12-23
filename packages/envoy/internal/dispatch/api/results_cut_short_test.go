@@ -111,9 +111,6 @@ func cutShortIssue(t *testing.T, handler http.Handler, served *server, project s
 	return issue.Key, commits, ids
 }
 
-// A read whose caller leaves while GitHub answers slowly sends GitHub nothing after the cut: the
-// fetches in flight end with the request, and no further fetch, CI read or other call starts,
-// in the handler or in any work it leaves running.
 func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	t.Parallel()
 	handler, _, served, fake := readThroughGitHub(t, parityRepo)
@@ -130,15 +127,7 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	}
 }
 
-// A writer's read cut short after GitHub answered eight of its commits keeps those eight answers
-// where every process reads them: a second process on the same database, whose own claims start
-// empty as another pod's do, asks GitHub nothing about those commits, asks about each other commit
-// once, and finishes inside the daemon's ten-second bound. The cut read stores pull request 97's
-// attributed head before the second process starts; the second process compares the check with
-// that head too.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the second read measures the daemon's ten-second HTTP client deadline (deadlineResults).
@@ -193,8 +182,6 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	}
 }
 
-// A read-only caller's read cut short keeps nothing: it stores no answer, no answered read and no
-// claim, before the cut or after it (plan D32), so a later read asks GitHub as before.
 func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -219,10 +206,6 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	}
 }
 
-// A fetch the cut interrupts is no answer to keep: GitHub named the commit's pull request, but the
-// read of that pull request's commit messages, which its attribution needs, was still under way
-// when the caller left. The read stores no head and no answered read and leaves no claim, so the
-// next read asks GitHub about the commit again rather than taking the cut for GitHub's answer.
 func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, parityRepo)
@@ -249,9 +232,6 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 	}
 }
 
-// Kept answers follow the walk's order and recheck stored heads as the walk does. The first
-// planned answer names the second result's commit as its head; the second answer is an older
-// same-second observation of that pull request and is discarded once the first stores its head.
 func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -301,8 +281,6 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 	}
 }
 
-// A completed empty answer stands for every process until the five-minute claim span ends, at
-// which moment a new read asks GitHub again.
 func TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -333,8 +311,6 @@ func TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds(t *testing.T) {
 	}
 }
 
-// A holder that returns after its claim lapsed cannot publish a shared completion over the
-// replacement holder's failure, even where its own old answer named a pull request.
 func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, parityRepo)
@@ -369,8 +345,6 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 	}
 }
 
-// Once storing an answer succeeds, cancellation cannot discard the shared completion. A second
-// process asks nothing about the pair even when the caller leaves between the store and record.
 func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"settled head", "completed empty"} {
