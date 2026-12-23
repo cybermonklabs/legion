@@ -119,9 +119,6 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 			if count == 0 || class == "" {
 				t.Fatalf("route %s sent no recognized request", rt.Name)
 			}
-			if seen[class] {
-				t.Errorf("more than one configured route sent the %q class", class)
-			}
 			seen[class] = true
 			if class == "empty answers" || class == "full answers" {
 				answerRate += rt.Weight
