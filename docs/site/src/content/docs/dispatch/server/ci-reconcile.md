@@ -37,8 +37,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A process's first pass also makes the startup queries and reads described below.
 
 - **What a read of a head writes.**
-  A read whose writes all succeed and create the head's CI record or change its settlement snapshot logs one INFO line, `ci reconcile repaired a head's CI record`, with `repository`, `pr` and `sha` (`noteRepair`).
-  The pass judges that from the record under the one key its writes go to, which it reads before the writes and, where a write changed the record, after them (`cistore.Writer.ReadHead`).
+  A read whose writes all land and create the head's CI record or change its settlement snapshot logs one INFO line, `ci reconcile repaired a head's CI record`, with `repository`, `pr` and `sha` (`noteRepair`), but only where the pass's read of that record before the writes, its look after them whether the records carry the head (`carriesHead`) and its read of the record after them all succeed (`takeUpHead`).
+  The pass judges that from the record under the one key its writes go to, which it reads with `cistore.Writer.ReadHead` before the writes and again after them where a write changed the record and that first read succeeded, or where the read's answer could stamp the head (A head stamped from its read, below), in which case it reads it from the stream's leader instead (`cistore.Writer.ReadHeadFromLeader`).
   Metadata-only repairs, failed writes and unchanged snapshots log no repair line; the pass's `records` count includes writes that are not repairs.
   The pass keys each record it writes by the name GitHub gives the repository, which each check suite of the read carries as its `full_name` (`learnGitHubName`).
   The process remembers that name for the row's later heads; a read that answers no suite keys its record by the name remembered for the row, or by the row's own name where no read has answered one.
