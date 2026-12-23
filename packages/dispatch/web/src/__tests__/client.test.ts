@@ -644,6 +644,37 @@ test("a raw response left unread for sixty seconds starts its body clock only wh
   });
 });
 
+// A stream read carries what every read carries, asks for an event stream with the id it last
+// read, and is held to no deadline: a draft stream is quiet while the draft does not change, and
+// Dispatch ends it at its own bound. The caller's signal still ends it.
+test("a stream read carries every read's headers and its last id, and no deadline cuts a quiet one", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch({ headers: { "Content-Type": "text/event-stream" } });
+    const caller = new AbortController();
+    const response = await createApiClient(stub.fetch).readStream(
+      "/api/v1/asks/a/rewrite/stream",
+      caller.signal,
+      "7"
+    );
+    const sent = stub.requests[0];
+    expect(sent?.path).toBe("/api/v1/asks/a/rewrite/stream");
+    expect(sent?.init?.credentials).toBe("same-origin");
+    const headers = new Headers(sent?.init?.headers);
+    expect(headers.get("Dispatch-Trees")).toBe("1");
+    expect(headers.get("Accept")).toBe("text/event-stream");
+    expect(headers.get("Last-Event-ID")).toBe("7");
+
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const reading = outcome(reader.read());
+    await settle();
+    jest.advanceTimersByTime(3 * REQUEST_DEADLINE_MS);
+    expect(stub.signal?.aborted).toBe(false);
+    caller.abort();
+    expect(stub.signal?.aborted).toBe(true);
+    expect(await reading).toBe(stub.signal?.reason);
+  });
+});
+
 test("a raw response streaming for a minute completes without a later abort", async () => {
   await onFakeClock(async () => {
     const stub = streamedFetch({ headers: { "Content-Type": "application/json" } });
@@ -2267,6 +2298,7 @@ test("every write method of the client goes through the one keyed path", async (
     getIssue: ["CORE-1", signal],
     getMessage: ["CORE-1", "message-1", undefined, signal],
     listAgentMessages: ["planner", undefined, undefined, signal],
+    readStream: ["/api/v1/asks/a/rewrite/stream", signal],
   };
   for (const name of methods) {
     const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
