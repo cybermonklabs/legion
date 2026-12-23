@@ -14,6 +14,8 @@ body: |-
   A draft flag beside a state not read does not settle a lower layer's readiness, since a read of
   the state that fails leaves the flag of the last read.
 
+  The window likewise judges a pull request that could itself be ready with and without
+  its own rank when its readiness was not read.
   Under strict head checks, the window also judges an otherwise ready pull request with
   and without its own rank when a required check has no successful run and its queue place
   was not read. It names the unread queue place only if those outcomes disagree.
@@ -24,6 +26,9 @@ body: |-
   already counted. It keeps a pass or wait only if every allocation agrees. Beyond
   four loans and possible heads in total, it names the unread facts instead of replaying
   the allocations.
+  An unread rank or readiness time is tried at both ends of the order. A head may take
+  a place for an unread member even if another member is on its way into the queue, but
+  a member the recorded queue already names takes no additional place.
   A known base conflict applies even to a request whose own run did not ask that question;
   it no longer takes a place under the queue cap.
 time: 2026-12-22T18:45:56Z

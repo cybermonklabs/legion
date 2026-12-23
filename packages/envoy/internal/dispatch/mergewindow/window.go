@@ -867,8 +867,8 @@ func (w *window) unreadLowerLayers(i int) (layers []int) {
 	return layers
 }
 
-// eachReadySet visits all lower-layer completions. When the subject's strict queue
-// readiness is unread, it also supplies each completion with the subject counted ready.
+// eachReadySet visits all lower-layer completions. When the subject could also be ready,
+// it supplies each completion with the subject counted ready.
 func (w *window) eachReadySet(i int, layers []int, visit func(ready, withSubject []int)) {
 	var buf [maxUnreadLayers + 1]int
 	for mask := range 1 << len(layers) {
@@ -879,7 +879,7 @@ func (w *window) eachReadySet(i int, layers []int, visit func(ready, withSubject
 			}
 		}
 		var withSubject []int
-		if w.strictQueueUnread[i] {
+		if w.strictQueueUnread[i] || w.unreadLayer[i].Unread != "" {
 			withSubject = append(ready, i)
 		}
 		visit(ready, withSubject)
@@ -1041,7 +1041,7 @@ func (w *window) unreadFact(q int) (string, string) {
 // with the repository's unread-since text first so the title remains stable. A repository not
 // read yet is Not judged within the bound; a queued subject stays queued either way. A verdict
 // holds for every completion of the unread lower layers' readiness and of the subject's own
-// unread queue readiness under strict checks. If the verdicts differ, or more than four lower
+// unread readiness when it could be ready. If the verdicts differ, or more than four lower
 // layers have unread readiness, the subject is Not judged.
 func (w *window) judge(i int, a Answers, baseConflicts map[landingChange]bool, loans []int) judgement {
 	j := w.judgeRun(i, a, baseConflicts, nil, loans)
@@ -1049,7 +1049,7 @@ func (w *window) judge(i int, a Answers, baseConflicts map[landingChange]bool, l
 		return j
 	}
 	layers := w.unreadLowerLayers(i)
-	if len(layers) == 0 && !w.strictQueueUnread[i] {
+	if len(layers) == 0 && !w.strictQueueUnread[i] && w.unreadLayer[i].Unread == "" {
 		return j
 	}
 	agree := len(layers) <= maxUnreadLayers

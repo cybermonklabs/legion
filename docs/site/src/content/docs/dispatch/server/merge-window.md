@@ -396,7 +396,7 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
-A pull request's own verdict holds for every way its unread lower layers could turn out to be ready or not ready.
+A pull request's own verdict holds for every way it and the lower layers of its run could turn out to be ready or not ready, where their readiness could not be read.
 If those outcomes give different verdicts, or if more than four lower layers may be ready but were not read, the pull request is not judged and names the unread facts.
 A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
 A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
@@ -425,9 +425,13 @@ Each of them is logged by its head's verdict: where another pull request at that
 A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free, a wait for the cap or a wait for a layer below it, never held or not judged), and the queue record and GitHub's facts are read.
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
-The cap considers each head that is Not judged and has no place already counted as a possible candidate.
+The cap counts each uncharged member of a head that is Not judged as a possible candidate, even if another member is on its way into the queue.
+In an allocation where such a moving head passes, its remaining members take their places before ranked candidates.
+A pull request that the recorded queue already names does not take a second place.
 With a place for every candidate, possible ones included, each known candidate is freed if its lower layers can enter; no rank is compared.
 Otherwise the cap tries every set of possible heads and unread rank loans that could affect the allocation, up to four in total.
+For each possible allocation, it tries an unread rank as the highest and as absent, and tries an unread readiness time as the earliest and as missing.
+A head whose lower layer cannot enter in any allocation does not count toward the limit.
 It keeps a known candidate's pass or wait only if all the allocations agree that it passes or waits.
 If they disagree, or there are more than four to consider, the cap reports Not judged on the unread facts instead.
 With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
@@ -442,7 +446,7 @@ A head the window judges for several pull requests takes a place for each, since
 A layer of a stack enters the queue only after every layer below it, and GitHub queues a layer with the layers below it, so under a cap a layer is freed only where each layer below it in its landing run is queued or freed in the same pass: a lower layer takes its place before any layer above it, and a stack whose bottom is not ready while its top is takes places only after every ready pull request.
 Where a lower layer is neither queued nor freed, the layer above waits for that layer, not for the cap, since GitHub's merge queue takes a stack bottom layer first: its title names that layer (`Waiting for #<lower>, a layer below it, to enter first`), and its line and its admission (`waits for #<lower>, a layer below it, to enter first`) name it too and nothing of the cap.
 Where the lower layer cannot be freed at all, one with no approval for instance, the layer above holds no place and stops no one.
-While places are short, a pull request whose effective rank holds a rank not read is Not judged and takes no place in the actual allocation. A head already Not judged before the cap can still take a place in a possible allocation.
+While places are short, a pull request whose effective rank holds a rank not read is Not judged and takes no place in the actual allocation, but it can still take a place in a possible allocation.
 The recorded queue is not read (`the merge queue of <repo>`) where no read of it is recorded, where its read is older than the repository's last complete read (a replica of an older release completes reads that record no queue), where it is older than 15 minutes, where a pull request read as queued is missing from it (a replica of an older release refreshes the queue alone without recording it), or where its order and GitHub's positions disagree, as a read torn across pages would leave them: with a cap, every pull request the cap would judge is then Not judged.
 A pull request already in the queue keeps its success.
 Every verdict is `completed`:

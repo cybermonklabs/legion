@@ -82,6 +82,7 @@ go_test(
         "publication_repair_test.go",
         "queue_hold_test.go",
         "queue_stay_test.go",
+        "queuecap_completion_test.go",
         "queuecap_giveway_test.go",
         "queuecap_pass_test.go",
         "queuecap_setting_test.go",
