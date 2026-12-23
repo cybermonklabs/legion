@@ -1271,6 +1271,8 @@ dispatch_build_test(
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     size = "medium",
+    # Let Go prepare more independent fixtures without adding Dispatch process slots.
+    args = ["-test.parallel=16"],
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     data = _CURRENT_DATA,
     deadline = 300,
