@@ -1,5 +1,6 @@
 import Engine.Proofs.R12a.GrantReady
 import Engine.Proofs.R12a.StopArrival
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.TrackedStop
 
@@ -59,9 +60,19 @@ private theorem trackFleet (bad : Bool) {s t : RuleRunner.State} {p : Part} {e :
       | some limits => exact ⟨limits, rfl⟩
     obtain ⟨limits, found⟩ := configured'
     have native : (policy bad).permitsNativeGap (tracked s cursor) (.fleet e) after := by
-      simpa only [tracked, Rules.permitsNativeGap, found] using nativePermit bad guard
+      have native := nativePermit bad guard
+      simp only [tracked, Rules.permitsNativeGap, Rules.permitsNativeFleet, found] at native ⊢
+      refine ⟨native.1, ?_⟩
+      cases e <;> try exact native.2
+      case base action =>
+        cases action <;> try exact native.2
+        case admission action => cases action <;> exact native.2
+        case engine action =>
+          cases action <;> try exact native.2
+          case engine action => cases action <;> exact native.2
     have drained : (policy bad).permitsDrainGap (tracked s cursor) (.fleet e) after := by
-      simpa only [tracked, Rules.permitsDrainGap, Rules.permitsDrainFleet, found] using drain
+      have sameMode : (policy bad).mode = .original := rfl
+      simpa only [tracked, Rules.permitsDrainGap, Rules.permitsDrainFleet, found, sameMode] using drain
     have capture : s.native.captureGap s.fleet (.fleet e) after =
         s.native.captureFleet s.fleet e after := by simp [NativeState.captureGap, found]
     have projected : ((cursor.withFleet s.fleet).afterFleet p after).fleet = after := rfl
@@ -139,6 +150,15 @@ private theorem nativeAt (merge : OpaqueMerge.State) (n : Nat) (within : n < 11)
       (stopResumeState merge (n + 1)) :=
   (stopResumePrefixStep merge n within).1
 
+private theorem idleNative (native : RuleRunner.NativeState) (f : TimedFleet.State) :
+    native.afterFleet f f = native := by
+  have spent : NativeTiming.meters f native.spent f.now = native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  cases native
+  cases f.fleet.release <;> simp_all [RuleRunner.NativeState.afterFleet]
+
 private theorem replayStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within : n < 13) :
     RuleRunner.Step (policy bad) (state merge n) (owner n) (event n) (state merge (n + 1)) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
@@ -158,8 +178,19 @@ private theorem replayStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (w
   · exact .ingress (state merge 7) (.ready 3) rfl
   · exact trackReady bad (cursorAt merge 8) (nativeAt merge 7 (by decide))
   · exact trackFleet bad (cursorAt merge 9) trivial (nativeAt merge 8 (by decide)) rfl (Or.inr rfl) trivial
-  · exact .gap (rules := policy bad) (state merge 10) rfl (.disconnect _ rfl)
+  · let s := state merge 10
+    let c := cursorAt merge 10
+    have capture : s.native.captureGap s.fleet .disconnect s.fleet = s.native := by
+      have cfg : s.native.limits = some {} := rfl
+      simp [NativeState.captureGap, cfg, idleNative]
+    have move : GapControls.Step (policy bad).gap (c.withFleet s.fleet) .daemon .disconnect
+        ({ c with connected := false }.withFleet s.fleet) := .disconnect _ rfl
+    have step := RuleRunner.Step.gap (rules := policy bad) s rfl move
       (by intro _ absent; cases absent) trivial trivial trivial
+    change RuleRunner.Step (policy bad) s .daemon (.gap .disconnect)
+      { state merge 11 with native := s.native.captureGap s.fleet .disconnect s.fleet } at step
+    rw [capture] at step
+    exact step
   · exact trackFleet bad (cursorAt merge 11) trivial (nativeAt merge 9 (by decide)) rfl
       (Or.inl (by intro different; cases different)) trivial
   · exact trackFleet bad (cursorAt merge 12) trivial (nativeAt merge 10 (by decide)) rfl
@@ -201,6 +232,36 @@ theorem applyStopFork (merge : OpaqueMerge.State) (bad : Bool) :
 #print axioms bootCursor
 #print axioms applyStopFork
 
+noncomputable def appliedPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (policy bad) 15 where
+  state n := if n ≤ 13 then state merge n else if n = 14 then buffered merge else applied merge bad
+  sender _ := {}
+  owner n := if n < 13 then owner n else .daemon
+  event n := if n < 13 then event n else
+    if n = 13 then .ingress (.stopFeed firstStopReceipt) else .applyStop firstStopReceipt
+  senderEvent _ := none
+  valid n within := by
+    by_cases earlier : n < 13
+    · have start : n ≤ 13 := by omega
+      have finish : n + 1 ≤ 13 := by omega
+      simpa only [start, finish, earlier, ite_true] using replayPrefix merge bad n earlier
+    · have fork : n = 13 ∨ n = 14 := by omega
+      rcases fork with sample | sample <;> subst n
+      · exact ⟨(applyStopFork merge bad).1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨(applyStopFork merge bad).2.1, rfl, Or.inr (Or.inr ⟨.stopFeed firstStopReceipt, rfl, rfl⟩)⟩
+
+def scriptEntries : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 7 => some (.ready 3)
+  | 9 => some (.agent (.base (.terminal (.submit 2))))
+  | 10 => some .disconnect
+  | 12 => some (.dispatch (.base (.engine (.engine (.resumed 0)))))
+  | 13 => some (.stopFeed firstStopReceipt)
+  | _ => none
+
+#print axioms appliedPrefix
+
 private def clockSample (s : RuleRunner.State) : RuleRunner.State :=
   let f := { s.fleet with now := s.fleet.now + 1 }
   { s with fleet := f, native := s.native.captureGap s.fleet (.fleet .tick) f }
@@ -211,7 +272,9 @@ private theorem connectedTick (bad : Bool) (s : RuleRunner.State) (cursor : GapC
     RuleRunner.Step (policy bad) s .daemon (.gap (.fleet .tick)) (clockSample s) := by
   let f := (clockSample s).fleet
   have move : GapControls.Step (policy bad).gap (cursor.withFleet s.fleet) .daemon (.fleet .tick)
-      ((cursor.withFleet s.fleet).afterFleet .daemon f) := .native _ (.tick _) (Or.inr online) (Or.inl trivial)
+      (cursor.withFleet f) := by
+    cases cursor
+    exact .native _ (.tick _) (Or.inr online) (Or.inl trivial)
   have drain : (policy bad).permitsDrainGap s (.fleet .tick) f := by
     simp only [Rules.permitsDrainGap, Rules.permitsDrainFleet, limits]
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
@@ -221,12 +284,15 @@ private theorem connectedTick (bad : Bool) (s : RuleRunner.State) (cursor : GapC
       cases kind <;> cases absent
   have permit : (policy bad).permitsNativeGap s (.fleet .tick) f := by
     simp [Rules.permitsNativeGap, Rules.permitsNativeFleet, Rules.allowsNormal, limits, clear]
-  have same : ((cursor.withFleet s.fleet).afterFleet .daemon f).cursor = cursor := by cases cursor <;> rfl
   have edge := RuleRunner.Step.gap (rules := policy bad) s tracking move
     (by intro _ attached; rw [unattached] at attached; cases attached) (Or.inr (by simp [ParentCapacityControls.removedRule]))
     permit drain
-  have projected : ((cursor.withFleet s.fleet).afterFleet .daemon f).fleet = f := rfl
-  simpa only [projected, same, ← tracking, clockSample, f] using edge
+  have stored : (cursor.withFleet f).cursor = cursor := by cases cursor <;> rfl
+  change RuleRunner.Step (policy bad) s .daemon (.gap (.fleet .tick))
+    { s with fleet := f, gap := some (cursor.withFleet f).cursor,
+      native := s.native.captureGap s.fleet (.fleet .tick) f } at edge
+  rw [stored, ← tracking] at edge
+  exact edge
 
 noncomputable def stopTick (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
   | 0 => applied merge bad
@@ -292,5 +358,60 @@ theorem lateRetirementAfterClock (merge : OpaqueMerge.State) :
     (by intro ended; cases ended), rfl⟩
 
 #print axioms lateRetirementAfterClock
+
+noncomputable def beforeSlotRelease (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then reconciledLate merge else stopTick merge false 2
+
+private def released (s : RuleRunner.State) : Fleet.State :=
+  let f := fleet s
+  let a := f.admission
+  f.applyAdmission { a with
+    world := { a.world with daemon := { a.world.daemon with slots := a.world.daemon.slots.filter (· != 0) } }
+    occupied := a.occupied.filter (fun r => r.key.issue != 0) }
+
+def releaseEvent : TimedFleet.Event := .base (.admission (.release 3))
+
+noncomputable def afterSlotRelease (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := beforeSlotRelease merge bad
+  let next := s.fleet.afterBase (.admission (.release 3)) (released s)
+  { s with fleet := next, native := s.native.captureGap s.fleet (.fleet releaseEvent) next }
+
+theorem releaseObsoleteSlot (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (policy bad) (beforeSlotRelease merge bad) .daemon (.gap (.fleet releaseEvent))
+      (afterSlotRelease merge bad) ∧ (fleet (afterSlotRelease merge bad)).occupied = [] := by
+  let s := beforeSlotRelease merge bad
+  let t := afterSlotRelease merge bad
+  let res : Admission.Reservation := ⟨3, ⟨0, 0⟩, ⟨1, 0⟩, .needsGrant⟩
+  let cursor := s.gap.getD (cursorAt merge 13)
+  obtain ⟨row, found, epoch⟩ := (configuredResumeKeepsOldAttempt merge).2.2
+  have current : (world s).dispatch.issues 0 = some row := by cases bad <;> exact found
+  have obsolete : row.key 0 ≠ res.key := by rw [epoch]; decide
+  have held : res ∈ (fleet s).admission.occupied := by cases bad <;> exact List.mem_cons_self ..
+  have releasedSlot : Fleet.Step (fleet s) .daemon (.admission (.release 3)) (released s) :=
+    .admission _ _ _ _ (.release _ res held (Or.inr ⟨row, current, Or.inl obsolete⟩)) trivial trivial
+  have base : TimedFleet.Step s.fleet .daemon releaseEvent t.fleet :=
+    .base _ _ _ _ releasedSlot trivial trivial
+  have trackedNow : s.gap = some cursor := by cases bad <;> rfl
+  have online : cursor.connected = true := by cases bad <;> rfl
+  have cfg : s.native.limits = some {} := by cases bad <;> rfl
+  have permit : (policy bad).permitsNativeGap s (.fleet releaseEvent) t.fleet := by
+    cases bad <;> exact ⟨trivial, trivial⟩
+  have drain : (policy bad).permitsDrainGap s (.fleet releaseEvent) t.fleet := by
+    simp only [Rules.permitsDrainGap, Rules.permitsDrainFleet, cfg]
+    refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ noneQueued
+      cases kind <;> cases noneQueued
+    · rintro _ ⟨kind, _⟩ noneTaken
+      cases kind <;> cases noneTaken
+  have move := GapControls.Step.native (v := (policy bad).gap) (cursor.withFleet s.fleet) base
+    (Or.inr online) (Or.inl trivial)
+  have step := RuleRunner.Step.gap (rules := policy bad) s trackedNow move
+    (by intro _ attached; cases bad <;> cases attached) (Or.inl (by cases bad <;> rfl)) permit drain
+  have same : ((cursor.withFleet s.fleet).afterFleet .daemon t.fleet).cursor = cursor := by cases cursor <;> rfl
+  have exactFleet : ((cursor.withFleet s.fleet).afterFleet .daemon t.fleet).fleet = t.fleet := rfl
+  refine ⟨?_, by cases bad <;> rfl⟩
+  simpa only [same, exactFleet, ← trackedNow, t, afterSlotRelease] using step
+
+#print axioms releaseObsoleteSlot
 
 end Engine.V7.Contracts.Proofs.R12a.TrackedStop
