@@ -40,6 +40,22 @@ function definitionOf(words = "lease"): Definition {
   };
 }
 
+test("a pending Define reads its completion after the draft stream ends", async () => {
+  const definition = definitionOf();
+  const pending = { ...definition, definitions: [], state: "defining" as const };
+  const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+  const stream = spyOn(api, "readStream").mockResolvedValue(
+    new Response('event: draft\ndata: {"definitions":[{"words":"lease","meaning":"A timed"}]}\n\n' +
+      "event: end\ndata: {}\n\n")
+  );
+  const get = spyOn(api, "getDefinition").mockResolvedValue(definition);
+  restores.push(post, stream, get);
+  const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
+  expect(completed).toBe(definition);
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v1/definitions/definition-lease/stream");
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
 test("a second press of the same words in the same place joins the running Define", async () => {
   const answer = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockReturnValue(answer.promise);

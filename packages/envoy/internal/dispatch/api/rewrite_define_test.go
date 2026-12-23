@@ -2165,6 +2165,41 @@ func TestADefineAnswersBeforeItsModelCall(t *testing.T) {
 	}
 }
 
+func TestADefineStoppedAfterCommitIsRecoveredByItsKey(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, nil)
+	ask := rig.ask("The store keeps the deploy record.")
+	body := map[string]any{"ask_id": ask, "words": []string{"store"}}
+	const route = "/api/v1/definitions"
+	const key = "define-stopped-after-commit"
+	rig.served.detached.Stop()
+	created := keyedRequest(t, rig.handler, http.MethodPost, route, body, "alice", key)
+	if created.Code != http.StatusCreated || rig.defineCalls() != 0 {
+		t.Fatalf("the first process answered %d with %d model calls, want 201 without a model call",
+			created.Code, rig.defineCalls())
+	}
+	id := decodeBody[definitionRead](t, created).ID
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update definitions set heartbeat_at = now() - interval '20 seconds',
+			started_at = now() - interval '20 seconds' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	successor := register(mux, t.Context(), rig.served.deps)
+	t.Cleanup(func() { waitBackgroundOf(t, successor) })
+	resent := keyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
+	if resent.Code != http.StatusCreated || !replayed(resent) || decodeBody[definitionRead](t, resent).ID != id {
+		t.Fatalf("the successor answered %d %s, want the same definition %s", resent.Code, resent.Body, id)
+	}
+	pollUntil(t, 10*time.Second, "the successor saves the definition", func() bool {
+		read := dispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice")
+		return read.Code == http.StatusOK && len(decodeBody[definitionRead](t, read).Definitions) == 1
+	})
+	if calls, uses := rig.defineCalls(), countRows(t, rig.database, `select count(*) from word_questions where source = 'define'`); calls != 1 || uses != 1 {
+		t.Fatalf("recovery made %d model calls and left %d uses, want one of each", calls, uses)
+	}
+}
+
 func (rig *rewriteRig) define(login string, body map[string]any) definitionRead {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/definitions", body, login)
@@ -2606,12 +2641,9 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	}
 }
 
-// A keyed Define that fails after its model call keeps that failure as its key's answer: the
-// repeat under its key is answered the same 500, replayed byte for byte, and calls the model no
-// more, so a page that sends the Define again never asks the model twice under one key. A Define
-// under a new key is a new request: it runs, and calls the model again. A trigger refuses every
-// insert on definitions, so each Define that runs fails after its model call.
-func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
+// The first refusal is kept under its key. Neither a replay nor a new request
+// can call the model before the database accepts a definition.
+func TestAKeyedDefineWhoseInsertFailsNeverCallsTheModel(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, nil)
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
@@ -2636,14 +2668,14 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 		t.Fatalf("the repeat of the failed Define: %d %s (replayed %v), want its failure %s, replayed",
 			again.Code, again.Body.String(), replayed(again), failed.Body.String())
 	}
-	if calls := rig.defineCalls(); calls != 1 {
-		t.Fatalf("the failed Define and its repeat made %d model calls, want 1", calls)
+	if calls := rig.defineCalls(); calls != 0 {
+		t.Fatalf("the failed Define and its repeat made %d model calls, want none", calls)
 	}
 	if fresh := send("define-fresh"); fresh.Code != http.StatusInternalServerError || replayed(fresh) {
 		t.Fatalf("a Define under a new key: %d %s (replayed %v), want 500 run", fresh.Code, fresh.Body.String(), replayed(fresh))
 	}
-	if calls := rig.defineCalls(); calls != 2 {
-		t.Fatalf("the Define under a new key left %d model calls in all, want 2: it ran and called the model", calls)
+	if calls := rig.defineCalls(); calls != 0 {
+		t.Fatalf("the Define under a new key left %d model calls, want none", calls)
 	}
 }
 
