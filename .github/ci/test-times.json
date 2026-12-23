@@ -1012,10 +1012,6 @@
       "uncached_seconds": 272.6,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/claude-envoy:bun_test_build_inputs": {
-      "uncached_seconds": 78.2,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//packages/claude-envoy:bun_test_stall": {
       "uncached_seconds": 78.9,
       "uncached_runs": ["50592398535", "50601219288"]

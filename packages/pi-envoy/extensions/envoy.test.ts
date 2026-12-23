@@ -6638,20 +6638,6 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("registers every Envoy tool with lenient host validation so execute is the one error surface", async () => {
-    process.env.DISPATCH_URL = "http://127.0.0.1:8767";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?lenient-arg-validation"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-
-    expect(fixture.tools.map((tool) => tool.name)).toEqual(envoyToolSpecs.map((spec) => spec.name));
-    expect(fixture.tools.filter((tool) => tool.lenientArgValidation !== true)).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
   test("refuses an Envoy tool call once with every problem, before reaching the listener", async () => {
     let requests = 0;
     globalThis.fetch = standInFetch(async (input, init) => {

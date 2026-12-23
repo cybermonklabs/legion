@@ -28,10 +28,6 @@ joins the package filegroups directly without a target on each intermediate pack
 
 Each also declares its package's `test_files`, once: its `.go` files and files under `testdata/`.
 
-Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
-sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
-package that gains its first such file gets the test with no edit.
-
 go_test holds its package's test_files in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -107,7 +103,6 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_im
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
 load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
-load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
 _SERVICES = SERVICES
@@ -186,7 +181,7 @@ def _services_of(test):
 
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
-def all_files(include_sleep_rule = True):
+def all_files():
     """Declare a package's local filegroups and source checks."""
     if not native.existing_rule("all_files"):
         native.filegroup(
@@ -232,8 +227,6 @@ def all_files(include_sleep_rule = True):
             srcs = native.glob([SLEEP_LIST], allow_empty = True),
             visibility = ["//visibility:public"],
         )
-    if include_sleep_rule and not native.existing_rule("sleep_rule"):
-        sleep_rule_test()
     envoy_source_checks()
     if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
         tools_source_checks()

@@ -536,6 +536,6 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-all_files(include_sleep_rule = False)
+all_files()
 
 workspace_sources(name = "tree")

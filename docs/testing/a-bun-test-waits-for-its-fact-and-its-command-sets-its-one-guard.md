@@ -7,16 +7,13 @@
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
-- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
-  `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
-  The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
-  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` give each form, and the headers of `check-package.ts` and `check-policy.ts` beside it give each check and each exit status.
-
+- `//.github/scripts:check_biome_sleeps` runs Biome's [`no-test-sleep` plugin](../../.github/biome/no-test-sleep.grit) on tracked `*.test.ts`, `*.test.tsx` and `*.e2e.ts` files outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, except files on the allowlist.
+  The rule reads one file at a time: it does not follow a call into another module.
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
-  A file that keeps a reported sleep needs an entry in `packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json`: an outside process or server, or a span of time that is the test's subject, and a reason of at least eight words.
-  Only a path of the fixed boundary in `packages/test-fixtures/sleep-rule/check-policy.ts` can have one, so a new test file converts its sleeps, and a removed entry cannot come back once the list at the base leaves it out.
-  Until `.github/biome` is deleted, `//.github/scripts:check_biome_sleeps` also runs, over `.github/biome/bun-sleep-allowlist.json` and the `!` entries of the plugin overrides of `biome.json`, `packages/claude-envoy/biome.json` and `packages/test-fixtures/biome.json`: a change of an entry changes that list and those `!` entries the same way.
+  A file that keeps a real-clock sleep detected by the rule needs an entry in [`.github/biome/bun-sleep-allowlist.json`](../../.github/biome/bun-sleep-allowlist.json) and a matching `!` entry in its Biome configuration's plugin override.
+  The same target runs [the allowlist checker](../../.github/scripts/check-biome-sleeps.ts), which requires both entries to agree and refuses keys outside its fixed boundary or keys absent from the list at the change base, when that list exists.
+  See [the sleep rule in CI](../../.github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-typescript-tests) for the forms the plugin detects and the reasons the allowlist accepts.
 
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.

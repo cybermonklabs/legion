@@ -17,5 +17,5 @@
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "sleep-rule/*.ts"]
+  "include": ["src/**/*.ts"]
 }

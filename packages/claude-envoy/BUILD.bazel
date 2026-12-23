@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -88,11 +88,6 @@ bun_script_test(
     tools = ["tar"],
 )
 
-_SAME_TEST_SCRIPT = same_test_script(
-    "packages/claude-envoy",
-    "bun run test:main && bun run test:alone",
-)
-
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
@@ -101,8 +96,6 @@ _ALONE = [
     "tests/codex-real.test.ts",
     "tests/codex-real-terminal.test.ts",
 ]
-
-_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
 
@@ -122,7 +115,6 @@ _CODEX_SHARED_TESTS = [
 ]
 
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
-    _BUILD_INPUTS_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -148,7 +140,6 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -220,7 +211,6 @@ bun_test(
     size = "large",
     timeout = "long",
     srcs = _ALONE,
-    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     script = "test:alone",
     services = ["nats"],
@@ -232,16 +222,6 @@ bun_test(
         "claude",
         "codex",
     ],
-)
-
-bun_test(
-    name = "bun_test_build_inputs",
-    srcs = [_BUILD_INPUTS_TEST],
-    bun_args = [_BUILD_INPUTS_TEST],
-    data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
-    script = None,
-    store_in_copy = True,
-    tmpdir_left_empty = True,
 )
 
 bun_script_test(

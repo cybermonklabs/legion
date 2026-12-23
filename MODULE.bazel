@@ -433,14 +433,6 @@ change_base(
     ],
 )
 
-change_base(
-    name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
-)
-
 testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
 
 testsleep_base(name = "testsleep_base")
