@@ -191,9 +191,9 @@ type brokerFleet struct {
 // startBrokerPair starts two brokers from binary on a database of this test's own — a whole
 // database rather than a schema, because the Postgres channel the reread fan-out listens on and
 // the advisory lock the migration takes are both database-wide (storetest.DatabaseURL) — and
-// returns once both have logged the address they bound. Neither process drains: nothing a row
-// sharing this pair leaves in flight when it ends, so a drain would only make every row's
-// cleanup wait out a budget it has no use for.
+// returns once both serve (startBrokerFleet). Neither process drains: nothing a row sharing this
+// pair leaves in flight when it ends, so a drain would only make every row's cleanup wait out a
+// budget it has no use for.
 func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 	t.Helper()
 	return startBrokerFleet(t, binary, make([]time.Duration, 2))
@@ -201,8 +201,11 @@ func startBrokerPair(t *testing.T, binary string) *brokerFleet {
 
 // startBrokerFleet starts one broker per entry of drains, each with that entry as its
 // BROKER_DRAIN_SECONDS and all of them with env besides whatever every process of this file
-// gets, on one database of this test's own, and returns once every one has logged the address
-// it bound.
+// gets, on one database of this test's own, and returns once every one serves: it has answered
+// GET /healthz 200. A broker logs the address it bound before it activates its profile generation
+// (policy.Current.Activate) and serves, and a signal in between stops it with no drain, so a row
+// that signals a process the moment this returns needs it serving and not only bound. That GET
+// waits on the bound listener until the broker serves it or the test gives up (callContext).
 //
 // No start waits for its own listening line: every process is launched before any has migrated,
 // which is the state the migration row is about and which a staggered start would hide.
@@ -221,6 +224,7 @@ func startBrokerFleet(t *testing.T, binary string, drains []time.Duration, env .
 	}
 	for _, process := range fleet.Processes {
 		process.AwaitListening(t)
+		requireHealthy(t, process.Addr)
 		fleet.Clients = append(fleet.Clients, newBrokerClient(t, multiprocessPublicURL, process.Addr, fleet.caller.Token))
 	}
 	return fleet
