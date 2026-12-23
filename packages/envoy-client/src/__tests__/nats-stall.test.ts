@@ -1,9 +1,3 @@
-// Run this file from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`.
-// That script is the command this package's target bun_test_nats_stall runs in the test-arm64
-// leg, with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's
-// prepare step, which builds natsd and the listener once: its `--timeout` is the one guard of the
-// file's hooks and rows, and it loads the row-deadline preload
-// (`@legion/test-fixtures/row-deadline`) their waits end by.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
@@ -23,8 +17,6 @@ import { natsConnectionOptions } from "../nats-connection";
 
 const codec = StringCodec();
 
-// Reserved here, at the file's module scope. Once the `describe` below has stopped the stack, the
-// file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
 
 describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () => {
@@ -34,25 +26,14 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
   beforeAll(async () => {
     const start = startStoppableEnvoyStack({ work: stackDirectory });
     stopStack = start.stop;
-    // What can hang is the stack's start, which builds natsd, fixturebuckets and the listener or
-    // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
-    // listener to serve: the start the live describes of pi-envoy and claude-envoy make.
     stack = await settled("the Envoy stack's start", start.started);
   });
   afterAll(async () => {
-    // What can hang is the stop of natsd or the listener, which a start cut off makes too.
     if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
   });
 
-  // The row running: its signal, which each of its waits checks on every poll, and the close of
-  // each thing it opened, held from the moment the open starts. The `afterEach` below aborts the
-  // one and runs the others, so a row that ended, at its guard included, stops polling and leaves
-  // no client, publisher or proxy open into the row after it.
   let rowEnd = new AbortController();
   const closes: (() => Promise<void>)[] = [];
-  /** `opening`, whose result the row closes once it has ended, an open its guard cut off
-   *  included: the close is held from the moment the open starts, and waits for the open to
-   *  settle. */
   const closedWithRow = <T extends { close(): Promise<void> }>(opening: Promise<T>): Promise<T> => {
     closes.push(async () => {
       await (await opening.catch(() => undefined))?.close();
@@ -64,7 +45,6 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
   });
   afterEach(async () => {
     rowEnd.abort(new Error("the row ended"));
-    // What can hang is a close, or a connect the row's end cut off, which its own dial timeout
     jest.useRealTimers();
     await settled("the row's closes", releaseAll(closes, "the row's closes"));
   });
@@ -86,14 +66,10 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       row: "C: with natsConnectionOptions it reconnects and receives again within 60 s of the freeze when it wrote data the frozen path never acknowledged",
       slug: "c",
       stalledRedials: 0,
-      // Without patches/nats@2.29.3.patch's protocol.js hunk this row must fail: on Bun 1.4.4 a
-      // 4 MiB backlog still drains into the kernel and the stale close's flush completes, 8 MiB
-      // already hangs it, and 32 MiB leaves a margin.
       unackedBytes: 32 * 1024 * 1024,
     },
   ]) {
     test(row, async () => {
-      // Held in a const, so the waits' probes below read it narrowed.
       const envoy = stack;
       if (envoy === undefined) throw new Error("the Envoy stack did not start");
       const { signal: ended } = rowEnd;
@@ -134,14 +110,8 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
         }
       })();
       proxy.stallNext(stalledRedials);
-      // The redials are the connections the proxy appended after this point. Taking them by an
-      // ordinal rather than by acceptedAt >= frozenAt keeps a redial the proxy accepted inside
-      // the freeze's own millisecond, which that comparison bins with the connections before it.
       const beforeFreeze = proxy.connections.length;
       const frozenAt = proxy.freeze();
-      // The client's own writes after the freeze, in chunks below natsd's max_payload: more than
-      // the frozen path's kernel buffers take, so they stay queued in its socket. Nothing awaits
-      // a flush of them, which cannot complete.
       const chunk = new Uint8Array(64 * 1024);
       for (let sent = 0; sent < unackedBytes; sent += chunk.length) {
         client.publish(`${subject}.unacked`, chunk);

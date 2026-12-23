@@ -1,6 +1,3 @@
-/** Where `text` stops being JSON, as `line L, column C`, or undefined when it is JSON. Worked out
- * without the parser's message, which quotes the offending token: an unquoted token or seed in an
- * envoy.json would land in the error. */
 export function jsonErrorPosition(text: string): string | undefined {
   let at = 0;
   const fail = (): never => {

@@ -268,7 +268,6 @@ test("a token file invalidated after readiness sends no NATS CONNECT; a fresh fi
     }
   }));
 
-// Keeps the existing hang guard for real socket and file operations, not for the backoff.
 const FILE_REDIAL_GUARD_MS = 15_000;
 
 test(
@@ -283,8 +282,6 @@ test(
       let stopKeeping: (() => void) | undefined;
       let stopRecording: (() => void) | undefined;
       let sleepingRedial: number | undefined;
-      // Move time only between dials. The real socket exchange and token replacement settle
-      // before the test advances the next retry.
       const whileRedialSleeps = {
         each: () => {
           if (sleepingRedial !== undefined) jest.advanceTimersToNextTimer();
