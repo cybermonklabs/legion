@@ -1010,7 +1010,10 @@ private theorem lateTailOrdinaryDrain (merge : OpaqueMerge.State) (sample : Nat)
     (lateTailState merge sample).native.drain = (readyDrainCut merge).native.drain := by
   have stages (n : Nat) : (stage merge n).state.native.drain = (readyDrainCut merge).native.drain := by
     induction n with
-    | zero => rfl
+    | zero =>
+      change (readyDrainCut merge).native.drain.afterFleet (readyDrainCut merge).fleet
+        basisLabel (rebasedCheckBasis merge).fleet = _
+      exact NativeDrain.afterFleetUnchanged (by rintro _ ⟨kind, _⟩; cases kind <;> exact ⟨rfl, rfl⟩)
     | succ k ih =>
       let p := stage merge k
       have configured : (carried p).native.limits.isSome = true := by simp [show (carried p).native.limits = some {} from p.limits]
