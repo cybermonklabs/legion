@@ -1034,11 +1034,12 @@ func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 
 // loneCRReaderRoutes read ?session first through the shared reader, ahead of the check of who may
 // write, which refuses every token on the members route 403 ADMIN_REQUIRED. A broker token holds no
-// run grant (going_grant.go:89-94), so the run's create takes a personal token alone.
+// run grant (going_grant.go:89-94), so the run's create takes a personal token alone, and its
+// broker branches are TestABrokerTokensLoneCRRunIsLeftToTheRunGrant's.
 var loneCRReaderRoutes = []loneCRActRoute{
 	{
 		name: "POST /api/v2/going-runs", via: []string{"actingPerson"}, keyed: true, personOnly: true, ordinaryStatus: http.StatusCreated,
-		personEntry: "r02-post-api-v2-going-runs-q-session-person-token", brokerEntry: "r02-post-api-v2-going-runs-q-session-broker-own-session",
+		personEntry: "r02-post-api-v2-going-runs-q-session-person-token",
 		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			return http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "Which way does run " + loneCRShortID() + " go?"}, loneCRChanged("going_runs")
 		},

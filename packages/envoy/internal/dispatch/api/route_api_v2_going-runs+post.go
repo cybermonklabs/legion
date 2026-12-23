@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:    requestBody{Kind: bodyJSON, Type: goingRunInput{}},
 		Shape:   routeShape{Status: http.StatusCreated, Response: goingrun.Run{}},
 		Scope:   scopeDeployment,
-		LoneCRs: loneCRActQueryRule,
+		LoneCRs: loneCRGoingRunCreateRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, goingWordsBlankRefusal, valuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
 			actSessionInputRefusal,

@@ -94,6 +94,52 @@ func assigneeActEntry(t *testing.T, pattern, field, branch, form string) identif
 	return entry
 }
 
+// TestABrokerTokensLoneCRRunIsLeftToTheRunGrant holds the run create's keyed rule to
+// createGoingRun's order, which refuses a credential that starts no run (goingGrantOf) before it
+// reads ?session. A broker-issued token's lone CR that trims to its own session or to nothing,
+// which the act's check alone (loneCRActQueryRule) refuses, is answered 403
+// RUN_NEEDS_PERSON_CREDENTIAL under its claimed key, as the same request sent with no key is. The
+// same lone CR sent by alice's personal token is refused 400 ACT_SESSION_INPUT with no key claimed.
+func TestABrokerTokensLoneCRRunIsLeftToTheRunGrant(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRefusalRig(t)
+	route := rig.route(t, http.MethodPost, "/api/v2/going-runs")
+	for _, form := range []struct{ name, value string }{
+		{"leading", "\r" + brokerTestSession}, {"trailing", brokerTestSession + "\r"}, {"only", "\r"},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			request := rig.step(t, http.MethodPost, "/going-runs", "")
+			request.Query = url.Values{"session": {form.value}}
+			request.As = tourCaller{Token: keyedRefusalBrokerToken, Broker: rig.broker}
+
+			probe := rig.request(t, route, request, "")
+			caller, human, err := rig.served.optionalActor(probe)
+			if err != nil {
+				t.Fatalf("resolve the broker token: %v", err)
+			}
+			probe = probe.WithContext(context.WithValue(probe.Context(), resolvedCallerKey{}, resolvedCaller{actor: caller, human: human}))
+			if loneCRActQueryRule(rig.served, probe, caller, human, nil) == nil {
+				t.Fatalf("the act's check leaves the %s form to the handler, so this case cannot tell the run grant's order from it", form.name)
+			}
+			if refusal := loneCRGoingRunCreateRule(rig.served, probe, caller, human, nil); refusal != nil {
+				t.Errorf("the run create's rule refused the %s form (%v) ahead of goingGrantOf's refusal", form.name, refusal)
+			}
+
+			key := rig.key()
+			keyed, _ := rig.sendWatched(t, route, request, key)
+			rig.requireStoredUnder(t, "the broker token's "+form.name+" run", keyed, key, http.StatusForbidden, "RUN_NEEDS_PERSON_CREDENTIAL")
+			unkeyed := rig.send(t, route, request, "")
+			if answer := keyedAnswerOf(unkeyed); unkeyed.Code != http.StatusForbidden || answer.Code != "RUN_NEEDS_PERSON_CREDENTIAL" {
+				t.Errorf("the broker token's %s run with no key answered %d %s, want 403 RUN_NEEDS_PERSON_CREDENTIAL", form.name, unkeyed.Code, unkeyed.Body.String())
+			}
+
+			request.As = tourBearer(rig.approveToken)
+			refused, work := rig.sendWatched(t, route, request, rig.key())
+			requireNewRefusal(t, "alice's personal token's "+form.name+" run", refused, work, http.StatusBadRequest, "ACT_SESSION_INPUT", []string{brokerTestSession})
+		})
+	}
+}
+
 const (
 	// keyedRefusalBrokerToken is a broker-issued token of a confirmed box sign-in, acting for
 	// alice under brokerTestSession with person and approve, whose own session a request's act may

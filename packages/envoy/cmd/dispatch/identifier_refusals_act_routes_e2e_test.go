@@ -134,7 +134,7 @@ func init() {
 		{http.MethodDelete, "/api/v2/machine-logins/{id}", nil, false, true},
 		{http.MethodDelete, "/api/v2/me/signins/{id}", nil, false, true},
 		{http.MethodPut, "/api/v2/credential-requests/{id}/state", []string{"?session|state:approved", "?session|state:denied", "?session|state:dismissed"}, false, false},
-		{http.MethodPost, "/api/v2/going-runs", nil, false, false},
+		{http.MethodPost, "/api/v2/going-runs", nil, true, false},
 		{http.MethodPut, "/api/v2/going-runs/{id}/state", nil, false, false},
 	} {
 		actRowRegisterMount(mount)

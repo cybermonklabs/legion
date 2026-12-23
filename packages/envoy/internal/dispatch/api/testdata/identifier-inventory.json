@@ -264,13 +264,13 @@
       "compat": 164,
       "reads": 360,
       "unread-at-base": 2,
-      "refusesWithoutControl": 15,
+      "refusesWithoutControl": 16,
       "testHookEntries": 6,
       "headEntries": 180,
       "warningBuildReads": 842,
       "warningBuildAbsent": 117,
       "warningBuildIgnores": 76,
-      "unreachableEntries": 8
+      "unreachableEntries": 10
     },
     "routes": {
       "row1DistinctBodyActorMounts": 145,
@@ -36227,15 +36227,15 @@
       "warningBuild": "absent",
       "warningSince": "586657507979b20b039ce598899abec88d14ff87",
       "effects": ["request_keys"],
-      "control": {"form": "trailing", "forms": ["leading", "trailing", "only"], "warningStatus": 403, "warningCode": "RUN_NEEDS_PERSON_CREDENTIAL"},
-      "noControl": "",
+      "control": null,
+      "noControl": "No broker-issued token reaches this branch's ?session read: createGoingRun refuses it 403 RUN_NEEDS_PERSON_CREDENTIAL before it reads ?session (going_run_stream.go:161-169 at 298a7f84), since goingGrantOf admits only a person at a browser or a personal token (going_grant.go:81-110) and a broker token's credential carries no TokenID (broker_token.go:505-520). The keyed layer's rule (loneCRGoingRunCreateRule) returns nil wherever goingGrantOf refuses, so a keyed request meets the same refusal under its claimed key (TestABrokerTokensLoneCRRunIsLeftToTheRunGrant).",
       "answeredBy": {},
-      "unreachable": false,
+      "unreachable": true,
       "compat": [{"form": "interior", "status": 403, "code": "RUN_NEEDS_PERSON_CREDENTIAL", "effects": [], "keyStoresAnswer": true}],
       "ordinary": {"status": 403, "code": "RUN_NEEDS_PERSON_CREDENTIAL"},
       "boundary": "going_run_stream.go createGoingRun",
       "via": ["actingPerson"],
-      "notes": "A broker-issued token holding the person scope. A CR before or after its own session, or a lone CR alone, trims to that session or to none; H refuses each 400 ACT_SESSION_INPUT. An interior CR names another session, which keeps B's answer. New route at 5866575079 (#11563), which W predates."
+      "notes": "A broker-issued token holding the person scope. B and H answer every lone-CR form 403 RUN_NEEDS_PERSON_CREDENTIAL, keyed or not, before ?session is read. New route at 5866575079 (#11563), which W predates."
     },
     {
       "id": "r02-post-api-v2-going-runs-q-session-broker-other-session",
@@ -36254,9 +36254,9 @@
       "warningSince": "586657507979b20b039ce598899abec88d14ff87",
       "effects": ["request_keys"],
       "control": null,
-      "noControl": "A broker token whose value names another session is refused 403 RUN_NEEDS_PERSON_CREDENTIAL by B for every lone-CR form, and by H alike.",
+      "noControl": "No broker-issued token reaches this branch's ?session read: createGoingRun refuses it 403 RUN_NEEDS_PERSON_CREDENTIAL before it reads ?session (going_run_stream.go:161-169 at 298a7f84), since goingGrantOf admits only a person at a browser or a personal token (going_grant.go:81-110) and a broker token's credential carries no TokenID (broker_token.go:505-520). B and H refuse every lone-CR form so, keyed or not (loneCRGoingRunCreateRule).",
       "answeredBy": {},
-      "unreachable": false,
+      "unreachable": true,
       "compat": [{"form": "leading", "status": 403, "code": "RUN_NEEDS_PERSON_CREDENTIAL", "effects": [], "keyStoresAnswer": true}, {"form": "interior", "status": 403, "code": "RUN_NEEDS_PERSON_CREDENTIAL", "effects": [], "keyStoresAnswer": true}, {"form": "trailing", "status": 403, "code": "RUN_NEEDS_PERSON_CREDENTIAL", "effects": [], "keyStoresAnswer": true}],
       "ordinary": {"status": 403},
       "boundary": "going_run_stream.go createGoingRun",

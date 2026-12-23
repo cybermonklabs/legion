@@ -388,6 +388,16 @@ func loneCRActQueryRule(_ *server, r *http.Request, caller model.Actor, _ bool, 
 	return loneCRCheckActQuery(r, caller)
 }
 
+// loneCRGoingRunCreateRule holds a run's create to the act's ?session check only where
+// createGoingRun reaches that check: after goingGrantOf, whose 403 RUN_NEEDS_PERSON_CREDENTIAL to
+// a credential that starts no run, a broker-issued token among them, is left to the handler.
+func loneCRGoingRunCreateRule(s *server, r *http.Request, caller model.Actor, _ bool, _ *keyedBody) error {
+	if _, err := s.goingGrantOf(r); err != nil {
+		return nil
+	}
+	return loneCRCheckActQuery(r, caller)
+}
+
 func loneCRV2BodyActorRule[T any](actorOf func(T) *model.Actor) loneCRRule {
 	return func(_ *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 		return loneCRCheckBodyActor(caller, human, actorOf(v2Body[T](r)))
