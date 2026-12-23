@@ -96,8 +96,9 @@ func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 // An asked turn whose end's retirement did not land (a broken connection: the retirement is owed,
 // owedWrite.retire) and whose refusal report then takes the task back ends that owed retirement:
 // the restored task is pending and unconfirmed, and once the store takes writes again the next
-// decision's repair writes it rather than retiring it, so the sweep's finding sends it again. Its
-// control, in the same test: before the report the owed retirement names the delivery.
+// decision's repair writes it rather than retiring it. The task is on the provider-error ladder
+// (providerErrorClears), so the ladder's timer sends it again. Its control, in the same test: before
+// the report the owed retirement names the delivery.
 func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T) {
 	h, _ := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
@@ -129,11 +130,20 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	}
 	h.observe(runtime.Alive)
 	h.m.Wait()
-	if p := h.store.load(h.token).Pending; p == nil || p.ID != askedDelivery.ID || !p.ConfirmedAt.IsZero() {
+	p := h.store.load(h.token).Pending
+	if p == nil || p.ID != askedDelivery.ID || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("the store holds %+v after the repair, want %s pending and unconfirmed", p, askedDelivery.ID)
 	}
+	if p.ProviderErrorRetries != 1 || p.ProviderErrorNote == "" || !h.armed(TimerPromptRetry) {
+		t.Fatalf("after the repair the restored task holds retries %d and note %q, retry armed %t; want it on the ladder with its note",
+			p.ProviderErrorRetries, p.ProviderErrorNote, h.armed(TimerPromptRetry))
+	}
+	if err := h.fireNow(TimerPromptRetry); err != nil {
+		t.Fatalf("the ladder's timer: %v", err)
+	}
+	h.m.Wait()
 	if prompts := h.prompts(); len(prompts) < 2 {
-		t.Fatalf("the daemon sent %d prompts, want the restored task sent again", len(prompts))
+		t.Fatalf("the daemon sent %d prompts, want the restored task sent again at the ladder's timer", len(prompts))
 	}
 }
 
