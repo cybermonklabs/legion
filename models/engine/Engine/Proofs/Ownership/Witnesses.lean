@@ -413,7 +413,7 @@ private def TrainDispatchHandler (event : RuleRunner.Event) : Prop :=
   | .finalization (.publish ..) | .openChoice .. | .mode .boot
   | .drain (.boot _) | .drain (.finishSwitch ..) | .drain (.abortSwitch ..)
   | .drain (.authorizeStartCancellation ..) | .drain (.cancel ..)
-  | .drain (.complete ..) | .drain (.transfer ..) | .mode (.dispose ..) => True
+  | .drain (.complete ..) | .drain (.transfer ..) | .mode (.dispose ..) | .dutyDrain .. => True
   | _ => False)
 
 private theorem idleFields (n : Nat) :
@@ -542,6 +542,9 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
       expose_names
       obtain ⟨_, _, phase⟩ := draining.2
       exact idleCannotDrain n phase
+  case dutyDrain =>
+    obtain ⟨_, _, _, _, _, phase, _⟩ := ‹RuleRunner.State.dutyDrainMayRecord _ _ _ _ _›
+    exact idleCannotDrain n phase
   case openChoice => exact idleNoSlot n _ (‹NativeChoice.idleScope _ _›).2.1
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization => contradiction
@@ -564,7 +567,7 @@ private theorem everyPlainTrainSelectorQuiet {select : RuleRunner.Event → Prop
 
 private theorem configuredTrainDispatch : DispatchService configureTrainRun := by
   unfold DispatchService DrainConclusionService DrainDispositionService
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro event handler
     exact everyPlainTrainSelectorQuiet (fun selected => Or.inl ⟨_, selected, Or.inl handler⟩)
   · intro id
@@ -605,6 +608,10 @@ private theorem configuredTrainDispatch : DispatchService configureTrainRun := b
   · intro _ _ _
     apply everyTrainSelectorQuiet
     rintro _ _ ⟨_, _, _, _, _, _, rfl⟩
+    exact Or.inr trivial
+  · intro _ _ _
+    apply everyTrainSelectorQuiet
+    rintro _ _ ⟨_, rfl, _⟩
     exact Or.inr trivial
 
 theorem configuredTrainServiceWitness :
