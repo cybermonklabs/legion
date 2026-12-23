@@ -268,6 +268,29 @@ theorem dutyBirthIsNotControlEdge {rules : Rules} (r : Runner rules) {m : Nat} {
 
 #print axioms dutyBirthIsNotControlEdge
 
+/-- The actual covered legacy conclusion certifies ownership at its
+immediate poststate, including when it is an abort to A1. -/
+theorem cutoverInstallsLegacyImmediately (r : Runner Original) {m epoch : Nat}
+    {key : EscalationKey} {res : Admission.Reservation} {limits : Limits}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool}
+    (configured : (r.state m).native.limits = some limits)
+    (cutover : CutoverConclusion r m key.issue epoch owner target abort)
+    (legacy : (if abort then owner else target) = .a1)
+    (run : CutoverRunAt (r.state (m + 1)) key (if abort then epoch + 1 else epoch) res) :
+    LegacyDeciderOwns r (m + 1) key := by
+  obtain ⟨row, found, exactKey, stamp, mode⟩ := conclusionReflectsExactRun r configured cutover run
+  have a1 := mode.trans legacy
+  have notNative : row.stepless = false := by
+    cases h : row.stepless with
+    | false => rfl
+    | true => simp [NativeDrain.issueMode, h] at a1
+  exact ⟨row, res, found, exactKey, notNative, run.2.1, run.2.2,
+    cutover.2.2.2.2.2.1.trans (congrArg OpaqueModeDrain.Phase.active legacy),
+    cutover.2.2.2.2.2.2.1.trans stamp.symm, m, Nat.lt_succ_self _, epoch, owner, target, abort,
+    cutover, legacy, stamp.symm⟩
+
+#print axioms cutoverInstallsLegacyImmediately
+
 private theorem checkedNativeDutyDrain {s t : RuleRunner.State} {p i e}
     (step : RuleRunner.Step Original s p (.drain e) t) (boundAt : e.cutoverIssue = some i) :
     Original.permitsNativeDutyDrain s i e := by
@@ -407,7 +430,7 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
 
 /-- A historical carry can supply the legacy exit only while the exact
 run, reservation and source have not returned to native ownership. -/
-theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (boot : Boots r)
+theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (b : Boundary) (boot : Boots r)
     {n fence settled old : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
     {snapshot debt : NativeDutyDrain.Debt} {limits : NativeTiming.Limits}
     (configured : (r.state settled).native.limits = some limits)
@@ -429,8 +452,8 @@ theorem historicalLegacyCarryAtExactConclusion (r : Runner Original) (boot : Boo
     (sameLegacyEra : ∀ k, settled < k → k ≤ n →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
       ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2)
-    (legacy : LegacyDeciderOwns r n key) :
-    LegacyCarriedDuty r n key duty := by
+    (legacy : LegacyDeciderOwns r n key ∨ LegacyCarriedReverseDrain r b settled n key duty res debt) :
+    LegacyCarriedDuty r b n key duty := by
   obtain ⟨final, successor⟩ := checkedResolutionWritesExactRows r configured cutover unwritten uninstalled resolution
   have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
   obtain ⟨preserved, stored, _, since, deadline⟩ :=

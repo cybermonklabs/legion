@@ -146,4 +146,47 @@ theorem exactFrozenOpenDutyGetsRecord (r : Runner Original) (boot : Boots r) (di
 #print axioms openDutyCanCarryOriginalSource
 #print axioms exactFrozenOpenDutyGetsRecord
 
+/-- The reverse compare-and-set cannot substitute a different source.
+The abort branch certifies legacy ownership; the finish branch calls
+native service for the exact returned duty. -/
+theorem reverseCarryAtExactConclusion (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {carried n fence settled old : Nat} {key : EscalationKey} {duty : DutyId}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt} {abort : Bool}
+    (afterCarry : carried < fence) (atDrain : fence < n) (beforeInstall : n ≤ settled)
+    (fenced : IssueFenceAt r key.issue old fence .a1 .a2)
+    (before : CutoverRunAt (r.state fence) key old res)
+    (during : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a1 .a2 ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1)
+    (stored : NativeDutyDrain.source (timed (r.state (carried + 1))) duty.native = some debt)
+    (sameKey : debt.key = key)
+    (stillOpen : ∀ k, n ≤ k → k ≤ settled + 1 → DutyOpen (r.state k) key duty)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) .a1 .a2 abort)
+    (after : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
+    (native : ∀ returned, abort = false →
+      NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some returned →
+      InstalledNativeDutySettlement r b (settled + 1) key duty (old + 1) res returned) :
+    LegacyCarriedReverseDrain r b carried n key duty res debt := by
+  obtain ⟨returned, installedSource, exactKey, sameSince, sameDeadline⟩ :=
+    dutySourceKeepsKeyAndClock r boot (carried + 1) (settled + 1) duty debt stored (by omega)
+  have clock (k : Nat) (later : n ≤ k) :
+      DutyClock (r.state k) duty = some (debt.since, debt.deadline) := by
+    obtain ⟨actual, found, _, since, deadline⟩ :=
+      dutySourceKeepsKeyAndClock r boot (carried + 1) k duty debt stored (by omega)
+    have clock := dutyClockReadsSource (r.state k) duty
+    rw [found, Option.map_some, since, deadline] at clock
+    exact clock.symm
+  refine ⟨fence, settled, old, abort, returned, afterCarry, atDrain, beforeInstall, fenced, before, during,
+    (fun k later upper => ⟨stillOpen k later (Nat.le_succ_of_le upper), clock k later⟩),
+    cutover, after, stillOpen (settled + 1) (Nat.le_succ_of_le beforeInstall) (Nat.le_refl _), installedSource,
+    exactKey.trans sameKey, sameSince, sameDeadline,
+    existingSourceKeepsNudge r (duty := duty) stored installedSource (by omega), ?_⟩
+  cases abort with
+  | false => exact native returned rfl installedSource
+  | true => exact cutoverInstallsLegacyImmediately r ((r.configurationIsImmutable settled).trans configured)
+      cutover rfl after
+
+#print axioms reverseCarryAtExactConclusion
+
 end Engine.V7.Contracts.Proofs.R9ADelivery

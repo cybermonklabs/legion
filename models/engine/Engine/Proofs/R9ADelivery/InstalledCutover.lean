@@ -171,7 +171,8 @@ theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundar
     {limits : Limits} (configured : (r.state 0).native.limits = some limits)
     (n : Nat) (key : EscalationKey) (id : SessionId)
     (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
-    (legacy : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1) :
+    (legacy : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1 ∨
+      IssueDrainPhase (r.state n) key.issue .a1 .a2) :
     ∃ fence settled old res, fence < settled ∧ settled < n ∧
       IssueFenceAt r key.issue old fence .a2 .a1 ∧ CutoverRunAt (r.state fence) key old res ∧
       (∀ k, fence < k → k ≤ settled →
@@ -191,7 +192,9 @@ theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundar
     by_cases atEnd : k = n
     · subst k
       intro bad
-      cases legacy.symm.trans bad
+      rcases legacy with owned | reversing
+      · cases owned.symm.trans bad
+      · cases reversing.symm.trans bad
     · exact last k later (by omega)
   have remains := currentBetweenExactCuts r launch n key launchCurrent current
   have held := admittedReservationThroughCurrentInterval r boot launch n key res
@@ -232,7 +235,9 @@ theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundar
     intro missing
     have stay := drainStaysUntilExactConclusion r configured (fence + 1) n key.issue (old + 1)
       (by omega) draining advanced (fun j lower upper gen picked => missing ⟨j, lower, upper, gen, picked⟩)
-    exact OpaqueModeDrain.Phase.noConfusion (stay.1.symm.trans legacy)
+    rcases legacy with active | reversing
+    · exact OpaqueModeDrain.Phase.noConfusion (stay.1.symm.trans active)
+    · exact OpaqueModeDrain.Phase.noConfusion (stay.1.symm.trans reversing)
   obtain ⟨settled, later, beforeEnd, ⟨gen, picked⟩, first⟩ :=
     firstConclusionInInterval r key.issue (fence + 1) n existsExit
   have window (k : Nat) (lower : fence < k) (upper : k ≤ settled) :=
@@ -286,9 +291,9 @@ theorem historicalCarryFromLastNativeHandoff (r : Runner Original) (b : Boundary
       DutyOpen (r.state settled) key duty ∧ ¬ IssueReplaced r settled key ∧
       (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
       (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
-    LegacyCarriedDuty r n key duty := by
+    LegacyCarriedDuty r b n key duty := by
   obtain ⟨fence, settled, old, res, ordered, earlier, fenced, before, draining, cutover, _, sameLegacyEra⟩ :=
-    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current legacyMode
+    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current (Or.inl legacyMode)
   obtain ⟨wasCurrent, wasOpen, openAtExit, sameRun, unwritten, uninstalled⟩ :=
     atPastSwitch fence settled old ordered earlier fenced cutover
   have thisFence : DutyFenceAt r key.issue old fence := ⟨fenced.1, fenced.2.1, .a1, fenced.2.2⟩
@@ -305,11 +310,11 @@ theorem historicalCarryFromLastNativeHandoff (r : Runner Original) (b : Boundary
     resolution, source, exactKey, since, deadline, nudge⟩ :=
     coveredOpenDutyHasExactCarry r boot configured thisFence ordered frame snapshotKey cutover unwritten openAtExit sameRun
   have legacy := (runningArchitectHasLegacyDecider r b boot configured n key id running current legacyMode).1
-  exact historicalLegacyCarryAtExactConclusion r boot (cfg settled) ordered earlier fenced before captured
+  exact historicalLegacyCarryAtExactConclusion r b boot (cfg settled) ordered earlier fenced before captured
     snapshotKey (exactKey.trans (plannedKey.symm.trans snapshotKey))
     (since.trans plannedSince.symm) (deadline.trans plannedDeadline.symm)
     (fun stamp h => nudge stamp (plannedNudge stamp h)) draining cutover unwritten uninstalled
-    resolution source sameLegacyEra legacy
+    resolution source sameLegacyEra (Or.inl legacy)
 
 #print axioms historicalCarryFromLastNativeHandoff
 
@@ -335,7 +340,7 @@ theorem historicalLateSourceFromLastNativeHandoff (r : Runner Original) (b : Bou
       (r.state k).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
     LegacyDutySource r n key duty := by
   obtain ⟨fence, settled, old, res, ordered, earlier, fenced, before, draining, cutover, installed, sameLegacyEra⟩ :=
-    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current legacyMode
+    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current (Or.inl legacyMode)
   have ⟨lower, upper⟩ := bracket fence settled old ordered earlier fenced cutover
     (fun k lo hi => (sameLegacyEra k lo hi).2.2)
   have notControl := dutyBirthIsNotControlEdge r missing born
