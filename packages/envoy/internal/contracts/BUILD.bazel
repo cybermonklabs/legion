@@ -7,6 +7,7 @@ go_library(
         "ci_ok.go",
         "ci_repair.go",
         "dedupe.go",
+        "dispatch_child_event.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "generated.go",
