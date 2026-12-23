@@ -310,19 +310,6 @@ func mTaken(start State, r Report) State {
 	})
 }
 
-// fenced is task a of LEG-7 at testing whose pull request, at head h2, records the merge forward mf.
-func fenced(mf MergeForward) State {
-	return with(atTesting(), func(s *State) {
-		s.PullRequest.Number, s.PullRequest.Task, s.PullRequest.MergeForward = 12, "a", mf
-	})
-}
-
-// landed is the record's ask of h1, whose merge of main forward landed at h2.
-var landed = MergeForward{Head: "h1", Base: "main", Landed: "h2"}
-
-// asked is the record's ask of h2, not landed, after the merge of h1 forward landed at h2.
-var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}
-
 func attestSequences() []sequence {
 	// retryWords is #11618's retry instructions spelled out, so these sequences pin the text that
 	// the package's staleReadRemedy holds.
@@ -502,22 +489,7 @@ func attestSequences() []sequence {
 		stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
 	}
 
-	defaultWords := "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
-		"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, " +
-		"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing"
-	atH1 := testerReport(func(r *Report) { r.Key, r.Commit = "tester-h1", "h1" })
-	noHead := testerReport(func(r *Report) { r.Key, r.Commit = "tester-no-head", "" })
-	ownAgent := with(fenced(asked), func(s *State) {
-		s.Tasks[0].Line[2].Claim = cImplementer
-		s.Runs[2].Claim = cImplementer
-	})
-	ownReport := testerReport(func(r *Report) { r.Key, r.Commit, r.Claim = "tester-own", "h1", cImplementer })
-	reviewerFenced := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-		s.PullRequest.Number, s.PullRequest.Task, s.PullRequest.MergeForward = 12, "a", landed
-	})
-	reviewerH1 := reviewerReport()
-	reviewerH1.Key, reviewerH1.Commit = "reviewer-h1", "h1"
-	leftFenced := with(fenced(landed), func(s *State) {
+	leftReviewer := with(atTesting(), func(s *State) {
 		s.Tasks[0].At = 2
 		back := run(2, Implementer, cImplementer, 2)
 		back.MovedBack = true
@@ -527,11 +499,6 @@ func attestSequences() []sequence {
 	})
 	leftH1 := reviewerReport()
 	leftH1.Commit = "h1"
-
-	// mergedLanded is fenced(landed) once the pull request merged with its task still at testing, a
-	// merge outside merging: the record keeps the landed merge forward, so rule 14a still fences.
-	mergedLanded := with(fenced(landed), func(s *State) { s.PullRequest.State = PullRequestMerged })
-
 	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
 	// d is a direct need c's join reads, and no input c attests.
 	needsUnimplemented := func(s *State) {
@@ -590,49 +557,7 @@ func attestSequences() []sequence {
 	}
 
 	return []sequence{
-		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, atH1), spent(fenced(landed), 1, atH1),
-			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
-			"a completion at the head a landed merge forward replaced is refused and spent",
-			"rule 14a removed: the fence passes every completion"),
-		named(sequence{start: mergedLanded, steps: []step{{NewReport(200, atH1), spent(mergedLanded, 1, atH1),
-			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
-			"a completion at the head a landed merge forward replaced is refused once the pull request merged",
-			"rule 14a reads the merge forward of an open pull request alone"),
-		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, noHead), spent(fenced(landed), 1, noHead),
-			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 names no head, so it says nothing about which head its work judged, and a merge of main forward landed at head h2. "+
-				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, "+
-				"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing")}}}},
-			"a completion that names no head once a merge forward landed is refused",
-			"the fence passes a completion that names no head"),
-		named(sequence{start: fenced(asked), steps: []step{{NewReport(200, atH1), spent(fenced(asked), 1, atH1),
-			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. "+
-				"Pull request #12 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. "+
-				"Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, "+
-				"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing")}}}},
-			"a held worker's completion at a replaced head is told to wait for the open merge forward to land",
-			"the record's open ask holds no worker (heldWorker answers none)"),
-		named(sequence{start: ownAgent, steps: []step{{NewReport(200, ownReport), spent(ownAgent, 1, ownReport),
-			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. "+
-				"Pull request #12 stands at head h2 now, and the merge of main forward onto head h2 is asked of you, as the implementer, and has not landed: the merge is yours to make. "+
-				"Merge main forward and push it, do the phase's work at the head that merge leaves, "+
-				"then complete again with this phase's test report, its `head` set to that head; this completion changed nothing")}}}},
-			"a completion of an agent that also works the asked role's step is told the merge is its own",
-			"oneAgent never finds the two roles' workers one claim, so the agent is told to wait"),
-		named(sequence{start: reviewerFenced, steps: []step{{NewReport(200, reviewerH1), spent(reviewerFenced, 1, reviewerH1),
-			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the reviewer's completion of phase reviewing of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. "+
-				"Pull request #12 stands at head h2. Your verdict must name the recorded launch head in `LEGION_REVIEW_HEAD`. "+
-				"If that is not head h2, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR` before a merge or relaunch. "+
-				"Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic. "+
-				"If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch. "+
-				"Then end this turn with no review: the daemon starts your process again at head h2. "+
-				"A kept session does not preserve uncommitted files. "+
-				"At recorded head h2, use ordinary tools to check the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"` "+
-				"and the merge with `git show --remerge-diff h2` and `git diff h1 h2`. "+
-				"Name the recorded base, head and range, and distinguish recorded reads from edited builds, tests and debugging. "+
-				"Record the source commit and local edits for each run, then complete again with this phase's review report, its `head` set to that head. This completion changed nothing")}}}},
-			"a reviewer's completion at a replaced head is told to save its work and review the recorded head",
-			"the reviewer is answered the words of any other role"),
-		named(sequence{start: leftFenced, steps: []step{{NewReport(200, leftH1), with(leftFenced, func(s *State) {
+		named(sequence{start: leftReviewer, steps: []step{{NewReport(200, leftH1), with(leftReviewer, func(s *State) {
 			s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 			row := reviewedRow("", "")
 			row.Commit = "h1"
@@ -640,8 +565,8 @@ func attestSequences() []sequence {
 			s.MovedAt = 200
 			s.LastEffect = 1
 		}), []Effect{{ID: 1, Kind: EffectReportStep, Step: StepRecord{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-review"}}}}}},
-			"a completion of a phase the task left, at a replaced head, is recorded",
-			"the fence judges a completion that is not current"),
+			"a completion of a phase the task left is recorded even at an older head",
+			"a report from a previous phase is refused because it names an older head"),
 
 		named(refusedC("FAILED_TASKS_REQUIRED", "task c reads implementation tasks [a b]; its failure must identify every failed input with failedTasks. Nothing was recorded.",
 			none, cReport(cFail)),
@@ -890,59 +815,6 @@ func attestSequences() []sequence {
 					Reason: "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."}},
 			}}},
 		},
-	}
-}
-
-// Rule 14a's fence takes the review policy from the type of the step the task stands at, so a
-// custom review role is told the review role's restart as the reviewer is (restated from main's
-// engine test TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy, whose engine function the
-// core replaces). A critic standing at a step of type review and a checker standing at a step of
-// type testing each complete at the head the landed merge forward replaced: both are refused,
-// naming the role, the phase, the replaced head, the landed head and the pull request's head, with
-// no wait for an open merge and no merge of their own; only the critic is told that the daemon
-// starts its process again at the new head, and the checker is told to work at that head now. A
-// completion at the new head is not fenced. Its control: the words choosing the review text by the
-// role Reviewer alone, under which the critic is told the checker's words.
-func TestAMergedForwardRefusalUsesTheStepsReviewType(t *testing.T) {
-	t.Parallel()
-	const restart = "the daemon starts your process again at head h2"
-	for _, tc := range []struct {
-		role, typ string
-		reviews   bool
-	}{
-		{role: "critic", typ: TypeReview, reviews: true},
-		{role: "checker", typ: TypeTesting},
-	} {
-		task := Task{ID: "a", Line: []LineStep{{Phase: StepPhase, Role: tc.role, Type: tc.typ}}, At: 1, State: TaskRunning}
-		s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
-			MergeForward: MergeForward{Head: "h1", Base: "main", Phase: StepPhase, Landed: "h2"}}}
-		words, fenced := mergedForwardRefusal(s, task, Report{Role: tc.role, Commit: "h1"}, StepPhase, true)
-		if !fenced || !strings.Contains(words, "is at head h1, and a merge of main forward replaced that head with head h2") ||
-			strings.Contains(words, "Wait for the daemon's message") || strings.Contains(words, "the merge is yours to make") {
-			t.Errorf("%s's completion at the replaced head = %q, fenced %t; want a refusal naming h1 replaced by h2, with no wait and no merge of its own",
-				tc.role, words, fenced)
-		}
-		if got := strings.Contains(words, restart); got != tc.reviews {
-			t.Errorf("%s at a step of type %s is told the review restart (%q) = %t, want %t: %q", tc.role, tc.typ, restart, got, tc.reviews, words)
-		}
-		if words, fenced := mergedForwardRefusal(s, task, Report{Role: tc.role, Commit: "h2"}, StepPhase, true); fenced || words != "" {
-			t.Errorf("%s's completion at the new head = %q, fenced %t; want no fence", tc.role, words, fenced)
-		}
-	}
-}
-
-func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
-	t.Parallel()
-	task := Task{ID: "a", Line: []LineStep{{Phase: Planning, Role: Planner, Type: TypePlanning}}, At: 1, State: TaskRunning}
-	s := State{Issue: issueKey, Tasks: []Task{task}, PullRequest: PullRequest{State: PullRequestOpen, Number: 42, Head: "h2", Task: "a",
-		MergeForward: MergeForward{Head: "h2", Base: "main", Phase: Reviewing, Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}}}
-	words, fenced := mergedForwardRefusal(s, task, Report{Role: Planner, Commit: "h1"}, Planning, true)
-	const want = "the planner's completion of phase planning of LEG-7 is at head h1, and a merge of main forward replaced that head with head h2. " +
-		"Pull request #42 stands at head h2 now, and the merge of main forward onto head h2 is asked and has not landed. " +
-		"Wait for the daemon's message that this merge landed, do the phase's work at the new head that message names, " +
-		"then complete again with this phase's plan report, its `head` set to that head; this completion changed nothing"
-	if !fenced || words != want {
-		t.Errorf("the planner's completion at h1 = %q, fenced %t; want it told to wait for the open merge of main onto h2:\n%q", words, fenced, want)
 	}
 }
 

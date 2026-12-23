@@ -451,65 +451,36 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 	}
 }
 
-// FillIdleClaims gives each of claims, the claims of the pod of the issue keyed key as the idle
-// view reads them (pods.IdleView), what the record holds of its role while the issue stands where
-// standing says (the read of its pod, pods.StepStanding, whose phase is the copy the workflow's one
-// writer keeps), with the running steps that read gives (IssueStanding): the entry its role stands
-// on and whether the row of that entry's step records a completion, for a phase worker the entry
-// of its run now and that run's step's row (RoleEntryRun, RoleRowNowRun, over Store.EntryRuns) and
-// for the architect its own row (ArchitectRow), zero and false where the role holds none; whether
-// a merge forward of the pull request of the claim's task holds the role, the one the claim's run
-// names, an ended run's too (PullRequestOfRunIn), and for a claim that runs none, the pull request
-// of the issue's task that merges (MergeForwardHolds, whose worker at step is the role of the open
-// run of the pull request's task there); and whether the pull request of the task that merges is
-// merged while the issue stands in merging (MergedInMerging): the merge of an issue is the work of
-// the task that merges, and a merged pull request of another of its tasks finishes no merging,
-// nor does a pull request of that task's branch the merger's run does not name. Those are the
-// facts the idle release's reminder hold reads beside each claim (workflow's IdleRelease, through
-// PhaseOwed), and the ones a backstop's writer reads of the one claim it would arm a backstop for
-// (internal/daemon's getsBackstop). It reads them through tx, the caller's own transaction: the
-// issue's phases rows, its entry runs (Store.EntryRuns), its open runs (Store.OpenRuns), the rows
-// of its tasks' pull requests (Store.TaskPullRequestRows), and the row of the pull request of its
-// task that merges alone, the one that task's run names where its place has one and, before it
-// has, the one the record ranks for the merge (Store.MergeRunPullRequestRow), as workflow's
-// PhaseFinished judges it. Whether a declared wait stands (WaitStanding) it judges with
-// WaitEndCause on the issue's complete record (Store.Issue), read once and only when a run
-// declares an open wait. The pod view carries neither the issue's tree nor its status, which that
-// rule reads. The store's idle view calls this through the reader the daemon supplies
-// (store.IdleRecords), since that package cannot import this one.
+// FillIdleClaims reads each claim's entry, recorded completion and declared wait from its own
+// run, or the architect's row for its entry and completion. In merging it reads whether the
+// merging task's pull request has merged. Once a run names a pull request, another pull request
+// on the same branch does not finish that run's work.
 func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-	issue := IssueStanding(key, standing)
-	issue.Generation = generation
-	return FillIdleClaimsAt(ctx, store, tx, issue, standing.Phase, claims)
+	return FillIdleClaimsAt(ctx, store, tx, key, generation, standing.Phase, claims)
 }
 
-// FillIdleClaimsAt is FillIdleClaims for a caller that holds the issue's running steps already
-// (issue's Key and Running, which MergeForwardHolds reads) and the phase at it stands at, the copy
-// the workflow's one writer keeps, rather than a read of its pod: a backstop's writer
-// (internal/daemon's getsBackstop). It reads nothing of issue's Phase or Hold. Declared waits are
-// judged on the issue's own record, read through tx, not on a partial issue built from its pod.
-func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, at phase.Phase, claims []pods.IdleClaim) error {
-	rows, err := store.Phases(ctx, tx, issue.Key)
+// FillIdleClaimsAt takes the phase directly for callers that are not reading a pod view.
+func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, at phase.Phase, claims []pods.IdleClaim) error {
+	rows, err := store.Phases(ctx, tx, key)
 	if err != nil {
 		return err
 	}
-	entries, err := store.EntryRuns(ctx, tx, []string{issue.Key})
+	entries, err := store.EntryRuns(ctx, tx, []string{key})
 	if err != nil {
 		return err
 	}
-	open, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+	open, err := store.OpenRuns(ctx, tx, []string{key})
 	if err != nil {
 		return err
 	}
-	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return err
+	var merged bool
+	if at == phase.Merging {
+		merge, err := store.MergeRunPullRequestRow(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		merged = MergedInMerging(merge, at)
 	}
-	merge, err := store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	merged := MergedInMerging(merge, at)
 	var waitIssue *Issue
 	waitIssueRead := false
 	for i := range claims {
@@ -518,7 +489,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 		claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = "", "", ""
 		claims[i].WaitStanding = false
 		for _, candidate := range open {
-			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == issue.Generation {
+			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == generation {
 				run, found = candidate, true
 				if current, ok := run.Phase(); ok {
 					claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = run.Ref.Task().String(), run.Role, current
@@ -536,7 +507,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 		}
 		if found && run.Wait != nil && run.Wait.EndedAt == nil {
 			if !waitIssueRead {
-				waitIssue, err = store.Issue(ctx, tx, issue.Key)
+				waitIssue, err = store.Issue(ctx, tx, key)
 				if err != nil {
 					return err
 				}
@@ -550,21 +521,13 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 				claims[i].WaitStanding = cause == ""
 			}
 		}
-		heldAt, pr := at, merge
 		if claims[i].Role == claim.RoleArchitect {
 			row := ArchitectRow(rows)
 			claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
 		} else if found {
 			row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
 			claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, row.Completed()
-			if phaseAt, ok := run.Phase(); ok {
-				heldAt = phaseAt
-			}
-			// The task's pull request the claim's run names, an ended run's too: a later row of
-			// the same branch is no run's own.
-			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil

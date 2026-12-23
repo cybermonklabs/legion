@@ -542,7 +542,7 @@ func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEn
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
 // claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
-// names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
+// names a claim beside its role (HookPrompt and intake's ClaimReady,
 // ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
 //
 // An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses

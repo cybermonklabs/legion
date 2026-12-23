@@ -351,11 +351,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 	})
 }
 
-// A row of each kind that names a pull request by its number, as the release before this one
-// wrote it, carries no repository: that release read each in its issue's repository. Such a row
-// still decodes, and it names the issue's repository (D8 of dispatch://INFRA-5910): a merge-queue
-// read, a merge-queue removal, a conflict's second read and a merge forward's message. A row of
-// this release names the repository it carries, in another repository than the issue's too.
+// A queued read or removal with no repository uses the issue's repository.
 func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
 	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
 	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
@@ -366,8 +362,6 @@ func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
 		{OutboxKindMergeQueueRead, `{"number":42,"head":"c0de"}`},
 		{OutboxKindMergeQueueRemoval, `{"number":42,"head":"c0de","unread":true}`},
 		{OutboxKindConflictConfirm, `{"number":42,"head":"c0de","firstReadAt":"` + firstRead.Format(time.RFC3339) + `"}`},
-		{OutboxKindMergeForward, `{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"implementing","pullRequest":42,"why":"` +
-			string(ConflictCheckNotGreen) + `"}`},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			for _, tc := range []struct {

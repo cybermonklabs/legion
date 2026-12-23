@@ -1227,18 +1227,7 @@ type ControllerTick struct {
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
-// EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
-// fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
-// tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
-// the entry its phases row names that entry's work (admit.operation.convergeEntries).
-// Workflow also ends a deferred technical review's wait after its deadline.
-//
-// It carries nothing, because the difference it closes is one the record already holds and the
-// handler reads the whole project. What it is for is the running: an admission pass runs on the
-// facts its rule names (admit.Admission.Apply), and a daemon with none arriving — a quiet
-// project, a transition whose own start row the outbox fenced out — would otherwise leave a role
-// behind its entry until something else happened. Going through ApplyFact takes the one lock
-// every fact takes, so the sweep reads no record a transition is in the middle of writing.
+// EntrySweep lets admission send overdue phase entries even when the project receives no events.
 type EntrySweep struct{}
 
 func (EntrySweep) namedIssue() (string, bool) { return "", false }
@@ -1561,15 +1550,6 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // has since changed. A fact minted by anything that did not read GitHub - every test that states
 // a verdict rather than reading one - leaves it zero, and the engine then writes no stamp, erases
 // none and drops nothing for it.
-//
-// Rules is what the daemon read of the base branch's rules for its required status checks
-// (record.BaseRules), which a confirmed conflict is decided on (workflow's mergeability,
-// classify.ConflictNeedsMerge). It is set only on a read whose Mergeable is
-// record.MergeabilityConflicting, since a head that merges cleanly needs no decision of that kind,
-// and nil on every other read; the reader that fills it is the daemon's, which reads the base's
-// rulesets and its classic protection beside the pull request. A CONFLICTING read that carries
-// none is a read whose rules the daemon does not know, and it is decided as rules it could not
-// read are.
 type PullRequestMergeability struct {
 	Repo       string
 	Number     int
@@ -1582,7 +1562,6 @@ type PullRequestMergeability struct {
 	ReviewsRequested *int
 	HeadChecks       record.HeadChecks
 	ReadAt           time.Time
-	Rules            *record.BaseRules
 }
 
 func (PullRequestMergeability) namedIssue() (string, bool) { return "", false }

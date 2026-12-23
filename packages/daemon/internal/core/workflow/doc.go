@@ -54,13 +54,7 @@
 //     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,
 //     whether it merged into another issue's branch or a join branch (merged_into_issue_base),
 //     which is no merge of the issue; WorkingCopy, the working copy a jj command of a remedy names
-//     for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the
-//     record's ask that a role
-//     merge Base forward onto Head (record.PullRequest.MergeForward), which the merge-forward fence
-//     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
-//     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
-//     (each merge forward of the same stretch of work that landed before it, oldest first) and
-//     Withdrawn. A MergeForward whose Head is "" is no ask.
+//     for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch).
 //   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
@@ -80,11 +74,10 @@
 //     JoinUnqueued, for a running task whose step waits for its join, that no task_branch row of
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
-//     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
-//     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch or a join branch, which is no merge of the
-//     task's work (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records
-//     the merge);
+//     PullState and PullHead, the state and head of the pull request of its own branch;
+//     PullMergedIntoIssueBase, that the pull request merged into another issue's branch or a join
+//     branch, which is no merge of the task's work (record.PullRequest.MergedIntoIssueBase, which
+//     the engine decides when it records the merge);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
 //     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
 //     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
@@ -178,9 +171,8 @@
 //   - A ReviewDecision (phases review_decision; a pull request's review_decision; none is the zero
 //     value): State "approved", "changes_requested" or "" none, the Head it was given at, its Body,
 //     Person (a person's approval), Refused (why a review that would have decided it was set
-//     aside), Deferred (the stuck notice a technical handoff defers: pull request, head, and the
-//     handoff record and version that deferred it), and ToldHead, ToldState and Told, the head and
-//     findings a stuck merge state was told for.
+//     aside), and ToldHead, ToldState and Told, the head and findings a stuck merge state was told
+//     for.
 //   - Each row's ReviewedHead and Reviews, by Claim: the head each claim's review read at the place
 //     and the entry it read it on (phases reviewed_head and reviews).
 //
@@ -315,9 +307,8 @@
 //     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
 //     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
 //     start would give, composed from Owe as owe_task's is and undecorated, that start's pull request
-//     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
-//     pod's backstops where the issue stands in awaiting_children; and the drop of the merge forward
-//     on the task's pull requests, telling the role it was asked of where it was the open ask.
+//     and the fact's re-admission; the issue's status where its tasks then put it; and the cancel
+//     of the pod's backstops where the issue stands in awaiting_children.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
 //   - round: asks for the obligation of a review round that answered nothing, sending nothing at
@@ -340,9 +331,6 @@
 //     held start's wait ended in "started" when its agent became free and its entry was raised.
 //   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
 //     TaskWithdrawn, NoLongerWanted and RunEnd.
-//   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
-//     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
-//     technical review waits for.
 //   - late_review: Late carries a report, its Record among it, to the worker of the input's last
 //     implementation step. ReworkHead is the input's passed head under rework, and ReworkPlace is
 //     that step's place. Together they attach the report to the task text sent for that rework. A
@@ -378,20 +366,19 @@
 //   - take_merge: the runner takes, at T's move into merging, the merge GitHub already made of
 //     Merge, T's own pull request (Repo, Number: its PullRepo and PullNumber), as the issue's own:
 //     the merge step's record written whole on Step (Task, Place, Role and Claim of the merge), and
-//     what the engine's take of the
-//     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
-//     stored wait, the merge forward cleared, the row that writes close-wait.md and the first read
-//     of the checks). It opens no wait.
+//     what the engine's take of the merge writes beside the move into verifying (its merge snapshot,
+//     the change it ends, the stored wait, the row that writes close-wait.md and the first read of
+//     the checks). It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
 // retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a round stuck on a merge state messages the reviewer, then tells the owner); then
-// end_step; then rate_retro; then read_merge_state; then the answer to the
-// caller, where there is one. A report that is not current emits, after its closes, its judge_close,
-// then its report_step, and a late review its late_review effects. On an attesting plan the merge's
-// gate tells input heads and asks reads before the moots of the move it gates, a return of the inputs
+// end_step; then rate_retro; then the answer to the caller, where there is one. A report that is
+// not current emits, after its closes, its judge_close, then its report_step, and a late review
+// its late_review effects. On an attesting plan the merge's gate tells input heads and asks reads
+// before the moots of the move it gates, a return of the inputs
 // tells their failed heads before it enters them and an input's round after the input's owe, and
 // the settle of the attestations emits its effects last (a step that answers the caller settles
 // nothing). A Settle emits the attestation settle's effects first; then, for each run it ends, in
@@ -534,20 +521,10 @@
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
 //     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
 //     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
-//  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
-//     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
+//  14. Attestation and late review read attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
 //     last implementing place, since a step before it reads no implementation of T yet; else each
 //     task that implements whose work T reads, through each need that implements nothing.
-//     a. current, reported is planning, testing, reviewing, step or retro, PullRequest holds a
-//     merge forward, and r.Commit is not PullRequest.Head: where a merge forward of the record's
-//     stretch of work (its ask, else the newest that landed before it) replaced r.Commit, or where
-//     r.Commit is "" and one landed, refuse 409 HANDOFF_HEAD_MERGED_FORWARD; spent. Its words tell
-//     r.Role to work at the head the pull request stands at now, unless the record's ask still owes
-//     its merge and its hold reaches r.Role (the worker of PullRequest.Task at reported, where that
-//     is neither the role asked nor the architect nor an implementer): then to wait for the merge
-//     to land, or, where T's worker of r.Role is also its worker of the role asked, to make that
-//     merge itself.
 //     b. r is a late review where it is the first report of the reviewer's run whose request for
 //     changes already returned T's inputs: current, Attests, T implements nothing, entry is the
 //     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that
@@ -635,12 +612,6 @@
 //     testing and step move on at pass and return at fail;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
-//     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
-//     is open at its ConflictingHead, row now names a Record and its Commit is the PullRequest's
-//     Head, row's Decision has no State, and no merge forward is owed for that head: row's Decision
-//     takes Deferred (the PullRequest's Repo, Number and Head, and row's Record and Version), the
-//     round tells no review-stuck notice for it, and the step ends with read_merge_state of the
-//     pull request.
 //     Current at step, before the task moves, if entry is of r's Role, was given, matches r.Entry
 //     and kept the type review, a commit spelled as a head (forty lower-case hexadecimal
 //     characters) goes into Reviews under entry's Claim and Entry, replacing that claim's review,
@@ -951,12 +922,9 @@
 // unless the decision it is stuck on (the row's, or the linked pull request's) was told the same
 // finding at that head, role_message to the reviewer's claim where the issue's key is an issue
 // key, the decision marked told (ToldHead, ToldState, Told gains the finding), and notice
-// (review-stuck) to Owner; stuck otherwise, nothing where the round is undecided on a pull request
-// whose stuck notice the row's Deferred defers (that pull request, open at that head, and the row's
-// Record and Version), where the row completed with no decision at a conflicting head whose merge
-// forward is owed, or where found was stuck the same way at the same head; a Deferred of anything
-// else is dropped first, with the decision where it held no State and no Refused; else notice
-// (review-stuck) to Owner, with the reviewer's role topic where the issue's key is an issue key.
+// (review-stuck) to Owner; stuck otherwise, nothing where found was stuck the same way at the same
+// head, else notice (review-stuck) to Owner, with the reviewer's role topic where the issue's key
+// is an issue key.
 // Open moves nothing.
 // Every settle of the round that moves nothing (a rejection that returns nothing, an approval its
 // attestation does not let move, a stuck round whether told or not, an open round) then asks for the
@@ -1022,10 +990,9 @@
 //
 // # What this step leaves to others
 //
-// The end of a deferred technical read (the merge-state read that decides it, or the entry sweep at
-// its deadline), the return of a parent out of its wait on its children, the release of a parent
-// held before its retro at the admission pass, what the engine's settle of a fact decides of the
-// tree's other issues (the end of their runs at a linger, their joins and the release of the held
-// parents above the issue), and the judge of a merged issue's close, which judge_close asks for,
+// The return of a parent out of its wait on its children, the release of a parent held before its
+// retro at the admission pass, what the engine's settle of a fact decides of the tree's other issues
+// (the end of their runs at a linger, their joins and the release of the held parents above the
+// issue), and the judge of a merged issue's close, which judge_close asks for,
 // are not decided here.
 package workflow

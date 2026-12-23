@@ -2,9 +2,7 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +144,65 @@ func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
 	}
 }
 
+func TestARealConflictIsTheMergersWorkWithoutAMergeForwardAsk(t *testing.T) {
+	t.Parallel()
+	const issue, repo, number = "LEGION-208", "sjawhar/legion", 42
+	pool := migratedPool(t)
+	seedMergeStateRound(t, pool, record.MergeStateUnknown)
+	engine := testEngine(config.DesignGateOff, nil)
+	apply := applyFacts(t, pool, engine)
+	conflict := intake.PullRequestMergeability{Repo: repo, Number: number, HeadSHA: headOne, Base: "main",
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: time.Now()}
+	mustSpend(t, "first conflict read", apply("first-conflict", conflict))
+	conflict.ReadAt = conflict.ReadAt.Add(time.Minute)
+	mustSpend(t, "confirm the conflict", apply("confirmed-conflict", conflict))
+	if pr := recordedPR(t, pool, issue); pr.ConflictingHead != headOne {
+		t.Fatalf("confirmed conflict = %q; want %q", pr.ConflictingHead, headOne)
+	}
+	mustSpend(t, "approve the author changes", apply("approve", intake.PullRequestReview{
+		Repo: repo, Number: number, HeadSHA: headOne, State: "approved", CommitID: headOne,
+		Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),
+	}))
+	mustSpend(t, "review completion", complete(t, pool, engine, "complete", intake.HandoffComplete{
+		Generation: 1, Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1,
+	}))
+	assertPhase(t, pool, phase.Accepting)
+	mustSpend(t, "sign-off", apply("sign-off", rootsSignOff(t, pool, engine, issue)))
+	mustSpend(t, "retro completion", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
+		Issue: issue, Generation: 1, Role: claim.RoleImplementer,
+		Claim: claim.Token(treeRoleToken(t, issue, claim.RoleImplementer)), Summary: "retro done", Commit: headOne,
+	}))
+	assertPhase(t, pool, phase.Merging)
+	if task := lastStart(t, pool, issue, claim.RoleMerger); !strings.Contains(task, repo+"#42") {
+		t.Fatalf("merger task = %q; want the conflicting pull request", task)
+	}
+	if pr := recordedPR(t, pool, issue); pr.State != record.PullRequestOpen || pr.ConflictingHead != headOne {
+		t.Fatalf("before the merger updates the branch, pull request = %s with conflict %q; want open and still conflicting",
+			pr.State, pr.ConflictingHead)
+	}
+	var queued int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'merge_forward'`, issue).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Errorf("%d merge-forward messages queued; the merger's ordinary task owns the conflict", queued)
+	}
+	mustSpend(t, "the merger resolves the conflict", apply("sync", intake.PullRequestSynchronized{
+		Repo: repo, Number: number, HeadSHA: headTwo, Before: headOne, Base: "main",
+	}))
+	mustSpend(t, "confirm the new head is mergeable", apply("now-mergeable", intake.PullRequestMergeability{
+		Repo: repo, Number: number, HeadSHA: headTwo, Base: "main",
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+	}))
+	mustSpend(t, "GitHub merges the pull request", apply("merged", intake.PullRequestMerged{
+		Repo: repo, Number: number, HeadSHA: headTwo, MergeSHA: headThree, Base: "main",
+	}))
+	if pr := recordedPR(t, pool, issue); pr.State != record.PullRequestMerged || pr.HeadSHA != headTwo {
+		t.Fatalf("pull request = %s at %s; want GitHub's merge of the fixed head", pr.State, pr.HeadSHA)
+	}
+}
+
 func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -154,16 +211,11 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		conflictCommit = "cccccccccccccccccccccccccccccccccccccccc"
 		newestHead     = "3333333333333333333333333333333333333333"
 	)
-	landed := record.MergeForwardMessage{
-		Role: claim.RoleMerger, Step: record.MergeForwardLanded,
-		Head: conflictHead, Landed: forwardHead, Base: "main",
-		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext,
-	}
 	seedApproved := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		seedPhase(t, pool, record.PhaseRow{
 			Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
+			Claim: reviewClaim, Entry: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: approvedHead},
 		})
 	}
@@ -215,112 +267,78 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		},
 	}
 
-	for _, tc := range []struct {
-		name   string
-		seed   func(t *testing.T) *pgxpool.Pool
-		before []record.OutboxPayload
-		asks   bool
-	}{
-		{
-			name: "a new head after the merger's asked merge forward",
-			seed: func(t *testing.T) *pgxpool.Pool {
-				pool := mergerAskedInMerging(t, "")
-				seedApproved(t, pool)
-				return pool
-			},
-			before: []record.OutboxPayload{landed},
-			asks:   true,
-		},
-		{
-			name: "a new head with no ask",
-			seed: func(t *testing.T) *pgxpool.Pool {
-				pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-				seedApproved(t, pool)
-				return pool
-			},
-			asks: false,
-		},
-	} {
-		for _, outcome := range outcomes {
-			t.Run(fmt.Sprintf("%s/%s", tc.name, outcome.name), func(t *testing.T) {
-				t.Parallel()
-				pool := tc.seed(t)
-				mark := lastOutboxID(t, pool)
-				pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
+	for _, outcome := range outcomes {
+		t.Run(outcome.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+			seedApproved(t, pool)
+			mark := lastOutboxID(t, pool)
+			pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
 
-				pr := recordedPR(t, pool, "LEGION-208")
-				if pr.ForwardRead == nil || pr.ForwardRead.ID == "" {
-					t.Fatalf("forward read after push = %+v, want a pending forward-merge read", pr.ForwardRead)
-				}
-				pending := pr.ForwardRead.ForwardMergeRead
-				wantPending := record.ForwardMergeRead{
-					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
-					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
-				}
-				if pending != wantPending || pr.ForwardRead.Answer != nil || pr.ForwardRead.Clean {
-					t.Fatalf("pending read = %+v, want %+v with nil answer and clean=false", pr.ForwardRead, wantPending)
-				}
-				if got, want := payloadsSince(t, pool, mark), append(slices.Clone(tc.before), pending); !reflect.DeepEqual(got, want) {
-					t.Fatalf("push queued %#v, want existing rows plus one read %#v", got, want)
-				}
-				if (pr.MergeForward != nil) != tc.asks || mergedForwardHead(pr) != tc.asks {
-					t.Fatalf("merge forward %+v landed=%t, want ask=%t: the read must not create an ask",
-						pr.MergeForward, mergedForwardHead(pr), tc.asks)
-				}
-				if !forwardReadOwed(t, pool, pending) {
-					t.Fatal("pending forward-merge read is not owed by ForwardMergeReadAt")
-				}
+			pr := recordedPR(t, pool, "LEGION-208")
+			if pr.ForwardRead == nil || pr.ForwardRead.ID == "" {
+				t.Fatalf("forward read after push = %+v, want a pending forward-merge read", pr.ForwardRead)
+			}
+			pending := pr.ForwardRead.ForwardMergeRead
+			wantPending := record.ForwardMergeRead{
+				ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
+				Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
+			}
+			if pending != wantPending || pr.ForwardRead.Answer != nil || pr.ForwardRead.Clean {
+				t.Fatalf("pending read = %+v, want %+v with nil answer and clean=false", pr.ForwardRead, wantPending)
+			}
+			if got, want := payloadsSince(t, pool, mark), []record.OutboxPayload{pending}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("push queued %#v, want one forward read %#v", got, want)
+			}
+			if !forwardReadOwed(t, pool, pending) {
+				t.Fatal("pending forward-merge read is not owed by ForwardMergeReadAt")
+			}
 
-				issueBefore := storedIssue(t, pool, "LEGION-208")
-				mergerBefore := phaseRowOf(t, pool, claim.RoleMerger)
-				reviewerBefore := phaseRowOf(t, pool, claim.RoleReviewer)
-				askBefore := pr.MergeForward
-				mark = lastOutboxID(t, pool)
+			issueBefore := storedIssue(t, pool, "LEGION-208")
+			mergerBefore := phaseRowOf(t, pool, claim.RoleMerger)
+			reviewerBefore := phaseRowOf(t, pool, claim.RoleReviewer)
+			mark = lastOutboxID(t, pool)
 
-				computed := intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pending, Answer: outcome.answer}
-				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), computed)
+			computed := intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pending, Answer: outcome.answer}
+			applyRefusingNothing(t, pool, readsAfter(4*time.Minute), computed)
 
-				if got := payloadsSince(t, pool, mark); len(got) != 0 {
-					t.Fatalf("ForwardMergeComputed queued %#v, want no outbox row", got)
-				}
-				pr = recordedPR(t, pool, "LEGION-208")
-				wantStored := record.ForwardRead{ForwardMergeRead: pending, Answer: &outcome.answer, Clean: outcome.wantClean}
-				if got := pr.ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
-					t.Fatalf("stored forward-merge read = %+v, want %+v", got, wantStored)
-				}
-				if got := pr.ForwardRead.Clean; got != outcome.wantClean {
-					t.Fatalf("stored Clean = %t, want %t", got, outcome.wantClean)
-				}
-				if !reflect.DeepEqual(pr.MergeForward, askBefore) {
-					t.Fatalf("ForwardMergeComputed changed ask to %+v, want %+v", pr.MergeForward, askBefore)
-				}
-				if got := storedIssue(t, pool, "LEGION-208"); !reflect.DeepEqual(got, issueBefore) {
-					t.Fatalf("ForwardMergeComputed changed issue to %+v, want %+v", got, issueBefore)
-				}
-				if got := phaseRowOf(t, pool, claim.RoleMerger); !reflect.DeepEqual(got, mergerBefore) {
-					t.Fatalf("ForwardMergeComputed changed merger row to %+v, want %+v", got, mergerBefore)
-				}
-				if got := phaseRowOf(t, pool, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerBefore) {
-					t.Fatalf("ForwardMergeComputed changed reviewer row to %+v, want %+v", got, reviewerBefore)
-				}
-				if forwardReadOwed(t, pool, pending) {
-					t.Fatal("answered forward-merge read is still owed by ForwardMergeReadAt")
-				}
+			if got := payloadsSince(t, pool, mark); len(got) != 0 {
+				t.Fatalf("ForwardMergeComputed queued %#v, want no outbox row", got)
+			}
+			pr = recordedPR(t, pool, "LEGION-208")
+			wantStored := record.ForwardRead{ForwardMergeRead: pending, Answer: &outcome.answer, Clean: outcome.wantClean}
+			if got := pr.ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
+				t.Fatalf("stored forward-merge read = %+v, want %+v", got, wantStored)
+			}
+			if got := pr.ForwardRead.Clean; got != outcome.wantClean {
+				t.Fatalf("stored Clean = %t, want %t", got, outcome.wantClean)
+			}
+			if got := storedIssue(t, pool, "LEGION-208"); !reflect.DeepEqual(got, issueBefore) {
+				t.Fatalf("ForwardMergeComputed changed issue to %+v, want %+v", got, issueBefore)
+			}
+			if got := phaseRowOf(t, pool, claim.RoleMerger); !reflect.DeepEqual(got, mergerBefore) {
+				t.Fatalf("ForwardMergeComputed changed merger row to %+v, want %+v", got, mergerBefore)
+			}
+			if got := phaseRowOf(t, pool, claim.RoleReviewer); !reflect.DeepEqual(got, reviewerBefore) {
+				t.Fatalf("ForwardMergeComputed changed reviewer row to %+v, want %+v", got, reviewerBefore)
+			}
+			if forwardReadOwed(t, pool, pending) {
+				t.Fatal("answered forward-merge read is still owed by ForwardMergeReadAt")
+			}
 
-				flipped := computed
-				flipped.Answer = dispatch.ForwardMergeAnswer{
-					Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
-					ForwardMergeOnly: !outcome.wantClean, ConflictMerges: []string{},
-				}
-				applyRefusingNothing(t, pool, readsAfter(5*time.Minute), flipped)
-				if got := recordedPR(t, pool, "LEGION-208").ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
-					t.Fatalf("replay changed stored read to %+v, want %+v", got, wantStored)
-				}
-				if got := payloadsSince(t, pool, mark); len(got) != 0 {
-					t.Fatalf("replay queued %#v, want no outbox row", got)
-				}
-			})
-		}
+			flipped := computed
+			flipped.Answer = dispatch.ForwardMergeAnswer{
+				Read: true, Base: baseSHA, From: approvedHead, To: forwardHead,
+				ForwardMergeOnly: !outcome.wantClean, ConflictMerges: []string{},
+			}
+			applyRefusingNothing(t, pool, readsAfter(5*time.Minute), flipped)
+			if got := recordedPR(t, pool, "LEGION-208").ForwardRead; got == nil || !reflect.DeepEqual(*got, wantStored) {
+				t.Fatalf("replay changed stored read to %+v, want %+v", got, wantStored)
+			}
+			if got := payloadsSince(t, pool, mark); len(got) != 0 {
+				t.Fatalf("replay queued %#v, want no outbox row", got)
+			}
+		})
 	}
 
 	t.Run("a newer push supersedes the pending read and rejects old answers including ABA head returns", func(t *testing.T) {
@@ -362,35 +380,34 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("a merge-forward ask of the read's head keeps the pending read, and its answer still records", func(t *testing.T) {
+	t.Run("a confirmed conflict does not disturb the pending read", func(t *testing.T) {
 		t.Parallel()
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 		seedApproved(t, pool)
 		pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
 		pushedInMerging(t, pool, 2*time.Minute, forwardHead, conflictHead)
 		pending := recordedPR(t, pool, "LEGION-208").ForwardRead.ForwardMergeRead
-		rules := &record.BaseRules{Required: []string{"ci"}}
-		applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(rules))
-		applyRefusingNothing(t, pool, readsAfter(3*time.Minute+conflictConfirmWait), conflictingRead(rules))
+		applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead())
+		applyRefusingNothing(t, pool, readsAfter(3*time.Minute+conflictConfirmWait), conflictingRead())
 		pr := recordedPR(t, pool, "LEGION-208")
-		if mf := pr.MergeForward; mf == nil || mf.Head != conflictHead {
-			t.Fatalf("after the ask of %s the record's merge forward is %+v, want the ask", conflictHead, mf)
+		if pr.ConflictingHead != conflictHead {
+			t.Fatalf("confirmed conflict = %q; want %q", pr.ConflictingHead, conflictHead)
 		}
 		if read := pr.ForwardRead; read == nil || read.ForwardMergeRead != pending || read.Answer != nil {
-			t.Fatalf("after the ask of %s the record's forward read is %+v, want the pending read %+v", conflictHead, read, pending)
+			t.Fatalf("a confirmed conflict left forward read %+v; want pending read %+v", read, pending)
 		}
 		if !forwardReadOwed(t, pool, pending) {
-			t.Fatal("the ask of the read's head left the read owed by nobody")
+			t.Fatal("the confirmed conflict left the read owed by nobody")
 		}
 		answer := dispatch.ForwardMergeAnswer{Read: true, Base: baseSHA, From: approvedHead, To: conflictHead,
 			ForwardMergeOnly: false, ConflictMerges: []string{conflictCommit}}
 		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.ForwardMergeComputed{Issue: "LEGION-208", Read: pending, Answer: answer})
 		got := recordedPR(t, pool, "LEGION-208")
-		if !reflect.DeepEqual(got.MergeForward, pr.MergeForward) {
-			t.Fatalf("the answer after the ask left the record's merge forward %+v, want %+v", got.MergeForward, pr.MergeForward)
+		if got.ConflictingHead != pr.ConflictingHead {
+			t.Fatalf("the answer changed confirmed conflict %q; want %q", got.ConflictingHead, pr.ConflictingHead)
 		}
 		if read := got.ForwardRead; read == nil || read.Answer == nil || !reflect.DeepEqual(*read.Answer, answer) || read.Clean {
-			t.Fatalf("the answer after the ask left the record's forward read %+v, want %+v recorded, not clean", read, answer)
+			t.Fatalf("the answer left forward read %+v; want %+v recorded, not clean", read, answer)
 		}
 	})
 
@@ -399,7 +416,7 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 		seedPhase(t, pool, record.PhaseRow{
 			Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: seededClaim(t, claim.RoleReviewer), Entry: 1,
+			Claim: reviewClaim, Entry: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: approvedHead, Person: true},
 		})
 		pushedInMerging(t, pool, 3*time.Minute, conflictHead, forwardHead)
@@ -435,45 +452,26 @@ func TestAForwardReadIsClearedOnlyWhenItsStretchOfWorkEnds(t *testing.T) {
 		{name: "awaiting children or leave"},
 		{name: "implementing", drop: true},
 	} {
-		for _, withAsk := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/ask=%t", tc.name, withAsk), func(t *testing.T) {
-				t.Parallel()
-				pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
-				pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
-				pr := recordedPR(t, pool, "LEGION-208")
-				pending := pr.ForwardRead.ForwardMergeRead
-				if withAsk {
-					pr.MergeForward = &record.MergeForward{Head: forwardHead, Base: "main", Role: claim.RoleMerger,
-						Phase: phase.Merging, Why: record.ConflictMergeNext, AskedAt: firstConflictRead}
-					seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+			pushedInMerging(t, pool, time.Minute, conflictHead, forwardHead)
+			pr := recordedPR(t, pool, "LEGION-208")
+			pending := pr.ForwardRead.ForwardMergeRead
+			engine := readsAfter(2 * time.Minute)
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				if tc.drop {
+					return engine.dropForwardRead(ctx, tx, &pr)
 				}
-				var cleared []record.PullRequest
-				engine := readsAfter(2 * time.Minute)
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					if tc.drop {
-						return engine.dropMergeForward(ctx, tx, &pr)
-					}
-					var err error
-					cleared, err = engine.clearMergeForward(ctx, tx, "LEGION-208")
-					return err
-				})
-				if !tc.drop {
-					want := 0
-					if withAsk {
-						want = 1
-					}
-					if len(cleared) != want || withAsk && !reflect.DeepEqual(cleared[0], pr) {
-						t.Fatalf("cleared asks = %+v, want %d ask-only records, with the original pull request %+v", cleared, want, pr)
-					}
-				}
-				if got := recordedPR(t, pool, "LEGION-208"); got.ForwardRead != nil || got.MergeForward != nil {
-					t.Fatalf("after the clear the pull request holds read %+v and ask %+v, want neither", got.ForwardRead, got.MergeForward)
-				}
-				if forwardReadOwed(t, pool, pending) {
-					t.Fatal("a cleared observation is still owed")
-				}
+				return engine.clearForwardReads(ctx, tx, "LEGION-208", nil)
 			})
-		}
+			if got := recordedPR(t, pool, "LEGION-208"); got.ForwardRead != nil {
+				t.Fatalf("after the clear the pull request still holds read %+v", got.ForwardRead)
+			}
+			if forwardReadOwed(t, pool, pending) {
+				t.Fatal("a cleared observation is still owed")
+			}
+		})
 	}
 }
 
@@ -485,8 +483,8 @@ func TestASameHeadReopenKeepsTheForwardReadWithoutAnAsk(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), closedAt(forwardHead, firstConflictRead.Add(2*time.Minute)))
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), reopensAt(forwardHead, 3*time.Minute))
 	got := recordedPR(t, pool, "LEGION-208")
-	if got.MergeForward != nil || !reflect.DeepEqual(got.ForwardRead, before.ForwardRead) {
-		t.Fatalf("same-head reopen kept ask %+v and read %+v, want no ask and read %+v", got.MergeForward, got.ForwardRead, before.ForwardRead)
+	if !reflect.DeepEqual(got.ForwardRead, before.ForwardRead) {
+		t.Fatalf("same-head reopen kept read %+v, want %+v", got.ForwardRead, before.ForwardRead)
 	}
 	if !forwardReadOwed(t, pool, before.ForwardRead.ForwardMergeRead) {
 		t.Fatal("the pending observation is not owed after its same-head reopen")

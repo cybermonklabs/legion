@@ -92,8 +92,6 @@ type Engine interface {
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
 	RateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rating record.PlanRating) error
-	// ReadMergeStateOnCommit asks GitHub's merge state of a pull request once the transaction commits.
-	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
 	// LeftBehind says whether pr is a pull request its issue left behind on another repository,

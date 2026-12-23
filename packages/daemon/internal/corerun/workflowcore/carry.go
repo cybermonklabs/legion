@@ -89,10 +89,6 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
-	workflow.EffectReadMergeState: {carry: func(c Core, ctx context.Context, _ pgx.Tx, _ string, f workflow.Effect) error {
-		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
-		return nil
-	}},
 	workflow.EffectAwaitChildren: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
 		if err != nil {
@@ -1185,11 +1181,6 @@ func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// writeMove writes m, a move no carrier entered. A move into a running step is still the engine's
-// own move (Engine.EnterStep, owing no effect), as the move into the owner's step, which owes no
-// worker task, is: the waits it ends, the step's start, the news and the merge forward. Its report
-// is the report of the step the move left (lastReport). A release no start carrier made, as of a retro
-// its owner does, is the rest of that release owing no effect (Engine.ReleaseHeldStep).
 // runStarts leaves moves into verifying to the merge's take carrier.
 // Any other non-running move is refused before the engine can enter a step for it.
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {

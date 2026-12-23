@@ -178,9 +178,6 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 			return err
 		}
 	}
-	if err := e.holdSentWorker(ctx, tx, s, fact.Role, entry.Claim, nil); err != nil {
-		return err
-	}
 	found := workerSilentRecord(issue, fact.Role, current, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, entry.Entry.Entry, given))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {
 		return err

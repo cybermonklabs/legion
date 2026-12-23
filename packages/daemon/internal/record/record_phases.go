@@ -284,35 +284,9 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 	return entry != 0 && rowEntry != 0 && entry != rowEntry
 }
 
-// PhaseOwed is whether a claim that works its issue's phase owes that phase's completion, from
-// the facts the record holds of it: serving, the run the claim serves, and generation, the
-// issue's; entry, the phase entry the claim serves (serving and entry as
-// supervise.Claim.ServingAt reads them), and rowEntry, the one its role stands on (the entry of
-// the role's run, RunEntry.Entry); completed, whether the row of that run's step records the role's
-// completion (PhaseRow.Completed); mergeForwardHeld, whether a merge forward holds the role
-// (MergeForwardHolds, which the caller reads of the issue's pull request at the phase the issue
-// stands in); and merged, whether the issue stands in merging with its pull request merged
-// (MergedInMerging). It answers false for a claim that serves no run or a run the issue has left,
-// for one behind or above its row's entry (EntriesDiffer), for one whose completion the row
-// records, for one a merge forward holds and for one whose merging its merged pull request has
-// finished, and true otherwise. Whether the claim's role works the phase the issue stands in is
-// its caller's to ask first.
-//
-// It is the one rule the daemon holds a phase worker to wherever it asks whether that worker owes
-// its phase (dispatch://INFRA-2746 R1): the owed answer (api's owedBy), which tells the claim's
-// session whether it owes its phase; the idle release's reminder hold (workflow's IdleRelease,
-// IdleHoldReminder), which keeps a pod for a reminder only of a claim that owes its phase; and
-// the backstop of a released or pause-stopped worker (internal/daemon's getsBackstop, read by
-// armBackstops, projectPause.stopTx, and the paused cancel and the paused decline of a release),
-// which arms no wake for a claim that owes nothing but for two kinds of claim. The other two read
-// the owed answer's rule because a claim that owes nothing is reminded of nothing and mostly waits
-// on nothing a backstop stands in for: the silence sweep does not nudge a role whose completion
-// stands, so a hold on such a claim's reported wake would never end, and a backstop would wake it
-// every backstop_minutes to do nothing where any work it gets later comes as a task or a message
-// of the daemon's, which wakes the pod once it is sent. The two kinds the backstop keeps each hold
-// a task of the issue's run and phase that no turn has confirmed and that nothing else would bring
-// the pod back for; getsBackstop is their one statement (with internal/daemon's
-// holdsUndeliveredEntryTask and holdsUndeliveredNewsTask).
-func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mergeForwardHeld, merged bool) bool {
-	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !mergeForwardHeld && !merged
+// PhaseOwed reports whether a worker serves the current run without a mismatched entry, has not
+// completed the phase, and is not in a merging phase already finished by a merged pull request.
+// The caller first checks that the claim works the phase.
+func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, merged bool) bool {
+	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !merged
 }

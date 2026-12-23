@@ -310,8 +310,5 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			return "", err
 		}
 	}
-	if err := e.holdStartedWorker(ctx, tx, s, pr, nil); err != nil {
-		return "", err
-	}
 	return from, e.queueMovedNews(ctx, tx, issue)
 }

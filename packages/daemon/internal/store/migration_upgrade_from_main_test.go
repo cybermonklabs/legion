@@ -243,27 +243,8 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 	migrations.TaskCopies:   true,
 }
 
-// A daemon of this release is also deployed over a database the pinned baseline migrated once it
-// recorded each step and each plan rating, read a conflict twice and read a root's design-gate
-// basis, and that database's outbox can hold a row of each of that baseline's newest kinds: that
-// release's daemon queues a step_record at each start and end of a step, its roll forward
-// (20261117064152) queues one for each run a rollback left open, it queues a plan_record for each
-// retro that rates its plan, a conflict_confirm for the second read of each head a first read
-// found conflicting, a merge_forward for each message of a merge forward, a design_changes row for
-// each reconcile of a tree's news of its approved design (20261119203047), a phase_ended row for
-// each parent the admission pass moves into awaiting_children in the middle of its worker's phase,
-// and a pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of
-// a re-parented root (20261122154643). The upgrade applies the later kind lists with the merge
-// holds change (20261126110259), the state events (20261126163320), the run retros
-// (20261126164240), the removal of the merge holds (20261129041016), the controller publication
-// (20261201022639), the done-by-checks (20261201223437) and merged-new-work (20261201223438)
-// migrations and then the task copies (20261202072600) over those rows, and `ADD CONSTRAINT …
-// CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
-// fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
-// (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. None of the answer-record migrations rewrites that check or changes
-// the seeded rows. The negative controls are each of the eight kinds taken out of any of
-// the eight lists, where the Migrate below then fails on that pending row.
+// The pending rows exercise each intervening constraint. A schema migration must keep work
+// another project on the shared database may still use.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -695,10 +676,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// The answer migrations can arrive before or after main drops outbox_kinds. The historical
-// baseline with the table lacks the answer records; the post-drop baseline also lacks the
-// lower-numbered agent-message migration. Both upgrades must apply every missing migration once,
-// keep the pending rows and accept agent_message without recreating the dropped table.
+// Upgrade both sides of the migration that drops outbox_kinds. Both keep all pending work
+// and accept agent_message without restoring the table.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range []struct {

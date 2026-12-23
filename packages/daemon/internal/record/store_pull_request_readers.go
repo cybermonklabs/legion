@@ -28,7 +28,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own,
+	conflicting_head, merge_sha, conflict_read, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own,
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
@@ -1109,7 +1109,7 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
-	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
@@ -1117,7 +1117,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision,
+		&conflictRead, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision,
 		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
 		return nil, err
 	}
@@ -1182,11 +1182,6 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if conflictRead != nil {
 		if err := json.Unmarshal(conflictRead, &pr.ConflictRead); err != nil {
 			return nil, fmt.Errorf("decode the first conflicting read: %w", err)
-		}
-	}
-	if mergeForward != nil {
-		if err := json.Unmarshal(mergeForward, &pr.MergeForward); err != nil {
-			return nil, fmt.Errorf("decode the ask to merge forward: %w", err)
 		}
 	}
 	if forwardRead != nil {

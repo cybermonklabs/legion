@@ -170,10 +170,7 @@ func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 // It is what the two readers of "holds no slot because its phase keeps none" ask: the repair of
 // a worker with no task, whose own domain is the slot holders and which must reach such an issue
 // besides (admit's readSlotHolders), and the state's answer of `why`, which serves such an issue
-// at work no answer (projection's atWorkInSlotlessPhase). The readers that mean where the merge
-// comes next on the task's own line, whatever slot the issue holds, read the workflow's walk and
-// no phase of the rule: classify.MergeComesNext, and the decision on a conflict and the merge
-// forward (classify.ConflictNeedsMerge, workflow's merge forward).
+// at work no answer (projection's atWorkInSlotlessPhase).
 func (r SlotRule) InSlotlessPhase(issue Issue) bool {
 	at := StandsAt(issue)
 	return slices.Contains(phase.Order, at) && !r.KeepsSlotAt(issue, at)

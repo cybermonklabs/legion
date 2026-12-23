@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -229,10 +230,12 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 	}
 }
 
-func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
+func TestAConflictReadNeedsOnlyThePullRequest(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review")
+	rig := newReadRig(t, func(t *testing.T, pool *store.Pool) {
+		seedCapture(t, pool, phase.Reviewing, "needs_review")
+	}, func(int32) pullAnswer { return conflictingPull })
+	pool := rig.pool
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
 		t.Fatal(err)
@@ -244,63 +247,15 @@ func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`
-	api := pullStandInWith(t, rest, func(asked []int) string {
-		node := batchNode(86, "code", "CONFLICTING", "DIRTY")
-		node["commits"] = rollupOf("code", "PENDING")
-		return batchAnswer(t, asked, node)
-	}, oneHeadContext("code", checkRunContext("ci-ok", "IN_PROGRESS")))
-	w := readRuntime(pool, api.URL, quietLogger())
-	state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1"))
-	if err != nil || state != record.MergeStateDirty {
-		t.Fatalf("merge-state read returned %s, %v; want dirty", state, err)
+	state, incomplete, _, err := rig.w.readMergeState(ctx, ownWork("CAPTURE-1"))
+	if err != nil || incomplete || state != record.MergeStateDirty {
+		t.Fatalf("merge-state read = %s, incomplete %t, %v; want dirty without a follow-up", state, incomplete, err)
 	}
-	if got := recordedPull(t, pool, "CAPTURE-1"); got.HeadChecks != record.HeadChecksRunning || got.MergeForward != nil {
-		t.Fatalf("checks = %s, merge request = %+v; want running checks and no request", got.HeadChecks, got.MergeForward)
+	if got := rig.requests.counts(); !maps.Equal(got, map[string]int{"/repos/acme/widgets/pulls/86": 1}) {
+		t.Fatalf("GitHub requests = %v, want just one pull request read", got)
 	}
-}
-
-func TestAConfirmedConflictWaitsForItsRequiredDispatchCheck(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Implementing, "in_progress")
-	ctx := t.Context()
-	if _, err := pool.Exec(ctx, `update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
-		t.Fatal(err)
-	}
-	const repoPath = "/repos/acme/widgets"
-	followup := []headContextAnswer{oneHeadContext("code", checkRunContext("Dispatch verification", "QUEUED"))}
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case repoPath + "/pulls/86":
-			_, _ = io.WriteString(w, `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`)
-		case repoPath + "/branches/main":
-			_, _ = io.WriteString(w, `{"name":"main","protected":false}`)
-		case repoPath + "/rules/branches/main":
-			_, _ = io.WriteString(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"Dispatch verification"}]}}]`)
-		case "/graphql":
-			asked, handled := readMergeQueryWithContexts(t, w, r, followup)
-			if handled {
-				return
-			}
-			node := batchNode(86, "code", "CONFLICTING", "DIRTY")
-			node["commits"] = rollupCounted("code", "PENDING", map[string]int{"QUEUED": 1}, nil)
-			_, _ = io.WriteString(w, batchAnswer(t, asked, node))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(api.Close)
-
-	w := readRuntime(pool, api.URL, quietLogger())
-	state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1"))
-	if err != nil || state != record.MergeStateDirty {
-		t.Fatalf("merge-state read = %s, %v; want dirty", state, err)
-	}
-	pr := recordedPull(t, pool, "CAPTURE-1")
-	if pr.ConflictingHead != "code" || pr.HeadChecks != record.HeadChecksRunning || pr.MergeForward != nil {
-		t.Errorf("conflict = %q, checks = %q, merge-forward request = %+v; want a confirmed conflict and running checks with no merge-forward request",
-			pr.ConflictingHead, pr.HeadChecks, pr.MergeForward)
+	if got := recordedPull(t, pool, "CAPTURE-1"); got.ConflictingHead != "code" || got.HeadChecks != record.HeadChecksUnread {
+		t.Fatalf("conflict = %q, checks = %q; want a confirmed conflict with unread checks", got.ConflictingHead, got.HeadChecks)
 	}
 }
 

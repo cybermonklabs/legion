@@ -17,6 +17,9 @@ import (
 var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
+var endedTheImplementersPhase = record.PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren,
+	Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
+
 // A released role's woken session claims its role only after the row's next attempt has
 // published, so that attempt meets a role no live session holds: the row publishes with keep, the
 // listener keeps the message for the role's next holder, which the woken session is, and the row

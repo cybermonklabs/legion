@@ -281,10 +281,7 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 // step that gets one, and at step that worker is the role of the running step, which the issue's
 // plan rows name and the phase alone does not (ReleaseCancelPause.OpenWorkers). The released
 // checker of an issue at step 2 of `implementer checker` gets the backstop, and the released
-// implementer none. The rule of who gets one (ReleaseCancelPause.GetsBackstop) is asked of the
-// checker alone, at step; that rule reads the running steps itself, to read whether a merge forward
-// holds that role (record.MergeForwardHolds through record.FillIdleClaims, internal/daemon's
-// outbox.getsBackstop).
+// implementer none. The backstop rule is asked of the checker alone.
 func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	const checker = claim.Role("checker")
@@ -1260,10 +1257,7 @@ func TestTheSweepsReadOfTheHoldsNamesEachRoleItsPauseStillOwesALaunch(t *testing
 	}
 }
 
-// A held reviewer merge_forward row and a held role_message to the reviewer's token
-// block ClaimsOnlySince: the pod is still needed by that held outbox work, so it must
-// not read as claims-only. This regresses d4650f58c9a3 (#7658) where the reviewer
-// exception was removed: a held outbox row of any kind blocks, with no reviewer filter.
+// Held phase-ended and role messages to a reviewer still need the pod.
 func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1275,9 +1269,7 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 	}
 	ended := pausedAt.Add(time.Minute)
 	endPause(t, st, pause.ID, ended)
-	// Claims that may run, so the pod is not unused for other reasons. The reviewer claim's token
-	// is the one the held role_message names: the exception #7658 removed skipped such a row only
-	// where a reviewer claim of the issue holds that token, so without it that case cannot fail.
+	// Keep both claims idle so a working claim does not mask the held row.
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		c := tmuxClaim(claim.Token("legion-legion-" + strings.ToLower(rootIssue) + "-" + string(role)))
 		c.Tree, c.Issue, c.Role, c.State = rootIssue, rootIssue, role, supervise.StateIdle
@@ -1306,14 +1298,13 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 		}
 	}
 
-	// Plant a held merge_forward for the reviewer.
 	if _, err := st.Pool().Exec(ctx, `insert into outbox
 		(kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
-		values ('merge_forward', $1, '{"role":"reviewer"}'::jsonb, 0, $2, '', '', $3)`,
+		values ('phase_ended', $1, '{"role":"reviewer","from":"reviewing","to":"awaiting_children","reason":"LEGION-209 is open"}'::jsonb, 0, $2, '', '', $3)`,
 		rootIssue, pausedAt, pause.ID); err != nil {
 		t.Fatal(err)
 	}
-	assertNotClaimsOnly("held merge_forward for reviewer")
+	assertNotClaimsOnly("held phase_ended for reviewer")
 
 	// Replace with a held role_message to the reviewer's token.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {

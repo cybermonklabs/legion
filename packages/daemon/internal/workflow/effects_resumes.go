@@ -62,14 +62,9 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // It is exported for admission, which repairs a slot whose worker has no task with it
 // (resumeSlottedWorkers) and sweeps the claims left behind their role's entry: every other way
 // back into a phase is a transition with a task of its own. Its start carries no mark, which is
-// what a sweep's and a ready's start carry; a door that marks its start calls sendOwedEntry. The
-// worker another role's open merge holds is held with the work (holdSentWorker), as a worker a
-// move starts is; the ready of a launch holds it itself and sends through sendOwedEntry.
+// what a sweep's and a ready's start carry; a door that marks its start calls sendOwedEntry.
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
-	if err := e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{}); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{})
 }
 
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run,

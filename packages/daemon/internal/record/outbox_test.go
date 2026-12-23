@@ -260,10 +260,6 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "Pull request #42: CI settled at c0de: unit failed."},
 		PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 			Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"},
-		// The move dropped a merge forward that had not landed, which the message names.
-		PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
-			Reason:       "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)",
-			MergeForward: &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}},
 		SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 2, Phase: phase.Implementing, Entry: 3},
 		HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
 			Count: 3, Counts: map[string]int{"testing-implementing": 1, "reviewing-implementing": 3},
@@ -280,24 +276,11 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ConflictConfirm{Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
 		ForwardMergeRead{ID: "unapproved", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", Head: "d00d"},
-		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42, Why: ConflictCheckNotGreen},
-		// The ask of required-check-not-green names the required checks with no pass on the head.
-		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing, PullRequest: 42,
-			Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}},
-		// In merging the merger is asked (cybermonklabs/legion#4979); the hold to the merger above is a
-		// row a daemon before it queued, which still reads after the upgrade.
-		MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: ConflictMergeNext},
-		MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: ConflictMergeNext},
-		MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardLanded, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictRulesUnread},
-		// A stored review row still reads, though nothing writes one (MergeForwardReview).
-		MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Retro, PullRequest: 42},
 		// Each payload that names a pull request by its number names its repository too, and the
 		// release before's row, with none, round-trips above.
 		MergeQueueRead{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		MergeQueueRemoval{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		ConflictConfirm{Repo: "acme/gadgets", Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
-		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing,
-			Repo: "acme/gadgets", PullRequest: 42, Why: ConflictCheckNotGreen},
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
 		// The read a clear of the issue's generation queues carries its mark.
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7, Cleared: true},
@@ -537,7 +520,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindConflictConfirm, OutboxKindMergeForward,
+		OutboxKindConflictConfirm,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
@@ -616,18 +599,14 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindRoleMessage:       "every row",
 		OutboxKindUpdateAsk:         "every row",
 		OutboxKindMergeQueueRemoval: "every row",
-		// A merge forward's message goes to one role of the issue and wakes a released one, as a
-		// hook prompt does (main's dispatch://INFRA-4374).
-		OutboxKindMergeForward: "every row",
-		// A message for a released agent is to wake that agent, as a merge forward's message does.
-		OutboxKindAgentMessage:     "every row",
-		OutboxKindCheckWake:        "every row",
-		OutboxKindCheckLook:        "every row",
-		OutboxKindCheckBound:       "every row",
-		OutboxKindControllerNotice: "",
-		OutboxKindDispatchStatus:   "",
-		OutboxKindDispatchMessage:  "",
-		OutboxKindGateSeed:         "",
+		OutboxKindAgentMessage:      "every row",
+		OutboxKindCheckWake:         "every row",
+		OutboxKindCheckLook:         "every row",
+		OutboxKindCheckBound:        "every row",
+		OutboxKindControllerNotice:  "",
+		OutboxKindDispatchStatus:    "",
+		OutboxKindDispatchMessage:   "",
+		OutboxKindGateSeed:          "",
 		// A pending-basis seed reads Dispatch and applies what it read as a fact, as the gate seed
 		// does, and starts no turn (dispatch://INFRA-3320).
 		OutboxKindPendingBasisSeed: "",
@@ -945,10 +924,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a phase-ended message into another phase than the wait", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
 		{name: "a phase-ended message out of the wait itself", payload: PhaseEnded{Role: claim.RoleImplementer, From: phase.AwaitingChildren, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
 		{name: "a phase-ended message without a reason", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren}, reason: "carries the open children"},
-		{name: "a phase-ended message whose dropped merge forward names no head", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Base: "main"}}, reason: droppedMergeForwardRefusal},
-		{name: "a phase-ended message whose dropped merge forward names no base", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Head: "c0de"}}, reason: droppedMergeForwardRefusal},
-		{name: "a phase-ended message whose dropped merge forward names no role", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Head: "c0de", Base: "main"}}, reason: droppedMergeForwardRoleRefusal},
-		{name: "a phase-ended message whose dropped merge forward names a role no merge forward is asked of", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleTester}}, reason: droppedMergeForwardRoleRefusal},
 		{name: "a task retirement that names no phase", payload: SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 2}, reason: "names the role and the phase"},
 		{name: "a task retirement that carries a task", payload: SuperviseRequest{Op: "retire_task", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 2, Phase: phase.Implementing, Task: "implement"}, reason: "carries no task"},
 		{name: "a hook prompt with no hook", payload: HookPrompt{Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}, reason: "carries the name of the hook that fired it"},
@@ -989,25 +964,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a forward read with no generation", payload: ForwardMergeRead{ID: "read", Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
 		{name: "a forward read with no pull request", payload: ForwardMergeRead{ID: "read", Generation: 1, Head: "d00d"}, reason: "a forward-merge read names its identity"},
 		{name: "a forward read with no head", payload: ForwardMergeRead{ID: "read", Generation: 1, Number: 42}, reason: "a forward-merge read names its identity"},
-		{name: "a merge-forward message of no step", payload: MergeForwardMessage{Role: claim.RoleImplementer, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}, reason: "is an ask, a hold, a landed or a review"},
-		{name: "a merge-forward ask to the tester", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}, reason: "a merge-forward ask goes to the implementer"},
-		{name: "a merge-forward ask to the merger in accepting", payload: MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Accepting, PullRequest: 42, Why: ConflictMergeNext}, reason: "a merge-forward ask goes to the merger only while the issue stands in merging"},
-		{name: "a merge-forward ask to the merger in retro", payload: MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Retro, PullRequest: 42, Why: ConflictMergeNext}, reason: "a merge-forward ask goes to the merger only while the issue stands in merging"},
-		{name: "a merge-forward hold to the implementer", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Retro, PullRequest: 42, Why: ConflictMergeNext}, reason: "a merge-forward ask goes to the implementer"},
-		{name: "a merge-forward hold to the architect", payload: MergeForwardMessage{Role: claim.RoleArchitect, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Accepting, PullRequest: 42, Why: ConflictMergeNext}, reason: "a merge-forward ask goes to the implementer"},
-		{name: "a merge-forward landed to the architect", payload: MergeForwardMessage{Role: claim.RoleArchitect, Step: MergeForwardLanded, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Accepting, PullRequest: 42}, reason: "a merge-forward ask goes to the implementer"},
-		{name: "a merge-forward review to the merger", payload: MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Merging, PullRequest: 42}, reason: "a merge-forward ask goes to the implementer"},
-		{name: "a merge-forward ask with no head", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}, reason: "names the head, the base branch, the phase the issue stays in and the pull request"},
-		{name: "a merge-forward ask with no base", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}, reason: "names the head, the base branch, the phase the issue stays in and the pull request"},
-		{name: "a merge-forward ask in no phase", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", PullRequest: 42, Why: ConflictCheckNotGreen}, reason: "names the head, the base branch, the phase the issue stays in and the pull request"},
-		{name: "a merge-forward ask of no pull request", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Testing, Why: ConflictCheckNotGreen}, reason: "names the head, the base branch, the phase the issue stays in and the pull request"},
-		{name: "a merge-forward ask with no why", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42}, reason: "a merge-forward ask or hold names why the daemon acted"},
-		{name: "a merge-forward hold with a why that is no reason of R0", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: "dirty"}, reason: "a merge-forward ask or hold names why the daemon acted"},
-		{name: "a merge-forward review with a why that is no reason of R0", payload: MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Accepting, PullRequest: 42, Why: "dirty"}, reason: "a landed or a review names one of them or none"},
-		{name: "a merge-forward ask naming a head that landed", payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}, reason: "a merge-forward landed or review names the head that landed"},
-		{name: "a merge-forward landed with no head that landed", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardLanded, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42}, reason: "a merge-forward landed or review names the head that landed"},
-		{name: "a merge-forward review with no head that landed", payload: MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Base: "main", Phase: phase.Accepting, PullRequest: 42}, reason: "a merge-forward landed or review names the head that landed"},
-		{name: "a merge-forward hold naming the launch an ask was sent at", payload: MergeForwardMessage{Role: claim.RoleTester, Step: MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen, SentLaunch: 2}, reason: "only a merge-forward ask sent again at a launch"},
 		{name: "a check look bound without a look", payload: CheckLook{}, reason: "check look bound requires the look it bounds"},
 		{name: "a retro bound without the run it bounds", payload: RetroBound{}, reason: "retro bound requires the run it bounds"},
 		{name: "a retro run on a start of a phase", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing, Task: "Continue.", RetroRun: 3}, reason: "a supervise retro run names a start"},
@@ -1277,8 +1233,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a conflict confirm with no head", row: OutboxRow{ID: 62, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"firstReadAt":"2026-09-23T00:59:00Z"}`)}, reason: "a conflict confirm names the pull request it reads again and the head"},
 		{name: "a conflict confirm with no time of the first read", row: OutboxRow{ID: 66, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"head":"c0de"}`)}, reason: "a conflict confirm names when the first read it reads again was made"},
 		{name: "a conflict confirm with an unknown field", row: OutboxRow{ID: 63, Kind: OutboxKindConflictConfirm, Payload: json.RawMessage(`{"number":42,"head":"c0de","firstReadAt":"2026-09-23T00:59:00Z","base":"main"}`)}, reason: "unknown field"},
-		{name: "a merge-forward message of an unknown step", row: OutboxRow{ID: 64, Kind: OutboxKindMergeForward, Payload: json.RawMessage(`{"role":"implementer","step":"merge","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"merge-next"}`)}, reason: "is an ask, a hold, a landed or a review"},
-		{name: "a merge-forward message with an unknown field", row: OutboxRow{ID: 65, Kind: OutboxKindMergeForward, Payload: json.RawMessage(`{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"merge-next","task":"Merge main."}`)}, reason: "unknown field"},
+		{name: "a retired merge-forward ask", row: OutboxRow{ID: 64, Kind: "merge_forward", Issue: "LEGION-208", Payload: json.RawMessage(`{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"base-requires-current"}`)}, reason: `unknown kind "merge_forward"`},
 		{name: "a claim release naming an issue", row: OutboxRow{ID: 54, Kind: OutboxKindClaimRelease, Payload: json.RawMessage(`{"issue":"LEGION-208"}`)}, reason: "unknown field"},
 		{name: "a retro's stored reason without its rating", row: OutboxRow{ID: 62, Kind: OutboxKindStepRecord, Payload: json.RawMessage(`{"id":"` + stepRecordID +
 			`","task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-leg-leg-1-implementer","generation":1,"rating_reason":"The plan put the tests after the review."}`)},
@@ -1291,7 +1246,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a pending-basis seed of no registration", row: OutboxRow{ID: 65, Kind: OutboxKindPendingBasisSeed, Payload: json.RawMessage(`{"step":"spec","artifactId":"artifact-208","basisArtifactId":"artifact-100","basisVersion":3,"ask":"ask-100","generation":2}`)}, reason: "a pending-basis seed names"},
 		{name: "a re-parent seed with an unknown field", row: OutboxRow{ID: 62, Kind: OutboxKindReparentSeed, Payload: json.RawMessage(`{"parent":"LEGION-301","tree":"LEGION-300","ran":"it ran as a tree of its own","told":true}`)}, reason: "unknown field"},
 		{name: "a re-parent seed of no tree", row: OutboxRow{ID: 63, Kind: OutboxKindReparentSeed, Payload: json.RawMessage(`{"parent":"LEGION-301","ran":"it ran as a tree of its own"}`)}, reason: "a re-parent seed names"},
-		{name: "a stored phase-ended row whose dropped merge forward names no role", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main"}}`)}, reason: droppedMergeForwardRoleRefusal},
+		{name: "a stored phase-ended row with the retired mergeForward key", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208", Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main","role":"implementer"}}`)}, reason: `unknown field "mergeForward"`},
 		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
 		{name: "a stored gateway-class row with no target", row: OutboxRow{ID: 74, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{}`)}, reason: "requires one target"},
@@ -1386,43 +1341,14 @@ const retireLookRefusal = "a supervise retire_look names the implementer or the 
 // says its look was reported.
 const reportedRefusal = "says the look was reported; only a retire_look says it"
 
-// droppedMergeForwardRefusal is the validation's words for a phase-ended message that names a
-// dropped merge forward (PhaseEnded.MergeForward) with no head or no base: the message names both
-// to the worker it goes to.
-const droppedMergeForwardRefusal = "a phase-ended message that names a dropped merge forward names its head and its base"
-
-// droppedMergeForwardRoleRefusal is the validation's words for a phase-ended message whose
-// dropped merge forward names no role, or a role no merge forward is asked of: the role is the
-// one the message names the merge forward to, the implementer, the merger or a role the issue's
-// plan defines (MergeForwardReaches).
-const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
-
-// A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
-// forward the move into awaiting_children dropped before it landed: a row a release before this
-// one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
-// carries its head, its base and the role it was asked of under that name.
-func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
+func TestAPhaseEndedRowDecodes(t *testing.T) {
 	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
-	ended := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
-	dropped := ended
-	dropped.MergeForward = &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
-	for _, tc := range []struct {
-		name    string
-		payload string
-		want    PhaseEnded
-	}{
-		{name: "a row that names no dropped merge forward", payload: `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + reason + `"}`,
-			want: ended},
-		{name: "a row that names a dropped merge forward", payload: `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + reason +
-			`","mergeForward":{"head":"c0de","base":"main","role":"implementer"}}`, want: dropped},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			row := OutboxRow{ID: 70, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
-			got, err := DecodeOutboxPayload(row)
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("the row decodes as %#v, %v; want %#v", got, err, tc.want)
-			}
-		})
+	want := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
+	row := OutboxRow{ID: 70, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + reason + `"}`)}
+	got, err := DecodeOutboxPayload(row)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the row decodes as %#v, %v; want %#v", got, err, want)
 	}
 }
 
@@ -2127,227 +2053,10 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 	}
 }
 
-// A merge forward holds a role while it waits to land (dispatch://INFRA-2746 R1, the fifth term
-// of what a claim owes): the ask is the open ask of the head the pull request stands at
-// (OpenMergeForward: of that head, not landed, on a pull request that is open), its asked role
-// still owes the merge where the issue stands (MergeForwardOwedAt), its hold told the role that
-// works the phase the issue stands in to stop and wait for the new head (MergeForwardHold), and
-// that role is not the one the ask names (MergeForward.Asked). The table runs every role against
-// every phase of the default steps' line (phase.Order), planning included: a task may place a
-// planner step after the implementer, and a merge forward stands in that planning
-// (classify.MergeForwardStands; workflow's TestAPlannerAfterTheImplementerIsHeldAndFenced). So a
-// role or a phase added later joins it: an ask made in the phase, which names no role, holds the
-// planner in planning, the tester in testing, the reviewer in reviewing and the merger in merging,
-// and no other pairing, and a pull request that is closed, which gets no push and no landing,
-// holds no role in any phase. The implementer is held in neither implementing nor retro, where the
-// merge is its own open work, and the architect is held in accepting by nothing, its checks-red
-// notice being what tells it. Each held pairing is then held no more once the ask landed, for an
-// ask of another head and for an ask the implementer was told is withdrawn; and nothing is held
-// with no pull request or no ask. An ask of the implementer made in another phase after
-// implementing stays the implementer's into each phase the issue moves to and holds the planner,
-// the tester and the reviewer there too (workflow's holdStartedWorker), while an ask made in
-// implementing covers implementing alone and holds them nowhere. Implementing is the implementation
-// step of today's steps, so an ask made there is recorded as made at that step (MergeForward.Own),
-// as the workflow writes it and migration 20261205150818 marks it on an ask an earlier release
-// recorded; the fixtures record it so.
-//
-// In merging the merger is held exactly where the move into merging holds it rather than asking
-// it (workflow's mergeForwardOnEntry, holdStartedWorker; cybermonklabs/legion#4979), and while the
-// ask has not landed: an ask of the head made of another role in a phase other than implementing,
-// or one that records no asked role. The merger the daemon asked in merging is not held, since the
-// merge is its own work; an ask of the implementer made in any phase after implementing and
-// carried into merging holds it (the rows carry one from testing and one from reviewing, and one
-// from accepting holds it alike), and so does an ask with no role that a daemon before #4979
-// wrote, made in merging or carried into it from a phase other than implementing; an ask made in
-// implementing, which the move into merging asks again, holds it not; and once such an ask
-// landed, or while it is of another head, it holds no role at all.
-func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLands(t *testing.T) {
-	const head, landed, older = "c0de", "d00d", "beef"
-	asked := func(of string, in phase.Phase) *PullRequest {
-		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
-			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Why: ConflictCheckNotGreen}}
-	}
-	// standing is an issue at at that runs the step of today's line there (RunningOf of a run with
-	// no plan rows): the worker a hold reaches is the role of a step the issue runs
-	// (MergeForwardWorker, Issue.RunWorkerAt), never one read from the phase alone.
-	standing := func(at phase.Phase) Issue {
-		return Issue{Phase: at, Running: RunningOf(PhaseCopy{Phase: at}, false, nil)}
-	}
-	held := map[phase.Phase]claim.Role{phase.Planning: claim.RolePlanner, phase.Testing: claim.RoleTester,
-		phase.Reviewing: claim.RoleReviewer, phase.Merging: claim.RoleMerger}
-	roles := append([]claim.Role{claim.RoleController}, claim.Roles...)
-	for _, at := range phase.Order {
-		for _, role := range roles {
-			if got, want := MergeForwardHolds(asked(head, at), standing(at), nil, at, role), held[at] == role; got != want {
-				t.Errorf("an ask of the head made in %s holds the %s in %s = %t, want %t", at, role, at, got, want)
-			}
-			closed := asked(head, at)
-			closed.State = PullRequestClosed
-			if MergeForwardHolds(closed, standing(at), nil, at, role) {
-				t.Errorf("a pull request closed with its ask of %s standing holds the %s in %s, want no hold: it gets no push and no landing", at, role, at)
-			}
-		}
-	}
-	for _, named := range []struct {
-		role claim.Role
-		at   phase.Phase
-	}{{claim.RoleImplementer, phase.Implementing}, {claim.RoleImplementer, phase.Retro}, {claim.RoleArchitect, phase.Accepting}} {
-		if MergeForwardHolds(asked(head, named.at), standing(named.at), nil, named.at, named.role) {
-			t.Errorf("an ask of the head made in %s holds the %s, want no hold: the hold does not reach it", named.at, named.role)
-		}
-	}
-	// Admitted is the phase the issue's architect works, which no place of today's line runs as
-	// (lineRole names no role there), and no merge forward stands there
-	// (classify.MergeForwardStands). An ask the record names at admitted holds no role, the
-	// architect included, since the hold reaches the planner, the tester, the reviewer and the
-	// merger alone.
-	for _, role := range roles {
-		if MergeForwardHolds(asked(head, phase.Admitted), standing(phase.Admitted), nil, phase.Admitted, role) {
-			t.Errorf("an ask of the head made in admitted holds the %s, want no hold: the hold reaches no role that works admitted", role)
-		}
-	}
-	if len(held) != 4 {
-		t.Fatalf("the table holds %d pairings, want the four the hold reaches", len(held))
-	}
-	for at, role := range held {
-		pullRequest := asked(head, at)
-		pullRequest.HeadSHA, pullRequest.MergeForward.Landed = landed, landed
-		if MergeForwardHolds(pullRequest, standing(at), nil, at, role) {
-			t.Errorf("an ask made in %s that landed at %s still holds the %s, want no hold", at, landed, role)
-		}
-		if MergeForwardHolds(asked(older, at), standing(at), nil, at, role) {
-			t.Errorf("an ask of head %s made in %s holds the %s while the pull request stands at %s, want no hold", older, at, role, head)
-		}
-		// An ask of the implementer made in any other phase of the line but implementing, a
-		// planning after the implementer included, is carried into at and holds its worker there;
-		// the ask of implementing holds it nowhere. In merging the merging rows below say the same.
-		for _, other := range phase.Order {
-			if other == at || at == phase.Merging {
-				continue
-			}
-			if got, want := MergeForwardHolds(asked(head, other), standing(at), nil, at, role), other != phase.Implementing; got != want {
-				t.Errorf("an ask made in %s holds the %s in %s = %t, want %t", other, role, at, got, want)
-			}
-		}
-		if MergeForwardHolds(nil, standing(at), nil, at, role) {
-			t.Errorf("no pull request holds the %s in %s, want no hold", role, at)
-		}
-		if MergeForwardHolds(&PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head}, standing(at), nil, at, role) {
-			t.Errorf("a pull request with no ask holds the %s in %s, want no hold", role, at)
-		}
-		withdrawn := asked(head, at)
-		withdrawn.MergeForward.Withdrawn = true
-		if MergeForwardHolds(withdrawn, standing(at), nil, at, role) {
-			t.Errorf("an ask made in %s that the implementer was told is withdrawn holds the %s in %s, want no hold", at, role, at)
-		}
-	}
-
-	askedOf := func(of string, role claim.Role, in phase.Phase) *PullRequest {
-		pullRequest := asked(of, in)
-		pullRequest.MergeForward.Role = role
-		return pullRequest
-	}
-	landedAt := func(pullRequest *PullRequest) *PullRequest {
-		pullRequest.HeadSHA, pullRequest.MergeForward.Landed = landed, landed
-		return pullRequest
-	}
-	for _, merging := range []struct {
-		name string
-		pr   *PullRequest
-		// held is whether the ask holds the merger; it holds no other role in merging.
-		held bool
-	}{
-		{name: "the merger asked in merging", pr: askedOf(head, claim.RoleMerger, phase.Merging)},
-		{name: "an ask of the implementer made in reviewing, carried into merging, not landed",
-			pr: askedOf(head, claim.RoleImplementer, phase.Reviewing), held: true},
-		{name: "an ask of the implementer made in testing, carried into merging, not landed",
-			pr: askedOf(head, claim.RoleImplementer, phase.Testing), held: true},
-		{name: "an ask that records no asked role, made in merging", pr: askedOf(head, "", phase.Merging), held: true},
-		{name: "an ask that records no asked role, made in reviewing and carried into merging",
-			pr: askedOf(head, "", phase.Reviewing), held: true},
-		{name: "an ask of the implementer made in implementing, carried into merging", pr: askedOf(head, claim.RoleImplementer, phase.Implementing)},
-		{name: "an ask that records no asked role, made in implementing and carried into merging",
-			pr: askedOf(head, "", phase.Implementing)},
-		{name: "an ask of the implementer made in reviewing that landed", pr: landedAt(askedOf(head, claim.RoleImplementer, phase.Reviewing))},
-		{name: "an ask that records no asked role, made in merging, that landed", pr: landedAt(askedOf(head, "", phase.Merging))},
-		{name: "the merger asked in merging, its ask landed", pr: landedAt(askedOf(head, claim.RoleMerger, phase.Merging))},
-		{name: "an ask of the implementer made in reviewing, of another head", pr: askedOf(older, claim.RoleImplementer, phase.Reviewing)},
-		{name: "an ask that records no asked role, made in merging, of another head", pr: askedOf(older, "", phase.Merging)},
-	} {
-		for _, role := range roles {
-			if got, want := MergeForwardHolds(merging.pr, standing(phase.Merging), nil, phase.Merging, role), merging.held && role == claim.RoleMerger; got != want {
-				t.Errorf("%s holds the %s in merging = %t, want %t", merging.name, role, got, want)
-			}
-		}
-	}
-}
-
-// At step the worker a merge forward's hold reaches is the role of the running step, which the
-// issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
-// implementer made after implementing, in step or carried into it, holds the checker of a task at
-// the checker's step and no other role, another role of the issue's plan and Legion's tester
-// included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
-// they hold no worker of any other phase; and an issue at step that runs no step there
-// holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
-// (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
-func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
-	const head, landed, older = "c0de", "d00d", "beef"
-	// An ask made in implementing is made at the implementation step of today's steps (Own).
-	asked := func(of string, in phase.Phase) *PullRequest {
-		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
-			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
-	}
-	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step,
-		Running: []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker"}}}
-	roles := append([]claim.Role{claim.RoleController, "checker", "linter"}, claim.Roles...)
-	for _, in := range []phase.Phase{phase.Step, phase.Testing} {
-		for _, role := range roles {
-			if got, want := MergeForwardHolds(asked(head, in), atChecker, nil, phase.Step, role), role == "checker"; got != want {
-				t.Errorf("an ask of the implementer made in %s holds the %s at the checker's step = %t, want %t", in, role, got, want)
-			}
-			if MergeForwardHolds(asked(head, in), Issue{Key: "LEGION-208", Phase: phase.Step}, nil, phase.Step, role) {
-				t.Errorf("an ask made in %s holds the %s at a step whose role the issue does not name, want no hold", in, role)
-			}
-		}
-	}
-	landedAsk := asked(head, phase.Step)
-	landedAsk.HeadSHA, landedAsk.MergeForward.Landed = landed, landed
-	for name, pullRequest := range map[string]*PullRequest{
-		"an ask that landed":          landedAsk,
-		"an ask of another head":      asked(older, phase.Step),
-		"an ask made in implementing": asked(head, phase.Implementing),
-		"no pull request":             nil,
-		"a pull request with no ask":  {State: PullRequestOpen, Number: 42, HeadSHA: head},
-	} {
-		if MergeForwardHolds(pullRequest, atChecker, nil, phase.Step, "checker") {
-			t.Errorf("%s holds the checker at its step, want no hold", name)
-		}
-	}
-}
-
-// A phase-ended message gives R10's words (dispatch://INFRA-3320 R10) in one of three forms, word
-// for word. Each says that the phase ended and no task follows, that a completion of it is
-// refused, and that the issue's next task comes once its children are finished, and ends with the
-// reason that names the open children.
-//
-//   - The plain form, where the move dropped no merge forward that had not landed: the worker
-//     commits and pushes what it has and does no more work on the phase. The implementer is told
-//     the same, so the role alone does not choose the form.
-//   - The asked role's form, where the move dropped one and the worker is the role it was asked
-//     of, here the implementer: the plain words, with the dropped merge forward named (the issue,
-//     the base and the head), the rule that a role that has begun the merge finishes it, pushes it
-//     and does nothing more and one that has not begun it begins none, and that the daemon does
-//     not ask for it again and the role merges the base forward only once GitHub reads the pull
-//     request CONFLICTING.
-//   - Any other worker's form, where the move dropped one: "Commit and push" gives way to writing
-//     and pushing nothing more, because the role it was asked of may be merging in the workspace
-//     they share, and putting what it found on the Dispatch issue.
-//
-// The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
+// A phase-ended message tells the worker to save its work and why the phase ended.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
-	dropped := &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
 	for _, tc := range []struct {
 		name  string
 		ended PhaseEnded
@@ -2369,50 +2078,12 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + implemented + "."},
-		{name: "the implementer's form, under a merge forward the move dropped before it landed",
-			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented, MergeForward: dropped},
-			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
-				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on implementing." +
-				" The daemon dropped the merge forward of main onto head c0de that it asked of you for LEGION-208: if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none." +
-				" The daemon does not ask for that merge forward again: in a later task of the issue, merge main forward only once GitHub reads its pull request CONFLICTING." +
-				" The daemon gives the issue its next task once its children are finished." +
-				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
-				" Reason: " + implemented + "."},
-		{name: "another worker's form, under a merge forward the move dropped before it landed",
-			ended: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: tested, MergeForward: dropped},
-			want: "LEGION-208: the daemon ended your testing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
-				" A completion of testing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Write and push nothing more, because the implementer may be merging in the workspace you share: put what you found on the Dispatch issue, and do no more work on testing." +
-				" The daemon gives the issue its next task once its children are finished." +
-				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
-				" Reason: " + tested + "."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.ended.Message("LEGION-208"); got != tc.want {
 				t.Fatalf("the message = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// A queued review (MergeForwardReview), which nothing writes, tells the reviewer to report
-// what it decided to the architect and to the worker of the phase the issue stands in, which can
-// act on a request for changes there. A reviewer step that ran before a tester step is asked while
-// the issue stands in testing, so it tells the tester too. In accepting the architect holds the
-// phase, so it alone is told.
-func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
-	for at, want := range map[phase.Phase]claim.Role{
-		phase.Testing:   claim.RoleTester,
-		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
-		phase.Merging:   claim.RoleMerger,
-	} {
-		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
-			Phase: at, PullRequest: 42}
-		if got := review.tells(); got != want {
-			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
-		}
 	}
 }
 

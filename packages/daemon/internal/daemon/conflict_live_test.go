@@ -1,18 +1,6 @@
 //go:build e2e
 
-// The harness the two live proofs of a head that conflicts with its base share:
-// conflict_no_takeover_live_test.go's, a conflict in testing that keeps the tester's round, asks
-// no merge forward and tells the tester once (dispatch://INFRA-4374), and
-// conflict_merger_live_test.go's, a conflict past the review that the merger merges forward. Each
-// driver embeds conflictLive, liveIssueProof (live_issue_proof_test.go) grown for a conflict:
-// the daemon booted with its own log kept in memory as it is written, which the steps read the
-// daemon's decisions of a conflicting head from, and with the listener stand-in refusing a publish
-// to a role no session holds, as the real listener does; what the listener stand-in took on each
-// role topic of an issue since a step's baseline; the notices the issue's architect took since
-// then; the merge-forward messages the daemon logged; the wait for the outbox to have published
-// every message of an issue; the read of a role's connection that must stay silent; the pull
-// request's record of its conflict and its merge forward; and what GitHub answers of the base
-// branch for a head it answers conflicting. What one proof alone drives stays in its driver.
+// Shared fixture for the live conflict tests.
 package daemon
 
 import (
@@ -41,8 +29,6 @@ const (
 const (
 	conflictFirstReadLine  = "workflow: a conflict read waits for a second read"
 	conflictSecondReadLine = "outbox conflict confirm: GitHub answered; the workflow decides on the answer"
-	conflictAskedLine      = "workflow: merge forward asked"
-	conflictNoMergeLine    = "workflow: a confirmed conflict needs no merge yet"
 )
 
 const conflictSecondReadBound = 3 * time.Minute
@@ -148,8 +134,7 @@ func (r *conflictLive) architectNoticesSince() []record.Notice {
 
 func (r *conflictLive) published(issue string) {
 	r.t.Helper()
-	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindRoleMessage), string(record.OutboxKindHookPrompt),
-		string(record.OutboxKindMergeForward)}
+	kinds := []string{string(record.OutboxKindNotice), string(record.OutboxKindRoleMessage), string(record.OutboxKindHookPrompt)}
 	testwait.Eventually(r.t, "the outbox to publish every message of "+issue+" it holds", func() bool {
 		var rows int
 		if err := r.st.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = any($2)",
@@ -157,12 +142,6 @@ func (r *conflictLive) published(issue string) {
 			r.t.Fatalf("read the outbox rows of %s: %v", issue, err)
 		}
 		return rows == 0
-	})
-}
-
-func (r *conflictLive) mergeForwardsLogged(issue string) []loggedRecord {
-	return r.logged.matching(func(kept loggedRecord) bool {
-		return strings.HasPrefix(kept.Message, "outbox merge-forward message") && kept.Attrs["issue"] == issue
 	})
 }
 
@@ -178,17 +157,4 @@ func (r *conflictLive) pullRequestOf(issue string) record.PullRequest {
 		r.t.Fatalf("the store records no pull request for %s", issue)
 	}
 	return *pr
-}
-
-func conflictRulesFor(base string, strict bool) map[string]any {
-	return map[string]any{
-		"/rules/branches/" + base: []map[string]any{
-			{"type": "pull_request"},
-			{"type": "required_status_checks", "parameters": map[string]any{
-				"required_status_checks":               []map[string]string{{"context": conflictRequiredCheck}},
-				"strict_required_status_checks_policy": strict,
-			}},
-		},
-		"/branches/" + base: map[string]any{"name": base, "protected": false},
-	}
 }

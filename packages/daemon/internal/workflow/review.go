@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -141,16 +142,15 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		readAt = e.now()
 	}
 	prior := *pr
-	conflicting, first, decide := pr.ConflictingHead, pr.ConflictRead, false
+	conflicting, first := pr.ConflictingHead, pr.ConflictRead
 	switch fact.Mergeable {
 	case record.MergeabilityConflicting:
 		switch {
 		case pr.State != record.PullRequestOpen:
 		case conflicting == pr.HeadSHA:
-			decide = true
 		case first != nil && first.Head == pr.HeadSHA && first.Base == base:
 			if readAt.Sub(first.At) >= conflictConfirmWait {
-				conflicting, first, decide = pr.HeadSHA, nil, true
+				conflicting, first = pr.HeadSHA, nil
 			}
 		default:
 			first = &record.ConflictRead{Head: pr.HeadSHA, Base: base, At: readAt}
@@ -200,35 +200,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	issue, w := &s.issue, s.walk
-	at, hold := s.standing()
-	var reviewer record.PhaseRow
-	if s.reviewRoundOpen() {
-		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
-		if err != nil {
-			return intake.Result{}, err
-		}
-	}
-	if decide {
-		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, pr, &reviewer, fact.Rules, green)
-		if why != "" {
-			var checks []string
-			if why == record.ConflictCheckNotGreen {
-				checks = classify.RequiredWithNoPass(fact.Rules, green)
-			}
-			if err := e.mergeForward(ctx, tx, s, pr, why, checks); err != nil {
-				return intake.Result{}, err
-			}
-		} else {
-			var required []string
-			if fact.Rules != nil {
-				required = fact.Rules.Required
-			}
-			e.logOnCommit(ctx, "workflow: a confirmed conflict needs no merge yet",
-				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "phase", at,
-				"required", required, "green", green, "headChecks", pr.HeadChecks)
-		}
+	if fact.Mergeable == record.MergeabilityConflicting && conflicting != "" {
 		if err := e.tellConfirmedConflict(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
@@ -236,10 +208,9 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if !s.reviewRoundOpen() {
 		return intake.Result{}, nil
 	}
-	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
-		if deferredReviewOf(reviewer, pr) != nil {
-			return intake.Result{}, e.finishDeferredReview(ctx, tx, s, reviewer, pr, byMergeState)
-		}
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return intake.Result{}, err
 	}
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
@@ -737,7 +708,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			}
 			pulls = e.withPull(pulls, *pr)
 		}
-		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
+		_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 		return intake.Result{}, err
 	}
 	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
@@ -770,7 +741,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
-	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return intake.Result{}, err
 }
 
@@ -1362,14 +1333,10 @@ func (e *Engine) undecidedReason(row record.PhaseRow, pr record.PullRequest) str
 }
 
 func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string) (bool, error) {
-	return e.settleReview(ctx, tx, s, row, pulls, before, by, false)
-}
-
-func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
 	if s.walk.Wait == record.StepWaitVerifying {
 		return false, nil
 	}
-	issue, at := s.issue, s.at()
+	issue := s.issue
 	r := e.reviewRound(s.roundAt(), row, pulls)
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	if joined > 0 && r.invalidated {
@@ -1406,25 +1373,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
 		}
-		stuckPR := pulls.own
-		if r.other != nil {
-			stuckPR = r.other
-		}
-		if r.cause == stuckUndecided && stuckPR != nil && !reviewerAnswered {
-			if row.Decision != nil && row.Decision.DeferredStuck != nil {
-				if deferredReviewOf(row, stuckPR) != nil {
-					return false, nil
-				}
-				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
-					return false, err
-				}
-			}
-			if classify.ReviewedConflictingHead(&row, stuckPR) {
-				if _, owed := record.OwedMergeForward(*stuckPR, issue, nil, at); owed {
-					return false, nil
-				}
-			}
-		}
 		if r.stuckAs(before) {
 			return false, nil
 		}
@@ -1434,6 +1382,28 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
+}
+
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r round, by string) error {
+	var topic string
+	if recordsSteps(s.issue) {
+		reviewer, err := e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		if reviewer != "" {
+			topic = notify.RoleTopicPrefix + string(reviewer)
+		}
+	}
+	return e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+		Summary: by, Reason: r.reason, Topic: topic})
+}
+
+func reviewDecisionCopy(decision *record.ReviewDecision) record.ReviewDecision {
+	if decision != nil {
+		return *decision
+	}
+	return record.ReviewDecision{}
 }
 
 func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, r round, by string) error {
@@ -1509,11 +1479,12 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	var prs []record.PullRequest
 	var pr *record.PullRequest
 	var err error
-	cause, settled := causeOther, ""
+	var moved bool
+	var settled string
 	switch fact := fact.(type) {
 	case intake.PullRequestOpened:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		cause = causeMove
+		moved = true
 	case intake.PullRequestBranchReadDone:
 		for _, opened := range fact.Open {
 			found, readErr := e.pullRequestRow(ctx, tx, opened.Repo, opened.Number)
@@ -1524,10 +1495,10 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 				prs = append(prs, *found)
 			}
 		}
-		cause = causeMove
+		moved = true
 	case intake.PullRequestSynchronized:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-		cause = causeMove
+		moved = true
 	case intake.Push:
 		prs, err = e.pullRequestRowsOnBranch(ctx, tx, fact.Repo, fact.Branch)
 	case intake.PullRequestChecks:
@@ -1544,7 +1515,6 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 			return nil
 		}
 		pr, err = e.completedPullRequestRow(ctx, tx, fact)
-		cause = causeCompletion
 	case intake.BasePush:
 		return nil
 	default:
@@ -1554,16 +1524,13 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		return err
 	}
 	if pr != nil {
-		if settled != "" {
-			cause = causeMove
-			if settled == pr.HeadSHA {
-				cause = causeHeadSettled
-			}
+		if settled != "" && settled != pr.HeadSHA {
+			moved = true
 		}
 		prs = append(prs, *pr)
 	}
 	for at := range prs {
-		owed, _, err := e.mergeStateOwed(ctx, tx, &prs[at], cause)
+		owed, _, err := e.mergeStateOwed(ctx, tx, &prs[at], moved)
 		if err != nil {
 			return err
 		}
@@ -1587,16 +1554,7 @@ func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact in
 	return e.scopePullRequestRow(ctx, tx, s)
 }
 
-type mergeStateCause int
-
-const (
-	causeOther mergeStateCause = iota
-	causeMove
-	causeHeadSettled
-	causeCompletion
-)
-
-func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
+func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
 	}
@@ -1608,21 +1566,15 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if !record.InWorkflow(*issue) {
 		return false, issue, nil
 	}
-	if cause == causeMove {
+	if moved {
 		return true, issue, nil
 	}
 	if !s.reviewRoundOpen() {
-		return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
+		return false, issue, nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return false, issue, err
-	}
-	if cause != causeCompletion && e.technicalReviewReadOwed(s, reviewer, pr) {
-		return true, issue, nil
-	}
-	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
-		return true, issue, nil
 	}
 	own := true
 	if pr.Linked {
@@ -1642,27 +1594,10 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
-// MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
-// neither its head nor its base would owe a read of GitHub's merge state as the record stands
-// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the round waits on GitHub's
-// answer or an approval ends it, a technical review stands at a confirmed conflict, or a
-// settlement decides a conflict again. A read such a fact asked for is held in memory
-// (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
-// request in its place.
+// MergeStateReadOwed reports whether a round needs GitHub's current merge state.
 func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
-	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeHeadSettled)
+	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, false)
 	return owed, err
-}
-
-func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr record.PullRequest) bool {
-	at, hold := s.standing()
-	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
-		return false
-	}
-	if _, owed := record.OwedMergeForward(pr, s.issue, nil, record.StandsAtOf(at, hold)); owed {
-		return false
-	}
-	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, reviewer, pr)
 }
 
 func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest,
@@ -1674,7 +1609,7 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return err
 	}
 	counts.Pass++
-	if openMergeForHead(pr) || from == to && !phase.IsMovePair(from, to) {
+	if from == to && !phase.IsMovePair(from, to) {
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	if counts.BackwardMoves == nil {
@@ -1688,14 +1623,6 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, t
 		return nil
 	}
 	return e.fireWorkBackHooks(ctx, tx, s, from, to, counts.BackwardMoves, pr)
-}
-
-func openMergeForHead(pr *record.PullRequest) bool {
-	if pr == nil {
-		return false
-	}
-	ask, open := record.OpenMergeForward(*pr)
-	return open && !ask.Withdrawn
 }
 
 func taskLabel(w Walk) string {

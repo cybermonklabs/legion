@@ -53,18 +53,11 @@ func listsOf(pr record.PullRequest) CiOutcome {
 	return CiOutcome{Failing: sorted(pr.Failing), Cancelled: sorted(pr.Cancelled)}
 }
 
-// mergeGateReads requires that what the merge gate reads of daemon-go is its skipped run, whatever
-// the lists the roles read say: the fence keeps that run as the name's newest, still skipped, and
-// GreenContexts takes daemon-go green on the head, as GitHub's branch protection takes a skipped
-// required check (dispatch://INFRA-4135 R2).
 func mergeGateReads(t *testing.T, pr record.PullRequest, skippedID int64) {
 	t.Helper()
 	i := slices.IndexFunc(pr.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "daemon-go" })
 	if i < 0 || pr.CheckRuns[i].ID != skippedID || pr.CheckRuns[i].Conclusion != record.RunSkipped {
 		t.Fatalf("the fence holds %+v; want daemon-go's skipped run %d as its newest run", pr.CheckRuns, skippedID)
-	}
-	if green := GreenContexts(pr); !slices.Contains(green, "daemon-go") {
-		t.Fatalf("GreenContexts = %q; want daemon-go green, its newest run skipped", green)
 	}
 }
 

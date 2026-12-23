@@ -141,7 +141,6 @@ type PullRequest struct {
 	Branch              string
 	MergedIntoIssueBase bool
 	WorkingCopy         string
-	MergeForward        MergeForward
 	CleanReviewFrom     string
 	PendingReviewFrom   string
 
@@ -184,7 +183,6 @@ type Task struct {
 	JoinUnqueued            bool
 	PullState               string
 	PullHead                string
-	PullMergeForward        MergeForward
 	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
@@ -578,8 +576,6 @@ const EffectJudgeClose EffectKind = "judge_close"
 // that moved nothing is silent, as on main.
 const EffectRound EffectKind = "round"
 
-const EffectReadMergeState EffectKind = "read_merge_state"
-
 // EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
@@ -589,8 +585,7 @@ const EffectTakeMerge EffectKind = "take_merge"
 // carries that start. Step names the task, the place it left and that place's role.
 const EffectCarryDefects EffectKind = "carry_defects"
 
-// PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
-// for the engine's Config.ReadMergeState.
+// PullRequestKey names a pull request by its repository and number.
 type PullRequestKey struct {
 	Repo   string
 	Number int64
@@ -606,7 +601,6 @@ type Effect struct {
 	Close     core.Close
 	Moot      core.Moot
 	Step      StepRecord
-	Read      PullRequestKey
 	Merge     PullRequestKey
 	Tell      Tell
 	Late      LateReview

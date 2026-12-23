@@ -15,8 +15,8 @@ const mergeForwardOwnVersion = 20261205150818
 const mergeForwardOwnRelease = "the release that marks an ask made at the task's implementation step"
 
 // 20261205150818 marks each ask to merge forward that the release before recorded in implementing
-// as made at the task's implementation step (record.MergeForward.Own): that release asked the
-// implementer alone, and in implementing it asked it at its own step, so the ask covers that step
+// as made at the task's implementation step (`own`). That release asked the implementer alone,
+// and in implementing it asked it at its own step, so the ask covers that step
 // alone, and the move on from it asks again. An ask it recorded in another phase stays unmarked, as
 // does a pull request that holds no ask. The way back first deletes each queued row this release
 // writes that the release before refuses at every attempt: a merge_forward ask or withdrawal to a
@@ -68,9 +68,7 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, []string{"LEGION-208 unmarked", "LEGION-209 unmarked", "LEGION-210 unmarked"}) {
 		t.Fatalf("the marks before the migration = %v, want none: the fixture is not what the release before wrote", got)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the mark of an ask made at the implementation step: %v", err)
-	}
+	migrateThrough(t, store, mergeForwardOwnVersion)
 	if got := rowsAsText(t, store, marks); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the migration = %v, want %v: the ask in implementing alone is made at its agent's own step", got, want)
 	}
@@ -163,9 +161,7 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 	}
 	// The release before's next write of the ask, which names no mark.
 	exec(`update pull_requests set merge_forward = merge_forward - 'own' where merge_forward is not null`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward: %v", err)
-	}
+	migrateThrough(t, store, mergeForwardOwnVersion)
 	if got, want := rowsAsText(t, store, marks), append(want, "LEGION-211 unmarked", "LEGION-212 unmarked", "LEGION-213 unmarked", "LEGION-214 unmarked", "LEGION-215 unmarked",
 		"LEGION-216 unmarked", "LEGION-217 unmarked"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the marks after the roll forward = %v, want %v", got, want)

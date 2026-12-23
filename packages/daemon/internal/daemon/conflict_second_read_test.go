@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,8 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -34,183 +31,7 @@ const (
 	secondReadAnswered = "outbox conflict confirm: GitHub answered; the workflow decides on the answer"
 	secondReadSkipped  = "outbox conflict confirm finished without a read"
 	secondReadReleased = "workflow: a second read did not confirm the conflict"
-	rulesReadLine      = "github: read the base's rules for a conflicting head"
 )
-
-type rulesAnswer struct {
-	status int
-	body   string
-	next   string
-}
-
-func rulesStandIn(t *testing.T, routes map[string]rulesAnswer) (*httptest.Server, func() []string) {
-	t.Helper()
-	var mu sync.Mutex
-	var seen []string
-	var server *httptest.Server
-	server = githubtest.Serve(t, githubtest.Spec{
-		Record: func(r *http.Request) {
-			mu.Lock()
-			defer mu.Unlock()
-			seen = append(seen, r.URL.EscapedPath())
-		},
-		Handle: func(w http.ResponseWriter, r *http.Request) {
-			answer, ok := routes[r.URL.EscapedPath()]
-			if !ok {
-				http.NotFound(w, r)
-				return
-			}
-			if answer.next != "" {
-				w.Header().Set("Link", "<"+server.URL+answer.next+`>; rel="next"`)
-			}
-			if answer.status != 0 {
-				w.WriteHeader(answer.status)
-			}
-			_, _ = io.WriteString(w, answer.body)
-		},
-	})
-	return server, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(seen)
-	}
-}
-
-func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable bool, eventID string) (intake.PullRequestMergeability, string) {
-	t.Helper()
-	logs := &syncBuffer{}
-	w := readRuntime(pool, api, slog.New(slog.NewJSONHandler(logs, nil)))
-	facts := &outboxFactHandler{}
-	w.handlers = []intake.Handler{facts}
-	pull := githubPullRequest{Number: 86, State: "open", Mergeable: &mergeable, MergeableState: "dirty"}
-	pull.Base.Ref, pull.Head.Ref, pull.Head.SHA = base, "legion/CAPTURE-1", "code"
-	github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
-	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: base, HeadSHA: "code"}
-	if _, err := w.applyMergeabilityAnswer(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
-		t.Fatalf("apply the read: %v", err)
-	}
-	applied := facts.facts()
-	if len(applied) != 1 {
-		t.Fatalf("the read applied %d facts %+v, want its one mergeability", len(applied), applied)
-	}
-	fact, ok := applied[0].(intake.PullRequestMergeability)
-	if !ok {
-		t.Fatalf("the read applied %T, want an intake.PullRequestMergeability", applied[0])
-	}
-	return fact, logs.String()
-}
-
-// A head GitHub reports conflicting is decided on the rules its base holds for its required
-// checks (dispatch://INFRA-4374 R0), so the read that finds it conflicting reads them beside the
-// pull request and its fact carries them: every `required_status_checks` rule of the base's
-// rulesets, over every page, and the contexts of a classic protection that is enforced, each once
-// and sorted, with Strict from a ruleset alone (a classic rule's answer carries none). GitHub's 403
-// that refuses rulesets to a private repository on a plan without them, in its "GitHub Pro" and its
-// "GitHub Team" wording with the closing period GitHub sends, is no failure: such a repository
-// requires no check. Any other refusal of either read is rules the daemon could not read, and says
-// why. A base whose name holds `#` and `/` reads its own rules, each segment escaped. A read that
-// finds the head mergeable reads no rules at all.
-func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	const (
-		rules    = "/repos/acme/widgets/rules/branches/main"
-		branch   = "/repos/acme/widgets/branches/main"
-		docs     = `"documentation_url":"https://docs.github.com/rest/repos/rules#get-rules-for-a-branch","status":"403"`
-		open     = `{"name":"main","protected":false}`
-		proPlan  = `{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.",` + docs + `}`
-		teamPlan = `{"message":"Upgrade to GitHub Team or make this repository public to enable this feature.",` + docs + `}`
-	)
-	for i, tc := range []struct {
-		name   string
-		base   string
-		routes map[string]rulesAnswer
-		want   record.BaseRules
-		unread []string
-		asked  []string
-	}{
-		{name: "a ruleset over two pages", base: "main", routes: map[string]rulesAnswer{
-			rules: {body: `[{"type":"pull_request","parameters":{"required_approving_review_count":1}},` +
-				`{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}],"strict_required_status_checks_policy":false}}]`,
-				next: "/repositories/42/rules/branches/main?per_page=100&page=2"},
-			"/repositories/42/rules/branches/main": {body: `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci-ok"},{"context":"lint"}]}}]`},
-			branch:                                 {body: open},
-		}, want: record.BaseRules{Required: []string{"ci-ok", "lint"}}},
-		{name: "a strict ruleset", base: "main", routes: map[string]rulesAnswer{
-			rules:  {body: `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}],"strict_required_status_checks_policy":true}}]`},
-			branch: {body: open},
-		}, want: record.BaseRules{Required: []string{"ci"}, Strict: true}},
-		{name: "a classic rule with contexts and no strict", base: "main", routes: map[string]rulesAnswer{
-			rules: {body: `[]`},
-			branch: {body: `{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":` +
-				`{"enforcement_level":"non_admins","contexts":["build","test"],"checks":[{"context":"build","app_id":null},{"context":"deploy","app_id":15368}]}}}`},
-		}, want: record.BaseRules{Required: []string{"build", "deploy", "test"}}},
-		{name: "a classic rule enforced off requires nothing", base: "main", routes: map[string]rulesAnswer{
-			rules: {body: `[]`},
-			branch: {body: `{"name":"main","protected":true,"protection":{"enabled":true,"required_status_checks":` +
-				`{"enforcement_level":"off","contexts":["build"],"checks":[{"context":"build","app_id":null}]}}}`},
-		}, want: record.BaseRules{}},
-		{name: "GitHub's refusal of rulesets to a user's plan", base: "main", routes: map[string]rulesAnswer{
-			rules:  {status: http.StatusForbidden, body: proPlan},
-			branch: {body: open},
-		}, want: record.BaseRules{}},
-		{name: "GitHub's refusal of rulesets to an organization's plan", base: "main", routes: map[string]rulesAnswer{
-			rules:  {status: http.StatusForbidden, body: teamPlan},
-			branch: {body: open},
-		}, want: record.BaseRules{}},
-		{name: "another 403", base: "main", routes: map[string]rulesAnswer{
-			rules:  {status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration",` + docs + `}`},
-			branch: {body: open},
-		}, unread: []string{"GET /rules/branches/main", "403", "Resource not accessible by integration"}},
-		{name: "a 5xx of the branch's protection", base: "main", routes: map[string]rulesAnswer{
-			rules:  {body: `[]`},
-			branch: {status: http.StatusBadGateway, body: `{"message":"Server Error"}`},
-		}, unread: []string{"GET /branches/main", "502"}},
-		{name: "a base whose name holds # and /", base: "release/#7", routes: map[string]rulesAnswer{
-			"/repos/acme/widgets/rules/branches/release/%237": {body: `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]`},
-			"/repos/acme/widgets/branches/release/%237":       {body: `{"name":"release/#7","protected":false}`},
-		}, want: record.BaseRules{Required: []string{"ci"}},
-			asked: []string{"/repos/acme/widgets/rules/branches/release/%237", "/repos/acme/widgets/branches/release/%237"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, seen := rulesStandIn(t, tc.routes)
-			fact, logs := appliedRead(t, pool, server.URL, tc.base, false, fmt.Sprintf("rules-%d", i))
-			got := fact.Rules
-			if got == nil {
-				t.Fatalf("the conflicting read's fact carries no rules, want %+v", tc.want)
-			}
-			t.Logf("%s: %+v", tc.name, *got)
-			if !slices.Equal(got.Required, tc.want.Required) || got.Strict != tc.want.Strict {
-				t.Fatalf("the conflicting read carried required %q, strict %t; want required %q, strict %t",
-					got.Required, got.Strict, tc.want.Required, tc.want.Strict)
-			}
-			if len(tc.unread) == 0 && got.Unread != "" {
-				t.Fatalf("the conflicting read carried unread %q, want rules it read", got.Unread)
-			}
-			for _, part := range tc.unread {
-				if !strings.Contains(got.Unread, part) {
-					t.Fatalf("the conflicting read carried unread %q, want it to name %q", got.Unread, part)
-				}
-			}
-			for _, path := range tc.asked {
-				if !slices.Contains(seen(), path) {
-					t.Fatalf("GitHub was asked for %q, want %q among them", seen(), path)
-				}
-			}
-			if lines := loggedLines(t, logs, rulesReadLine); len(lines) != 1 || lines[0]["base"] != tc.base || lines[0]["unread"] != got.Unread {
-				t.Fatalf("the read logged %v, want one line of the rules it read of %s", lines, tc.base)
-			}
-		})
-	}
-
-	t.Run("a mergeable read reads no rules", func(t *testing.T) {
-		server, seen := rulesStandIn(t, map[string]rulesAnswer{})
-		fact, logs := appliedRead(t, pool, server.URL, "main", true, "rules-mergeable")
-		if fact.Rules != nil || len(seen()) != 0 || len(loggedLines(t, logs, rulesReadLine)) != 0 {
-			t.Fatalf("a mergeable read carried rules %+v and asked GitHub for %q, want neither", fact.Rules, seen())
-		}
-	})
-}
 
 func secondReadRunner(w *workflowRuntime) *outbox {
 	return &outbox{pool: w.pool, records: record.NewStore(), handlers: w.handlers, dispatchProject: w.dispatchProject, log: w.log,
@@ -295,10 +116,6 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 			_, _ = io.WriteString(w, body)
 		case "/repos/acme/widgets/pulls/86/reviews":
 			_, _ = io.WriteString(w, `[]`)
-		case "/repos/acme/widgets/rules/branches/main":
-			_, _ = io.WriteString(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"},{"context":"pr-checks-result"}]}}]`)
-		case "/repos/acme/widgets/branches/main":
-			_, _ = io.WriteString(w, `{"name":"main","protected":false}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -324,8 +141,7 @@ func captureInImplementing(t *testing.T, pool *store.Pool) {
 func (rig *readRig) firstRead(t *testing.T, at time.Time) {
 	t.Helper()
 	applyFact(t, rig.pool, "github", "first-read", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main",
-		HeadSHA: "code", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at,
-		Rules: &record.BaseRules{Required: []string{"lint"}}}, rig.w.handlers...)
+		HeadSHA: "code", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: at}, rig.w.handlers...)
 	if _, pr := capturePhase(t, rig.pool); pr.ConflictRead == nil || pr.ConflictRead.Head != "code" {
 		t.Fatalf("the first read left the record holding first read %+v, want one of head code", pr.ConflictRead)
 	}
@@ -347,17 +163,8 @@ var (
 		body: `{"message":"API rate limit exceeded for installation ID 171972716.","documentation_url":"https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api"}`}
 )
 
-// One CONFLICTING read acts on nothing (dispatch://INFRA-4374 R2): it queues a second read of the
-// same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
-// when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
-// decides on with the base's rules that read carried, asking the implementer of an issue in
-// implementing to merge the base forward (captureInImplementing). There the decision reads the
-// head's checks, so the read's CONFLICTING REST answer takes the whole
-// answer, GitHub's GraphQL answer with the head's rollup (applyMergeability), which the rig counts
-// as a second read of GitHub. GitHub's UNKNOWN is read again,
-// the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
-// row releases the first read, so the next conflicting read starts the two reads again. A row whose
-// head the record has left, or whose first read a later read already released, reads nothing.
+// A second read confirms a conflict only for its own head and first read.
+// Unknown and failed answers retry before releasing the first read.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
 	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond)
@@ -374,8 +181,9 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 		if ran := runSecondReads(t, rig.runner, first.Add(time.Minute)); ran != 1 {
 			t.Fatalf("%d second reads ran a minute after the first read, want one", ran)
 		}
-		if got := rig.reads.Load(); got != 2 {
-			t.Fatalf("GitHub was read %d times, want twice: its first answer decided, with the whole answer that reads the head's checks", got)
+		want := map[string]int{"/repos/acme/widgets/pulls/86": 1}
+		if got := rig.requests.counts(); !maps.Equal(got, want) {
+			t.Fatalf("GitHub requests = %v, want only the second pull request read %v", got, want)
 		}
 		if _, _, found := secondReadRow(t, rig.pool); found {
 			t.Fatalf("the second read's row is still queued, want it finished on GitHub's answer")
@@ -383,10 +191,6 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 		_, pr := capturePhase(t, rig.pool)
 		if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 			t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
-		}
-		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Implementing {
-			t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
-				asked, record.ConflictCheckNotGreen)
 		}
 		if lines := rig.lines(t, secondReadLine); len(lines) != 1 || lines[0]["msg"] != secondReadAnswered || lines[0]["mergeable"] != string(record.MergeabilityConflicting) {
 			t.Fatalf("the row logged %v, want one line of GitHub's CONFLICTING", lines)
@@ -422,9 +226,9 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 					at = at.Add(time.Minute)
 					continue
 				}
-				if found || pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.MergeForward != nil {
-					t.Fatalf("after the last attempt the row is queued %t, the first read is %+v, %q is held conflicting and the merge forward is %+v; want the first read released and nothing acted on",
-						found, pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+				if found || pr.ConflictRead != nil || pr.ConflictingHead != "" {
+					t.Fatalf("after the last attempt the row is queued %t, the first read is %+v, and %q is held conflicting; want the first read released without a confirmed conflict",
+						found, pr.ConflictRead, pr.ConflictingHead)
 				}
 			}
 			if lines := rig.lines(t, secondReadLine); len(lines) != mergeStateLadderReads {
@@ -478,12 +282,7 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 // FirstReadAt, dispatch://INFRA-4374 R2). Its first attempt reads GitHub's UNKNOWN and waits to
 // read again; meanwhile a MERGEABLE read releases its first read, and a CONFLICTING read of the
 // same head after that is a newer first read, with a row of its own. The released first read's
-// row then reads nothing and leaves the newer first read standing: neither the read it would make
-// nor the release its last attempt applies is about that first read. The newer first read's own
-// row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
-// the daemon decides on: the issue stands in implementing (captureInImplementing), so the read
-// takes the whole answer, which reads the head's checks, and the implementer is
-// asked to merge the base forward.
+// row then reads nothing and leaves the newer first read standing. Its own second read confirms it.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()
 	first := time.Now().UTC().Add(-3 * time.Minute).Truncate(time.Microsecond).Add(789 * time.Nanosecond)
@@ -506,8 +305,7 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 		HeadSHA: "code", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at.Add(time.Second)}, rig.w.handlers...)
 	newer := at.Add(2 * time.Second)
 	applyFact(t, rig.pool, "github", "newer-first-read", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main",
-		HeadSHA: "code", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: newer,
-		Rules: &record.BaseRules{Required: []string{"lint"}}}, rig.w.handlers...)
+		HeadSHA: "code", Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: newer}, rig.w.handlers...)
 	if _, pr := capturePhase(t, rig.pool); pr.ConflictRead == nil || pr.ConflictRead.Head != "code" || !pr.ConflictRead.At.Equal(newer) {
 		t.Fatalf("after the release and a new CONFLICTING read the first read is %+v, want the newer one of code, made at %s", pr.ConflictRead, newer)
 	}
@@ -526,9 +324,9 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 		t.Fatalf("the row logged %v, want one line naming the newer first read the record holds", skipped)
 	}
 	_, pr := capturePhase(t, rig.pool)
-	if pr.ConflictRead == nil || pr.ConflictRead.Head != "code" || !pr.ConflictRead.At.Equal(newer) || pr.ConflictingHead != "" || pr.MergeForward != nil {
-		t.Fatalf("after the released first read's row the first read is %+v, %q is held conflicting and the merge forward is %+v; want the newer first read standing and nothing acted on",
-			pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+	if pr.ConflictRead == nil || pr.ConflictRead.Head != "code" || !pr.ConflictRead.At.Equal(newer) || pr.ConflictingHead != "" {
+		t.Fatalf("after the released row the first read is %+v and %q is held conflicting; want the newer first read standing without a confirmed conflict",
+			pr.ConflictRead, pr.ConflictingHead)
 	}
 	if due, attempts, found := secondReadRow(t, rig.pool); !found || attempts != 0 || due.Sub(newer.Add(time.Minute)).Abs() >= time.Microsecond {
 		t.Fatalf("the outbox holds a second read queued %t, due %s after %d attempts; want the newer first read's alone, due a minute after it", found, due, attempts)
@@ -544,12 +342,8 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 	if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 		t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 	}
-	if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Implementing {
-		t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
-			asked, record.ConflictCheckNotGreen)
-	}
-	if got := rig.reads.Load(); got != 3 {
-		t.Fatalf("GitHub was read %d times, want the released first read's one attempt and the newer first read's second read with its whole answer", got)
+	if got := rig.reads.Load(); got != 2 {
+		t.Fatalf("GitHub was read %d times, want one attempt for each first read", got)
 	}
 }
 

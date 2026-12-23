@@ -85,7 +85,7 @@ func appliedFactKinds(t *testing.T) []string {
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
+			ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
@@ -349,19 +349,19 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
 			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
-		"PullRequestMergeability": {{name: "a confirmed conflict asks the merge forward and keeps the step", arrange: conflictReadOfAwaiting,
+		"PullRequestMergeability": {{name: "a second conflict read confirms the head and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
-				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow,
-				Rules: &record.BaseRules{Required: []string{"ci"}}}, keeps: awaiting, then: func(t *testing.T, pr record.PullRequest) {
-				if pr.MergeForward == nil || pr.MergeForward.Head != "head-5" || pr.MergeForward.Phase != phase.Merging {
-					t.Fatalf("the merge forward of %s = %+v, want one asked of head-5 in merging", awaiting, pr.MergeForward)
+				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow}, keeps: awaiting,
+			then: func(t *testing.T, pr record.PullRequest) {
+				if pr.ConflictingHead != "head-5" || pr.ConflictRead != nil {
+					t.Fatalf("%s's confirmed head = %q, first read = %+v; want head-5 confirmed and no first read pending", awaiting, pr.ConflictingHead, pr.ConflictRead)
 				}
 			}}},
 		"ConflictConfirmDone": {{name: "a second read that answers no state releases the first and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "outbox", fact: intake.ConflictConfirmDone{Issue: awaiting, Repo: "acme/widgets", Number: 5, Head: "head-5", FirstReadAt: awaitingFirstRead}, keeps: awaiting,
 			then: func(t *testing.T, pr record.PullRequest) {
-				if pr.ConflictRead != nil || pr.MergeForward != nil {
-					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
+				if pr.ConflictRead != nil || pr.ConflictingHead != "" {
+					t.Fatalf("%s's first read = %+v, confirmed head = %q; want the first read released without confirming a conflict", awaiting, pr.ConflictRead, pr.ConflictingHead)
 				}
 			}}},
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,

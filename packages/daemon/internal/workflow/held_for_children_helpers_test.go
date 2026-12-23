@@ -137,13 +137,6 @@ func comparedRow(queued heldRow) string {
 		return fmt.Sprintf("%s %s %d %s %s", row, p.Kind, p.Step, p.Role, ended)
 	case record.RoleMessage:
 		return fmt.Sprintf("%s to %s", row, p.Role)
-	case record.MergeForwardMessage:
-		return fmt.Sprintf("%s %s %s", row, p.Role, p.Step)
 	}
 	return row
-}
-
-func withAsk(pr record.PullRequest, ask record.MergeForward) record.PullRequest {
-	pr.MergeForward = &ask
-	return pr
 }

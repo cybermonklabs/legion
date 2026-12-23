@@ -51,7 +51,7 @@ func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	if _, err := apply(context.Background(), "github", "first-conflict-before-merge", intake.PullRequestMergeability{
 		Repo: startedAgainRepo, Number: issue.number, HeadSHA: issue.head, Base: "main",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		ReadAt: time.Now().UTC(), Rules: &record.BaseRules{}}); err != nil {
+		ReadAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.pool.Exec(context.Background(), "update outbox set next_at = now() where issue = $1 and kind = 'conflict_confirm'", issue.key); err != nil {

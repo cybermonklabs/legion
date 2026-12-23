@@ -61,8 +61,8 @@
 //
 //   - owe_task: queued until its move's end_step. Where the step moved the task into the owed place,
 //     a move Save leaves to this carrier, the engine's own move enters it (Engine.EnterStep: arrive
-//     and startMove, so the status, the merge forward, the sign-off mark, the retro beside the
-//     merge, the news and the take of a merge already made are the engine's), else the engine's
+//     and startMove, so the status, the sign-off mark, the retro beside the merge, the news
+//     and the take of a merge already made are the engine's), else the engine's
 //     start of the step where the task stands (Engine.StartStep). Either composes the task from
 //     where the work stands, the report the step follows and the move's reason or a failed input's
 //     (Engine.AttestationReport), naming the owe effect's id; the apply fails where the run the
@@ -71,8 +71,7 @@
 //     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
-//     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:
-//     Engine.AwaitChildren, which tells no notice of its own.
+//     Engine.JudgeClose. await_children: Engine.AwaitChildren, which tells no notice of its own.
 //   - stop, notice, post, role_message, tell: the engine's queue of each row (Engine.Enqueue), behind
 //     any start the apply queued; a notice carries the role and phase the core names, else its
 //     place's.

@@ -46,16 +46,6 @@ type Store interface {
 	// waiting line may hold under a live root on a chain key is on (Waiting), whose Ancestry an
 	// event of key reads again.
 	QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error)
-	// QueuedMergeForwardAsk says whether the outbox still holds a merge-forward ask of head to role
-	// on issue (MergeForwardMessage, MergeForwardAsk): a row whose end has not landed, which the
-	// ready of a launch leaves the ask to, since that end tells a later launch the row did not
-	// reach (workflow's MergeForwardAskEnded).
-	QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error)
-	// QueuedConflictNotice says whether a row of the conflict notice to owner about the conflict
-	// queued for issue is still in the outbox: a role_message row carrying conflict, compared by its
-	// named fields - owner, generation, phase, repository, number and head - and not by its
-	// launch, so a row any launch was sent leaves a later send to that row (workflow's
-	// tellConflictAgain), as QueuedMergeForwardAsk does for an ask.
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
 	// PutConflictNotice writes the delivery state on issue's pull request of repo numbered number
 	// at the recorded head under the fact lock, without reading or replacing the rest of the pull
@@ -260,12 +250,6 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists, of this project's issues whose tree does not linger, each task's
-	// reviewer row now (rowNowOrder) that holds an outstanding notice and a completion no later
-	// than completedBy, by issue and task, whatever phase the issue stands in: the reader judges
-	// each row's task where it stands. A notice outstanding on another row of the reviewer is not
-	// read.
-	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
 	// AllPhases is the phases rows of project's issues, by issue, read in one statement: each
 	// issue's rows are what Phases answers for it, in the same order, with only the columns the
 	// state route reads (Postgres.AllPhases names them; every other field is zero), and an issue

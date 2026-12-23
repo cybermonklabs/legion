@@ -39,7 +39,6 @@ type completionPosition struct {
 	merges          bool
 	rows            []record.PhaseRow
 	pullRequest     *record.PullRequest
-	runs            []record.Run
 	entries         []record.Run
 	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
@@ -162,13 +161,6 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
-			}
-			if pr := pos.pullRequest; pr != nil {
-				if _, open := record.OpenMergeForward(*pr); open {
-					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
-						return err
-					}
-				}
 			}
 		}
 		if owes && !pos.noStep && pos.task != "" {

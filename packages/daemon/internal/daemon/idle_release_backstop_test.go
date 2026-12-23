@@ -15,8 +15,7 @@ import (
 )
 
 // dispatch://INFRA-2746 R1 at the release of a pod (check
-// c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its daemon row and its second, third,
-// fourth, fifth and seventh controls), through the writer a release's last step runs
+// c-idle-keeps-nothing-for-a-claim-that-owes-nothing), through the writer a release's last step runs
 // (outbox.armBackstops) on the pause rig's store, with no pause: the released worker of
 // LEGION-208's open phase gets the backstop the release arms while it owes its phase by the owed
 // answer's rule (record.PhaseOwed), and while it is of one of the two kinds of claim that owe
@@ -32,9 +31,8 @@ import (
 // delivery waits for the claim to come back, and admission's owed-entry repair passes over a
 // claim that holds a task of the issue's run and phase it still works
 // (supervise.Delivery.StillWorked), so the release arms its backstop. The same claim with its
-// completion of that entry recorded gets none, and so does the tester of testing holding such a
-// task while a merge forward holds it. A claim behind its entry that holds no task of the issue's
-// run and phase gets none either: the repair sends it that entry's task, which wakes its pod.
+// completion of that entry recorded gets none. A claim behind its entry that holds no task of the
+// issue's run and phase gets none either: the repair sends it that entry's task, which wakes its pod.
 //
 // The third control is a relaunch that kept the task it held (keepsStartTask): the implementer
 // took entry 1 and holds the task of entry 2 unconfirmed, while its row stands on entry 3. That
@@ -69,15 +67,6 @@ import (
 // A merger in merging whose pull request is merged gets none, since the merge finished its
 // merging (record.MergedInMerging). The controls, an implementer that serves its row's entry and
 // a merger whose pull request is open, each owe their phase and get one.
-//
-// The seventh control is a merger in merging with a merge forward of its pull request's head that
-// has not landed (cybermonklabs/legion#4979). The merger the daemon asked to merge forward owes
-// the merge, which is its own open work, so the release arms its backstop. The merger the move
-// into merging held rather than asked, since the implementer's ask made in reviewing had not
-// landed (workflow's holdStartedWorker), is held by that ask (record.MergeForwardHolds) and gets none:
-// the landed message wakes its pod. Each reads the ask from the pull request in the store
-// (record.FillIdleClaims), so a rule that holds the merger asked, or not the merger held, fails
-// one of them.
 func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliveredTaskOfItsEntry(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -89,7 +78,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 		noEntryTask            bool
 		news                   *supervise.Delivery
 		pullRequest            record.PullRequestState
-		ask                    *record.MergeForward
 		backstop               bool
 		why                    string
 	}{
@@ -112,9 +100,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 		{name: "it holds the task of an earlier entry and its completion of its row's entry is recorded", at: phase.Implementing,
 			role: claim.RoleImplementer, served: 1, rowEntry: 3, task: 2, completed: true,
 			why: "its completion of its row's entry stands, so it owes nothing a wake could bring back"},
-		{name: "it holds the task of its entry and a merge forward holds it", at: phase.Testing, role: claim.RoleTester,
-			served: 1, rowEntry: 2, task: 2, pullRequest: record.PullRequestOpen, ask: mergeForwardAskOf(claim.RoleImplementer, phase.Testing),
-			why: "the merge forward told it to wait for the landed message, which wakes its pod"},
 		{name: "the fifth control: a reviewer level with its row's entry, its approval of that entry recorded, holds an unconfirmed task of news alone of the issue's run and phase, whose send failed before any turn",
 			at: phase.Reviewing, role: claim.RoleReviewer, served: 1, rowEntry: 1, completed: true,
 			news: newsTask(phase.Reviewing, 1, false), backstop: true,
@@ -138,12 +123,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 			served: 1, rowEntry: 1, pullRequest: record.PullRequestMerged, why: "the merge finished its merging"},
 		{name: "the control: a merger in merging whose pull request is open", at: phase.Merging, role: claim.RoleMerger,
 			served: 1, rowEntry: 1, pullRequest: record.PullRequestOpen, backstop: true, why: "it owes the merge"},
-		{name: "the seventh control: the merger the daemon asked to merge forward in merging, its merge not landed", at: phase.Merging,
-			role: claim.RoleMerger, served: 1, rowEntry: 1, pullRequest: record.PullRequestOpen, ask: mergeForwardAskOf(claim.RoleMerger, phase.Merging),
-			backstop: true, why: "the merge forward is its own open work, so it owes the merge"},
-		{name: "a merger held in merging by the implementer's ask made in reviewing, which has not landed", at: phase.Merging,
-			role: claim.RoleMerger, served: 1, rowEntry: 1, pullRequest: record.PullRequestOpen, ask: mergeForwardAskOf(claim.RoleImplementer, phase.Reviewing),
-			why: "the ask holds it to wait for the landed message, which wakes its pod"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
@@ -162,11 +141,11 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 			r.putClaim(worker)
 			r.putPhaseRow(c.role, c.rowEntry, c.completed)
 			if c.pullRequest != "" {
-				r.putPullRequest(c.pullRequest, c.ask)
+				r.putPullRequest(c.pullRequest)
 			}
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				now: time.Now, log: quietLogger()}
 			issue, err := runner.issue(r.ctx, pauseIssue)
 			if err != nil {
 				t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
@@ -187,15 +166,10 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 	}
 }
 
-func mergeForwardAskOf(role claim.Role, in phase.Phase) *record.MergeForward {
-	return &record.MergeForward{Head: "c0de", Base: "main", Role: role, Phase: in, Why: record.ConflictRulesUnread,
-		AskedAt: time.Now().UTC()}
-}
-
-func (r *pauseRig) putPullRequest(state record.PullRequestState, ask *record.MergeForward) {
+func (r *pauseRig) putPullRequest(state record.PullRequestState) {
 	r.t.Helper()
 	pr := record.PullRequest{State: state, Issue: pauseIssue, Repo: "acme/widgets", Number: 42, Branch: "legion/" + pauseIssue,
-		HeadSHA: "c0de", Failing: []string{}, MergeForward: ask}
+		HeadSHA: "c0de", Failing: []string{}}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.pauses.records.PutPullRequest(r.ctx, tx, pr)
 	}); err != nil {

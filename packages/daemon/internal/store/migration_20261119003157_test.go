@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -56,13 +55,7 @@ func TestTheConflictReadsMigrationDeletesTheQueuedPhaseEndedRows(t *testing.T) {
 	t.Logf("the migration deleted the two queued phase_ended rows and kept the notice beside them")
 }
 
-// 20261119003157 adds pull_requests.conflict_read and pull_requests.merge_forward
-// (record.PullRequest.ConflictRead and MergeForward). A pull request written before it was
-// recorded by a release that read no conflict twice and asked for no merge forward, so it reads
-// back with neither, and what that release wrote reads back as it was written. A pull request
-// written after it with both set reads both back as written, and a write of neither, which is
-// how the daemon clears them, stores SQL null, which is what the way back in the migration's
-// header sets and what a row written before it holds.
+// The migration adds two nullable columns without changing existing pull request data.
 func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -114,9 +107,8 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 			conflictRead, mergeForward)
 	}
 	before := read("LEGION-208")
-	if before.ConflictRead != nil || before.MergeForward != nil {
-		t.Fatalf("the pull request recorded before 20261119003157 reads a first conflicting read %+v and an ask %+v, want neither",
-			before.ConflictRead, before.MergeForward)
+	if before.ConflictRead != nil {
+		t.Fatalf("the pull request recorded before 20261119003157 reads a first conflict %+v, want none", before.ConflictRead)
 	}
 	if before.HeadSHA != "h4" || before.ConflictingHead != "h4" || before.Mergeability != record.MergeabilityConflicting ||
 		before.Base != "main" || before.Generation != 3 || before.Snapshot != "h4-3" {
@@ -127,32 +119,34 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 	firstRead := time.Date(2026, 11, 19, 0, 31, 57, 0, time.UTC)
 	written := record.PullRequest{Issue: "LEGION-209", Repo: "acme/widgets", Number: 1209, Branch: "legion/LEGION-209",
 		Base: "main", HeadSHA: "h7", Failing: []string{}, State: record.PullRequestOpen, ConflictingHead: "h6",
-		ConflictRead: &record.ConflictRead{Head: "h7", Base: "main", At: firstRead},
-		MergeForward: &record.MergeForward{Head: "h6", Base: "main", Phase: phase.Accepting, Why: "merge-next",
-			AskedAt: firstRead.Add(-time.Hour), Landed: "h7"}}
+		ConflictRead: &record.ConflictRead{Head: "h7", Base: "main", At: firstRead}}
+	const ask = `{"head":"h6","base":"main","phase":"accepting","why":"merge-next","askedAt":"2026-11-18T23:31:57Z","landed":"h7"}`
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, written)
 	}); err != nil {
-		t.Fatalf("write a pull request with a first conflicting read and an ask to merge forward: %v", err)
+		t.Fatalf("write the first conflict read: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx, `update pull_requests set merge_forward = $1::jsonb where issue = 'LEGION-209'`, ask); err != nil {
+		t.Fatalf("store the historical ask: %v", err)
 	}
 	got := read("LEGION-209")
-	if !reflect.DeepEqual(got.ConflictRead, written.ConflictRead) || !reflect.DeepEqual(got.MergeForward, written.MergeForward) {
-		t.Fatalf("the pull request read back a first conflicting read %+v and an ask %+v, want %+v and %+v as written",
-			got.ConflictRead, got.MergeForward, written.ConflictRead, written.MergeForward)
+	if !reflect.DeepEqual(got.ConflictRead, written.ConflictRead) {
+		t.Fatalf("first conflict read = %+v, want %+v", got.ConflictRead, written.ConflictRead)
 	}
-	t.Logf("written and read back: first read %+v, ask %+v", *got.ConflictRead, *got.MergeForward)
 
-	written.ConflictRead, written.MergeForward = nil, nil
+	written.ConflictRead = nil
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, written)
 	}); err != nil {
-		t.Fatalf("write the pull request with neither: %v", err)
+		t.Fatalf("clear the first conflict read: %v", err)
 	}
-	if conflictRead, mergeForward := nulls("LEGION-209"); !conflictRead || !mergeForward {
-		t.Fatalf("conflict_read null = %v and merge_forward null = %v after a write of neither, want both null", conflictRead, mergeForward)
+	if conflictRead, _ := nulls("LEGION-209"); !conflictRead {
+		t.Fatal("conflict_read is not SQL null after clearing the first read")
 	}
-	if cleared := read("LEGION-209"); cleared.ConflictRead != nil || cleared.MergeForward != nil {
-		t.Fatalf("the pull request written with neither reads a first conflicting read %+v and an ask %+v, want neither",
-			cleared.ConflictRead, cleared.MergeForward)
+	if cleared := read("LEGION-209"); cleared.ConflictRead != nil {
+		t.Fatalf("first conflict read after clearing = %+v, want none", cleared.ConflictRead)
+	}
+	if got := rowsAsText(t, store, `select (merge_forward = $1::jsonb)::text from pull_requests where issue = 'LEGION-209'`, ask); !reflect.DeepEqual(got, []string{"true"}) {
+		t.Fatalf("legacy ask matches the stored fixture = %q, want [true]", got)
 	}
 }

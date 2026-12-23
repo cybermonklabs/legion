@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -37,29 +36,16 @@ func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 	return returnEngine(), gone
 }
 
-// The ready of a launch of impl-gone applies, asks and holds nothing, and tells nobody; the
-// failure of impl-gone's claim applies, and its notice names no merge owed by task gone.
-//
-// The control is askAgain and holdSentWorker returning their old errors where scopeOrNoPlan finds
-// no task, and owedAskClause its own: the ready then fails with "ask the merge forward of
-// LEGION-208's task gone again: its plan holds no such task", and the failure with "read the merge
-// owed by task gone of LEGION-208: the plan holds no such task".
 func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, gone := taskLeftPlan(t, pool)
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Launch: 2})
-	if got := mergeForwardMessages(t, pool); len(got) != 0 {
-		t.Errorf("the ready of impl-gone sent %+v, want no merge-forward message", got)
-	}
-	if told := noticesOf(t, pool, "LEGION-208", "checks-red"); len(told) != 0 {
-		t.Errorf("the ready of impl-gone told %+v, want no checks-red notice: nobody owes the removed task's merge forward", told)
-	}
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Reason: "the process exited"})
 	died := noticesOf(t, pool, "LEGION-208", "worker-died")
-	if len(died) != 1 || strings.Contains(died[0].Reason, "task gone") {
-		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice that names no merge of task gone", died)
+	if len(died) != 1 || died[0].Role != claim.RoleImplementer {
+		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice of the implementer", died)
 	}
 }

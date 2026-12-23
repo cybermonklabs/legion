@@ -24,37 +24,9 @@ import (
 // string type (the link fails), so no build flag can change these texts.
 type builtSQL string
 
-// idleWaitingKinds are the outbox kinds that reach a role's own session, which is what "a task, a
-// notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
-// task it carries, a stop), an architect's notice, the message that tells a parent's worker the
-// admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
-// (record.CapPrompt), the ask an update round puts to a role of the
-// pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
-// (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
-// agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage), and a message that came for an agent while its claim was
-// released (record.AgentMessage). A start that waits for its pod is excepted
-// (pods.StartWaitsForPodSQL, below). Four reads of GitHub reach no session themselves, but their
-// answers are what write a message, so each holds the pod as its message does: the read that
-// comes before a merge-queue removal's message (record.MergeQueueRead), the second read of a head
-// a first read found conflicting, whose confirmation writes a merge forward's messages
-// (record.ConflictConfirm), the read of a pull request the issue links, whose refusal writes the
-// architect's notice (record.PullRequestLinkRead), and the read of the branches of the issue's
-// tasks, whose end writes the architect's notice of the close of its last open pull request
-// (record.PullRequestBranchRead). The issue's board writes — its Dispatch status, its messages on
-// the Dispatch issue — reach no session and hold no pod. The same set is what the release's
-// boundary is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its
-// release never disagree about which row speaks to a role. Every kind of the role-message lane
-// belongs here: one left out lets the daemon release the issue's pod out from under the row that
-// was just written for one of its roles, and that role never reads it. An update ask holds the pod
-// only while its row is pending, which is one attempt where the publish goes through or finds no
-// holder. The row of a kept role message — a hook prompt, a phase-ended message or the review
-// round cap's prompt — waits for a session to hold its role until its hour ends (the daemon's
-// keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
-// its claim is one this pod answers (idleWaitingRow).
+// Include reads that can queue a role message. Otherwise a pod could be released before that message reaches it.
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary
@@ -1239,13 +1211,11 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // IdleRecords is the record's half of the idle view: through tx, the view's own transaction, it
 // gives each of claims, the claims of issue's pod while issue stands where standing says (the
 // issue's phase and its running steps, pods.IdleView's StepStanding), what the workflow's record
-// holds of its role (pods.IdleClaim's RowEntry, RowCompleted, MergeForwardHeld and
-// MergedInMerging), in a fixed number of statements per issue and never one per claim. Its one
-// implementation is record.FillIdleClaims. The running steps name the worker a merge forward holds
-// at step (record.MergeForwardHolds), which the phase alone cannot.
+// holds of its role (pods.IdleClaim's RowEntry, RowCompleted and MergedInMerging).
+// Its implementation is record.FillIdleClaims.
 //
-// The store reads none of it itself. The rules those four fields are written by are record's
-// (record.PhaseRow.Completed, record.MergeForwardHolds, record.MergedInMerging), as are the reads
+// The store reads none of it itself. The rules for these fields are record's
+// (record.PhaseRow.Completed, record.MergedInMerging), as are the reads
 // of the phases rows and the pull request they are read from, and this package cannot import
 // record: record's own tests import this package. So the daemon hands the reader in
 // (ReadIdleRecordsWith), as it hands UnownedPods and CancelIssueRelease the workflow's rule for a

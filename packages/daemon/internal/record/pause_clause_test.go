@@ -34,8 +34,6 @@ var pauseQueue = []pauseQueued{
 		payload: SuperviseRequest{Op: "start", Tree: "LEGION-301", Role: claim.RoleImplementer, Generation: 1, Task: "implement it"}},
 	{name: "an architect's notice", issue: "LEGION-302", held: true,
 		payload: Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-320 is done"}},
-	{name: "a merge forward's ask", issue: "LEGION-303", held: true, claim: "legion-legion-legion-303-implementer",
-		payload: MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}},
 	{name: "a hook's words", issue: "LEGION-304", held: true, claim: "legion-legion-legion-304-implementer",
 		payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}},
 	{name: "a role message", issue: "LEGION-305", held: true, claim: "legion-legion-legion-305-reviewer",
@@ -49,9 +47,6 @@ var pauseQueue = []pauseQueued{
 	{name: "a check's bound", issue: "LEGION-310", held: true, payload: CheckBound{}},
 	// A row that names its claim is for that claim, a keyed agent on another role's step among them,
 	// not for the claim of its role's own token.
-	{name: "a merge forward's hold to a keyed agent", issue: "LEGION-313", held: true, claim: "legion-legion-legion-313-implementer",
-		payload: MergeForwardMessage{Role: claim.RoleTester, Claim: "legion-legion-legion-313-implementer", Step: MergeForwardHold, Head: "c0de", Base: "main",
-			Phase: phase.Testing, PullRequest: 42, Why: ConflictCheckNotGreen}},
 	{name: "a hook's words to a keyed agent", issue: "LEGION-314", held: true, claim: "legion-legion-legion-314-implementer",
 		payload: HookPrompt{Hook: "back-to-implementing", Role: claim.RoleTester, Claim: "legion-legion-legion-314-implementer",
 			From: phase.Reviewing, To: phase.Implementing, Count: 1, Prompt: "Read the thread."}},

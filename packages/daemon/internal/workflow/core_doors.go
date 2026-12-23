@@ -186,9 +186,8 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
 // to, through the engine's own move (arrive, then startMove), which every mover shares: the task's
 // move, the Dispatch status, the issue's write and its marks; the waits the move ends, the clear of
-// the starting role's handoff, the start of the step with the sign-off mark and owed, the core's
-// owe_task effect it carries out; the retro beside the merge, the news, the merge forward and the
-// take of a merge already made. It enters place and no other: the move's own place is the core's.
+// the starting role's handoff, the step's sign-off mark and obligation, the retro beside the merge,
+// the news, and the recording of a merge GitHub already made. It enters only the core's place.
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
 // the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
@@ -276,13 +275,7 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	return TriggerStepPassed
 }
 
-// SendOwedEntryOfStep sends run's original entry with the exact obligation identity and opening
-// generation, then applies the engine's sent-worker hold. The entry is the one the role's row
-// already names, which the claim may hold already (a retry of its step, its worker lost, a report
-// of an older entry), so the start is marked a resend (record.SuperviseRequest.ResendEntry) and the
-// claim's given entry does not decline it (supervise's given). fresh, a retry's Fresh, starts the
-// claim in a session of its own (record.SuperviseRequest.FreshSession), and reason, a retry's
-// reason, is named last in the work sent (startMarks.retryReason).
+// SendOwedEntryOfStep resends the run's original entry to its worker.
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
 ) error {
@@ -292,10 +285,7 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
-	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks)
 }
 
 // CarryReturn carries each open defect reported in issue's generation that no change carries yet for
@@ -453,17 +443,8 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.childrenOpen(ctx, tx, issue, nil)
 }
 
-// AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, at
-// the standing of the work there, with the start's pull request and the fact's re-admission; the
-// issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
-// dropped as awaitChildren does (holdChildrenWait). from is the phase the move left, movedBack
-// whether it went back and reason the move's own reason, which the held task names as the engine's
-// held move did (holdForChildren's taskReason). cause is what the held start was for as the core
-// names it (its heldCause: a move back's own notice words first, as the engine's heldCause read
-// the notice the move replaced); "" names it as the engine's own move would have. The core tells
-// the awaiting-children notice itself, so this tells none.
+// AwaitChildren defers a task's next start until its open children finish. It saves the task
+// at its current standing and cancels the pod's backstops. The core sends the notice separately.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
 	movedBack bool, reason, cause string,
 ) error {
@@ -495,10 +476,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 
-// RecordPass counts the core's move of task back from from to to as a move back does (recordPass):
-// the task's pass and the move's pair, unless an open merge forward of the head excuses it, and
-// each deployment hook that counts it fires, unless waiting, the move's start held by an open
-// child.
+// RecordPass counts a backward move unless an open child holds the start.
 func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {

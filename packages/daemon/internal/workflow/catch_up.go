@@ -68,18 +68,6 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, ready); err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, ready, runs); err != nil {
-			return intake.Result{}, err
-		}
-		if !stepped {
-			scope, err = e.scopeOfRole(ctx, tx, *issue, fact.Role, ready)
-			if err != nil {
-				return intake.Result{}, err
-			}
-		}
-		if err := e.holdSentWorker(ctx, tx, scope, fact.Role, ready, runs); err != nil {
-			return intake.Result{}, err
-		}
 		if !stepped {
 			e.gaveNoTask(ctx, fact, issue.Phase, ReadyNoTaskNoStep)
 			return intake.Result{}, nil

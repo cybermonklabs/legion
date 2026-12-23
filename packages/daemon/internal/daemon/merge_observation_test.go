@@ -129,8 +129,8 @@ func TestAConflictConfirmAtANewHeadStartsAFirstRead(t *testing.T) {
 		t.Fatalf("ran %d confirms, want the old head's one confirm", ran)
 	}
 	_, pr := capturePhase(t, rig.pool)
-	if pr.HeadSHA != "pushed" || pr.ConflictRead == nil || pr.ConflictRead.Head != "pushed" || pr.ConflictingHead != "" || pr.MergeForward != nil {
-		t.Fatalf("the confirm left %+v, want a first conflict read at pushed and no confirmed conflict or merge forward", pr)
+	if pr.HeadSHA != "pushed" || pr.ConflictRead == nil || pr.ConflictRead.Head != "pushed" || pr.ConflictingHead != "" {
+		t.Fatalf("the confirm left %+v, want a first conflict read at pushed and no confirmed conflict", pr)
 	}
 	if got := outboxRowsOfKind(t, rig.pool, "CAPTURE-1", record.OutboxKindConflictConfirm); got != 1 {
 		t.Fatalf("%d confirms remain, want the new head's own confirm", got)
@@ -199,10 +199,8 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 							return
 						}
 						w.Write([]byte(`[]`))
-					case "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/rules/branches/main":
+					case "/repos/acme/widgets/pulls/86/reviews":
 						w.Write([]byte(`[]`))
-					case "/repos/acme/widgets/branches/main":
-						w.Write([]byte(`{"name":"main","protected":false}`))
 					default:
 						githubtest.Unexpected(t, w, r)
 					}
@@ -499,10 +497,6 @@ func TestASettlementOfANewerHeadMovesTheRecord(t *testing.T) {
 	})
 	cancel()
 	testwait.Receive(t, "the settlement's merge-state reader stopping", done)
-	_, pr := capturePhase(t, rig.pool)
-	if pr.MergeForward != nil {
-		t.Fatalf("a merge forward is still owed: %+v", pr.MergeForward)
-	}
 	if n := headReads(t, rig.pool, "head-read"); n == 0 {
 		t.Fatal("the settlement moved no head through a synchronize")
 	}

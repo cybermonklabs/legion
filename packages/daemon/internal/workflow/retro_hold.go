@@ -223,5 +223,5 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
 		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
 			AgentWaitSince: agentWaitSince},
-		skipsMergeForward: !w.RetroBesideMerge})
+		skipsPullRequestCheck: !w.RetroBesideMerge})
 }

@@ -111,10 +111,9 @@ var stepRows = []struct {
 // that phase stands at, the last step of a line with no retro moving to done, since its task is
 // done there; where the line holds the merge, the merge's row out of merging into verifying, and
 // the close out of verifying into done once the checks of the goal pass; and a backward row from
-// each position of the line to each position before it (backwardRows). A head that conflicts with
-// its base moves no phase (merge_forward.go). A failed step's return is one of those rows: to the
-// first step of the type implementation before it (Walk.returnTarget), or to the earlier step its
-// completion names (StoredTableOf), and a failed step with neither stops its task. Each row carries
+// each position of the line to each position before it (backwardRows). A failed step's return is
+// one of those rows: to the first implementation step before it, or to the earlier step its
+// completion names. A failed step with neither stops its task. Each row carries
 // the places of its two positions (placeAt), so a line that holds a phase at two places, two steps
 // of roles the issue's plan defines, has a row for each; the merge's row and verifying's close are
 // each at the merge, where the merge leaves the task done. In verifying the task stays where it

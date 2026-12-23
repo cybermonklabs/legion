@@ -852,15 +852,7 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	})
 }
 
-// After the merger's return a parent on `implementer reviewer` passes its review again while a
-// child is in the workflow beneath it, so it is held from merging for its children. Two reads then
-// confirm a conflict at its head. The hold stands at the parent's retro (record.StandsAt), so the
-// conflict waits for the merging the release of the hold moves the parent into, as it waits
-// through the same hold from retro on a run whose row of run_retros holds retro_beside_merge false
-// (classify.MergeComesNext). No role is asked to merge the base forward, the merger least of all,
-// whose merge would land the parent before its children, and the conflict notice goes to the
-// implementer, as on that run, and no role message to the merger.
-func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testing.T) {
+func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenTellsTheImplementer(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
@@ -883,21 +875,17 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 		t.Fatalf("%s after the second pass stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
 	}
 
-	before, mark := len(mergeForwardMessages(t, r.pool)), lastOutboxID(t, r.pool)
+	mark := lastOutboxID(t, r.pool)
 	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded}
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty}
 	for i, at := range []time.Duration{3 * time.Hour, 3*time.Hour + conflictConfirmWait + time.Second} {
 		r.at(at)
 		if result := r.apply(fmt.Sprintf("conflicting-read-%d", i+1), read); result.Refusal != nil {
 			t.Fatalf("conflicting read %d was refused: %+v", i+1, result.Refusal)
 		}
 	}
-	if pr := recordedPR(t, r.pool, key); pr.ConflictingHead != headOne || pr.MergeForward != nil {
-		t.Fatalf("after the two reads the record holds %q conflicting and the merge forward %+v, want the conflict at head recorded and nothing asked",
-			pr.ConflictingHead, pr.MergeForward)
-	}
-	if asked := mergeForwardMessages(t, r.pool)[before:]; len(asked) != 0 {
-		t.Fatalf("merge-forward messages after the confirmed conflict = %+v, want none while the parent is held from merging for its children", asked)
+	if pr := recordedPR(t, r.pool, key); pr.ConflictingHead != headOne {
+		t.Fatalf("after the two reads, confirmed conflict = %q, want %s", pr.ConflictingHead, headOne)
 	}
 	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
 		t.Fatalf("%s after the confirmed conflict stands in %s with hold %+v, want held %+v still", key, held.Phase, held.Hold, want)
@@ -905,81 +893,6 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	pr := recordedPR(t, r.pool, key)
 	if told, want := roleMessagesSince(t, r.pool, mark), []string{treeRoleToken(t, key, claim.RoleImplementer) + ": " + record.ConflictNotice(&pr)}; !reflect.DeepEqual(told, want) {
 		t.Fatalf("the role messages of the confirmed conflict = %q, want %q: the conflict notice to the implementer alone, and none to the merger", told, want)
-	}
-}
-
-// A parent on `implementer reviewer` passes its review with nothing beneath it and moves into
-// merging, where two reads confirm a conflict at its head and its merger is asked to merge the
-// base forward. The merger sends the work back to reviewing, which keeps the ask on the record
-// (only a move into implementing drops it, mergeForwardOnEntry), and the ask's row ends there
-// undelivered. The review passes again at the same head while a child is in the workflow beneath
-// it, so the parent is held from merging for its children with the merger's ask still open on the
-// record. That hold stands at the parent's retro (record.StandsAt), where the merger owes no merge
-// (record.MergeForwardOwedAt): the ready of a new launch of the merger's claim (askAgainAtLaunch)
-// and the end of a row of its ask (MergeForwardAskEnded) queue no row, so no ask reaches the
-// merger while the hold stands, as the fence of each row (leftMergeForwardAt) would end it.
-func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	r := newRetroRig(t)
-	r.root(t, phase.Admitted)
-	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
-	firstStep(t, r.pool, r.engine, key)
-	r.walkTo(t, key, phase.Reviewing)
-	approvesReviewOf(t, r.pool, r.engine, key)
-	issueStandsIn(t, r.pool, key, phase.Merging)
-	read := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded}
-	for i, at := range []time.Duration{time.Hour, time.Hour + conflictConfirmWait + time.Second} {
-		r.at(at)
-		if result := r.apply(fmt.Sprintf("conflicting-read-%d", i+1), read); result.Refusal != nil {
-			t.Fatalf("conflicting read %d was refused: %+v", i+1, result.Refusal)
-		}
-	}
-	asked := recordedPR(t, r.pool, key).MergeForward
-	if asked == nil || asked.Asked() != claim.RoleMerger || asked.Phase != phase.Merging {
-		t.Fatalf("the record's merge forward after the conflict confirmed in merging = %+v, want the merger's ask", asked)
-	}
-
-	r.at(2 * time.Hour)
-	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Reviewing,
-		Reason: "the review must read the head again"}); result.Refusal != nil {
-		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
-	}
-	issueStandsIn(t, r.pool, key, phase.Reviewing)
-	askRowEnds(t, r.pool, r.engine, false, 0, 1)
-	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
-	r.at(3 * time.Hour)
-	approvesReviewOf(t, r.pool, r.engine, key)
-	want := &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(r.engine.now())}
-	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
-		t.Fatalf("%s after the second pass stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
-	}
-	if open, ok := record.OpenMergeForward(recordedPR(t, r.pool, key)); !ok || open.Asked() != claim.RoleMerger {
-		t.Fatalf("the record's open ask while the parent is held = %+v, %t; want the merger's ask, kept since merging", open, ok)
-	}
-
-	before := len(mergeForwardMessages(t, r.pool))
-	applyRefusingNothing(t, r.pool, r.engine, intake.ClaimReady{Issue: key, Role: claim.RoleMerger, Launch: 2})
-	if queued := mergeForwardMessages(t, r.pool)[before:]; len(queued) != 0 {
-		t.Fatalf("the ready of the merger's launch 2 queued %+v, want no row while the parent is held for its children", queued)
-	}
-	var again bool
-	applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := r.engine.store.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		reached, err := roleWorkerIn(ctx, r.engine.store, tx, *stored, claim.RoleMerger)
-		if err != nil {
-			return err
-		}
-		again, err = MergeForwardAskEnded(ctx, r.engine.store, r.engine.log, tx, key, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-			Head: asked.Head, Base: asked.Base, Phase: asked.Phase, PullRequest: 42, Why: asked.Why}, reached, false, 0, 3, r.engine.now())
-		return err
-	})
-	if queued := mergeForwardMessages(t, r.pool)[before:]; again || len(queued) != 0 {
-		t.Fatalf("the end of a row of the merger's ask at its launch 3 asked again %t and queued %+v, want no row while the parent is held", again, queued)
 	}
 }
 

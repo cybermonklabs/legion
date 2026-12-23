@@ -1273,14 +1273,6 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 // (supervise.Claim.ServingAt) and owes its phase, and a claim kept across a new run, which still
 // serves the earlier run and is of the first kind. Every row here serves the issue's run.
 //
-// The seventh control is LEGION-208's merger in merging with a merge forward of its open pull
-// request's head that has not landed (cybermonklabs/legion#4979). The merger the daemon asked to
-// merge forward owes the merge, its own open work, so both writers arm its backstop; the merger
-// the move into merging held rather than asked, since the implementer's ask made in reviewing had
-// not landed (workflow's holdStartedWorker), is held by that ask (record.MergeForwardHolds), and gets
-// none from either writer: the landed message wakes its pod. Each reads the ask from the pull
-// request in the store (record.FillIdleClaims).
-//
 // The stop transaction's row stops it owing no launch, as every row here does; the machine's own
 // stop of a claim holding such a task owes it a launch as well (supervise's holdsTask), which the
 // row leaves out so that the stop reads the backstop's rule. The control, the same stop of an
@@ -1312,7 +1304,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 			news                   *supervise.Delivery
 			role                   claim.Role
 			at                     phase.Phase
-			ask                    *record.MergeForward
 			backstop               bool
 			why                    string
 		}{
@@ -1345,12 +1336,8 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 				served: 1, rowEntry: 1, completed: true, news: newsTask(phase.Testing, 1, false),
 				why: "a task of news alone of another phase gets none"},
 			{name: "the control: its role owes its phase", served: 1, rowEntry: 1, backstop: true, why: "it owes its phase"},
-			{name: "the seventh control: the merger the daemon asked to merge forward in merging, its merge not landed",
-				role: claim.RoleMerger, at: phase.Merging, served: 1, rowEntry: 1, ask: mergeForwardAskOf(claim.RoleMerger, phase.Merging),
-				backstop: true, why: "the merge forward is its own open work, so it owes the merge"},
-			{name: "a merger held in merging by the implementer's ask made in reviewing, which has not landed",
-				role: claim.RoleMerger, at: phase.Merging, served: 1, rowEntry: 1, ask: mergeForwardAskOf(claim.RoleImplementer, phase.Reviewing),
-				why: "the ask holds it to wait for the landed message, which wakes its pod"},
+			{name: "the merger still owes the merge", role: claim.RoleMerger, at: phase.Merging,
+				served: 1, rowEntry: 1, backstop: true, why: "the pull request is still open"},
 		} {
 			t.Run(writer.name+"/"+c.name, func(t *testing.T) {
 				role, at := claim.RoleImplementer, phase.Implementing
@@ -1371,8 +1358,8 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 					worker.Pending = &task
 				}
 				r.putPhaseRow(role, c.rowEntry, c.completed)
-				if c.ask != nil {
-					r.putPullRequest(record.PullRequestOpen, c.ask)
+				if role == claim.RoleMerger {
+					r.putPullRequest(record.PullRequestOpen)
 				}
 				if writer.released {
 					r.markReleased(worker)

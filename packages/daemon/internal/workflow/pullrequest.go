@@ -261,7 +261,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			pr.Base = recorded.Base
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
-		pr.MergeForward = recorded.MergeForward
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
 	}
@@ -294,16 +293,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	if reopened {
-		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
-			return intake.Result{}, err
-		}
 		if recorded.HeadSHA != pr.HeadSHA {
 			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
 				return intake.Result{}, err
 			}
-		}
-		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
-			return intake.Result{}, err
 		}
 		if keptReviewAt(pr) {
 			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
@@ -374,6 +367,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	moved := classify.MovesBy(*pr, fact.HeadSHA)
 	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, arrival, fact.HeadSHA)
+		pr.ConflictingHead, pr.ConflictRead = "", nil
 	} else {
 		*pr = classify.NameMove(*pr, named)
 	}
@@ -396,9 +390,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		return intake.Result{}, err
 	}
 	if moved {
-		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
-			return intake.Result{}, err
-		}
 		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}

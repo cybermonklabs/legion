@@ -367,8 +367,8 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a notice queued below them", row: boundary, queued: first - 1, kind: "notice",
 			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
-		{name: "a merge-forward message queued below them", row: boundary, queued: first - 1, kind: "merge_forward",
-			want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
+		{name: "a phase-ended message queued below them", row: boundary, queued: first - 1, kind: "phase_ended",
+			state: supervise.StateIdle, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a board write queued below them", row: boundary, queued: first - 1, kind: "dispatch_status", want: ReleaseActs},
 		// The release's own rows are inside the range, so they are not work the pod was given.
 		{name: "a role stop of the release itself", row: boundary, queued: boundary + 1, kind: "supervise", want: ReleaseActs},
@@ -403,6 +403,9 @@ func TestTheReleasesBoundaryCancelsOnWorkThePodWasGivenAfterTheMark(t *testing.T
 				}
 				if tc.kind == "dispatch_status" {
 					payload = `{"status":"in_progress","observedStatus":"todo"}`
+				}
+				if tc.kind == "phase_ended" {
+					payload = `{"role":"architect","from":"admitted","to":"awaiting_children","reason":"LEGION-209 is open"}`
 				}
 				if _, err := st.Pool().Exec(ctx, `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error)
 					values ($1,$2,'LEGION-208',$3,0,now(),'')`, tc.queued, tc.kind, payload); err != nil {
@@ -486,8 +489,8 @@ func TestWorkThePodIsGivenAfterTheMarkCancelsTheReleaseAtItsBoundary(t *testing.
 		{name: "a task queued for a role of the pod", kind: "supervise",
 			payload: `{"op":"start","tree":"LEGION-208","role":"tester","generation":1}`},
 		{name: "an architect's notice", kind: "notice", payload: `{"kind":"todo","reason":"r"}`},
-		{name: "a merge-forward message", kind: "merge_forward",
-			payload: `{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"testing","pullRequest":42,"why":"required-check-not-green"}`},
+		{name: "a phase-ended message", kind: "phase_ended",
+			payload: `{"role":"architect","from":"admitted","to":"awaiting_children","reason":"LEGION-209 is open"}`},
 		{name: "a turn a message started", state: supervise.StateWorking},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

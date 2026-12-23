@@ -58,6 +58,30 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	return e.enqueue(ctx, tx, s.issue.Key, read)
 }
 
+func (e *Engine) clearForwardReads(ctx context.Context, tx pgx.Tx, issue string, clears func(record.PullRequest) bool) error {
+	prs, err := e.store.TaskPullRequests(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, pr := range prs {
+		if pr.ForwardRead == nil || (clears != nil && !clears(pr)) {
+			continue
+		}
+		if err := e.dropForwardRead(ctx, tx, &pr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) dropForwardRead(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) error {
+	if pr.ForwardRead == nil {
+		return nil
+	}
+	pr.ForwardRead = nil
+	return e.putPullRequest(ctx, tx, *pr)
+}
+
 func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error {
 	own, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {

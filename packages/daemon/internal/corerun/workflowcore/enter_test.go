@@ -50,30 +50,6 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	}
 }
 
-// A move back into the task's implementation step enters it through the engine's move, which
-// drops the merge forward that step owns, as every move into that step does.
-func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
-	report := testerFail(t, r)
-	r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: claim.Token(report.Claim), StepPlace: 3, HandoffCommit: "c3", Verdict: workflow.VerdictFail,
-		Summary: "two tests fail", HandoffRecord: "rec-test", HandoffVersion: 1, HandoffReport: `{"head":"c3"}`, HandoffSession: "ses-tester"})
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3",
-		MergeForward: &record.MergeForward{Head: "c3", Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing, AskedAt: epoch}})
-	implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
-	failed := workflow.Handoff{Word: "test", Version: 1, Role: "tester", Session: "ses-tester", Head: "c3", Verdict: workflow.VerdictFail,
-		Summary: "two tests fail", Body: `{"head":"c3"}`}
-	owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
-		MovedBack: true, Report: failed}
-	r.carry("back", func(s *workflow.State) { s.Tasks[0].At = 2 },
-		workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
-		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 3, Role: "tester", Entry: 1,
-			Result: workflow.ResultFailed, ReturnedTo: 2, Record: "rec-test", Commit: "c3"}})
-	if n := r.count(`select count(*) from pull_requests where issue = $1 and number = 42 and merge_forward is null`, issueKey); n != 1 {
-		t.Fatalf("pull requests with no merge forward = %d, want #42's dropped by the move into the implementation step", n)
-	}
-}
-
 // A role's phases row of no step stands for the row of each step of that role with no row of its
 // own, as record.StepRowOf reads it: the reviewer's approval on such a row is the review step's.
 func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {

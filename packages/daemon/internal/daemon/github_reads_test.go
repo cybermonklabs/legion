@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -169,17 +168,8 @@ func noticeReasons(t *testing.T, pool *store.Pool, kind string) []string {
 	return reasons
 }
 
-// GitHub sends no event when it computes a pull request's mergeability, so a head that starts
-// conflicting with its base - someone merged another pull request into it - is learned only from
-// the daemon's own read of /pulls/{number}. The read applies what it found, and the issue keeps
-// its phase whatever that is (dispatch://INFRA-4374 R1). The first read that finds the head
-// conflicting records itself, queues the read that confirms it a minute later
-// (record.ConflictConfirm) and acts on nothing (R2). A read that finds `mergeable` still null -
-// GitHub has not computed it yet - or true records only that. The read must apply the fact and
-// decide even when it only confirms what is already stored: a conflict can be confirmed while the
-// issue is still in testing or reviewing, where it needed no merge yet, and the first read after
-// the issue reaches merging has to ask for the merge forward then, with no change in the GitHub
-// answer to key off.
+// A per-issue read records mergeability without changing the issue's phase.
+// Only the first conflicting read queues confirmation.
 func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -188,12 +178,11 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 		held         string
 		mergeability record.Mergeability
 		firstRead    bool
-		asked        bool
 	}{
-		{"conflicting", "false", "", record.MergeabilityConflicting, true, false},
-		{"not yet computed", "null", "", record.MergeabilityUnknown, false, false},
-		{"mergeable", "true", "", record.MergeabilityMergeable, false, false},
-		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false, true},
+		{"conflicting", "false", "", record.MergeabilityConflicting, true},
+		{"not yet computed", "null", "", record.MergeabilityUnknown, false},
+		{"mergeable", "true", "", record.MergeabilityMergeable, false},
+		{"conflict already recorded", "false", "code", record.MergeabilityConflicting, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -225,19 +214,11 @@ func TestThePerIssueReadCatchesAHeadThatStartsConflictingWithItsBase(t *testing.
 				t.Fatalf("after the read the record holds first read %+v and the outbox %d second reads, want a first read %t and %d second reads",
 					pr.ConflictRead, confirms, tc.firstRead, wantConfirms)
 			}
-			asked := pr.MergeForward != nil && pr.MergeForward.Head == "code" && pr.MergeForward.Phase == phase.Merging
-			if asked != tc.asked {
-				t.Fatalf("after the read the record's merge forward is %+v, want one asked of code in merging %t", pr.MergeForward, tc.asked)
+			if pr.ConflictingHead != tc.held {
+				t.Fatalf("confirmed conflict = %q, want %q", pr.ConflictingHead, tc.held)
 			}
-			reasons := noticeReasons(t, pool, "checks-red")
-			if !tc.asked {
-				if len(reasons) != 0 {
-					t.Fatalf("checks-red notices %q, want none: nothing was acted on", reasons)
-				}
-				return
-			}
-			if want := "the issue stays in merging"; len(reasons) != 1 || !strings.Contains(reasons[0], want) {
-				t.Fatalf("checks-red notices %q, want one saying %q", reasons, want)
+			if reasons := noticeReasons(t, pool, "checks-red"); len(reasons) != 0 {
+				t.Fatalf("checks-red notices %q, want none from a mergeability read", reasons)
 			}
 		})
 	}

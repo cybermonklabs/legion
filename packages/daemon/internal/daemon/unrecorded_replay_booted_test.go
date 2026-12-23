@@ -755,7 +755,6 @@ type replayRecord struct {
 	ReviewSeen      int64
 	Decision        string
 	MergeQueueReads int
-	MergeForwards   int
 	Kept            []string
 	row             string
 }
@@ -799,7 +798,6 @@ func (r *replayRow) record() replayRecord {
 		t.Fatalf("read %s's decision: %v", r.key, err)
 	}
 	rec.MergeQueueReads = outboxWrites(t, r.b.pool, r.key, record.OutboxKindMergeQueueRead)
-	rec.MergeForwards = outboxWrites(t, r.b.pool, r.key, record.OutboxKindMergeForward)
 	rec.Kept = r.kept()
 	if pr != nil {
 		whole, _ := json.Marshal(pr)
@@ -1105,8 +1103,6 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		write(map[string]any{"full_name": spelled, "name": name, "default_branch": "main", "owner": map[string]string{"login": owner}})
 	case len(tail) == 2 && tail[0] == "branches":
 		write(map[string]any{"name": tail[1], "protected": false, "commit": map[string]string{"sha": liveBaseSHAOf(repo)}})
-	case len(tail) == 3 && tail[0] == "rules" && tail[1] == "branches":
-		write([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]string{"context": "pr-checks-result"}}}}})
 	case len(tail) >= 3 && tail[0] == "git" && tail[1] == "ref" && tail[2] == "heads":
 		branch := strings.Join(tail[3:], "/")
 		sha := liveBaseSHAOf(repo)

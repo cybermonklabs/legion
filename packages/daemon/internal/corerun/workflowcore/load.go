@@ -344,7 +344,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		return workflow.Task{}, err
 	}
 	if pr != nil {
-		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
+		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}
@@ -832,15 +832,10 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	return pr, err
 }
 
-// pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and
-// branch, the working copy a task names for it, whether it merged into another issue's branch, its
-// merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
-// the check runs on its head, the review decision it holds of its own, and the project's
-// review_on_github.
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
-		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
+		MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
@@ -853,18 +848,6 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 	}
 	if pr.ConflictRead != nil {
 		read.ConflictRead = pr.ConflictRead.Head
-	}
-	return read
-}
-
-func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
-	if m == nil {
-		return workflow.MergeForward{}
-	}
-	read := workflow.MergeForward{Head: m.Head, Base: m.Base, Role: string(m.Role), Phase: workflow.Phase(m.Phase), Own: m.Own,
-		Landed: m.Landed, Withdrawn: m.Withdrawn}
-	for _, landed := range m.Earlier {
-		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
 }
@@ -894,10 +877,6 @@ func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 	}
 	read := workflow.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
 		ToldHead: d.ToldStuckHead, ToldState: string(d.ToldStuckState)}
-	if deferred := d.DeferredStuck; deferred != nil {
-		read.Deferred = workflow.DeferredStuck{Repo: deferred.Repo, Number: int64(deferred.Number), Head: deferred.Head,
-			Record: deferred.HandoffRecord, Version: int64(deferred.HandoffVersion)}
-	}
 	for _, told := range d.ToldStuck {
 		read.Told = append(read.Told, workflow.StuckTold{State: string(told.State), Hold: string(told.Hold)})
 	}

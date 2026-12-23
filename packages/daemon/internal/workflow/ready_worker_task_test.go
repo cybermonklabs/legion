@@ -547,13 +547,11 @@ func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place r
 	})
 }
 
-func seedReadyAsks(t *testing.T, pool *pgxpool.Pool, key string, ask record.MergeForward) {
+func seedReadyPullRequests(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	for _, pull := range readyTaskPulls {
-		asked := ask
-		asked.Head = pull.head
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pull.number, Branch: pull.branch,
-			Base: "main", HeadSHA: pull.head, ConflictingHead: pull.head, Failing: []string{}, MergeForward: &asked})
+			Base: "main", HeadSHA: pull.head, ConflictingHead: pull.head, Failing: []string{}})
 	}
 }
 
@@ -577,52 +575,20 @@ func otherTaskOf(t *testing.T, pool *pgxpool.Pool, task string, agent claim.Agen
 	return of
 }
 
-func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agent, before otherTask, ask record.MergeForward) {
+func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agent, before otherTask) {
 	t.Helper()
 	after := otherTaskOf(t, pool, before.task, before.agent)
 	if !reflect.DeepEqual(after, before) {
 		t.Errorf("after the ready of %s task %s stands as %+v, want it as it stood, %+v", agent, before.task, after, before)
 	}
 	pull := readyTaskPulls[before.task]
-	ask.Head = pull.head
-	want, err := json.Marshal(ask)
-	if err != nil {
-		t.Errorf("encode task %s's ask: %v", before.task, err)
-		return
-	}
-	if after.pr.Number != pull.number || after.pr.MergeForward == nil {
-		t.Errorf("after the ready of %s task %s's pull request is #%d holding the ask %+v, want #%d holding %s as seeded",
-			agent, before.task, after.pr.Number, after.pr.MergeForward, pull.number, want)
-		return
-	}
-	if got, err := json.Marshal(*after.pr.MergeForward); err != nil || string(got) != string(want) {
-		t.Errorf("after the ready of %s task %s's #%d holds the ask %s (%v), want %s as seeded", agent, before.task, pull.number, got, err, want)
+	if after.pr.Number != pull.number || after.pr.HeadSHA != pull.head || after.pr.ConflictingHead != pull.head {
+		t.Errorf("after the ready of %s, task %s's pull request is #%d at %s with conflict %q, want #%d at %s and still conflicting",
+			agent, before.task, after.pr.Number, after.pr.HeadSHA, after.pr.ConflictingHead, pull.number, pull.head)
 	}
 }
 
-// Each ready of a role is read against the claim of the open run of its own task's step, never
-// against the claim of the role's run of its highest entry (record.RoleEntryRun), and acts on its
-// own task alone. The issue's tasks a and b each run the role's step under an agent of their own,
-// and each task's pull request holds the implementer's ask of the merge forward of its own head
-// (seedReadyAsks). Each ready resumes its own task, asks again or holds on its own task's pull
-// request where its step owes that ask or is held by it, and leaves the other task's agent's claim,
-// runs, pull request and ask as they stood (assertOtherTaskAsItStood):
-//   - the ready of each implementer, at each task's implementer step, where a's implementer stands
-//     on entry 1 and b's implementer-2 raised the role's newest entry: it is asked again, at its
-//     launch, the merge owed to the implementer made in implementing (askAgain), and holds nothing,
-//     since the asked role is never held (record.MergeForwardHolds). A start or stop queued for
-//     b's claim covers none of a's work;
-//   - the ready of each tester, at each task's tester step, where b's test-b stands on entry 1 and
-//     a's test-a on the role's newest, 2, as twoAgentTasks seeds them: it is held for the
-//     implementer's ask made in testing (holdSentWorker), and asked nothing, since that merge is
-//     owed to the implementer, whose step another agent works.
-//
-// The fault it catches is a ready read against the role's newest run (its control: claimReady
-// comparing the ready's claim with the claim of record.RoleEntryRun's run in place of the claim of
-// the run of the ready's own task). The ready of a's implementer and the ready of b's tester, whose
-// tasks' runs do not hold the role's highest entry, are then dropped: that agent is not asked
-// again, not held and not resumed, while the readies of b's implementer and a's tester go on.
-// Each of those observations reports on its own, so the control shows each omission.
+// Each ready resumes the open run of its own task and leaves the other task unchanged.
 func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -662,8 +628,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				b, record.RunEntry{Entry: bEntry, Task: "Do b."}, stepClock, true)
 			seedGivenEntry(t, pool, a, aEntry)
 			seedGivenEntry(t, pool, b, bEntry)
-			ask := ownTaskAsk(phase.Implementing)
-			seedReadyAsks(t, pool, root.Key, ask)
+			seedReadyPullRequests(t, pool, root.Key)
 			standAsRows(t, pool, root.Key)
 			if tc.queued {
 				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
@@ -684,13 +649,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			mustTake(t, "the ready of "+string(tc.agent), applyFacts(t, pool, engine)("ready-"+string(tc.agent),
 				intake.ClaimReady{Issue: root.Key, Role: claim.RoleImplementer, Claim: named, Launch: 2}))
 
-			want := []record.MergeForwardMessage{sentAgain(record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: named, Step: record.MergeForwardAsk,
-				Head: pull.head, Base: "main", Phase: phase.Implementing, PullRequest: pull.number, Why: record.ConflictCheckNotGreen}, 2)}
-			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-				t.Errorf("after the ready of %s the merge-forward messages are %+v, want %+v: the merge owed to it on task %s's #%d asked again at launch 2, and no hold",
-					tc.agent, got, want, tc.task, pull.number)
-			}
-			assertOtherTaskAsItStood(t, pool, tc.agent, before, ask)
+			assertOtherTaskAsItStood(t, pool, tc.agent, before)
 			starts := startsSince(t, pool, root.Key, mark)
 			wantEntry := aEntry
 			if tc.task == "b" {
@@ -730,8 +689,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			}
 			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-a"), entries["a"])
 			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-b"), entries["b"])
-			ask := ownTaskAsk(phase.Testing)
-			seedReadyAsks(t, pool, root.Key, ask)
+			seedReadyPullRequests(t, pool, root.Key)
 			standAsRows(t, pool, root.Key)
 			agent := agents[tc.task][1]
 			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleTester, agentClaim(t, root.Key, agent))
@@ -745,13 +703,7 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			mustTake(t, "the ready of "+string(agent), applyFacts(t, pool, engine)("ready-"+string(agent),
 				intake.ClaimReady{Issue: root.Key, Role: claim.RoleTester, Claim: named, Launch: 2}))
 
-			want := []record.MergeForwardMessage{{Role: claim.RoleTester, Claim: named, Step: record.MergeForwardHold, Head: pull.head, Base: "main",
-				Phase: phase.Testing, PullRequest: pull.number, Why: record.ConflictCheckNotGreen}}
-			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-				t.Errorf("after the ready of %s the merge-forward messages are %+v, want %+v: its hold for the implementer's ask on task %s's #%d, and no ask",
-					agent, got, want, tc.task, pull.number)
-			}
-			assertOtherTaskAsItStood(t, pool, agent, before, ask)
+			assertOtherTaskAsItStood(t, pool, agent, before)
 			starts := startsSince(t, pool, root.Key, mark)
 			if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].PlanTask != tc.task || !starts[0].ResumeTask ||
 				!starts[0].ResendEntry || starts[0].Entry != entries[tc.task] || startClaim(t, root.Key, starts[0]) != agentClaim(t, root.Key, agent) {

@@ -99,18 +99,6 @@ func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue s
 	return pending, nil
 }
 
-// QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
-// outbox, so any merge-forward row of the ask's step, role and head still there is queued.
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
-	}
-	return queued, nil
-}
-
 // QueuedConflictNotice is Store.QueuedConflictNotice: a delivered or ended row has left the
 // outbox, so any role_message row to owner whose conflict names the same generation, phase, pull
 // request and head still there is queued, whatever launch it was sent at.
@@ -564,21 +552,9 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 	return held, nil
 }
 
-// pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
-// none (PauseHeldRow). project is the project token, role the payload's `role` and named its
-// `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
-// message are for the claim they name, which their writer names wherever it is not the role's
-// own token, and otherwise for the role's own claim on the row's own issue, as the executors
-// read it (claim.ResolveSlot, which SuperviseRequest.ClaimOf reads and UpdateAsk.ClaimOf reads
-// through rowClaimOf), and "" for a named claim of another project, which the outbox refuses; a
-// message for a released agent names that role too. The merge-queue message goes to the issue's
-// merger, whose token its executor builds (the daemon's mergeQueueRemoval); a role message names
-// the claim's token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task
-// names the claim it carries, the worker on that agent's step, which can be another role's claim
-// (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""

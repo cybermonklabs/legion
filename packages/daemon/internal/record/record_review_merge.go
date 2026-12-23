@@ -43,18 +43,15 @@ import (
 // into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
 // an older daemon wrote simply has none.
-// DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
-// after a technical handoff, or for the entry sweep to reach its deadline.
 type ReviewDecision struct {
-	State          string               `json:"state"`
-	Body           string               `json:"body,omitempty"`
-	Head           string               `json:"head,omitempty"`
-	Refused        string               `json:"refused,omitempty"`
-	ToldStuckHead  string               `json:"toldStuckHead,omitempty"`
-	ToldStuckState MergeState           `json:"toldStuckState,omitempty"`
-	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
-	Person         bool                 `json:"person,omitempty"`
-	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	State          string      `json:"state"`
+	Body           string      `json:"body,omitempty"`
+	Head           string      `json:"head,omitempty"`
+	Refused        string      `json:"refused,omitempty"`
+	ToldStuckHead  string      `json:"toldStuckHead,omitempty"`
+	ToldStuckState MergeState  `json:"toldStuckState,omitempty"`
+	ToldStuck      []StuckTold `json:"toldStuck,omitempty"`
+	Person         bool        `json:"person,omitempty"`
 	// ReviewID identifies the GitHub review even on a second pull request that shares its head.
 	ReviewID int64 `json:"reviewId,omitempty"`
 	// PullRequest names the pull request the reviewer row's decision read at Head.
@@ -76,16 +73,6 @@ func (d *ReviewDecision) PullRequestAt(head string) *StepPullRequest {
 		return nil
 	}
 	return d.PullRequest
-}
-
-// DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting
-// for GitHub. The phase entry clears the decision and this wait together.
-type DeferredReviewStuck struct {
-	Repo           string `json:"repo"`
-	Number         int    `json:"number"`
-	Head           string `json:"head"`
-	HandoffRecord  string `json:"handoffRecord"`
-	HandoffVersion int    `json:"handoffVersion"`
 }
 
 // StuckTold is one finding a review-stuck notice told for a head (ReviewDecision.ToldStuck): what
@@ -160,76 +147,6 @@ type ConflictRead struct {
 	At   time.Time `json:"at"`
 }
 
-// MergeForward is the daemon's ask that a role merge Base forward onto Head
-// (PullRequest.MergeForward). Role is the role asked: the role of the task's implementation step
-// (the implementer on today's steps) before merging, and the merger in merging (workflow's
-// mergeForward); Asked reads it. Phase is the phase the issue stood in when the
-// daemon asked, and stays in. Why is the first of R0's reasons that held (dispatch://INFRA-4374
-// R0, ConflictWhy). Own is whether the ask was made while the task stood at the implementation
-// step itself (workflow's mergeForward): implementing on today's steps, or a step of the type
-// implementation under another role's name, where the work the conflict needs already is. Such an
-// ask sends no hold and no notice, tells its agent that its own assignment and its completion
-// stand (MergeForwardMessage.MessageOf), and covers that step alone: once the task stands elsewhere
-// at the same head, the ask is made again, with the hold and the notice. AskedAt is when the ask
-// was written. Landed is the first new head that arrived after the ask, "" until one does; a
-// stored key `reviewAsked` is read as nothing. Earlier is every merge forward that landed before
-// this ask in the same stretch of work, oldest first: a later ask replaces the one the record
-// holds, so when the head a merge left conflicts in its turn and is merged forward again, Earlier
-// is what still names the head the first merge replaced (PullRequest.MergeForward says how long
-// the stretch lasts). Withdrawn is whether the agent of the implementation step was told that the
-// ask is no longer its work (workflow's MergeForwardWithdrawn): the merge of the head is owed to
-// nobody then until a role is asked again. SentLaunch is the latest launch of the asked role's
-// claim (intake.ClaimReady.Launch) a row of the ask was delivered to, 0 while none was; it is
-// recorded only at a delivered end (workflow's MergeForwardAskEnded), and a delivery where the
-// listener names no holder is credited to the launch the daemon read before the publish. The
-// record keeps the latest of that launch and the launch the row was sent at. The ask is sent again
-// to a later launch of that role while the merge of the head is still owed to it and no row of the
-// ask is queued for it: at that launch's ready (workflow's askAgainAtLaunch); at the end of a row
-// of the ask that did not reach it (workflow's MergeForwardAskEnded), since a claim that failed,
-// that an operator stopped or whose agent reported its own exit takes no row of the ask queued
-// after it ended; and, to the merger, at a move into merging (workflow's askMergerAtEntry), since
-// a row of its ask that ended while the issue stood outside merging reached no launch. It is
-// stored as the jsonb of pull_requests.merge_forward (migration 20261119003157), null for nil; the
-// jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
-// and Own, which migration 20261205150818 marks on each ask recorded in implementing.
-// It leaves each out while empty. scanPullRequest uses json.Unmarshal, so earlier releases ignore
-// keys they do not know.
-// Checks is the required checks that had no pass on the head when the ask was made, each once and
-// sorted (classify.RequiredWithNoPass), for ConflictCheckNotGreen and empty for every other why.
-type MergeForward struct {
-	Head       string               `json:"head"`
-	Base       string               `json:"base"`
-	Role       claim.Role           `json:"role,omitempty"`
-	Phase      phase.Phase          `json:"phase"`
-	Own        bool                 `json:"own,omitempty"`
-	Why        ConflictWhy          `json:"why"`
-	Checks     []string             `json:"checks,omitempty"`
-	AskedAt    time.Time            `json:"askedAt"`
-	Landed     string               `json:"landed,omitempty"`
-	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
-	Withdrawn  bool                 `json:"withdrawn,omitempty"`
-	SentLaunch uint64               `json:"sentLaunch,omitempty"`
-}
-
-// Asked is the role the ask names: Role, or the implementer for an ask that names none, which a
-// daemon before cybermonklabs/legion#4979 wrote, since it asked the implementer in every phase. So an
-// implementer that daemon asked in merging still merges after the upgrade, and the merger is asked
-// only by a new act (workflow's mergeForward).
-func (m MergeForward) Asked() claim.Role {
-	if m.Role == "" {
-		return claim.RoleImplementer
-	}
-	return m.Role
-}
-
-// LandedMergeForward is a merge forward that landed before the ask the record holds
-// (MergeForward.Earlier): Head is the head it was asked of, the one its merge replaced, and
-// Landed the head the merge left.
-type LandedMergeForward struct {
-	Head   string `json:"head"`
-	Landed string `json:"landed"`
-}
-
 // ConflictNoticeState is the notice of a confirmed conflict the record keeps
 // (PullRequest.ConflictNotice). Head and Generation are the head and the issue generation it is
 // of. Phase and Owner are the owner it is assigned to: the phase the task the pull request is read
@@ -251,55 +168,4 @@ type ConflictNoticeState struct {
 	Owner      claim.Token `json:"owner"`
 	Delivered  bool        `json:"delivered,omitempty"`
 	SentLaunch uint64      `json:"sentLaunch,omitempty"`
-}
-
-// ConflictWhy is one of the reasons R0 acts on a confirmed conflict for (dispatch://INFRA-4374
-// R0, classify.ConflictNeedsMerge, which reads them in this order), as the one word the daemon
-// records the act's reason in (MergeForward.Why, MergeForwardMessage.Why) and logs it under. It is
-// a string, so the JSON of a record or a row that carries one is the word itself. They are
-// declared here, and classify's names are these, because record is what both the decision and
-// the message that states it import.
-type ConflictWhy string
-
-const (
-	// ConflictMergeNext: the issue stands in merging, or is held from it. A conflict where the
-	// merge comes next before merging - retro, or accepting where no step of the task follows the
-	// acceptance (classify.MergeComesNext) - waits for merging, where the merger merges the base
-	// forward (cybermonklabs/legion#4979).
-	ConflictMergeNext ConflictWhy = "merge-next"
-	// ConflictRulesUnread: the daemon could not read the base branch's rules.
-	ConflictRulesUnread ConflictWhy = "base-rules-unread"
-	// ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current with it.
-	ConflictRequiresCurrent ConflictWhy = "base-requires-current"
-	// ConflictCheckNotGreen: a required check was not green. After a technical review, it
-	// means the required check has no result at the head. Where the base's rules decide, it is
-	// answered only while no check of the head is running (classify.ConflictNeedsMerge), and the
-	// ask names each required check with no pass on the head (MergeForwardMessage.Checks).
-	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
-)
-
-// BaseRules is what the daemon read of the rules a pull request's base branch holds for its
-// required status checks, on a read that found the head conflicting with that base
-// (intake.PullRequestMergeability.Rules). It is what R0 decides a confirmed conflict on
-// (dispatch://INFRA-4374 R0, classify.ConflictNeedsMerge): a base that requires a check which has
-// not passed on the head, or that requires a pull request to be current with it, is a base the
-// head cannot merge into until the base is merged forward. A head that conflicts with its base can
-// still have checks running, and a merge pushed onto it cancels them, so a required check with no
-// pass asks for the merge only once the read shows no check of the head running
-// (HeadChecksRunning).
-//
-// Required is every required status-check context, each once and sorted: the contexts of each
-// `required_status_checks` rule the base's rulesets apply, then a classic protection rule's
-// `contexts` and `checks[].context`. Strict is whether a ruleset's rule sets
-// `strict_required_status_checks_policy`; a classic rule is read as not strict, since the answer
-// the daemon can read of it carries no such field, so its required contexts decide as a
-// ruleset's do. Unread is "" when the read answered, and otherwise why it failed (the HTTP status
-// or the error), which R0 reads as rules it cannot tell anything from. GitHub's 403 whose message
-// contains `make this repository public to enable this feature` is no failure: it is the answer
-// of a plan that holds neither rulesets nor classic protection, so it reads as no rules (Required
-// empty, Unread "").
-type BaseRules struct {
-	Required []string
-	Strict   bool
-	Unread   string
 }

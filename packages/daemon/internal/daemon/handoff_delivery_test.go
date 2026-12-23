@@ -23,16 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A conflict notice to the tester, and a merge-forward ask to the merger, whose role's one
-// registered session has stopped, wait in the outbox for a live holder. The real HTTPPublisher
-// publishes each to a stand-in listener that does what the listener does for a stopped Legion
-// agent (handOffToLegion): a body without "handoff": false is handed to the session's daemon and
-// answered 200 naming the session as its recipient and no holder, and a body that opts out is
-// answered 404 unclaimed, as for a role nobody holds. No daemon reads a hand-off
-// (listenerwire.LegionHandoff), so such a 200 would end the row delivered while no turn of the
-// session heard it. The same row stays queued through two drains, its attempts counted, and credits
-// no launch; the live holder that comes back takes it once, under that row's dedupe key, and the
-// same launch's ready then sends nothing again.
+// A conflict notice and a merge-queue removal wait for a live holder rather than handing off
+// to a stopped session. The retried publishes keep the same dedupe key.
 func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleMerger} {
@@ -68,13 +60,12 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			defer server.Close()
 
 			at, status := phase.Testing, "testing"
-			var asked *record.MergeForward
+			kind := record.OutboxKindRoleMessage
 			if role == claim.RoleMerger {
 				at, status = phase.Merging, "retro"
-				asked = &record.MergeForward{Head: "sha-1", Base: "main", Role: role, Phase: at,
-					Why: record.ConflictMergeNext, AskedAt: time.Now()}
+				kind = record.OutboxKindMergeQueueRemoval
 			}
-			runner, sup, pool, _ := mergeForwardRunnerAt(t, notify.New(server.URL, ""), at, status, record.PullRequestOpen, asked)
+			runner, sup, pool, _ := pullRequestDeliveryRunnerAt(t, notify.New(server.URL, ""), at, status)
 			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			token := launchedClaim(t, sup, key, key, role)
 			machine, ok := sup.Machine(token)
@@ -85,31 +76,29 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			session = machine.Claim().Session
 			mu.Unlock()
 			launch := machine.Claim().Generation
-			kind := (record.RoleMessage{}).OutboxKind()
-			if asked != nil {
-				kind = (record.MergeForwardMessage{}).OutboxKind()
-				ask := record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
-					Phase: at, PullRequest: 86, Why: record.ConflictMergeNext}
-				enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, ask, time.Now().Add(-time.Minute)))
+			if role == claim.RoleMerger {
+				removal := record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
+				enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, removal, time.Now().Add(-time.Minute)))
 			} else {
 				read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 					Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-					Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+					ReadAt: time.Now().Add(-2 * time.Minute)}
 				applyFact(t, pool, "github", "conflict-first", read, engine)
 				read.ReadAt = read.ReadAt.Add(time.Minute)
 				applyFact(t, pool, "github", "conflict-second", read, engine)
 			}
 			credited := func(want uint64) {
 				t.Helper()
+				if role != claim.RoleTester {
+					return
+				}
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, key, claim.IssueBranch(key))
 					if err != nil {
 						return err
 					}
 					var got uint64
-					if role == claim.RoleMerger && pr != nil && pr.MergeForward != nil {
-						got = pr.MergeForward.SentLaunch
-					} else if pr != nil && pr.ConflictNotice != nil && pr.ConflictNotice.Delivered {
+					if pr != nil && pr.ConflictNotice != nil && pr.ConflictNotice.Delivered {
 						got = pr.ConflictNotice.SentLaunch
 					}
 					if got != want {

@@ -200,15 +200,10 @@ A 404 for a role file whose message is GitHub's `Not Found` means the repository
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
-A read that finds the head
-conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
-for the checks the base requires and whether it requires a current branch, since that decides
-whether the conflict needs a merge forward now. It reads no check run and no
-commit status: whether CI is red at a head reaches the daemon as Envoy's settled observation of
-that head's check runs and commit statuses, which is also where it reads whether a required check
-is green on a conflicting head. Dispatch's CI reconcile reads the
-commit statuses of each open head from GitHub where the Envoy App's token holds the Commit statuses
-permission, and the settlement names each one with its state.
+A read that finds a conflicting head does not read branch rules or check runs. The daemon records
+a conflict when a second pull-request read confirms it. The ordinary merger resolves it.
+Envoy's settlement names the head's check runs and commit statuses. Dispatch's CI reconcile reads
+commit statuses where the Envoy App has that permission.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
@@ -1573,8 +1568,8 @@ What each part is for:
   the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
-  every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
-  settlement) among them. The sign-off is recorded on the acceptance's step, and the task's first
+  every other paced wake, including a start in `merging` after a CI settlement. The sign-off is
+  recorded on the acceptance's step, and the task's first
   move into `merging` in that run takes it, so only that move's start of the merger is marked. The
   daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
   or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
@@ -2192,12 +2187,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more
-   than its `pass`, which counts every move back. They can add up to less, for example where a
-   move was made while
-   the daemon's request to merge the base forward onto the current head was open and not withdrawn,
-   which raises `pass` and no pair, or where the issue was already in flight at the upgrade. A move
-   at a head that only conflicts with its base raises its pair as any other. A hook of `hooks:`
-   counts from the first move back after the upgrade.
+   than its `pass`, which counts every move back. The counts may be lower for issues already in
+   flight when counting started. A hook counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced. A new image opens no update round and
    replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps

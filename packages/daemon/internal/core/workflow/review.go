@@ -12,30 +12,17 @@ import (
 // own pull request, and a linked pull request holds its own. State is "approved",
 // "changes_requested" or "" for none; Head the head the review was given at; Body the review's
 // words; Person, whether a person's approval decides it; Refused, why the daemon set aside a review
-// that would otherwise have decided it; Deferred, the stuck notice a technical handoff defers;
-// ToldHead, ToldState and Told, the head and the findings a stuck round of a merge state was told
-// for. The zero value is no decision.
+// that would otherwise have decided it; ToldHead, ToldState and Told, the head and the findings a
+// stuck round of a merge state was told for. The zero value is no decision.
 type ReviewDecision struct {
 	State     string
 	Head      string
 	Body      string
 	Person    bool
 	Refused   string
-	Deferred  DeferredStuck
 	ToldHead  string
 	ToldState string
 	Told      []StuckTold
-}
-
-// DeferredStuck is the stuck notice of a round deferred until GitHub decides the head: the pull
-// request and head it waits on, and the handoff record and version of the completion that deferred
-// it. The zero value is none.
-type DeferredStuck struct {
-	Repo    string
-	Number  int64
-	Head    string
-	Record  string
-	Version int64
 }
 
 // StuckTold is one finding a stuck round of a merge state was told for: the hold beside the merge
@@ -315,12 +302,6 @@ func nullOutlived(nulls int64, since, last, at core.Time) bool {
 	return nulls >= 2 && last-since >= nullMergeableFloor || at-since >= nullMergeableTellAfter
 }
 
-// reviewedConflictingHead says whether row, the reviewer's, completed at the head pr stands at in a
-// confirmed conflict with its base, with no decision.
-func reviewedConflictingHead(row Row, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && conflictRound(pr) && row.Record != "" && row.Commit == pr.Head && row.Decision.State == ""
-}
-
 // settleRound acts on what the review round of the task at ti comes to after its reviewer's
 // completion, row being the reviewer's row as the completion wrote it and before the round as the
 // completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
@@ -347,23 +328,6 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 			st.tellStuckMergeState(t, row, r)
 			st.openRound(ti, worked)
 			return
-		}
-		stuck, has := st.s.PullRequest, st.s.PullRequest.State != ""
-		if r.other > 0 {
-			stuck, has = st.s.Linked[r.other-1], true
-		}
-		if r.cause == stuckUndecided && has {
-			if row.Decision.Deferred != (DeferredStuck{}) {
-				if deferredFor(row, stuck) {
-					st.openRound(ti, worked)
-					return
-				}
-				st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
-			}
-			if reviewedConflictingHead(row, stuck) && owedMergeForward(st.s, stuck, Reviewing) {
-				st.openRound(ti, worked)
-				return
-			}
 		}
 		if r.stuckAs(before) {
 			st.openRound(ti, worked)
@@ -567,26 +531,6 @@ func rejectedPull(s State, t Task, row Row, other int) (string, string) {
 	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
 }
 
-// deferredFor says whether the stuck notice row's decision defers is of pr as it stands and of the
-// completion row holds.
-func deferredFor(row Row, pr PullRequest) bool {
-	waiting := row.Decision.Deferred
-	return pr.State == PullRequestOpen && waiting.Repo == pr.Repo && waiting.Number == pr.Number && waiting.Head == pr.Head &&
-		waiting.Record == row.Record && waiting.Version == row.Version
-}
-
-// withoutDeferred is row with its deferred notice dropped, and with no decision where the deferral
-// was all it held beside its refusal and state.
-func withoutDeferred(row Row) Row {
-	d := row.Decision
-	d.Deferred = DeferredStuck{}
-	if d.Refused == "" && d.State == "" {
-		d = ReviewDecision{}
-	}
-	row.Decision = d
-	return row
-}
-
 // tellStuckMergeState tells the reviewer and the owner, once for each head and finding, of an
 // approval whose head GitHub will not merge from, and marks the decision it is stuck on told.
 func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
@@ -771,7 +715,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 }
 
 func decisionHeld(d ReviewDecision) bool {
-	return d.State != "" || d.Head != "" || d.Body != "" || d.Person || d.Refused != "" || d.Deferred != (DeferredStuck{}) ||
+	return d.State != "" || d.Head != "" || d.Body != "" || d.Person || d.Refused != "" ||
 		d.ToldHead != "" || d.ToldState != "" || len(d.Told) != 0
 }
 

@@ -388,7 +388,7 @@ func linkedPullRow(issue, repo string, number int, branch, head string) record.P
 // repository, so a read that names the number in the other repository answers the wrong pull
 // request. One row each for the merge state (readPullRequest, the ladder, the batch with its head
 // rollup), the permission read (readPermission), the merge-queue read and its
-// message, the conflict's second read and its base's rules, the link read, the repository a live
+// message, the conflict's second read, the link read, the repository a live
 // link makes the daemon hear in the same pass, a link to a repository whose Legion App is not
 // installed (refused as unserved, one notice, the close held), and hearing a linked repository in
 // GitHub's spelling. Every row reads what GitHub was asked, and fails on a request that names
@@ -492,7 +492,7 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		}
 	})
 
-	t.Run("the conflict's second read and its base's rules", func(t *testing.T) {
+	t.Run("the conflict's second read", func(t *testing.T) {
 		t.Parallel()
 		conflicting := pulls()
 		conflicting[1].conflicting = true
@@ -508,8 +508,8 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		if err := rig.outbox().conflictConfirm(context.Background(), row, record.ConflictConfirm{Repo: linkedDeploy, Number: 86, Head: "linked-head", FirstReadAt: first}); err != nil {
 			t.Fatalf("the second read of the linked pull request: %v", err)
 		}
-		if rules := github.askedAbout("/repos/acme/deploy/rules/branches/main"); len(rules) == 0 {
-			t.Errorf("GitHub was asked %q, want the rules of acme/deploy's main among them", github.asked())
+		if got := github.asked(); !slices.Equal(got, []string{"GET /repos/acme/deploy/pulls/86"}) {
+			t.Errorf("GitHub requests = %q, want only the linked pull request read", got)
 		}
 		notInWidgets(t, github, "the second read")
 	})

@@ -310,35 +310,6 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	}
 }
 
-// A restart takes the issue out of held into the phase of step 1, as a move takes an issue into a
-// phase (transition), so after its start it acts on the pull request's merge forward as a move
-// does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,
-// since the implementer works the head there, so an ask made before the stop no longer holds back
-// a later ask of that head (mergeForward asks once for each head). The news a restart queues is
-// TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment gates the
-// spec of each root, and the root's gate stands open at version 3 from the start.
-func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
-	t.Parallel()
-	t.Run("an ask of the merge forward made before the stop is dropped", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-		root := stoppedWithItsGateOpen(t, pool, engine)
-		pr := recordedPR(t, pool, root.Key)
-		pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
-			Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
-		seedPR(t, pool, pr)
-		if mf := recordedPR(t, pool, root.Key).MergeForward; mf == nil || mf.Head != pr.HeadSHA {
-			t.Fatalf("before the restart the record's merge forward = %+v, want the ask seeded for %s: the check after the restart would prove nothing", mf, pr.HeadSHA)
-		}
-
-		restartsAtStepOne(t, pool, engine, root.Key)
-
-		if mf := recordedPR(t, pool, root.Key).MergeForward; mf != nil {
-			t.Fatalf("after the restart into implementing the record's merge forward = %+v, want none, as a move into implementing leaves it", mf)
-		}
-	})
-}
-
 // Each release out of held puts the issue back in a phase and, after the start of that phase's
 // worker, queues the reconcile of the tree's news as a move does (queueMovedNews): a hold owes the
 // issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design

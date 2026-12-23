@@ -403,10 +403,6 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 	}
 	written := &record.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
 		ToldStuckHead: d.ToldHead, ToldStuckState: record.MergeState(d.ToldState)}
-	if d.Deferred != (workflow.DeferredStuck{}) {
-		written.DeferredStuck = &record.DeferredReviewStuck{Repo: d.Deferred.Repo, Number: int(d.Deferred.Number), Head: d.Deferred.Head,
-			HandoffRecord: d.Deferred.Record, HandoffVersion: int(d.Deferred.Version)}
-	}
 	for _, told := range d.Told {
 		written.ToldStuck = append(written.ToldStuck, record.StuckTold{State: record.MergeState(told.State), Hold: record.StuckHold(told.Hold)})
 	}

@@ -1406,8 +1406,8 @@ A merger started after an architect's sign-off whose launch had not run before t
 that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
 until the merger's session is ready or takes a turn, a later start of the merger runs, or the
 marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause
-keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
-settlement or a held merge's retry, waits in the second queue.
+keep it there, while a later start of the merger in `merging` after a CI settlement or a retry
+waits in the second queue.
 A merger whose sign-off an earlier release made, which the store's records could not prove owed,
 gets no sign-off priority, though a waiting message or a charged death still puts it first, and
 the daemon names its start at Warn with the reason (`workflow: the merger's start has no proved
@@ -2463,58 +2463,15 @@ Any merged answer records GitHub's actual merged head, merge commit, base and me
 ends that reader, including a whole GraphQL answer that replaces an earlier open REST answer.
 The merge-queue read remains bound to its head and applies no synchronize.
 
-An issue that stays in `testing`, `reviewing`, `step`, `accepting`, `retro` or `merging` while its head
-conflicts with its base is waiting on a merge forward or on nothing at all. The daemon
-reads the pull request's mergeability twice, at least a minute apart, and acts only on a conflict
-both reads report, and only when the next step needs a mergeable head. That is so in four cases.
-The issue stands in `merging`. A check the base requires has no green result on the head once the
-head's checks end: while a check of the head runs, the daemon waits for the head's CI settlement and
-logs `workflow: a confirmed conflict needs no merge yet` with `headChecks` `running`. The base
-requires a current branch. The daemon could not read the base's rules. In `testing` and
-`reviewing` none of the last three asks a merge, so the round goes on at the conflicting head;
-after a reviewer hands off its technical review without a decision, the daemon waits until
-GitHub confirms that no check is running. Then it asks the implementer to merge if it cannot
-read the base rules or a required check has no result at the head. If every step has run,
-in `accepting` with no step after acceptance, or in `retro` on a run from before the retro moved
-beside the merge, the
-conflict waits for the merger. Its log says which: `workflow: a conflict
-read waits for a second read` for a first read, `workflow: a second read did not confirm the
-conflict` for a read GitHub took back or a second read whose attempts all answered no state (the
-merge-state reads then follow the head), `workflow: a confirmed conflict needs no merge yet` with the
-required contexts and the green ones, and `workflow: merge forward asked` with the reason. A read
-GitHub answered before the newest read the record holds of the same head is dropped whole, with
-`workflow: GitHub's merge state answered before the read the record holds; the read is dropped`,
-so an answer that waited behind a newer one never releases a first read or clears a conflict. A merge
-forward keeps the phase: the role asked — the implementer, or in `merging` the merger — merges in
-the issue workspace and pushes with no handoff and no completion, the phase's worker, when that is
-the reviewer, where the merge follows its technical review, or, at `step`, the role of the
-issue's plan whose step runs, is told to stop writing the workspace and not to complete its phase at
-the old head, and is then told the new head, and `workflow: the merge forward landed` names both
-heads.
-A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
-only on a run from before the retro moved beside the merge), that names a head a merge
-forward replaced, the head an earlier merge forward replaced included, or that names no head once
-a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
-keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
-completion is made again at the new head. A completion of a phase the issue has already left is
-recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+The daemon reports a conflict after GitHub confirms it in two reads at least one minute apart.
+It does not stop a tester or reviewer or ask an implementer to merge the base. If the first read
+reports a conflict, the log says `workflow: a conflict read waits for a second read`.
+If the second read takes the conflict back or returns no answer, the log says
+`workflow: a second read did not confirm the conflict`. A mergeable answer clears the recorded conflict.
 
-That refusal compares heads by name, so one completion at `step` escapes it. A role the issue's plan
-defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
-top of the head a merge forward replaced, its completion names that commit, which is neither the
-replaced head nor the new one, and the daemon takes it: it keeps the heads each merge forward
-replaced and left, not a commit graph, and a commit the role did not push is on no remote. To find
-such a pass, read the commit the role reported:
-
-```sh
-legion state --config legion.yaml --json | jq -r '.issues["<KEY>"].workers["<role>"].handoffCommit'
-```
-
-In the issue's workspace, `git log -1 --format=%P <commit>` prints that commit's parents.
-If a parent is the `head` named by `workflow: the merge forward landed`, the step judged the code before the merge.
-The current phase's worker sends the task back to that step with `request_backward_move` and sets `return_to` to the step's place.
+An approved head that is behind can advance to the merger. If GitHub reports a real conflict
+or the repository requires an up-to-date head, the merger updates the branch. A clean base
+merge preserves the approval. GitHub still enforces the repository's rules.
 
 The pull request's state as the daemon sees it:
 

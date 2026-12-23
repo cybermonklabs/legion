@@ -354,10 +354,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		{"a hook prompt", func(named claim.Token) OutboxPayload {
 			return HookPrompt{Hook: "back", Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.Implementing, Count: 1, Prompt: "Read it."}
 		}},
-		{"a merge-forward message", func(named claim.Token) OutboxPayload {
-			return MergeForwardMessage{Role: claim.RoleImplementer, Claim: named, Step: MergeForwardAsk, Head: "c0de", Base: "main",
-				Phase: phase.Testing, PullRequest: 42, Why: ConflictMergeNext}
-		}},
 		{"the controller's provider-errors notice", func(named claim.Token) OutboxPayload {
 			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
 		}},

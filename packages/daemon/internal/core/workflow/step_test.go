@@ -149,7 +149,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 // allSequences is every case of every event-sequence table of the core.
 func allSequences() []sequence {
 	var all []sequence
-	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
+	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), treeSequences(),
 		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}

@@ -368,26 +368,11 @@ func runStatements(where, phases string) []string {
 		// review round's decision goes with the phases below, and so does the direct review a push
 		// could still apply (PullRequest.DirectReview) and its head run, whose
 		// replay would put the old generation's judgement back. Its pushes stay, each a fact about
-		// two commits, and so does its newest review, which orders every review it will have, and
-		// the checks its base branch requires, which belong to the base, not the generation. So
-		// does conflicting_head, the head the daemon last judged conflicting with its base: like
-		// mergeability beside it, it is GitHub's answer about that head and that base, which a new
-		// generation of the issue's work does not make false. A head that still does not merge
-		// still does not merge, and the moves back it excuses are counted again from the clear of
-		// the counts below, so nothing of the old generation's counting survives it. conflict_read, a first conflicting
-		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
-		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
-		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
-		// agent of its task's implementation step, or in merging the merger - merge the base
-		// forward, and the new generation decides afresh, on its own confirmed conflict, whether to
-		// ask again. forward_read goes too (PullRequest.ForwardRead): the observation and its answer
-		// belong to the old generation. What the pull request remembers of its
-		// settled heads stays (PullRequest.SettledHeads, pull_request_settled_heads). Its head run's
-		// rows stay too, until the next write of the pull request deletes them: a record with no run
-		// open reads none of them (loadSettledHeads).
+		// two commits, and so does its newest review, which orders later reviews. The conflict reads
+		// also stay because they describe the pull request, not the generation.
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null, direct_review = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, forward_read = null, review_decision = null, direct_review = null where " + where,
 		// The issue's links stay: they are Dispatch's, and outlive a run. What the old run told of
 		// them goes (PullRequestLink.ToldAt), so the new run tells its architect of each link that
 		// holds its close once again, and so does the mark of the old run's clear's read

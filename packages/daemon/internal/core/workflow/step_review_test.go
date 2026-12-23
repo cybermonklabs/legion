@@ -190,6 +190,8 @@ func TestApprovalOfTheRecordedChangesEndsTheReviewRound(t *testing.T) {
 	}{
 		{"clean base merge", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, CleanReviewFrom: "h1"}, roundApproved},
 		{"behind without a conflict", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateBehind}, roundApproved},
+		{"first conflicting read", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: "dirty", ConflictRead: "h1"}, roundOpen},
+		{"confirmed conflict", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: "dirty", ConflictRead: "h1", ConflictingHead: "h1"}, roundApproved},
 		{"read not yet answered", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, PendingReviewFrom: "h1"}, roundOpen},
 		{"author commit or missing read", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean}, roundStuck},
 		{"push after a proved clean merge", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, CleanReviewFrom: "h1", Pushes: []Push{{Before: "h2", SHA: "h3"}}}, roundOpen},
@@ -236,11 +238,6 @@ func reviewSequences() []sequence {
 	atH1 := keyed(reviewerReport(), "reviewer-at-h1")
 	atH1.Commit = "h1"
 	merged := reviewing(approved("h2"), pull(func(pr *PullRequest) { pr.State, pr.MergeState = PullRequestMerged, "" }))
-	deferred := reviewing(ReviewDecision{Deferred: DeferredStuck{Repo: "o/r", Number: 7, Head: "h2", Record: "rec-review", Version: 1}}, pull(nil))
-	deferredElsewhere := reviewing(ReviewDecision{Deferred: DeferredStuck{Repo: "o/r", Number: 7, Head: "h1", Record: "rec-review", Version: 1}}, pull(nil))
-	conflicting := reviewing(ReviewDecision{}, pull(func(pr *PullRequest) {
-		pr.ConflictingHead, pr.MergeForward = "h2", MergeForward{Head: "h2", Base: "main"}
-	}))
 	alreadyStuck := with(reviewing(ReviewDecision{}, pull(nil)), func(s *State) {
 		s.Rows[3] = reviewedRow("", "")
 		s.Rows[3].Completed = 150
@@ -495,31 +492,6 @@ func reviewSequences() []sequence {
 			start:   merged,
 			steps: []step{
 				{NewReport(200, reviewerReport()), movedToRetro(merged, "reviewer"), retroOwed()},
-			},
-		},
-		{
-			name:    "a round whose stuck notice a technical handoff deferred tells nobody",
-			control: "the deferred notice is not read",
-			start:   deferred,
-			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(deferred, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
-			},
-		},
-		{
-			name:    "a deferral of another head is dropped with the decision it alone made, and the owner is told",
-			control: "a deferral of another head is kept",
-			start:   deferredElsewhere,
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(completed(deferredElsewhere, "reviewer", 200), func(s *State) { s.Rows[3].Decision = ReviewDecision{}; s.LastEffect = 2 }),
-					[]Effect{stuckNotice(1, undecidedPrefix+"h2"+undecidedSuffix, reviewerTopic), roundAsked(2, "a", 4)}},
-			},
-		},
-		{
-			name:    "a round completed at a conflicting head whose merge forward is owed tells nobody",
-			control: "an owed merge forward of the conflicting head does not hold the notice",
-			start:   conflicting,
-			steps: []step{
-				{NewReport(200, reviewerReport()), lastEffect(completed(conflicting, "reviewer", 200), 1), []Effect{roundAsked(1, "a", 4)}},
 			},
 		},
 		{

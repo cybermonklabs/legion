@@ -48,17 +48,6 @@ func deploymentRolesWayBackFor(t *testing.T, project string) string {
 	return strings.ReplaceAll(deploymentRolesWayBack(t), rollingBackProject, project)
 }
 
-// The release this rollback goes back to is a release before deployment roles, whose claim of an
-// issue is on one of Legion's six alone. It decodes and runs each row the way back leaves. Of a
-// conflict notice (record.RoleMessage.Conflict) it refuses one addressed to a claim whose token
-// ends in no role of Legion's six (its validateOutboxPayload, through its claim.Token.Role:
-// tokenRoleBeforeTheRoles), and its outbox retries a row it cannot decode at every attempt (its
-// run, and its permanentRefusal, which ends no role message). Its types are not in the tree, so
-// what it reads of a row is written here from its code: the two shapes below, which it decodes
-// strictly (record.DecodeOutboxPayload, DisallowUnknownFields), and the checks
-// refusedBeforeTheRoles makes. Every other payload of the rows below is this release's shape and
-// that release's alike.
-
 // tokenRoleBeforeTheRoles is the release before's claim.Token.Role: a token names a role where it
 // ends in one of Legion's six after a hyphen (its Token.Cut), or where it is a project
 // controller's, `legion-<project>-controller`.
@@ -73,20 +62,37 @@ func tokenRoleBeforeTheRoles(token string) bool {
 	return prefixed && suffixed && project != "" && strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") == ""
 }
 
-// mergeForwardBeforeTheRoles is record.MergeForwardMessage as the release before declares it: every
-// field of this release's shape but Checks, which the release before does not decode. The way back
-// to it strips `checks` from the queued rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md, "Rolling back the release
-// that names the checks a merge forward waits on").
+const historicalMergeForwardKind record.OutboxKind = "merge_forward"
+
 type mergeForwardBeforeTheRoles struct {
-	Role        claim.Role              `json:"role"`
-	Step        record.MergeForwardStep `json:"step"`
-	Head        string                  `json:"head"`
-	Landed      string                  `json:"landed,omitempty"`
-	Base        string                  `json:"base"`
-	Phase       phase.Phase             `json:"phase"`
-	PullRequest int                     `json:"pullRequest"`
-	Why         record.ConflictWhy      `json:"why,omitempty"`
-	SentLaunch  uint64                  `json:"sentLaunch,omitempty"`
+	Role        claim.Role  `json:"role"`
+	Step        string      `json:"step"`
+	Head        string      `json:"head"`
+	Landed      string      `json:"landed,omitempty"`
+	Base        string      `json:"base"`
+	Phase       phase.Phase `json:"phase"`
+	PullRequest int         `json:"pullRequest"`
+	Why         string      `json:"why,omitempty"`
+	SentLaunch  uint64      `json:"sentLaunch,omitempty"`
+}
+
+func (mergeForwardBeforeTheRoles) OutboxKind() record.OutboxKind { return historicalMergeForwardKind }
+
+func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
+	if legacy, ok := payload.(mergeForwardBeforeTheRoles); ok {
+		raw, err := json.Marshal(legacy)
+		return record.OutboxRow{Kind: historicalMergeForwardKind, Issue: issue, Payload: raw, NextAt: at}, err
+	}
+	return record.NewOutboxRow(issue, payload, at)
+}
+
+func decodeDeploymentRolesRow(row record.OutboxRow) (record.OutboxPayload, error) {
+	if row.Kind == historicalMergeForwardKind {
+		var message mergeForwardBeforeTheRoles
+		err := decodedStrictly(row.Payload, &message)
+		return message, err
+	}
+	return record.DecodeOutboxPayload(row)
 }
 
 // catchUpIssueBeforeTheRoles is record.CatchUpIssue as the release before declares it: every field
@@ -176,12 +182,12 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 				return fmt.Errorf("decode the issues of the catch-up on row %d: %w", row.ID, err)
 			}
 		}
-	case record.OutboxKindMergeForward:
+	case historicalMergeForwardKind:
 		var message mergeForwardBeforeTheRoles
 		if err := decodedStrictly(row.Payload, &message); err != nil {
 			return fmt.Errorf("decode the merge-forward message on row %d: %w", row.ID, err)
 		}
-		if (message.Step == record.MergeForwardHold || message.Step == record.MergeForwardLanded) && !claim.IsBuiltin(message.Role) {
+		if (message.Step == "hold" || message.Step == "landed") && !claim.IsBuiltin(message.Role) {
 			return fmt.Errorf("a merge-forward hold or landed goes to the planner, the tester, the reviewer or the merger; a %s to %q is none of these",
 				message.Step, message.Role)
 		}
@@ -236,11 +242,6 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 	return nil
 }
 
-// deploymentRolesQueued is one pending row of a project as this release queues it. keyed is the
-// row's issue column: the issue, or the bare project key for a state row. left is what this
-// release reads of the row of the project that rolls back once the way back has run, nil where
-// the way back deletes the row. waiting says whether an attempt has met the row already, so that
-// it waits to retry.
 type deploymentRolesQueued struct {
 	name    string
 	keyed   string
@@ -322,7 +323,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		{Key: issue, Title: "The deployment's own check", Phase: phase.Testing, Status: "in_progress"},
 		{Key: project + "-312", Parent: issue, Title: "The check's fixture", Phase: phase.Implementing, Status: "in_progress"},
 	}
-	review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "c0de", Landed: "d00d",
+	review := mergeForwardBeforeTheRoles{Role: claim.RoleReviewer, Step: "review", Head: "c0de", Landed: "d00d",
 		Base: "main", Phase: phase.Step, PullRequest: 42}
 	stateChange := func(changes ...record.StateFieldChange) record.StateChange {
 		return record.StateChange{Project: project, Run: deploymentRolesRun, Issue: issue, Changes: changes}
@@ -343,20 +344,20 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		{name: "a catch-up whose tree has two issues at a role's step", keyed: issue, payload: catchUp(atStep), left: catchUp(stripped)},
 		keeps("a catch-up whose tree has no issue at step", issue, catchUp(atNoStep)),
 		{name: "a merge-forward review at step, waiting to retry", keyed: issue, payload: review, left: review, waiting: true},
-		keeps("a merge-forward review in retro", issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview,
+		keeps("a merge-forward review in retro", issue, mergeForwardBeforeTheRoles{Role: claim.RoleReviewer, Step: "review",
 			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Retro, PullRequest: 42}),
-		deletes("a merge-forward hold to a role of the deployment", issue, record.MergeForwardMessage{Role: checker, Step: record.MergeForwardHold,
-			Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
-		deletes("a merge-forward landed to a role of the deployment", issue, record.MergeForwardMessage{Role: checker, Step: record.MergeForwardLanded,
-			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictRulesUnread}),
-		keeps("a merge-forward hold to the merger", issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold,
-			Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}),
-		keeps("a merge-forward landed to the tester", issue, record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded,
-			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictRulesUnread}),
-		keeps("a merge-forward ask to the implementer at step", issue, record.MergeForwardMessage{Role: claim.RoleImplementer,
-			Step: record.MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
-		keeps("a merge-forward withdrawal to the implementer at step", issue, record.MergeForwardMessage{Role: claim.RoleImplementer,
-			Step: record.MergeForwardWithdrawn, Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
+		deletes("a merge-forward hold to a role of the deployment", issue, mergeForwardBeforeTheRoles{Role: checker, Step: "hold",
+			Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "merge-next"}),
+		deletes("a merge-forward landed to a role of the deployment", issue, mergeForwardBeforeTheRoles{Role: checker, Step: "landed",
+			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "base-rules-unread"}),
+		keeps("a merge-forward hold to the merger", issue, mergeForwardBeforeTheRoles{Role: claim.RoleMerger, Step: "hold",
+			Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: "merge-next"}),
+		keeps("a merge-forward landed to the tester", issue, mergeForwardBeforeTheRoles{Role: claim.RoleTester, Step: "landed",
+			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: "base-rules-unread"}),
+		keeps("a merge-forward ask to the implementer at step", issue, mergeForwardBeforeTheRoles{Role: claim.RoleImplementer,
+			Step: "ask", Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "merge-next"}),
+		keeps("a merge-forward withdrawal to the implementer at step", issue, mergeForwardBeforeTheRoles{Role: claim.RoleImplementer,
+			Step: "withdrawn", Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "merge-next"}),
 		deletes("a pause's stop of a role of the deployment", issue, record.SuperviseRequest{Op: "pause_stop", Tree: issue, Role: checker,
 			Generation: 3, Pause: 7}),
 		keeps("a pause's stop of the implementer", issue, record.SuperviseRequest{Op: "pause_stop", Tree: issue, Role: claim.RoleImplementer,
@@ -440,22 +441,10 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 	}
 }
 
-// deploymentRolesWayBackProblems queues deploymentRolesWayBackRows of each of the two projects on a
-// store of its own, runs block over them as one exec (the simple protocol a psql run uses), and
-// answers each way the rows it leaves fall short. Of the project that rolls back: a row the way
-// back keeps or strips that is gone, a row it deletes that stands, a row the release before still
-// refuses, a row this release's decoder reads other than as it was queued with its role of the
-// deployment taken out, and a waiting row whose retry state moved. Of the project that stays: a
-// row gone, or read other than as it was queued, or a waiting row whose retry state moved, since
-// its daemon stays on this release and still owes each row. Each problem names the row's project
-// as "of project <key>".
 func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
-	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := migratedStore(t)
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	const retryError = "publish the merge-forward review: the listener answered 503"
@@ -465,7 +454,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	for _, project := range projects {
 		queued[project] = deploymentRolesWayBackRows(project)
 		for _, q := range queued[project] {
-			row, err := record.NewOutboxRow(q.keyed, q.payload, queuedAt)
+			row, err := deploymentRolesOutboxRow(q.keyed, q.payload, queuedAt)
 			if err != nil {
 				t.Fatalf("queue %s of project %s: %v", q.name, project, err)
 			}
@@ -528,10 +517,10 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 						"every attempt: %v", q.name, project, err))
 				}
 			}
-			decoded, err := record.DecodeOutboxPayload(row)
+			decoded, err := decodeDeploymentRolesRow(row)
 			switch {
 			case err != nil:
-				problems = append(problems, fmt.Sprintf("this release's decode of %s of project %s after the way back: %v", q.name, project, err))
+				problems = append(problems, fmt.Sprintf("decode %s of project %s after the way back: %v", q.name, project, err))
 			case !reflect.DeepEqual(decoded, want) && rollsBack:
 				problems = append(problems, fmt.Sprintf("%s of project %s reads %#v after the way back, want %#v: the row as it was queued, "+
 					"its role of the deployment taken out", q.name, project, decoded, want))
@@ -548,33 +537,12 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	return problems
 }
 
-// The outbox's way back of the release whose deployment defines roles clears, for the project that
-// rolls back, each queued row the release before refuses at every attempt: it deletes each
-// pod-wait-held notice to the controller, each merge-forward hold or landed, phase-ended message,
-// hook prompt and update ask to a role of the deployment, each supervise row of such a role but a
-// start that names a phase, each hook prompt of a move that leaves or reaches step, each state
-// change that names the role of a running step or a claim of such a role, and each conflict notice
-// to the claim of such a role; and it takes stepRole off each issue of a queued catch-up. Every
-// other row stays as it was queued, a waiting row with its retry state, and the release before then
-// takes each row that stands, as this release reads each as it was queued but for what the way back
-// took out. Another project's daemon on the same database stays on this release, so each of its
-// rows stands as it was. The block is read directly from the operator's procedure and run for
-// LEGION as an operator runs it.
-//
-// The controls come first: the release before refuses each queued row the way back deletes or
-// strips and takes each row it leaves, and takes each stripped row with its role of the deployment
-// taken out, so this test sees the rows the way back exists for. Then the block runs again once for
-// each of its statements, with that statement taken out, and each such run must leave a row short:
-// a statement this test could drop without failing is one it does not check. Last, the block runs
-// once for each statement with that statement's project predicate cut out, and must change or
-// delete a row of the other project: so each predicate is what keeps them.
-//
-// What this cannot show is the earlier daemon running: its binary is not here, so its reading of a
-// row is the copy above (refusedBeforeTheRoles and the two shapes it decodes into).
+// The rollback must leave rows the earlier decoder accepts and must not touch the other project.
+// The controls remove each statement and project predicate in turn.
 func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	for _, q := range deploymentRolesWayBackRows(deploymentRolesRollingBack) {
-		row, err := record.NewOutboxRow(q.keyed, q.payload, time.Now())
+		row, err := deploymentRolesOutboxRow(q.keyed, q.payload, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s: %v", q.name, err)
 		}
@@ -586,7 +554,7 @@ func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		if q.left == nil || !cleared {
 			continue
 		}
-		left, err := record.NewOutboxRow(q.keyed, q.left, time.Now())
+		left, err := deploymentRolesOutboxRow(q.keyed, q.left, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s with its role of the deployment taken out: %v", q.name, err)
 		}

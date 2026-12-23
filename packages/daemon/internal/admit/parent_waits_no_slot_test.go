@@ -986,13 +986,12 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnAsksNoForwardMerge(t, "the implementer's task after the daemon restart", resumed.Task)
 	})
 
-	t.Run("a parent whose head conflicted with its base before the wait comes back as R12 says, with no forward merge asked", func(t *testing.T) {
+	t.Run("a parent with a confirmed conflict resumes its held implementing task without a merge request", func(t *testing.T) {
 		t.Parallel()
-		pool, admission, wait := pnMovedParent(t, phase.Testing, func(t *testing.T, pool *pgxpool.Pool) {
-			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
-		}, "api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
-		if left := pwForwardOf(t, pool); left != nil {
-			t.Fatalf("the merge forward of %s after the move = %+v, want it dropped", spParent, left)
+		pool, admission, wait := pnMovedParent(t, phase.Testing, pwConflicting,
+			"api", tested("fail", "the empty list panics"), phase.Implementing, "the tester completed testing")
+		if pr := bindingEndsPullRequest(t, pool, 42); pr.ConflictingHead != "head-42" {
+			t.Fatalf("confirmed conflict while the parent waits = %q, want head-42", pr.ConflictingHead)
 		}
 
 		back := pnChildDone(t, pool, admission)
@@ -1005,8 +1004,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the implementer's task = %q, want the held task %q naming the child that merged: %q", start.Task, wait.Task, merged)
 		}
 		pnAsksNoForwardMerge(t, "the implementer's task", start.Task)
-		if asked := pwForwardOf(t, pool); asked != nil {
-			t.Fatalf("the merge forward of %s after the return = %+v, want none asked", spParent, asked)
+		if pr := bindingEndsPullRequest(t, pool, 42); pr.ConflictingHead != "head-42" {
+			t.Fatalf("confirmed conflict after the return = %q, want head-42", pr.ConflictingHead)
 		}
 	})
 
