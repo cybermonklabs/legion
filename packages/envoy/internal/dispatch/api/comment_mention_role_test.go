@@ -17,7 +17,9 @@ import (
 // s2's subject and backs it off. A person then moves the route to s1 (PATCH, the one write of
 // issues.route, which appends issue.updated in the same transaction) and writes a comment that
 // mentions s1. s1 follows no topic family, so it takes the earlier event only when the outbox
-// sends it to s1 as the route on its retry; the mention's send waits until then.
+// sends it to s1 as the route on its retry; the mention's send waits until then. The earlier event
+// is unmarked, as a build before the static recipients wrote it: an event this build writes keeps
+// the route of its commit, so only the lookup path sends it to the route that moved.
 func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
@@ -51,6 +53,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		"body": "the earlier event, by a person",
 	}))
 	earlier := commentEventID(t, database, earlierComment.ID)
+	unmark(t, database, earlier)
 	waitUntil(t, "the earlier event's route send backed off", func() bool {
 		attempts, _ := eventAttempts(t, database, earlier)
 		return attempts > 0

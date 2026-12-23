@@ -19,8 +19,9 @@ var shadows = [...]shadow{
 	// An event exists at the cut when the transaction that wrote it began at or before the cut:
 	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
 	// the events at the cut in its first key. The outbox columns stay as the row holds them
-	// now. No cut read uses refused_destinations. Session answers requires published_at at or
-	// before the cut to count a topic in published_destinations.
+	// now. No cut read uses refused_destinations. Session answers counts a row of
+	// event_recipients that the write did not write at the event's commit only where the event's
+	// published_at is at or before the cut (CutReadTables).
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
@@ -386,6 +387,10 @@ var CutReadTables = map[string]string{
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
+	"delivery_intents": "Only the intents created at or before the cut that the relay had not settled by it " +
+		"(settled_at null or after the cut): an intent pending at the cut, whatever it ended in. " +
+		"An intent settled taken by the cut is read through its attempt's shadow (comment_deliveries, message_deliveries) " +
+		"(sessionanswers' pendingIntents).",
 	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
 		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
@@ -397,6 +402,10 @@ var CutReadTables = map[string]string{
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
+	"event_recipients": "Only the rows of an event that the events shadow gives at the cut, joined to it by the event's id, " +
+		"each where the write wrote it at the event's commit (at_commit), or else where the event's published_at is at or before the cut: " +
+		"the outbox's lookup path and the catch-up pass write a row at or after the event's publish, and nothing deletes a row a read can list " +
+		"(sessionanswers' recipientsArm).",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +

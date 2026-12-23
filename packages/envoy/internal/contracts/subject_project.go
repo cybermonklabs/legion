@@ -372,6 +372,19 @@ func TopicForms(topic string) []string {
 	return forms
 }
 
+// SessionOfSubject is the session whose own subject subject is, in either of its forms
+// (TopicForms): the form that is AgentTopicPrefix followed by one literal token, which holds no
+// dot. An owner's, a role's or an intent subject names none, and so does a wildcard.
+func SessionOfSubject(subject string) (string, bool) {
+	for _, form := range TopicForms(subject) {
+		session, ok := strings.CutPrefix(form, AgentTopicPrefix)
+		if ok && isLiteral(session) && !strings.Contains(session, ".") {
+			return session, true
+		}
+	}
+	return "", false
+}
+
 // CanonicalRole reads a claimed role in either form: the new form names its project and then the
 // role (INFRA.legion-infra-infra-12-architect, _.lead-reviewer), and the old form, the role alone,
 // works for the project its name says (RoleProject), with legacy true. A role's name holds no dot

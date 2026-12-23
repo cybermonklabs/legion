@@ -734,7 +734,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'event_recipients_catch_up')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

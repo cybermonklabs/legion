@@ -65,6 +65,9 @@ go_library(
         "pgwire.go",
         "plandocs.go",
         "proxy.go",
+        "recipients_parity.go",
+        "recipients_parity_read.go",
+        "recipients_parity_remeasure.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
@@ -128,6 +131,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
@@ -170,6 +174,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# recipients_parity_test.go calls replay_plan_test.go's plan helpers, so it sits in this target too.
+# gazelle:exclude recipients_parity_test.go
 # gazelle:exclude replay_due_date_test.go
 # gazelle:exclude replay_plan_bundle_test.go
 # gazelle:exclude replay_plan_test.go
@@ -179,13 +185,18 @@ go_test(
     name = "loadtest_replay_plan_test",
     size = "small",
     srcs = [
+        "recipients_parity_test.go",
         "replay_due_date_test.go",
         "replay_plan_bundle_test.go",
         "replay_plan_test.go",
         "replay_reconstruction_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/recipients",
+    ],
 )
 
 go_test(
@@ -206,6 +217,7 @@ go_test(
         "pgpoll_test.go",
         "replay_bundle_requests_test.go",
         "replay_request_sizes_test.go",
+        "replay_run_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",

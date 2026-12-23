@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 func (f *answersFixture) followThread(t *testing.T, method, commentID, session string) {
@@ -71,14 +71,14 @@ func TestLeavingAThreadByAReplysIDLeavesTheWholeThread(t *testing.T) {
 }
 
 // A comment as deep in a legacy nested thread as the outbox counts in it names that thread: the
-// walk up to the root is bound edge for edge like the outbox's (threadreach.MaxDepth).
+// walk up to the root is bound edge for edge like the outbox's (recipients.MaxDepth).
 func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoot(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	ctx := context.Background()
 	deepest := root
-	for range threadreach.MaxDepth {
+	for range recipients.MaxDepth {
 		if err := f.database.Pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body, reply_to)
 			values ($1, '{"kind":"user","id":"alice"}', 'A legacy nested reply.', $2)
@@ -298,9 +298,9 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	}
 
 	want := []commentThreadFollower{
-		{SessionID: answersSession, Title: "The writer", How: threadreach.HowWriter},
-		{SessionID: editor, Title: "The editor", How: threadreach.HowDocument},
-		{SessionID: answersOther, Title: "The follower", How: threadreach.HowExplicit},
+		{SessionID: answersSession, Title: "The writer", How: recipients.HowWriter},
+		{SessionID: editor, Title: "The editor", How: recipients.HowDocument},
+		{SessionID: answersOther, Title: "The follower", How: recipients.HowExplicit},
 	}
 	versions := []string{"/api/v1", "/api/v2"}
 	for _, version := range versions {
@@ -393,7 +393,7 @@ func TestTheThreadFollowersReadListsASessionOnlyTheIssuesSpecCreditsUntilItLeave
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	reply := f.comment(t, map[string]any{"body": "Friday?", "reply_to": root}, "bob")
 
-	listed := []commentThreadFollower{{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec}}
+	listed := []commentThreadFollower{{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec}}
 	for _, comment := range []string{root, reply} {
 		f.requireThreadFollowers(t, comment, "on an issue nobody routes or claims", listed)
 	}
@@ -411,7 +411,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnceASessionClaimsTheIssue(t *t
 	f.credit(t, claimActorBody(specSession, "The spec writer"))
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.requireThreadFollowers(t, root, "before the claim", []commentThreadFollower{
-		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+		{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec},
 	})
 
 	claimed := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/claim", map[string]any{
@@ -438,7 +438,7 @@ func TestTheThreadFollowersReadListsNoSpecSessionOnARoutedIssue(t *testing.T) {
 	f.credit(t, claimActorBody(specSession, "The spec writer"))
 	root := f.comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	f.requireThreadFollowers(t, root, "before the route", []commentThreadFollower{
-		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+		{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec},
 	})
 
 	f.route(t, "role:reviewer")
@@ -462,7 +462,7 @@ func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *te
 	}
 
 	f.requireThreadFollowers(t, root, "with a writer the spec credits too", []commentThreadFollower{
-		{SessionID: answersSession, Title: "The writer", How: threadreach.HowWriter},
-		{SessionID: specSession, Title: "The spec writer", How: threadreach.HowSpec},
+		{SessionID: answersSession, Title: "The writer", How: recipients.HowWriter},
+		{SessionID: specSession, Title: "The spec writer", How: recipients.HowSpec},
 	})
 }

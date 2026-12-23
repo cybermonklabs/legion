@@ -440,8 +440,7 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. Dispatch reads the
-claim when it sends the event, so whoever holds the claim then receives it. An event that also
+directly. A message a person sends to one session reaches only that session. An event that also
 reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,

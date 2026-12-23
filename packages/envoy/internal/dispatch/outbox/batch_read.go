@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 // A batch's read: the rows of pending events it plans from, each with its owner's routing and
@@ -32,6 +32,13 @@ type pendingEvent struct {
 	nextAttempt  *time.Time
 	attempts     int
 	destinations []string
+	// marked is that the event's write recorded its static recipients at its commit
+	// (event_recipients_written), and recipients are those rows in place order: the batch sends a
+	// marked event to them and reads no route, claim or recipient for it
+	// (selectEventDestinations). An event with no mark is an older build's, which the lookups route
+	// and whose rows the record writes (recordBatch).
+	marked     bool
+	recipients []eventRecipient
 	// refused is the event's refused_destinations: each subject NATS refused for good, with the
 	// error it was refused with (sendState refused). The event sends nothing to it again.
 	refused map[string]string
@@ -49,9 +56,9 @@ type pendingEvent struct {
 	// that record (model.MentionCopyHolderSQL). It is read beside the event's id, before every
 	// column a row can fail to scan, so a row that did not scan has it too (readRows).
 	ownerSeq int
-	// failure is why the row cannot be published as it was read - it did not scan, or its actor or
-	// payload JSON did not decode - and failureLog is the predicate it reports under. Such an
-	// event has no destinations: it is backed off, and holds back no other event.
+	// failure is why the row cannot be published as it was read - it did not scan, or its actor,
+	// payload or recipients' JSON did not decode - and failureLog is the predicate it reports
+	// under. Such an event has no destinations: it is backed off, and holds back no other event.
 	failure    error
 	failureLog string
 	// record is the issue a Legion record row (model.RecordEventTypes) is about, nil for every
@@ -78,7 +85,9 @@ const recordLanePrefix = "record-event:"
 // event was written: the owner's route (the issue's, or the issue's whose document the event is
 // about), and the session holding the issue's claim ("" when the issue is unclaimed or a person
 // holds it, since a person has no Envoy topic). Every batch reads them again (readBatchSQL), so a
-// retry after the route or the claim moved reaches the new destination.
+// retry of an event with no mark after the route or the claim moved reaches the new destination;
+// a marked event's rows name the route and the claimant its write read at its commit, and its
+// destinations read no routing.
 type routing struct {
 	route    *string
 	claimant string
@@ -112,8 +121,9 @@ type routing struct {
 // event's id.
 //
 // A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
-// as every ownerless row is; its last two columns are the key and project of the issue its
-// payload names (recordIssue), null for every other row and for a record whose issue is gone.
+// as every ownerless row is; the two columns after the window's size are the key and project of
+// the issue its payload names (recordIssue), null for every other row and for a record whose issue
+// is gone. The event's mark and its rows are its last two columns (eventRecipientsSQL).
 const readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
@@ -173,9 +183,9 @@ const readBatchSQL = `
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-	       ` + threadreach.IssueSessionClaimantSQL + `,
+	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -187,6 +197,39 @@ const readBatchSQL = `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+// eventRecipientsSQL reads, beside an event e, its mark and the addressee and the reason of each of
+// the event_recipients rows its write wrote at the commit, in place order, as one JSON array
+// (eventRecipient), null where it has none, each through its table's primary key. On a marked
+// event those rows are the write's whole decision. The catch-up pass's published row for a session
+// an older outbox reached is no part of it, and read as a destination it would add a copy and an
+// answer the write never named, at a place counted apart from the write's.
+const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
+	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason)
+	                         order by r.place)
+	        from event_recipients r where r.event_id = e.id and r.at_commit)`
+
+// eventRecipient is one event_recipients row as the outbox reads it for a marked event
+// (eventRecipientsSQL) and writes it for an event with no mark (lookupPathRecipients, recordBatch).
+// Kind is model.RecipientKindSession or model.RecipientKindRole, Addressee the session's id or the
+// role's name, and Reason one of model.EventRecipientReasons. Place is the row's place among the
+// event's destinations, which the record writes; the read leaves it zero, since it hands the rows
+// over in place order.
+type eventRecipient struct {
+	Kind      string `json:"addressee_kind"`
+	Addressee string `json:"addressee"`
+	Reason    string `json:"reason"`
+	Place     int    `json:"-"`
+}
+
+// decodeRecipients reads eventRecipientsSQL's array of rows into recipients, and nothing where the
+// event has no row.
+func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
+	if raw == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, recipients)
+}
 
 // readBatch reads a batch (readBatchSQL), in owner order and each owner's events in id order. It
 // writes no row. stopped reports a row that failed to scan, which ends pgx's cursor: the rows after
@@ -214,7 +257,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	defer rows.Close()
 	for rows.Next() {
 		var item pendingEvent
-		var actor, payload, refused []byte
+		var actor, payload, refused, recorded []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
 		if err := rows.Scan(
@@ -242,6 +285,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.marked,
+			&recorded,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
@@ -283,6 +328,12 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 					item.failure = fmt.Errorf("decode event refused destinations: %w", err)
 					item.failureLog = "dispatch outbox: decode event refused destinations"
 				}
+			}
+		}
+		if item.failure == nil {
+			if err := decodeRecipients(recorded, &item.recipients); err != nil {
+				item.failure = fmt.Errorf("decode event recipients: %w", err)
+				item.failureLog = "dispatch outbox: decode event recipients"
 			}
 		}
 		pending = append(pending, item)

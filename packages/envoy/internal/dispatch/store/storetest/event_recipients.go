@@ -1,0 +1,62 @@
+package storetest
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// RecipientRow is one event_recipients row of an event, as a test reads and writes it.
+type RecipientRow struct {
+	Kind, Addressee, Reason string
+	Place                   int64
+	PersonWords, AtCommit   bool
+}
+
+// ReadRecipientRows reads the event_recipients rows of ids, each event's in place order.
+func ReadRecipientRows(t testing.TB, database *store.Store, ids []int64) map[int64][]RecipientRow {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select event_id, addressee_kind, addressee, reason, place, person_words, at_commit
+		from event_recipients where event_id = any($1::bigint[])
+		order by event_id, place
+	`, ids)
+	if err != nil {
+		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
+	}
+	defer rows.Close()
+	recorded := map[int64][]RecipientRow{}
+	for rows.Next() {
+		var eventID int64
+		var row RecipientRow
+		if err := rows.Scan(&eventID, &row.Kind, &row.Addressee, &row.Reason, &row.Place, &row.PersonWords, &row.AtCommit); err != nil {
+			t.Fatalf("read an event_recipients row: %v", err)
+		}
+		recorded[eventID] = append(recorded[eventID], row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
+	}
+	return recorded
+}
+
+// MarkWithRows writes eventID's mark and rows as a write records them at its commit: each row
+// written at the commit, with its event's time and whether its event is a person's of the types
+// personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which storetest may not import). A
+// row's own PersonWords and AtCommit are not read.
+func MarkWithRows(t testing.TB, database *store.Store, eventID int64, personWordsTypesSQL string, rows []RecipientRow) {
+	t.Helper()
+	batch := &pgx.Batch{}
+	batch.Queue(`insert into event_recipients_written (event_id) values ($1)`, eventID)
+	for _, row := range rows {
+		batch.Queue(`
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select id, $2, $3, $4, $5, actor->>'kind' = 'user' and type in `+personWordsTypesSQL+`, true, created_at
+			from events where id = $1
+		`, eventID, row.Kind, row.Addressee, row.Reason, row.Place)
+	}
+	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
+		t.Fatalf("write the mark and the rows of event %d: %v", eventID, err)
+	}
+}

@@ -178,16 +178,161 @@ type replayRun struct {
 	cpu           replayCPU
 	meta          replayMetaRecord
 	endRead       chan struct{}
+
+	seedMaxEventID                       int64
+	outboxPoll, outboxQuiet, outboxBound time.Duration
+}
+
+const (
+	replayOutboxPollEvery = 2 * time.Second
+	replayOutboxQuietFor  = 30 * time.Second
+)
+
+var replayOutboxTables = []string{"delivery_intents", "comment_deliveries", "message_deliveries"}
+
+type replayOutboxPoll struct {
+	Unpublished []int64
+	Pending     map[string]int
+}
+
+func (p replayOutboxPoll) done() bool {
+	if len(p.Unpublished) > 0 {
+		return false
+	}
+	for _, n := range p.Pending {
+		if n > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	replayOutboxQuiet   = "quiet"
+	replayOutboxBound   = "bound"
+	replayOutboxStopped = "stopped"
+	replayOutboxUnread  = "unread"
+)
+
+type replayOutboxWait struct {
+	BoundS            float64        `json:"bound_s"`
+	WaitS             float64        `json:"wait_s"`
+	Ended             string         `json:"ended"`
+	Polls             int            `json:"polls"`
+	PollErrors        int            `json:"poll_errors"`
+	UnpublishedEvents int            `json:"unpublished_events"`
+	PendingRows       map[string]int `json:"pending_rows"`
+}
+
+func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) (replayOutboxPoll, error)) *replayOutboxWait {
+	rec := &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), PendingRows: map[string]int{}}
+	start := time.Now()
+	end := start.Add(rr.outboxBound)
+	var last replayOutboxPoll
+	var quietSince time.Time
+	for {
+		poll, err := read(ctx)
+		rec.Polls++
+		now := time.Now()
+		switch {
+		case err != nil:
+			rec.PollErrors++
+			quietSince = time.Time{}
+			rr.lg.Printf("replay: outbox wait: poll %d: %v", rec.Polls, err)
+		case poll.done():
+			last = poll
+			if quietSince.IsZero() {
+				quietSince = now
+			}
+		default:
+			last = poll
+			quietSince = time.Time{}
+		}
+		if !quietSince.IsZero() && now.Sub(quietSince) >= rr.outboxQuiet {
+			rec.Ended = replayOutboxQuiet
+			break
+		}
+		if !now.Before(end) {
+			rec.Ended = replayOutboxBound
+			break
+		}
+		next := now.Add(rr.outboxPoll)
+		if next.After(end) {
+			next = end
+		}
+		if !sleepUntil(ctx, next) {
+			rec.Ended = replayOutboxStopped
+			break
+		}
+	}
+	rec.WaitS = time.Since(start).Seconds()
+	rec.UnpublishedEvents = len(last.Unpublished)
+	maps.Copy(rec.PendingRows, last.Pending)
+	rr.meta.OutboxWait = rec
+	rr.lg.Printf("replay: outbox wait ended %s after %.1f s and %d polls: %d replayed events unpublished, pending rows %v",
+		rec.Ended, rec.WaitS, rec.Polls, rec.UnpublishedEvents, rec.PendingRows)
+	if rec.Ended != replayOutboxQuiet && len(last.Unpublished) > 0 {
+		ids := make([]string, len(last.Unpublished))
+		for i, id := range last.Unpublished {
+			ids[i] = strconv.FormatInt(id, 10)
+		}
+		rr.lg.Printf("replay: outbox wait: events still unpublished at its end: %s", strings.Join(ids, ", "))
+	}
+	return rec
+}
+
+func (rr *replayRun) waitStackOutbox(ctx context.Context) {
+	conn, err := pgx.Connect(ctx, rr.pg)
+	if err != nil {
+		rr.meta.OutboxWait = &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), Ended: replayOutboxUnread, PendingRows: map[string]int{}}
+		rr.lg.Printf("replay: outbox wait: postgres: %v; nothing was waited for", err)
+		return
+	}
+	defer conn.Close(context.Background())
+	var tables []string
+	for _, table := range replayOutboxTables {
+		var exists bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, table).Scan(&exists); err != nil {
+			rr.meta.OutboxWait = &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), Ended: replayOutboxUnread, PendingRows: map[string]int{}}
+			rr.lg.Printf("replay: outbox wait: look up %s: %v; nothing was waited for", table, err)
+			return
+		}
+		if exists {
+			tables = append(tables, table)
+		}
+	}
+	rr.waitOutbox(ctx, func(ctx context.Context) (replayOutboxPoll, error) {
+		p := replayOutboxPoll{Pending: map[string]int{}}
+		rows, err := conn.Query(ctx, `select id from public.events where id > $1 and published_at is null order by id`, rr.seedMaxEventID)
+		if err != nil {
+			return p, fmt.Errorf("unpublished events: %w", err)
+		}
+		if p.Unpublished, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			return p, fmt.Errorf("unpublished events: %w", err)
+		}
+		for _, table := range tables {
+			var n int
+			if err := conn.QueryRow(ctx, `select count(*) from public.`+table+` where state = 'pending'`).Scan(&n); err != nil {
+				return p, fmt.Errorf("pending %s: %w", table, err)
+			}
+			p.Pending[table] = n
+		}
+		return p, nil
+	})
 }
 
 func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	rs := st.cfg.replay
 	rr := &replayRun{setup: rs, futures: map[replayRef]*replayFuture{}, pid: st.cfg.ep.pids["dispatch"], pprof: st.cfg.ep.pprof, pg: st.cfg.ep.pg,
 		out: st.cfg.out, lg: st.lg, writes: map[string]*replayWriteCount{}, skipped: map[string]int{}, endRead: make(chan struct{}),
-		wrote: map[string]bool{}}
+		wrote: map[string]bool{}, outboxPoll: replayOutboxPollEvery, outboxQuiet: replayOutboxQuietFor, outboxBound: rs.opt.outboxWait}
 	conn, err := pgx.Connect(ctx, st.cfg.ep.pg)
 	if err != nil {
 		return fmt.Errorf("replay: postgres: %w", err)
+	}
+	if err := conn.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&rr.seedMaxEventID); err != nil {
+		conn.Close(context.Background())
+		return fmt.Errorf("replay: read the seed's highest event id: %w", err)
 	}
 	rr.ids, err = readReplayIDs(ctx, conn)
 	conn.Close(context.Background())
@@ -215,10 +360,10 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 			}
 		}
 	}
-	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot())
-	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; GOMAXPROCS %d",
+	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot(), rr.seedMaxEventID)
+	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; seed's highest event id %d; GOMAXPROCS %d",
 		rs.plan.Counts.Actions, rs.plan.Counts.WriteActions, rs.plan.Counts.ReadActions, rs.plan.Counts.Requests, rs.plan.Counts.IssuesKept,
-		len(rr.ids), rr.meta.Inputs.GOMAXPROCS)
+		len(rr.ids), rr.seedMaxEventID, rr.meta.Inputs.GOMAXPROCS)
 	st.replay = rr
 	return nil
 }
@@ -331,7 +476,13 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 		wg.Wait()
 		close(actionsDone)
 		<-endDone
+		// The roster's sessions still run during the wait: a role's copy waits for its holder to
+		// answer.
+		if rr.outboxBound > 0 {
+			rr.waitStackOutbox(ctx)
+		}
 		rr.readEndState(a)
+		rr.writeIDRecord()
 	}()
 	return load, closed
 }

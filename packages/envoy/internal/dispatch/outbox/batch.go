@@ -89,6 +89,14 @@ type destination struct {
 	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
+	// route and reason name the static route that chose a session or role copy, as its
+	// event_recipients row records it: route is the arm's number ("1", "2", "3", "4a" … "7") and
+	// reason that arm's reason for this addressee. A copy of a marked event carries its row's
+	// reason and no route, which the row does not record (addRecipients). An owner subject and a
+	// relay intent carry neither, and the record writes a row for every other copy of an event
+	// with no mark (lookupPathRecipients).
+	route  string
+	reason string
 }
 
 const ownerTopicKey = "owner"

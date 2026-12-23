@@ -1083,6 +1083,8 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // the comment_fallback_copies read among them: a scan that read the lookups more than once - per
 // event, per owner, or once again - fails it. The second issue's events ask a kind the first's
 // ask too (a reply to a message on it), so a read per owner runs that kind's statement twice.
+// The events are an older build's, with no mark (unmark): a marked event's destinations are its
+// rows, which ask no lookup but its intents and its mention deliveries.
 func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1154,6 +1156,9 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
 	})
 	seeded = appendEvents(t, database, broker, seeded...)
+	for _, event := range seeded {
+		unmark(t, database, event.ID)
+	}
 
 	// The batch the scan is about to read, read the same way, with its lookups run through a
 	// queryer that counts them (resolveDestinations): the scan's own statements are many more than
@@ -1237,7 +1242,8 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 // One row no recipient read can take, among a batch's many ids of that read, fails only the event
 // that asked it, and costs the batch a run of each half of the refused statement's ids, and of each
 // refused half's halves down to that id alone (loadRecipients): at most 2*ceil(log2(n)) more
-// statements for n ids, where a run of each id alone would cost n.
+// statements for n ids, where a run of each id alone would cost n. The edits are an older build's,
+// with no mark (unmark), whose credits the batch reads; a marked edit's are its rows.
 func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t *testing.T) {
 	t.Parallel()
 	const n = 64
@@ -1246,6 +1252,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	edits := make([]model.Event, n)
+	var broken string
 	for index := range n {
 		issueKey := fmt.Sprintf("T-%d", index+1)
 		if index > 0 {
@@ -1259,7 +1266,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		author := model.Actor{Kind: "session", ID: fmt.Sprintf("author-%d", index)}
 		document := seedDocument(t, database, new(issueKey), "spec", author, []model.Actor{author})
 		if index == n/3 {
-			breakDocumentCredits(t, database, document)
+			broken = document
 		}
 		edits[index] = model.Event{
 			IssueKey: new(issueKey), Type: "artifact.human_edited", Actor: alice,
@@ -1267,6 +1274,10 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 		}
 	}
 	edits = appendEvents(t, database, broker, edits...)
+	for _, edit := range edits {
+		unmark(t, database, edit.ID)
+	}
+	breakDocumentCredits(t, database, broken)
 
 	tracer := &statementTracer{}
 	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}

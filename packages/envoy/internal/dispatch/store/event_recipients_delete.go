@@ -1,0 +1,69 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// unlistedRecipientsBatch is how many rows one statement of DeleteUnlistedRecipients deletes.
+const unlistedRecipientsBatch = 1000
+
+// newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
+// each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row
+// of the events created since.
+const newestEventBeforeSQL = `select id from events where created_at < $1 order by created_at desc, id desc limit 1`
+
+// DeleteUnlistedRecipients deletes, unlistedRecipientsBatch rows a statement, the event_recipients
+// rows that the answers view can never list, a role's and every row of an event that is no
+// person's words (event_recipients_unlisted), and then the marks (event_recipients_written), each of
+// an event that is published and was created before before, and answers how many it deleted. A
+// write's recipients answer reads the mark and the rows only when an Idempotency-Key replays it,
+// within contracts.IdempotencyKeyTTL of the key's row, which is made before its write, so a
+// caller's before is past that window. An event still unpublished keeps its rows and its mark,
+// which its publish reads. Each statement reads events no newer than newestEventBeforeSQL's, and
+// the pass goes on until a statement deletes fewer than its batch. ctx's deadline ending a
+// statement is a normal stop: the pass answers what it deleted and no error, and the next pass
+// goes on from there.
+func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time) (deleted int64, err error) {
+	for _, step := range []struct{ what, statement string }{
+		{"the rows no answers read lists", `
+			with doomed as (
+				select r.event_id, r.addressee_kind, r.addressee
+				  from event_recipients r
+				  join events e on e.id = r.event_id
+				 where (r.addressee_kind = 'role' or not r.person_words)
+				   and r.event_id <= (` + newestEventBeforeSQL + `)
+				   and e.published_at is not null and e.created_at < $1
+				 limit $2
+			)
+			delete from event_recipients r using doomed d
+			 where r.event_id = d.event_id and r.addressee_kind = d.addressee_kind and r.addressee = d.addressee`},
+		{"the marks", `
+			with doomed as (
+				select w.event_id
+				  from event_recipients_written w
+				  join events e on e.id = w.event_id
+				 where w.event_id <= (` + newestEventBeforeSQL + `)
+				   and e.published_at is not null and e.created_at < $1
+				 limit $2
+			)
+			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
+	} {
+		for {
+			tag, err := pool.Exec(ctx, step.statement, before, unlistedRecipientsBatch)
+			if err != nil {
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return deleted, nil
+				}
+				return deleted, fmt.Errorf("delete %s of the events created before %s: %w", step.what, before.Format(time.RFC3339), err)
+			}
+			deleted += tag.RowsAffected()
+			if tag.RowsAffected() < unlistedRecipientsBatch {
+				break
+			}
+		}
+	}
+	return deleted, nil
+}

@@ -96,11 +96,6 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
-			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-				leaveOut(r.Context(), "/items", "/total")
-				WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
-				return
-			}
 			s.writeHandlerError(w, r, err)
 			return
 		}

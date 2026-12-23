@@ -1,0 +1,22 @@
+-- pgmigrate:non-transactional
+--
+-- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) lists, beside the attempts a
+-- session's listener took, the mention and message intents still pending for the session:
+-- delivery_intents of one target (`session:<id>`) written since the window's start. This index
+-- holds every intent by (target, created_at), so one index condition holds both the target and
+-- the window's start. No other index of delivery_intents leads with the target
+-- (delivery_intents_attempt leads with the post's kind and id).
+--
+-- It is built `concurrently`, outside the runner's transaction: a plain build holds SHARE on
+-- delivery_intents, which blocks every write of an intent for as long as the build reads the table,
+-- and a concurrent build takes SHARE UPDATE EXCLUSIVE, which blocks no read or write. A failed
+-- concurrent build leaves an INVALID index of this name on delivery_intents, which the runner drops
+-- with DROP INDEX CONCURRENTLY and builds again on the next attempt. It is a required migration, not
+-- one of the optional indexes a server builds once it serves (store.MigrateDeferredIndexes): the
+-- answers read lists a session's pending deliveries from a process's first request, and without
+-- the index each such read scans delivery_intents.
+--
+-- The release before this one reads no part of it, and Postgres keeps it on that release's writes
+-- as on this one's. Nothing depends on it, so rolling back past it is an image rollback alone; the
+-- .down.sql drops it.
+create index concurrently if not exists delivery_intents_session_target on delivery_intents (target, created_at);

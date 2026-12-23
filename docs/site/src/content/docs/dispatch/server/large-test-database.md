@@ -60,6 +60,9 @@ The seed's person writes each delivery, on the comment, message or ask that it c
 Each payload has the shape that Dispatch's own writer gives an event of that type.
 When a delivery answers or declines an ask, the row of the ask holds the same answer or decline.
 Its `published_destinations` holds the topic of its owner and then the topics of one to three sessions, in the order that the outbox records them.
+Beside each delivery the seed writes one `event_recipients` row for each of those sessions, as the catch-up pass (`store.CatchUpRecipients`) writes the rows of an event that a build before the static recipients published: reason `published`, `person_words` true, `at_commit` false, `event_at` the delivery's time and `place` the session's position among them.
+The answers read lists a session's items from these rows, so without them it would list none of the seed's deliveries.
+A database migrated with `--no-migrate` from a commit before `event_recipients` gets no such row.
 
 Each delivery is already published, so the outbox has no work to do.
 The seed writes no `comment_deliveries` or `message_deliveries` row.

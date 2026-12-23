@@ -307,6 +307,10 @@ const tables = [
   "merge_group_cancel_runs",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
+  "event_recipients",
+  "event_recipients_written",
+  "event_recipients_catch_up",
+  "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",

@@ -254,6 +254,13 @@ func (startup *startupState) startStoreLoops() {
 		// Timer that stays.
 		go decisionStep.Run(ctx, decisionsStepInterval(boot))
 	}
+	// The recipients' catch-up tick, for the whole life of the process, on the shared pool: every
+	// recipientsCatchUpInterval it writes the event_recipients rows of what a process of the build
+	// before this one published since the boot's pass read (runRecipientsCatchUp). Its batches
+	// open the pool's transactions, so it marks its context for the pool's nested-acquire guard
+	// (poolguard.WithTransactionTracking).
+	// Timer that stays.
+	go runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
 }
 
 // startTextTreeFill starts the display tree fill and its retention (texttreefill.Run): a step-off

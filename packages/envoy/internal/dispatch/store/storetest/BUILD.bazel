@@ -8,6 +8,7 @@ go_library(
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
+        "event_recipients.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
