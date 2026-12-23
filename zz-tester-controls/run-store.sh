@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -uo pipefail
+mkdir -p /work/out
+t() { (cd packages/envoy && GOWORK=off go test -count=1 -v -timeout "$4" -run "$3" "$2") >/work/out/$1.log 2>&1; echo "RC $1=$?"; echo "PASS lines: $(grep -cE -- '^\s*--- PASS' /work/out/$1.log) SKIP: $(grep -cE -- '--- SKIP' /work/out/$1.log) FAIL: $(grep -cE -- '--- FAIL' /work/out/$1.log)"; grep -E -- '^--- (FAIL|SKIP)|^\s+--- FAIL|^(ok|FAIL)\s|panic:' /work/out/$1.log | cut -c1-260 | head -${5:-30}; }
+t store ./internal/dispatch/store '^(TestIssuesCarriesItsAutovacuumSettingsOnceMigrated|TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables|TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject|TestTheCorpusWritesTheServersVocabulary|TestTheLargestProjectsReaderSeesThatProjectAlone|TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled|TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders|TestTheProductionProfileHoldsProductionsShape|TestTheScaleProfileHoldsOneProjectOfItsSize|TestTheSeedLeavesNoTaskProgressForTheBootToWrite|TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable|TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes|TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock|TestTwoTitledWritesOfOneSessionInOppositeLockOrdersBothCommit)$' 60m 40
+exit 0
