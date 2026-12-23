@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// fakePGClock is a local clock and a Postgres whose clock is ahead of it by `ahead` (behind when
-// negative). Read i takes rtts[i] of local time, and Postgres reads its clock at the share at[i]
-// of that round trip; a read at index failAt fails.
 type fakePGClock struct {
 	local  time.Time
 	ahead  time.Duration
@@ -43,8 +40,6 @@ func newFakePGClock(ahead time.Duration) *fakePGClock {
 	ms := time.Millisecond
 	return &fakePGClock{
 		local: time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC), ahead: ahead, failAt: -1,
-		// The fastest read (2 ms) is read at its midpoint; the slower ones far from theirs, so an
-		// offset taken from any other read is off by a millisecond or more.
 		rtts: []time.Duration{8 * ms, 2 * ms, 6 * ms, 4 * ms, 9 * ms, 5 * ms, 7 * ms, 3 * ms, 10 * ms, 11 * ms},
 		at:   []float64{0.95, 0.5, 0.05, 0.9, 0.1, 0.95, 0.05, 0.9, 0.1, 0.95},
 	}
@@ -66,7 +61,6 @@ func TestPGClockOffsetIsPostgresMinusTheMidpointOfTheFastestRead(t *testing.T) {
 		if *r.OffsetMs != c.want {
 			t.Errorf("Postgres %s ahead: offset_ms %v, want %v", c.ahead, *r.OffsetMs, c.want)
 		}
-		// Round trips 2..11 ms: the smallest 2, the lower-nearest-rank median 6.
 		if *r.RTTMsMin != 2 || *r.RTTMsP50 != 6 || r.Reads != 10 {
 			t.Errorf("rtt_ms_min %v, rtt_ms_p50 %v over %d reads; want 2, 6 over 10", *r.RTTMsMin, *r.RTTMsP50, r.Reads)
 		}
