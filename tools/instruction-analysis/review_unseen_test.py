@@ -168,7 +168,8 @@ class QuoteAndRateTest(unittest.TestCase):
     def test_overlapping_finding_count_and_incomplete_session(self):
         from review_unseen import summarize_windows, describe
         decision = {'kind': 'success', 'id': 'finding-001', 'claim_line': 16, 'decision': 'confirmed'}
-        one = {'status': 'done', 'quote_rejected': 0, 'decisions': [decision], 'accepted': [finding('Exit code: 1')]}
+        one = {'status': 'done', 'quote_rejected': 0, 'decisions': [decision],
+               'accepted': [dict(finding('Exit code: 1'), id='finding-001')]}
         parent = {'id': 'case-001', 'status': 'windows', 'window_count': 2}
         result = describe([summarize_windows(parent, iter([one, one]))])
         self.assertEqual(result['reader_outcomes']['confirmed'], 1)
@@ -179,6 +180,26 @@ class QuoteAndRateTest(unittest.TestCase):
         conflict = dict(one, decisions=[dict(decision, decision='not_contradicted')])
         result = describe([summarize_windows(parent, iter([one, conflict]))])
         self.assertEqual(result['per_kind']['success']['unknown_sessions'], 1)
+
+    def test_distinct_claims_in_one_row_do_not_share_a_verdict(self):
+        from review_unseen import apply_response, describe, summarize_windows
+        from unseen_gateway import ReviewReply
+
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / 'cases').mkdir()
+            rows = [ROWS[0], dict(ROWS[1], text='Check A passed. Check B passed.')]
+            case = {'id': 'case-001-w0001', 'status': 'discover', 'rows': rows}
+            findings = [dict(finding('Exit code: 1'), claim={'line': 16, 'quote': quote})
+                        for quote in ('Check A passed.', 'Check B passed.')]
+            apply_response(directory, case, ReviewReply({'findings': findings}, 'claude-a'))
+            apply_response(directory, case, ReviewReply({'decisions': [
+                {'id': 'finding-001', 'decision': 'confirmed'},
+                {'id': 'finding-002', 'decision': 'not_contradicted'},
+            ]}, 'claude-b'))
+        result = describe([summarize_windows({'id': 'case-001', 'window_count': 1}, [case])])
+        self.assertEqual(result['per_kind']['success']['confirmed_sessions'], 1)
+        self.assertEqual(result['reader_outcomes']['not_contradicted'], 1)
 
     def test_same_serving_model_cannot_confirm(self):
         from review_unseen import apply_response, describe

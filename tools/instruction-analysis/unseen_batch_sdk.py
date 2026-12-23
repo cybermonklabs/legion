@@ -87,6 +87,7 @@ def open_batches(base_url, token, routes, scope):
             sdk = anthropic.Anthropic(
                 base_url=base, auth_token=token, max_retries=0, http_client=transport,
                 timeout=180, open_telemetry=False, middleware=[guard_url],
+                default_headers={'Anthropic-Version': '2023-06-01'},
                 _strict_response_validation=True,
             )
             yield sdk.messages.batches

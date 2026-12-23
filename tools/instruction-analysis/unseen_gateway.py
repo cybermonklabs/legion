@@ -21,10 +21,14 @@ _MODEL = re.compile(r'claude-[a-z0-9][a-z0-9-]{0,79}')
 _CUSTOM_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
 _BATCH_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 _BEARER = re.compile(r'[A-Za-z0-9._~+/-]+=*')
-_ERROR_CODE = re.compile(r'[a-z][a-z0-9_]{0,47}')
 _PARAMS = {'model', 'system', 'messages', 'max_tokens'}
 _TOKEN_COUNTS = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
 _CONTEXT_TYPES = {'context_length_exceeded', 'model_context_window_exceeded', 'max_tokens_exceeded'}
+_ERROR_CODES = _CONTEXT_TYPES | {
+    'api_error', 'authentication_error', 'billing_error', 'invalid_request_error', 'not_found_error',
+    'overloaded_error', 'permission_error', 'rate_limit_error', 'rate_limit_exceeded',
+    'refusal', 'request_refused', 'request_too_large', 'timeout_error',
+}
 _CONTEXT_MESSAGES = ('prompt is too long', 'maximum context length')
 
 
@@ -98,13 +102,13 @@ def _invalid_constant(_value):
     raise ValueError('not a JSON number')
 
 
-def _json_object(data):
+def _json_object(data, *, wrong_type='invalid_response'):
     try:
         obj = json.loads(data, object_pairs_hook=_json_fields, parse_constant=_invalid_constant)
     except (ValueError, RecursionError):
         raise GatewayStop('invalid_json') from None
     if not isinstance(obj, dict):
-        raise GatewayStop('invalid_response')
+        raise GatewayStop(wrong_type)
     return obj
 
 
@@ -134,15 +138,14 @@ def _error_code(envelope):
     error = envelope
     while True:
         code = error.get('code')
-        if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
+        if isinstance(code, str) and code in _ERROR_CODES:
             return code
         inner = error.get('error')
         if not isinstance(inner, dict):
             break
         error = inner
     kind = error.get('type')
-    if (isinstance(kind, str) and kind != 'error' and _ERROR_CODE.fullmatch(kind)
-            and (error is not envelope or kind == 'refusal' or kind.endswith('_error') or kind in _CONTEXT_TYPES)):
+    if isinstance(kind, str) and kind in _ERROR_CODES:
         return kind
     return None
 
@@ -162,6 +165,16 @@ def _http_stop(error):
             if status in (400, 403, 413, 422):
                 reason = _gateway_signal(envelope) or reason
     return GatewayStop(reason, http_status=status, error_code=code)
+
+
+@contextmanager
+def _without_reflected_credential(token):
+    try:
+        yield
+    except GatewayStop as error:
+        if error.error_code is not None and token in error.error_code:
+            error.error_code = None
+        raise
 
 
 def _batch_payload(reply):
@@ -229,7 +242,8 @@ def _message_output(reply, *, allow_size_stop=False):
     counts = {} if not isinstance(usage, dict) else {
         name: count for name in _TOKEN_COUNTS if type(count := usage.get(name)) is int and count >= 0
     }
-    return ReviewReply(_json_object(''.join(text)), model), {'model': model, **counts}
+    output = _json_object(''.join(text), wrong_type='invalid_output_schema')
+    return ReviewReply(output, model), {'model': model, **counts}
 
 
 def _processing_status(reply):
@@ -322,19 +336,19 @@ class ReviewGateway:
         return _checked(token, _BEARER, 'invalid_credential')
 
     @contextmanager
-    def _request(self, route, payload=None, *, scope, token=None):
-        url = _url(self._base) + route
+    def _request(self, payload, *, scope, token):
+        url = _url(self._base) + _MESSAGES
         try:
-            data = None if payload is None else json.dumps(payload, allow_nan=False).encode()
+            data = json.dumps(payload, allow_nan=False).encode()
         except (TypeError, ValueError, RecursionError):
             raise GatewayStop('invalid_request') from None
         request = Request(url, data=data, headers={
             'Anthropic-Version': '2023-06-01',
-            'Accept': '*/*' if route.endswith('/results') else 'application/json',
+            'Accept': 'application/json',
             'Content-Type': 'application/json',
         })
-        request.add_unredirected_header('Authorization', 'Bearer ' + (token if token is not None else self._token()))
-        with self._open(request, 180, scope=scope) as response:
+        request.add_unredirected_header('Authorization', 'Bearer ' + token)
+        with _without_reflected_credential(token), self._open(request, 180, scope=scope) as response:
             yield response
 
     def _invalid_json(self, ident, raw, token, outer_parsed, error):
@@ -362,7 +376,7 @@ class ReviewGateway:
         scope = {'custom_id': ident, 'model': _request_model(params)}
         with self._attempt('live_started', scope):
             token = self._token()
-            with self._request(_MESSAGES, params, scope=scope, token=token) as response:
+            with self._request(params, scope=scope, token=token) as response:
                 if response.status != 200:
                     raise GatewayStop(f'http_{response.status}')
                 raw = response.read()
@@ -381,9 +395,12 @@ class ReviewGateway:
             self._record({'status': 'succeeded', **scope})
         return output
 
+    @contextmanager
     def _batches(self, scope, *routes):
         from unseen_batch_sdk import open_batches
-        return open_batches(_url(self._base), self._token(), routes, scope)
+        token = self._token()
+        with _without_reflected_credential(token), open_batches(_url(self._base), token, routes, scope) as batches:
+            yield batches
 
 
     def create_batch(self, requests: list[dict]) -> str:
@@ -450,9 +467,9 @@ class ReviewGateway:
                         try:
                             output, metadata = _message_output(message, allow_size_stop=True)
                         except GatewayStop as error:
-                            if error.reason != 'invalid_json':
+                            if error.reason not in ('invalid_json', 'invalid_output_schema'):
                                 raise
-                            output, metadata = _size_output(message.get('model'), 'invalid_json')
+                            output, metadata = _size_output(message.get('model'), error.reason)
                     outputs[custom_id] = output
                     trace.append({'status': output.reason or 'succeeded', **scope, 'custom_id': custom_id, **metadata})
             if not outputs:

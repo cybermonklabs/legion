@@ -264,9 +264,15 @@ def summarize_windows(case, parts):
         uncertain.update(part.get('uncertain_kinds', ()))
         refused.update(part.get('refused_kinds', ()))
         refusal_log.extend(window_refusals(part))
+        claims = {item['id']: item for item in part['accepted']} if part.get('decisions') else {}
         for decision in part.get('decisions', ()):
             outcomes[decision['decision']] += 1
-            key = decision['kind'], decision['claim_line']
+            claim = claims.get(decision['id'])
+            if (claim is None or claim['kind'] != decision['kind']
+                    or claim['claim']['line'] != decision['claim_line']):
+                raise SourceError('reader decision does not match a verified claim citation')
+            citation = claim['claim']
+            key = decision['kind'], coordinate(citation), citation['quote']
             before = decisions.get(key)
             decisions[key] = (dict(decision, decision='unknown')
                               if before and before['decision'] != decision['decision'] else decision)
@@ -451,7 +457,8 @@ def live(args, manifest, entries, gateway):
                 try:
                     response = gateway.live(ident, body)
                 except GatewayStop as error:
-                    if error.reason == 'model_refusal' or (error.reason == 'invalid_json' and error.http_status == 200):
+                    if (error.reason == 'model_refusal'
+                            or (error.reason in ('invalid_json', 'invalid_output_schema') and error.http_status == 200)):
                         register_refusal(part, body, problem=error.reason, diagnostic=gateway_error_fields(error))
                     elif error.reason in ('context_limit', 'max_tokens'):
                         part.update(status='unknown', reason='model_' + error.reason)
@@ -522,7 +529,7 @@ def batch(args, manifest, entries, gateway):
                 body = params(case, args)
                 if ledger['payload_sha256'].get(ident) != body_digest(body):
                     raise SourceError('batch result does not match the submitted model and prompt')
-                if reply.reason in ('model_refusal', 'invalid_json'):
+                if reply.reason in ('model_refusal', 'invalid_json', 'invalid_output_schema'):
                     register_refusal(case, body, batch_id=ledger['batch_id'], problem=reply.reason)
                     save_case(directory, case)
                 else:

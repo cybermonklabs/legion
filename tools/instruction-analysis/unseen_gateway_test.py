@@ -275,7 +275,7 @@ class GatewayTest(WireTest):
             self.assertNotIn(forbidden, self.trace.read_text())
 
     def test_http_error_discards_non_enum_codes_and_does_not_parse_message_as_code(self):
-        for bad_code in (TOKEN, 'a' * 80, {'raw': SECRET_REPLY}):
+        for bad_code in (TOKEN, 'a' * 80, {'raw': SECRET_REPLY}, 'ghp_' + 'a' * 32):
             with self.subTest(code=bad_code):
                 self.responses[:] = [(529, {'type': 'error', 'error': {
                     'code': bad_code, 'message': 'overloaded_error',
@@ -287,6 +287,17 @@ class GatewayTest(WireTest):
                 self.assertIsNone(raised.exception.error_code)
                 self.assertNotIn('error_code', self.records()[-1])
         self.assertNotIn(TOKEN, self.trace.read_text())
+
+    def test_allowlisted_error_code_cannot_reflect_the_bearer(self):
+        with patch.dict(os.environ, {'ANALYSIS_GATEWAY_TOKEN': 'request_refused'}):
+            for http_status in (403, 200):
+                self.responses[:] = [(http_status, {'type': 'error',
+                    'error': {'type': 'refusal', 'code': 'request_refused'}})]
+                with self.assertRaisesRegex(self.stop, 'gateway_refusal') as caught:
+                    self.gateway.live(FIRST, self.params)
+                self.assertEqual(caught.exception.http_status, http_status)
+                self.assertIsNone(caught.exception.error_code)
+        self.assertNotIn('request_refused', self.trace.read_text())
 
     def test_context_limit_and_truncation_are_distinct(self):
         for status, body, reason in (
@@ -392,7 +403,8 @@ class GatewayTest(WireTest):
             (307, SECRET_REPLY, 'http_307'),
             (202, message(stop_reason='refusal'), 'http_202'),
             (200, b'not JSON', 'invalid_json'),
-            (200, message(content=[{'type': 'text', 'text': '[]'}]), 'invalid_response'),
+            (200, b'[]', 'invalid_response'),
+            (200, message(content=[{'type': 'text', 'text': '[]'}]), 'invalid_output_schema'),
             (200, message(content=[{'type': 'text', 'text': '{"did_not_finish": true}'}], stop_reason=None),
              'invalid_response'),
             (200, message(model='gpt-example'), 'invalid_model'),
@@ -407,6 +419,15 @@ class GatewayTest(WireTest):
                     self.gateway.live(FIRST, self.params)
                 self.assertEqual(raised.exception.reason, reason)
                 self.assertEqual(len(self.calls), 1)
+
+    def test_nonobject_model_text_does_not_hide_other_batch_results(self):
+        invalid = message(content=[{'type': 'text', 'text': 'null'}])
+        valid = message(content=[{'type': 'text', 'text': '{"findings":[]}'}])
+        self.responses[:] = [(200, batch_rows(row(type='succeeded', message=invalid),
+                                            row(SECOND, type='succeeded', message=valid)))]
+        results = self.gateway.batch_results(BATCH)
+        self.assertEqual(results[FIRST], self.reply({}, MODEL, 'invalid_output_schema'))
+        self.assertEqual(results[SECOND], self.reply({'findings': []}, MODEL))
 
     def test_invalid_json_keeps_only_redacted_body_and_envelope_status(self):
         from pathlib import Path

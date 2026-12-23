@@ -168,10 +168,10 @@ session unknown. The review can miss evidence that does not fit together.
 The quote check requires literal text outside redacted spans. A separate serving model
 must confirm the contradiction. A rejected quote or unresolved decision leaves that kind
 unknown unless distinct evidence confirms it. A session contributes only after all windows
-finish. A repeated claim counts once across windows. The report gives window coverage,
-per-kind assessed-session rates, 95% intervals, and bounds for unknowns. It does not estimate
-how many contradictions the reviewers missed. `report --refusal-details` writes original
-session identifiers to a private file.
+finish. An identical citation for a kind, row, fragment, and quote counts once across
+windows. The report gives window coverage, per-kind assessed-session rates, 95% intervals,
+and bounds for unknowns. It does not estimate missed contradictions. `report --refusal-details`
+writes original session identifiers to a private file.
 
 Live mode sends one request at a time. A model refusal or invalid output gets one identical
 retry. If the retry fails, the affected kinds stay unknown. A gateway refusal, overload,

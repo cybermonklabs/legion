@@ -157,6 +157,13 @@ class LoadSessionTest(unittest.TestCase):
                          [(3, 'tool'), (5, 'tool'), (8, 'assistant')])
         self.assertEqual(self.load([async_result, assistant])[0], dict(rows=[], reason='incomplete_rows'))
 
+    def test_omp_tool_result_role_is_valid_evidence(self):
+        output = message(3, 'tool_result', 'Check failed.', role='toolResult')
+        assistant = message(8, 'assistant', 'Check passed.')
+        result, _ = self.load([output, assistant])
+        self.assertIsNone(result['reason'])
+        self.assertEqual([row['role'] for row in result['rows']], ['tool', 'assistant'])
+
 
     def test_unreadable_absent_and_partial_sessions_stay_unknown(self):
         from sources import SourceError
@@ -176,6 +183,8 @@ class LoadSessionTest(unittest.TestCase):
             (message(3, 'tool_result', 'Failed.', ts=END), 'invalid_rows'),
             (message(0, 'tool_result', 'Failed.'), 'invalid_rows'),
             (message(3, 'tool_result', None), 'invalid_rows'),
+            (message(3, 'tool_result', 'Failed.', role='user'), 'invalid_rows'),
+            (message(9, 'assistant', 'Passed.', role='user'), 'invalid_rows'),
         ]:
             with self.subTest(row=row):
                 self.assertEqual(self.load([row, assistant])[0], dict(rows=[], reason=reason))
