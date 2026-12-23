@@ -27,8 +27,8 @@ private theorem exitRoute {label : RuleRunner.Event} {id : SessionId} {e : Timed
   case recoverReady => rcases plain with rfl | rfl | rfl <;> cases seen
   case dutyInput duty attempt => cases duty <;> rcases plain with rfl | rfl | rfl <;> cases seen
   case duties event =>
-    rcases plain with rfl | rfl | rfl <;>
-      (cases event <;> try cases seen; cases ‹NativeDuties.Duty› <;> cases seen)
+    rcases plain with rfl | rfl | rfl <;> cases event <;> try cases seen
+    all_goals cases ‹NativeDuties.Duty› <;> cases seen
   case eligibility =>
     rcases plain with rfl | rfl | rfl <;>
       simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
@@ -55,6 +55,11 @@ private theorem nativePlainExit {s t : RuleRunner.State} {p label e id}
       assumption
     case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
+private theorem timedFailureWrites {s t : TimedFleet.State} {p event id result}
+    (move : TimedFleet.Step s p event t) (failure : FailureEvent s id event result) :
+    t.results id = some result := by
+  rcases failure with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases move <;> simp [put]
+
 private theorem failedAtWrites (r : Runner Original) (n id : Nat) (event : TimedFleet.Event) (result : StartResult)
     (seen : Seen r n event) (failure : FailureEvent (timed (r.state n)) id event result) :
     (timed (r.state (n+1))).results id = some result := by
@@ -65,7 +70,7 @@ private theorem failedAtWrites (r : Runner Original) (n id : Nat) (event : Timed
     cases seen)
   have plain : PlainExit id event := failure.elim (fun h => Or.inl h.1) (fun h => Or.inr (Or.inl h.1))
   have actual := nativePlainExit (by simpa only [Runner.policy, ite_self] using step) seen plain
-  rcases failure with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases actual <;> simp [put]
+  exact timedFailureWrites actual failure
 
 private theorem timedRetireEnded {s t : TimedFleet.State} {p id ticket}
     (move : TimedFleet.Step s p (.retire id) t) (pending : s.pending id ticket) :
@@ -120,7 +125,7 @@ private theorem negativeExitIsEnded (r : Runner Original) {limits : Limits}
       change (r.state (n+1)).fleet.fleet.engine.world.daemon.attempts id = _
       rw [move.appliesStopReceipt.2.2.1, NativeTiming.applyStopExactly _ _ _ _ pending.2.2, ite_eq_left retires]
     · have step := (r.nativeStepAt n _ cancelled (by intro _ bad; cases bad)).drainEffect
-      obtain ⟨_, _, _, _, ⟨other, before, _⟩, _, ended, _, _⟩ := step.cancelledStartExactly
+      obtain ⟨other, before, _, _, ended⟩ := step.cancelledStartExactly.2.2.2.2.1
       have same : other = ticket := Option.some.inj (before.1.symm.trans pending.1)
       subst other
       exact ended
