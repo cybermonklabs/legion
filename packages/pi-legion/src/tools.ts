@@ -1374,7 +1374,7 @@ export function createLegionTool(deps: {
         "suspension that does not outrank yours is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
         "its claim is working, CLAIM_UNSETTLED where it is not), for an agent whose claim is between states — " +
         "queued, with its launch in flight, or left working under a relaunch the " +
-        "wake pacing parked (CLAIM_UNSETTLED) — and for role controller. Before any of those it refuses an agent " +
+        "wake pacing parked (CLAIM_UNSETTLED). Before any of those it refuses an agent " +
         "whose suspension outranks yours, landed or waiting for a turn to end: the operator's, which only the operator " +
         "lifts (SUSPENDED_BY_OPERATOR). A suspension that outranks yours and takes the agent over while the request " +
         "runs ends it with the same code, after your own suspension of the agent ran: the agent keeps the session its " +
@@ -1398,9 +1398,9 @@ export function createLegionTool(deps: {
         "where it is not), for an agent whose claim is between states — queued, with its launch in " +
         "flight, registered and not ready yet, which fresh_session " +
         "reaches, or left working under a relaunch the wake pacing parked " +
-        "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
-        "and for role controller. " +
+        "(CLAIM_UNSETTLED) — and for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP). " +
         "The stop, retry, suspend, resume_agent, compact and fresh_session actions require only `claim`, the agent token from `read_state`. " +
+        "These actions cannot target the controller's own claim. " +
         "The four lifecycle actions are the operator's own. Each answers " +
         "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
@@ -1429,8 +1429,7 @@ export function createLegionTool(deps: {
         "Where fresh_session had left that session behind before the operator's suspension refused its resume, the answer " +
         "is a success, not SUSPENDED_BY_OPERATOR, with that refusal in phaseNotRestarted. " +
         "The controller's compact is not refused the operator's suspension, and refuses such an agent " +
-        "in its own codes. The four " +
-        "refuse role controller as fresh_session and compact do. " +
+        "in its own codes. " +
         "Each refusal says what the claim does now and which operation reaches each state. It " +
         "names no moment to come back at: ask again later, and read the claim's state in " +
         "read_state. " +
