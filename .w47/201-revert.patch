@@ -1,0 +1,22 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 15a3761df3bdc35a3aca458e8775a9ad0c474ecd..a005f67077e892c2016a4d22db88fd75b1bc0a7d 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -736,7 +736,7 @@ function LiveTurnNote({
+   );
+ }
+ 
+-const AgentThreadView = memo(function AgentThreadView({
++function AgentThreadView({
+   dataAt,
+   live,
+   markNewest,
+@@ -855,7 +855,7 @@ const AgentThreadView = memo(function AgentThreadView({
+       )}
+     </>
+   );
+-});
++}
+ 
+ function AgentThreadBody({
+   openAtFirstUnread,

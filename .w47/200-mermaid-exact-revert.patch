@@ -1,0 +1,28 @@
+diff --git a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+index 265a8d797ce11cf36d8cca0cfb6e85a21ab1f115..05800608b14f017aa94da6791dbcc3b42ac3608b 100644
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -135,15 +135,12 @@ function drawBlock(
+ ): HTMLElement | undefined {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const marked = pre.getAttribute("elementtiming");
+-  const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
+   const figure = document.createElement("figure");
+   figure.className = "dispatch-mermaid";
+   const details = document.createElement("details");
+   details.className = "dispatch-mermaid-source";
+   const summary = document.createElement("summary");
+   summary.textContent = "Mermaid source";
+-  if (timing !== null) summary.setAttribute("elementtiming", timing);
+   if ("svg" in drawn) {
+     const preview = document.createElement("div");
+     preview.className = "dispatch-mermaid-preview";
+@@ -161,7 +158,6 @@ function drawBlock(
+     status.setAttribute("role", "status");
+     status.className = dangerText;
+     status.textContent = drawn.error;
+-    if (timing !== null) status.setAttribute("elementtiming", timing);
+     figure.append(status);
+     details.open = true;
+   }

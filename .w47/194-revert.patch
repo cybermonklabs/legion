@@ -1,0 +1,83 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 15a3761df3bdc35a3aca458e8775a9ad0c474ecd..2aa3e056fd321aec98cf108f1dba09e0a01dc675 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -96,7 +96,6 @@ import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+ import { EarlierReplies } from "../threads/EarlierReplies";
+ import { quoteInto } from "../threads/quote-reply";
+ import { QuotableText } from "../threads/SelectedWordsBar";
+-import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
+ import { threadLayout, unreadWrites } from "../threads/thread-layout";
+ import { useThreadOrder } from "../threads/thread-order";
+ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+@@ -199,11 +198,9 @@ const EARLIER_REPLIES_PER_FRAME = 16;
+ 
+ function ThreadEarlierReplies({
+   folded,
+-  onOpen,
+   turnView,
+ }: {
+   folded: readonly ThreadTurn[];
+-  onOpen: () => void;
+   turnView: (turn: ThreadTurn) => ReactNode;
+ }): ReactNode {
+   const [drawn, setDrawn] = useState<number | null>(null);
+@@ -221,10 +218,7 @@ function ThreadEarlierReplies({
+   return (
+     <EarlierReplies
+       count={total}
+-      onToggle={() => {
+-        if (drawn === null) onOpen();
+-        setDrawn((current) => (current === null ? 0 : null));
+-      }}
++      onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
+       open={drawn !== null}
+       replies={(id) => (
+         <ReadTogether interactive waiting={false}>
+@@ -244,7 +238,6 @@ function ThreadEarlierReplies({
+ function ThreadTurns({
+   composer,
+   composerWaits = false,
+-  dataAt,
+   markNewest,
+   openAtFirstUnread,
+   replies,
+@@ -292,16 +285,6 @@ function ThreadTurns({
+     unread.has(turn.id)
+   )?.id;
+   const newestId = (replies.at(-1) ?? root)?.id;
+-  const later = useRef<HTMLDivElement>(null);
+-  const { drawn, finish } = useStagedReplies(
+-    shown,
+-    openAt !== undefined || (placement !== undefined && openedOldestFirst)
+-      ? firstUnreadId
+-      : undefined,
+-    threadId,
+-    dataAt,
+-    later
+-  );
+   const turnView = (turn: ThreadTurn): ReactNode => (
+     <div
+       data-inbox-reply={turn.id}
+@@ -322,7 +305,6 @@ function ThreadTurns({
+     <ThreadEarlierReplies
+       folded={folded}
+       key={`earlier-replies:${threadId}`}
+-      onOpen={finish}
+       turnView={turnView}
+     />
+   );
+@@ -334,12 +316,7 @@ function ThreadTurns({
+     >
+       {root === undefined ? null : turnView(root)}
+       {composerFirst ? composer : fold}
+-      {shown.length === 0 ? null : (
+-        <>
+-          <div className="space-y-2">{drawn.map(turnView)}</div>
+-          <LaterReplies count={shown.length - drawn.length} place={later} />
+-        </>
+-      )}
++      {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
+       {composerFirst ? fold : composer}
+     </div>
+   );

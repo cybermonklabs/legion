@@ -1,0 +1,21 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 61f9978..152669d 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1046,13 +1046,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     blockId,
+     early,
+     inView:
+-      thread !== undefined
+-        ? thread.markId === null
+-          ? null
+-          : `[data-id="${CSS.escape(thread.markId)}"]`
+-        : decision === undefined
+-          ? null
+-          : `[data-ask-card="${CSS.escape(item)}"], [data-ask-record="${CSS.escape(item)}"]`,
++      thread === undefined || thread.markId === null
++        ? null
++        : `[data-id="${CSS.escape(thread.markId)}"]`,
+     inViewHiddenOnly: thread === undefined,
+     inViewQuestion: decision === undefined ? null : decisionQuestion(item),
+     issueKey,

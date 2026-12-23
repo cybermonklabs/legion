@@ -1,0 +1,30 @@
+diff --git a/packages/envoy/internal/dispatch/api/unread_replies.go b/packages/envoy/internal/dispatch/api/unread_replies.go
+index 1b2f2201e81aa60095adaa05e1a954edf87ad123..6ec09cb0ab284dbf27984f91ceca1c0eee9c82e6 100644
+--- a/packages/envoy/internal/dispatch/api/unread_replies.go
++++ b/packages/envoy/internal/dispatch/api/unread_replies.go
+@@ -7,16 +7,21 @@ const unreadDirectRepliesCTE = `
+ 		select id as root_id, substr(target, length('session:') + 1) as session_id
+ 		from messages
+ 		where ` + unreadDirectRootFilter + `
+-	),` + unreadDirectRepliesWalk
++	),
++	direct_thread as (
++		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
++		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
++		union all
++		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
++		from messages m join direct_thread on m.in_reply_to = direct_thread.id
++	),` + unreadDirectRepliesOfThreads
+ 
+ const unreadDirectRepliesOfRootCTE = `
+ 	direct_roots as (
+ 		select id as root_id, substr(target, length('session:') + 1) as session_id
+ 		from (select * from messages where id = $4::uuid offset 0) messages
+ 		where ` + unreadDirectRootFilter + `
+-	),` + unreadDirectRepliesWalk
+-
+-const unreadDirectRepliesWalk = `
++	),
+ 	direct_thread as (
+ 		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
+ 		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id

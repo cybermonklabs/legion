@@ -1,0 +1,54 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_queries.go b/packages/envoy/internal/dispatch/api/comment_queries.go
+index 60c741c88cf0fbcdc6922ba67cfd583343a21a06..91ab254597f6a53ec2a9ec69fe9a8b0696bcc868 100644
+--- a/packages/envoy/internal/dispatch/api/comment_queries.go
++++ b/packages/envoy/internal/dispatch/api/comment_queries.go
+@@ -418,12 +418,7 @@ const replyChainQuery = `
+ 			from comments c where c.%s = $1
+ 			union
+ 			select ` + inboxsql.CommentThreadColumns + `
+-			from replies r
+-			join lateral (
+-				select ` + inboxsql.CommentThreadColumns + `
+-				from comments c where c.reply_to = r.id
+-				offset 0
+-			) c on true
++			from comments c join replies r on c.reply_to = r.id
+ 		)
+ 		select ` + inboxsql.CommentColumns + `
+ 		from replies
+diff --git a/packages/envoy/internal/dispatch/api/messages.go b/packages/envoy/internal/dispatch/api/messages.go
+index 82aa2c9d6741b74f2d4e98ba394f40832eb6756c..cce9db2c4b51cfe9632f40e38c4c1e5ef5def73c 100644
+--- a/packages/envoy/internal/dispatch/api/messages.go
++++ b/packages/envoy/internal/dispatch/api/messages.go
+@@ -1312,12 +1312,7 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs
+ 			from messages where in_reply_to = any($1::uuid[])
+ 			union all
+ 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+-			from replies r
+-			join lateral (
+-				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+-				from messages m where m.in_reply_to = r.id
+-				offset 0
+-			) m on true
++			from messages m join replies r on m.in_reply_to = r.id
+ 		)
+ 		select `+messageColumns+`, seed_id::text
+ 		from replies
+diff --git a/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go b/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go
+index e33f45f1273349cc1c81c579f672f02d7a3c5a48..256101e81a7fdf9ad564fdd4039ae765c193bbbc 100644
+--- a/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go
++++ b/packages/envoy/internal/dispatch/inbox/inboxsql/threads_of_asks.go
+@@ -31,12 +31,7 @@ const AskReplyChains = `
+ 			where c.ask_id = any($1::uuid[])
+ 			union
+ 			select r.thread_id, ` + CommentThreadColumns + `
+-			from replies r
+-			join lateral (
+-				select ` + CommentThreadColumns + `
+-				from comments c where c.reply_to = r.id
+-				offset 0
+-			) c on true
++			from comments c join replies r on c.reply_to = r.id
+ 		)
+ 		select ` + CommentColumns + `, thread_id::text
+ 		from replies
