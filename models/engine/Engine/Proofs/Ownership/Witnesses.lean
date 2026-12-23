@@ -454,10 +454,13 @@ private theorem idleDrainProcess (n : Nat) (issue : Nat) :
   change ((Option.map control ((NativeDrain.world finalTrainState.fleet).dispatch.issues issue)).getD {}).process = .running
   cases (NativeDrain.world finalTrainState.fleet).dispatch.issues issue <;> rfl
 
-private theorem idleNoAttempt (n : Nat) (id : Nat) : (world (trainIdle n)).daemon.attempts id = none := by
-  unfold world trainIdle
-  rw [tickFleet]
-  rfl
+private theorem idleNoSlot (n : Nat) (key : EscalationKey) :
+    ¬ (trainIdle n).fleet.fleet.hasAdmittedSlot key := by
+  rintro ⟨res, member, _⟩
+  change res ∈ (trainIdle n).fleet.fleet.occupied at member
+  rw [trainIdle, tickFleet] at member
+  change res ∈ ([] : List Admission.Reservation) at member
+  cases member
 
 private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : RuleRunner.State}
     (step : RuleRunner.Step Original (trainIdle n) .dispatch event next)
@@ -539,11 +542,7 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
       expose_names
       obtain ⟨_, _, phase⟩ := draining.2
       exact idleCannotDrain n phase
-  case openChoice =>
-    expose_names
-    obtain ⟨_, id, _, found⟩ := ready
-    rw [idleNoAttempt] at found
-    cases found
+  case openChoice => exact idleNoSlot n _ (‹NativeChoice.idleScope _ _›).2.1
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization => contradiction
 
