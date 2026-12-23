@@ -136,7 +136,7 @@ func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	}
 }
 
-// A notice carries the role, the phase, the summary and the topic the core names, and a deployment
+// A notice carries the role, the phase, the summary and the topic the core names, and a plan
 // role's step verdict as step_verdict; a tester's verdict is never stored.
 func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	t.Parallel()

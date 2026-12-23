@@ -19,7 +19,7 @@
 -- completion. So the step is kept with the completion, and the move reads it when the states fail
 -- the step: the task goes back to it, and with 0 to the first implementation step before the
 -- tester. On a record with no serial the tester's fail reads it at once. A pass does not use it. A
--- role of the deployment or of the plan names it on its fail, which goes back to that step at once.
+-- role the issue's plan defines names it on its fail, which goes back to that step at once.
 -- The next phase's start clears it with the rest of the handoff, and a new generation clears it too
 -- (record.Postgres.ClearGeneration). Every completion with no step, and every other row, holds 0.
 --

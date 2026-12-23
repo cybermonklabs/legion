@@ -146,7 +146,7 @@ type PhaseRow struct {
 	// only on a tester's row in testing. The next phase's start clears it with the rest of the
 	// handoff, and so does a new generation (ClearGeneration).
 	StatesSerial *int64
-	// Verdict is a deployment role's pass or fail, and the tester's: on a row with no StatesSerial it
+	// Verdict is a plan role's pass or fail, and the tester's: on a row with no StatesSerial it
 	// decides the testing move, and on a row with one the workflow writes none, since the check
 	// states decide that move. The store reads back whatever was written.
 	Verdict string
@@ -154,9 +154,9 @@ type PhaseRow struct {
 	// to (intake.HandoffComplete.ReturnTo), by its place in the task, 1 for its first, and 0 where
 	// it named none. On the tester's row whose StatesSerial the check states decide by, the states
 	// can arrive after the completion, so the step is kept here with it and read when the states
-	// fail the step; a pass does not use it. A role of the deployment or of the plan names it on its
-	// fail, which goes back to that step at once. Every completion with no step, and every other
-	// row, holds 0. The next phase's start clears it with the rest of the handoff, and so does a new
+	// fail the step; a pass does not use it. A role the issue's plan defines names it on its fail,
+	// which goes back to that step at once. Every completion with no step, and every other row,
+	// holds 0. The next phase's start clears it with the rest of the handoff, and so does a new
 	// generation (ClearGeneration).
 	ReturnTo int
 	// FailedTasks is the implementation inputs a completion named as failed, by task id

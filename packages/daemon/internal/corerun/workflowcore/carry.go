@@ -886,8 +886,8 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
 // the phase n names, else those of the place it is of, its summary, reason and topic, and the
 // testing move's tested head, wait, waiting checks and failing checks the tester's notice names. The
-// stored notice keeps a step's verdict only for a deployment role's step (StepVerdict): no tester's
-// verdict is told.
+// stored notice keeps a step's verdict only for the step of a role the issue's plan defines
+// (StepVerdict): no tester's verdict is told.
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {

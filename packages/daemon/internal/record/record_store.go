@@ -837,7 +837,7 @@ type Store interface {
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
 	// (DesignTold), each role's handoff, review rounds, check states serial, return step, failed
-	// inputs, deployment role verdict and summary, and the step each of its phases rows ran, a step
+	// inputs, verdict and summary, and the step each of its phases rows ran, a step
 	// of the last generation's plan, the rows of a role folded first into its row now (RoleRowNowRun,
 	// rowNowOrder). Each role keeps its claim and the handoff it last named, so a commit an earlier
 	// generation reported is never new again; each run keeps its entry, and the task of that entry

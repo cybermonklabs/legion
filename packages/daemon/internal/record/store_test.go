@@ -3455,8 +3455,8 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 const phaseVerdictGoneVersion = 20261220145250
 
 // A phase-finished notice the release before queued names the tester's verdict, which the notice
-// no longer has, or a role of the deployment's pass or fail of its step, which the notice names
-// StepVerdict. The migration strips the tester's key from each stored notice: the release before's
+// no longer has, or a plan role's pass or fail of its step, which the notice names StepVerdict.
+// The migration strips the tester's key from each stored notice: the release before's
 // notice with the verdict pass and the same notice with none both decode after it, the first
 // holding no verdict, and each keeps its kind, role, phase, summary and version. The step's notice
 // decodes with its fail as its StepVerdict, and no stored notice holds the key verdict any more.

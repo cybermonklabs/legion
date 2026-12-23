@@ -78,8 +78,8 @@ type childrenHold struct {
 	// names at least one.
 	Open []record.OpenChild
 	// Summary is the worker's summary the replaced phase-finished notice carried, and empty where
-	// it carried none. A notice carries no tester's verdict, and a deployment role's pass or fail
-	// is in Cause, from the replaced notice (heldCause).
+	// it carried none. A notice carries no tester's verdict, and a plan role's pass or fail is in
+	// Cause, from the replaced notice (heldCause).
 	Summary string
 	// Ended is the role whose phase the move ends and that is told so on the topic of the agent
 	// that worked that phase (record.PhaseEnded, its Claim): the worker the admission pass stops in
@@ -511,9 +511,9 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
 // the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
 // role and its words (noticeFor) — and otherwise the completion or the review that raised the
-// start, with the review's own words where it asked for changes, and a deployment role's pass or
-// fail, which its phase-finished notice names as step_verdict and the awaiting_children notice
-// carries in no field of its own.
+// start, with the review's own words where it asked for changes, and a plan role's pass or fail,
+// which its phase-finished notice names as step_verdict and the awaiting_children notice carries
+// in no field of its own.
 func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced record.Notice, reason string) string {
 	switch {
 	case replaced.Reason != "":
@@ -555,8 +555,8 @@ func openChildNames(open []record.OpenChild) string {
 // the held start at its place on the walk of the issue's run and the start the return takes it to
 // where the pull request has not merged (Walk.childrenReturn of hold.Start: the first step after
 // the implementer's, record.ReturnStep), each with the role of its step. It carries the summary
-// the phase-finished notice it replaces carried, and the phase the parent left; a deployment
-// role's pass or fail is in the held start's cause (heldCause). The
+// the phase-finished notice it replaces carried, and the phase the parent left; a plan role's
+// pass or fail is in the held start's cause (heldCause). The
 // architect's levers are the children: the notice names no move of a child under another started
 // issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, returns childrenReturn) record.Notice {

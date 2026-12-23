@@ -7,7 +7,7 @@ The daemon keeps the `check_states_serial` of that record on the tester's row, a
 A test record written while its issue had no state event carries serial 0, which passes that wait at once.
 A tester's completion whose `test` record carries no serial, such as one a Dispatch that publishes no check states writes, is decided by the tester's verdict, as in the release before.
 A tester may name the implementation inputs that failed and the step its task returns to, which the daemon keeps on the tester's row until the states or that verdict decide.
-The record keeps no verdict of a tester's, and a role of the deployment names its step's pass or fail under `step_verdict` on its phase-finished notice.
+Stored notices keep no verdict of a tester's, and a role the issue's plan defines names its step's pass or fail under `step_verdict` on its phase-finished notice.
 
 **Every daemon of one database moves to this release, and back from it, together.**
 The release before decodes a queued notice strictly and has no `step_verdict`, `head`, `waits_for`, `waiting` or `failing` key, and the ways back drop phase columns this release reads for every project.
@@ -27,7 +27,7 @@ Those reports are the ones the way back of `20261220145250_phase_verdict_gone` r
 The way back of `20261220145250_phase_verdict_gone` reopens each completed tester whose own task still runs at that tester's step or is held there, or whose issue without plan rows stands in `testing`, so the earlier release prompts that tester again, a held one once its hold is released; every other row keeps its handoff.
 A tester whose task waits at that step for its attestation or for a verifying is left as it is: the check states decided its report, and the task's gate opens only for a completed row.
 The way back also raises the entry of each reopened tester's open run above every entry the issue's tester holds, so the earlier release sends that tester its start again, and its retest at the same head with the same verdict takes a completion key that was never spent instead of being answered `HANDOFF_ALREADY_RECORDED`.
-It takes the testing move's keys off each queued notice and gives a deployment step's `step_verdict` back as that release's `verdict`.
+It takes the testing move's keys off each queued notice and gives a plan role's `step_verdict` back as that release's `verdict`.
 After a roll forward, a completed tester whose named return step the rollback dropped goes back on failure to the first implementation step before it, and its failure fails every input of its attestation.
 
 The migration headers are the authoritative executable ways back; this page keeps no SQL copy.

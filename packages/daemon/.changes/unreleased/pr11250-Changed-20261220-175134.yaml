@@ -1,5 +1,5 @@
 kind: Changed
-body: 'Where Dispatch writes a check states serial on a tester''s test record, the workflow core moves the tested task on the check states Dispatch publishes at the tested head: on when every judged check passes, back to the implementer naming each failing check otherwise, and nothing where the work is already on main. A task that still waits ten minutes after the report tells the architect once. A record with no serial is decided by the tester''s verdict, as before. Stored notices keep no tester verdict; a deployment role''s step verdict is `step_verdict`.'
+body: 'Where Dispatch writes a check states serial on a tester''s test record, the workflow core moves the tested task on the check states Dispatch publishes at the tested head: on when every judged check passes, back to the implementer naming each failing check otherwise, and nothing where the work is already on main. A task that still waits ten minutes after the report tells the architect once. A record with no serial is decided by the tester''s verdict, as before. Stored notices keep no tester verdict; the step verdict of a role the issue''s plan defines is `step_verdict`.'
 time: 2026-12-20T17:51:34.065295448Z
 custom:
     Issue: pr11250

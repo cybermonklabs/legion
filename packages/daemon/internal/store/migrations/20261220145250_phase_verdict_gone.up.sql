@@ -13,9 +13,9 @@
 --
 -- phases.verdict stays, as the release before keeps it: a tester always sends pass or fail, and on
 -- a test record that carries no check states serial its verdict decides the testing move and its
--- row keeps it; deployment roles keep theirs too. Only a tester's row whose test record carries a
--- serial holds no verdict, since the check states decide that move and the workflow writes none
--- there.
+-- row keeps it, as the row of a role the issue's plan defines keeps its own. Only a tester's row
+-- whose test record carries a serial holds no verdict, since the check states decide that move and
+-- the workflow writes none there.
 --
 -- phases.states_serial is new: on the tester's row, the check states serial of the test record its
 -- completion wrote (record.PhaseRow.StatesSerial), through which the move waits until the daemon
@@ -26,13 +26,13 @@
 -- (record.Postgres.PutPhase), a null where the row holds no serial. Its check refuses a negative
 -- serial.
 --
--- A deployment role's phase-finished notice of its step names its pass or fail under the key
--- step_verdict, and the release before names it under verdict. So the migration moves the verdict
--- of each queued phase-finished notice of the phase step, pass or fail, to step_verdict, and
--- removes the old verdict key from every other queued notice: the tester's, which this release
--- keeps none of, and the awaiting-children notice of a held step, whose reason still names the
--- step's completion. The strict notice decoder reads the old key the same way for a notice replayed
--- after a failure (record's releasedNotice).
+-- A role the issue's plan defines, the only kind of role that runs as step, names its step's pass
+-- or fail on its phase-finished notice under the key step_verdict, and the release before names it
+-- under verdict. So the migration moves the verdict of each queued phase-finished notice of the
+-- phase step, pass or fail, to step_verdict, and removes the old verdict key from every other
+-- queued notice: the tester's, which this release keeps none of, and the awaiting-children notice
+-- of a held step, whose reason still names the step's completion. The strict notice decoder reads
+-- the old key the same way for a notice replayed after a failure (record's releasedNotice).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last

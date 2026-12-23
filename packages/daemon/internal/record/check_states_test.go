@@ -407,7 +407,7 @@ func TestEveryPhaseRowReadsBackItsVerdict(t *testing.T) {
 		{"the tester's row with serial 3", claim.RoleTester, new(int64(3)), "pass", "pass"},
 		{"the tester's row with serial 0", claim.RoleTester, new(int64(0)), "fail", "fail"},
 		{"the tester's row with no serial again", claim.RoleTester, nil, "fail", "fail"},
-		{"a deployment role's row with a serial", "checker", new(int64(3)), "fail", "fail"},
+		{"a plan role's row with a serial", "checker", new(int64(3)), "fail", "fail"},
 	} {
 		if got := verdictOf(tc.role, tc.serial, tc.verdict); got != tc.want {
 			t.Errorf("%s written with verdict %q reads %q, want %q", tc.name, tc.verdict, got, tc.want)

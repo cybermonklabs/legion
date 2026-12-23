@@ -19,7 +19,7 @@ const phaseVerdictGoneRelease = "the release whose record keeps no verdict of th
 // 20261220145250 keeps phases.verdict without a default, and adds phases.states_serial with no
 // default, null on every row the release before wrote, since that release decided each by its
 // verdict. It moves the verdict of a phase-finished notice of the phase step that the release
-// before queued, a role of the deployment's pass or fail, to step_verdict, and strips the
+// before queued, a plan role's pass or fail, to step_verdict, and strips the
 // tester's: without the move the checker's notice loses its fail, and without the strip the
 // tester's keeps the key. The way back its header gives (migrations.WayBack), run as an operator
 // runs it through psql, keeps every verdict, reopens each tester that waits on the check states
@@ -43,8 +43,8 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	// The release before's write of a tester's row names the verdict.
 	exec(`insert into phases (issue, role, claim, handoff_commit, verdict, summary)
 		values ('ACME-1', 'tester', 'tester-claim', 'head', 'pass', 'tested')`)
-	// The release before queued its phase-finished notices naming a verdict: the tester's, and a role
-	// of the deployment's of its step.
+	// The release before queued its phase-finished notices naming a verdict: the tester's, and a
+	// plan role's of its step.
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "verdict": "fail"}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "fail"}', 0, now(), '')`)
@@ -104,7 +104,7 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 		`{"kind": "held", "role": "tester", "reason": "escalated"}`,
 		`{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "pass"}`,
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the queued notices after the way back = %v, want %v: testing fields stripped and the deployment role's verdict translated", got, want)
+		t.Fatalf("the queued notices after the way back = %v, want %v: testing fields stripped and the plan role's verdict translated", got, want)
 	}
 	// The release before's write after the way back takes, naming the verdict.
 	exec(`update phases set verdict = 'fail' where issue = 'ACME-1' and role = 'tester'`)
