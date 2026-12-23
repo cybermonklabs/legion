@@ -191,8 +191,7 @@ go_test(
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
     # Let independent cases run in separate processes when they use process-wide settings.
-    # CI places the three shards on separate legs; they share one compiled test binary.
-    shards = 3,  # keep
+    shards = 10,  # keep
     # These tests run host Git, Jujutsu and tmux and use the job's PostgreSQL server.
     tags = [
         "cpu:2",
