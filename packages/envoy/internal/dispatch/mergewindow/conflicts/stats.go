@@ -78,6 +78,23 @@ func MaintainAfter(h http.Handler, repo string, units int64) error {
 	return nil
 }
 
+// SetStallBound makes h, a handler NewHandler or NewUnchangedHandler made, give up a lazy promisor
+// fetch that moves less than a byte a second for stall (defaultStall), for a caller that bounds a
+// stall more tightly than the worker's own bound, such as a test of a stalling origin. It refuses a
+// handler of another kind and a stall under one second, the unit git counts it in. Its caller calls
+// it before h serves: each repository takes the bound when h makes it.
+func SetStallBound(h http.Handler, stall time.Duration) error {
+	wh, ok := h.(*handler)
+	if !ok {
+		return fmt.Errorf("%T is not a handler NewHandler or NewUnchangedHandler made", h)
+	}
+	if stall < time.Second {
+		return fmt.Errorf("a stall bound is at least one second, not %s", stall)
+	}
+	wh.stall = stall
+	return nil
+}
+
 // WaitMaintenance waits for every maintenance pass that runs in a repository of h, a handler
 // NewHandler or NewUnchangedHandler made, to end, and returns at once for a handler of another
 // kind. It waits for the passes that have started, so its caller calls it while h answers no

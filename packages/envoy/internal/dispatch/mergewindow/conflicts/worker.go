@@ -75,11 +75,21 @@ type Question struct {
 	Protected string `json:"protected"`
 }
 
+// Request asks Questions about the repository Repo at Base, whose commits the worker fetches with
+// FetchToken. Deadline, an RFC 3339 time in JSON and absent when zero, is the moment the caller
+// stops waiting for the response, as ForwardMergeRequest's is: where it is later than the worker's
+// clock when the request arrives, the worker answers by Deadline less deadlineMargin, and at once
+// where that moment has passed, and each question it has not answered by then has an error answer
+// that names the deadline (answerBy). The worker keeps no such answer, and the window keeps none
+// either, so the next request asks the question again. A request with no deadline, or with one
+// already past, is answered once every question is. The client sends Deadline as the caller sets
+// it and reads no deadline of its context: the window sets the one its own clock gives its pass.
 type Request struct {
 	Repo       string     `json:"repo"`
 	FetchToken string     `json:"fetch_token"`
 	Base       string     `json:"base"`
 	Questions  []Question `json:"questions"`
+	Deadline   time.Time  `json:"deadline,omitzero"`
 }
 
 func (r Request) secrets() []string { return []string{r.FetchToken} }
@@ -113,7 +123,7 @@ type ForwardMergePair struct {
 // for the response. Where it is later than the worker's clock when the request arrives, the worker
 // answers by Deadline less deadlineMargin, the time the response has to reach the caller, and at
 // once where that moment has passed; each pair it has not finished by then has an error answer
-// that names the deadline (forwardBy). A request with no deadline, or with one already past, is
+// that names the deadline (answerBy). A request with no deadline, or with one already past, is
 // answered once every pair is: an older client sends none, and a deadline already past says only
 // that the two clocks differ. A worker that reads no deadline ignores the field, since decode
 // refuses no field it does not know.
@@ -250,21 +260,25 @@ type handler struct {
 	cacheMu        sync.Mutex
 	cache          map[cacheKey]*list.Element
 	lru            list.List
-	// forwarding counts the goroutines that run the pair work of forward-merge requests with a
-	// deadline, work that can outlive its request's response (forwardBy).
-	forwarding sync.WaitGroup
-	// clock is what forwardBy reads a forward-merge request's arrival on and arms its work's deadline
-	// on, both: nil in every handler NewHandler and NewUnchangedHandler make, for the time package's
-	// own clock, and a test's clocktest.Fake in a handler export_test.go's NewHandlerOn makes. It is
-	// set before the handler serves, and never after.
+	// deadlineWork counts the goroutines that run the work of comparison and forward-merge requests
+	// with a deadline, work that can outlive its request's response (answerBy).
+	deadlineWork sync.WaitGroup
+	// clock is what answerBy reads a request's arrival on and arms its work's deadline on, both: nil
+	// in every handler NewHandler and NewUnchangedHandler make, for the time package's own clock,
+	// and a test's clocktest.Fake in a handler export_test.go's NewHandlerOn makes. It is set before
+	// the handler serves, and never after.
 	clock deadlineClock
-	// observePut is nil but in a handler NewHandlerOn makes, for a test: the put of a forward-merge
-	// request with a deadline (forwardAnswers.put) tells it each pair it was handed an answer for
-	// and whether it kept that answer.
+	// observePut is nil but in a handler NewHandlerOn makes, for a test: the put of a request with a
+	// deadline (deadlineAnswers.put) tells it each pair or question it was handed an answer for and
+	// whether it kept that answer.
 	observePut func(k int, kept bool)
+	// stall is how long a lazy fetch from the origin may move less than a byte a second before git
+	// gives it up (execute): defaultStall, unless SetStallBound set another before the handler
+	// served. Each repository takes it when the handler makes it.
+	stall time.Duration
 }
 
-// deadlineClock is the part of internal/clock's Clock, with the same signatures, that forwardBy
+// deadlineClock is the part of internal/clock's Clock, with the same signatures, that answerBy
 // reads (handler.clock), so clock.Real and a clocktest.Fake fit it. The worker builds from the
 // standard library alone (docker/merge-window.Dockerfile), so it imports no clock package.
 type deadlineClock interface {
@@ -305,6 +319,7 @@ func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 		slots:     make(chan struct{}, parallel),
 		repos:     make(map[string]*repository),
 		cache:     make(map[cacheKey]*list.Element),
+		stall:     defaultStall,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -376,7 +391,7 @@ func parseConflicts(req Request) (Request, error) {
 	if err != nil {
 		return Request{}, err
 	}
-	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions))}
+	checked := Request{Repo: repo, FetchToken: req.FetchToken, Base: base, Questions: make([]Question, len(req.Questions)), Deadline: req.Deadline}
 	for i, q := range req.Questions {
 		var c Question
 		if c.Head, err = parseCommit(fmt.Sprintf("questions[%d].head", i), q.Head); err != nil {
@@ -486,8 +501,9 @@ func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := Response{Answers: make([]Answer, len(req.Questions))}
-	h.answerAll(r.Context(), req, response.Answers)
+	response := Response{Answers: answerBy(r.Context(), h, req.Deadline, len(req.Questions), "question",
+		func(ctx context.Context, put func(k int, a Answer)) { h.answerAll(ctx, req, put) },
+		func(k int, err error) Answer { return errorAnswer(req.Questions[k], err) })}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Verdict == VerdictError {
@@ -503,22 +519,24 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-// answerAll fills cached answers before asking Git for the remaining questions. Once the clone
-// holds the request's commits, it readies the repository's base for the request (enterBase). It
-// then lands each distinct (below, head) of the prepared questions (landAll), each in a slot of
-// its own and as many at once as there are slots, because a sub-batch lands its questions' heads
-// one after another: left to the sub-batches, a request's heads would land serially, and a
-// sub-batch whose head another sub-batch is landing would hold its slot while it waits for that
-// landing. It then splits the questions into parallel sub-batches, each of which takes a slot as
-// one frees: with as many sub-batches as slots, every request in flight has sub-batches waiting,
-// so a slot whose sub-batch ends takes the next waiting one instead of idling while the request it
-// served waits on its slowest sub-batch.
-func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
+// answerAll hands put each question's answer, from several goroutines at once, cached answers
+// first, before asking Git for the remaining questions. Once the clone holds the request's
+// commits, it readies the repository's base for the request (enterBase). It then lands each
+// distinct (below, head) of the prepared questions (landAll), each in a slot of its own and as
+// many at once as there are slots, because a sub-batch lands its questions' heads one after
+// another: left to the sub-batches, a request's heads would land serially, and a sub-batch whose
+// head another sub-batch is landing would hold its slot while it waits for that landing. It then
+// splits the questions into parallel sub-batches, each of which takes a slot as one frees: with as
+// many sub-batches as slots, every request in flight has sub-batches waiting, so a slot whose
+// sub-batch ends takes the next waiting one instead of idling while the request it served waits on
+// its slowest sub-batch. Each sub-batch hands put its answers as it ends, so a request answered by
+// its deadline (answerBy) keeps the answers of every sub-batch that ended by then.
+func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a Answer)) {
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
 	for i, q := range req.Questions {
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
-			answers[i] = a
+			put(i, a)
 			continue
 		}
 		pending = append(pending, i)
@@ -526,9 +544,9 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	}
 	if h.unchanged {
 		h.eachPrepared(ctx, req.Repo, remote{token: req.FetchToken}, req.Base, groups, func(k int, err error) {
-			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+			put(pending[k], errorAnswer(req.Questions[pending[k]], err))
 		}, func(k int, repo *repository) {
-			answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
+			put(pending[k], h.answer(ctx, repo, req, req.Questions[pending[k]]))
 		})
 		return
 	}
@@ -538,14 +556,14 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	repo, err := h.repository(req.Repo)
 	if err != nil {
 		for _, idx := range pending {
-			answers[idx] = errorAnswer(req.Questions[idx], err)
+			put(idx, errorAnswer(req.Questions[idx], err))
 		}
 		return
 	}
 	prepared := make([]int, 0, len(pending))
 	for k, err := range repo.prepareAll(ctx, remote{token: req.FetchToken}, groups) {
 		if err != nil {
-			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+			put(pending[k], errorAnswer(req.Questions[pending[k]], err))
 			continue
 		}
 		prepared = append(prepared, pending[k])
@@ -570,12 +588,12 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		wg.Go(func() {
 			if err := h.acquire(ctx); err != nil {
 				for _, idx := range batch {
-					answers[idx] = errorAnswer(req.Questions[idx], err)
+					put(idx, errorAnswer(req.Questions[idx], err))
 				}
 				return
 			}
 			defer h.release()
-			h.answerBatch(ctx, repo, req, batch, answers)
+			h.answerBatch(ctx, repo, req, batch, put)
 		})
 	}
 	wg.Wait()
@@ -605,14 +623,15 @@ func (h *handler) landAll(ctx context.Context, repo *repository, req Request, pr
 }
 
 // answerBatch judges one sub-batch of prepared questions within a held comparison slot, re-checking
-// the answer cache first in case another request populated it while waiting for the slot.
-func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, answers []Answer) {
+// the answer cache first in case another request populated it while waiting for the slot, and hands
+// put each answer.
+func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, put func(k int, a Answer)) {
 	toRunIdx := make([]int, 0, len(batch))
 	toRunQ := make([]Question, 0, len(batch))
 	for _, idx := range batch {
 		q := req.Questions[idx]
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
-			answers[idx] = a
+			put(idx, a)
 			continue
 		}
 		toRunIdx = append(toRunIdx, idx)
@@ -624,7 +643,7 @@ func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request
 	results := repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ)
 	for j, res := range results {
 		q := toRunQ[j]
-		answers[toRunIdx[j]] = h.finalizeAnswer(cacheKeyOf(req, q), q, res)
+		put(toRunIdx[j], h.finalizeAnswer(cacheKeyOf(req, q), q, res))
 	}
 }
 
@@ -735,7 +754,7 @@ func (h *handler) remember(key cacheKey, answer Answer) {
 	}
 }
 
-// forwardMerges answers a forward-merge request's pairs (forwardBy), and logs each pair it has no
+// forwardMerges answers a forward-merge request's pairs (answerBy), and logs each pair it has no
 // answer for and how long the answers took, up to the moment the response is written.
 func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	var raw ForwardMergeRequest
@@ -748,7 +767,9 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	response := ForwardMergeResponse{Answers: h.forwardBy(r.Context(), req)}
+	response := ForwardMergeResponse{Answers: answerBy(r.Context(), h, req.Deadline, len(req.Pairs), "pair",
+		func(ctx context.Context, put func(k int, a ForwardMergeAnswer)) { h.forwardAll(ctx, req, put) },
+		func(k int, err error) ForwardMergeAnswer { return forwardErrorAnswer(req.Pairs[k], err) })}
 	failed := 0
 	for _, a := range response.Answers {
 		if a.Error != "" {
@@ -760,65 +781,67 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-// forwardBy answers each pair of req, in the request's order (forwardAll), by req.Deadline as
-// ForwardMergeRequest says, reading the moment the request arrived, and making the context that
-// ends at the moment to answer by, on h.clock. Where it has a moment to answer by still ahead, the
-// pair work, prepareAll's fetch included, runs on a goroutine of its own (h.forwarding), under that
-// context: work that still waits for the fetch lock, the store, a comparison slot, another
-// request's re-merge of the same merge, or a git, is off the response's path, and stops at its
-// next point of cancellation. The answers are taken (forwardAnswers) once every pair has one or
-// that context has ended, whichever comes first.
-func (h *handler) forwardBy(ctx context.Context, req ForwardMergeRequest) []ForwardMergeAnswer {
+// answerBy answers each of n pairs or questions, in the request's order, by deadline as Request and
+// ForwardMergeRequest say: all hands put each one's index and answer once, from several goroutines
+// at once, and late makes the error answer of each one that has none by then. It reads the moment
+// the request arrived, and makes the context that ends at the moment to answer by, on h.clock.
+// Where it has a moment to answer by still ahead, the work, prepareAll's fetch included, runs on a
+// goroutine of its own (h.deadlineWork), under that context: work that still waits for the fetch
+// lock, the store, a comparison slot, another request's landing, merge or re-merge of the same
+// commits, or a git, is off the response's path, and stops at its next point of cancellation. The
+// answers are taken (deadlineAnswers) once every one has an answer or that context has ended,
+// whichever comes first. what names one of them, "pair" or "question", in late's error.
+func answerBy[A any](ctx context.Context, h *handler, deadline time.Time, n int, what string, all func(ctx context.Context, put func(k int, a A)), late func(k int, err error) A) []A {
 	now, withDeadline := time.Now, context.WithDeadline
 	if h.clock != nil {
 		now, withDeadline = h.clock.Now, h.clock.WithDeadline
 	}
 	arrived := now()
-	if req.Deadline.IsZero() || !req.Deadline.After(arrived) {
-		answers := make([]ForwardMergeAnswer, len(req.Pairs))
-		h.forwardAll(ctx, req, func(k int, a ForwardMergeAnswer) { answers[k] = a })
+	if deadline.IsZero() || !deadline.After(arrived) {
+		answers := make([]A, n)
+		all(ctx, func(k int, a A) { answers[k] = a })
 		return answers
 	}
-	respondBy := req.Deadline.Add(-deadlineMargin)
-	answers := &forwardAnswers{observe: h.observePut, answers: make([]ForwardMergeAnswer, len(req.Pairs)), answered: make([]bool, len(req.Pairs))}
+	respondBy := deadline.Add(-deadlineMargin)
+	answers := &deadlineAnswers[A]{observe: h.observePut, answers: make([]A, n), answered: make([]bool, n)}
 	if respondBy.After(arrived) {
 		work, cancel := withDeadline(ctx, respondBy)
 		defer cancel()
 		answers.work = work
 		done := make(chan struct{})
-		h.forwarding.Go(func() {
+		h.deadlineWork.Go(func() {
 			defer close(done)
-			h.forwardAll(work, req, answers.put)
+			all(work, answers.put)
 		})
 		select {
 		case <-done:
 		case <-work.Done():
 		}
 	}
-	return answers.take(req.Pairs, req.Deadline)
+	return answers.take(deadline, what, late)
 }
 
-// forwardAnswers collects the answers of a forward-merge request's pairs from the pair work, which
-// runs under work and can go on after the response is written (forwardBy). An answer counts only
-// where put has it while work is live: once work has ended, a pair's answer comes too late, the
-// error of the work that end stopped among them, and the pair has the error answer that names the
+// deadlineAnswers collects the answers of a request's pairs or questions from its work, which runs
+// under work and can go on after the response is written (answerBy). An answer counts only where
+// put has it while work is live: once work has ended, an answer comes too late, the error of the
+// work that end stopped among them, and its pair or question has the error answer that names the
 // deadline (take).
-type forwardAnswers struct {
-	// work is the pair work's context, nil where no work runs, and then nothing puts.
+type deadlineAnswers[A any] struct {
+	// work is the work's context, nil where no work runs, and then nothing puts.
 	work context.Context
 	// observe is the handler's observePut, nil in production.
 	observe  func(k int, kept bool)
 	mu       sync.Mutex
-	answers  []ForwardMergeAnswer
+	answers  []A
 	answered []bool
 }
 
-// put keeps a, pair k's answer, unless work has ended. It reads work's end under the lock take
-// holds, and a pair's work that work's end stopped answers that end only once work.Err() reports
-// it, so put drops such an answer whether it comes before take or after. Once it has let the lock
-// go, it tells observe, where set, whether it kept a: what observe does decides nothing put keeps,
-// and holds up neither take nor another pair's put.
-func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
+// put keeps a, the answer of pair or question k, unless work has ended. It reads work's end under
+// the lock take holds, and work that work's end stopped answers that end only once work.Err()
+// reports it, so put drops such an answer whether it comes before take or after. Once it has let
+// the lock go, it tells observe, where set, whether it kept a: what observe does decides nothing
+// put keeps, and holds up neither take nor another put.
+func (c *deadlineAnswers[A]) put(k int, a A) {
 	c.mu.Lock()
 	kept := c.work.Err() == nil
 	if kept {
@@ -830,23 +853,23 @@ func (c *forwardAnswers) put(k int, a ForwardMergeAnswer) {
 	}
 }
 
-// take answers each pair's answer, in order, with an error answer for each of pairs that has none,
-// naming deadline, the request's, and the moment the worker answers by; it makes that error once,
-// at the first such pair. Its caller calls it once the pair work has returned or work has ended,
-// so put writes nothing after it, and that caller reads the answers with no lock.
-func (c *forwardAnswers) take(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
+// take answers each answer, in order, with late's error answer for each pair or question that has
+// none, naming deadline, the request's, and the moment the worker answers by; it makes that error
+// once, at the first such one, naming it as what. Its caller calls it once the work has returned or
+// work has ended, so put writes nothing after it, and that caller reads the answers with no lock.
+func (c *deadlineAnswers[A]) take(deadline time.Time, what string, late func(k int, err error) A) []A {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var late error
+	var lateErr error
 	for k, answered := range c.answered {
 		if answered {
 			continue
 		}
-		if late == nil {
-			late = fmt.Errorf("the worker had not answered this pair by %s, %s before the request's deadline %s",
-				deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
+		if lateErr == nil {
+			lateErr = fmt.Errorf("the worker had not answered this %s by %s, %s before the request's deadline %s",
+				what, deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
 		}
-		c.answers[k] = forwardErrorAnswer(pairs[k], late)
+		c.answers[k] = late(k, lateErr)
 	}
 	return c.answers
 }

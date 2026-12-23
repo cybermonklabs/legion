@@ -728,7 +728,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		return nil, settle(m.state.mintRetryAt)
 	}
 	started := e.clock().Now()
-	workerCtx, cancel := e.clock().WithDeadline(ctx, started.Add(askTimeout))
+	askBy := started.Add(askTimeout)
+	workerCtx, cancel := e.clock().WithDeadline(ctx, askBy)
 	defer cancel()
 	// With no base read (s.BaseSHA, before the reconcile's first complete read) the worker, which
 	// refuses a request with no base, is asked nothing, so no token is minted for it.
@@ -752,7 +753,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.Bot = &bot
 		w = newWindow(s)
 	}
-	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
+	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
 	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
@@ -904,13 +905,19 @@ func BaseHeads(s Snapshot) map[string]string {
 	return heads
 }
 
-// ask asks the worker every question the verdicts of s need, 64 to a request and four requests
-// at once, within askTimeout, and answers the answers it got and whether it got every one. A
-// repository whose GitHub facts are unread asks nothing: every subject that is not queued is Not
-// judged, or gives way past GitHubReadBound, whatever an answer says. An answer of another method
-// than conflicts.MethodVersion, a worker of another release's, is no answer: it is neither used
-// nor kept, and the pass is not complete.
-func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost *passCost) (Answers, bool) {
+// ask asks the worker every question the verdicts of s need, in the order needed gives them, the
+// subjects that may be admitted first first, 64 to a request and four requests at once, within
+// askTimeout, and answers the answers it got and whether it got every one. Each request carries by,
+// the moment its pass stops waiting (judge's askBy, on the evaluator's clock), as its deadline, by
+// which the worker answers every question it has answered and an error for each other one: a
+// request the worker cannot finish in time keeps its finished answers, and a pass that cannot ask
+// every question has the answers of the subjects it asked first. A repository whose GitHub facts
+// are unread asks nothing: every subject that is not queued is Not judged, or gives way past
+// GitHubReadBound, whatever an answer says. An answer of another method than
+// conflicts.MethodVersion, a worker of another release's, is no answer: it is neither used nor
+// kept, and the pass is not complete. An error answer, the deadline's among them, is neither used
+// nor kept but a stack that is not up to date (staleStack), so the next pass asks again.
+func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, bool) {
 	answers := Answers{}
 	s := w.s
 	if s.Unread != "" {
@@ -947,7 +954,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 		}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch})
+			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,18 @@ var remergePause func(merge string)
 // shortens it through export_test.go's SetGitWaitDelay.
 var gitWaitDelay = 10 * time.Second
 
+// defaultStall is how long a lazy promisor fetch, the fetch a git that reads objects starts for the
+// file contents the blobless clone lacks, may move less than a byte a second before git gives it up
+// (http.lowSpeedLimit and http.lowSpeedTime, execute). With no bound, curl waits on a connection
+// that answers nothing for as long as the request's context lives: on 2026-12-22 the merge window's
+// four requests at a new base of cybermonklabs/legion each waited inside such a fetch for the five
+// minutes of Dispatch's pass, so the pass answered none of its 15,794 questions. A fetch that
+// fails so frees its landing's or merge's flight (memoCache.get), keeps no result, and the next
+// question asks again. The origin's sideband keepalive, a few bytes every five seconds while it
+// still builds the pack, keeps a slow fetch alive. The worker's own fetches and pushes (fetchMissing,
+// stage) take no bound: a whole clone's fetch can wait longer than this on the origin's count.
+const defaultStall = 30 * time.Second
+
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
 // <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
 // server the commits its refs reach, so with them a fetch transfers only what the clone lacks;
@@ -129,6 +142,8 @@ type repository struct {
 	home             string
 	url              string
 	fileOrigin       bool
+	httpOrigin       bool          // an http:// origin, which only a test serves, reached by its own scheme as a file:// one is
+	stall            time.Duration // the handler's stall bound (handler.stall), which execute gives each git that may fetch lazily
 	haveCommits      map[string]bool
 	compMu           sync.Mutex
 	compPool         []string
@@ -379,6 +394,8 @@ func (h *handler) repository(repo string) (*repository, error) {
 		home:             filepath.Join(h.gitDir, ".home"),
 		url:              h.origin + "/" + repo + ".git",
 		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
+		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
+		stall:            h.stall,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -1459,6 +1476,14 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
 		if g.repo.fileOrigin {
 			config = append(config, "-c", "protocol.file.allow=always")
+		}
+		if g.repo.httpOrigin {
+			config = append(config, "-c", "protocol.http.allow=always")
+		}
+		// A fetch or push the worker runs itself moves what it asked for; any other git that reaches
+		// the origin does so only through a lazy promisor fetch, which the stall bounds (defaultStall).
+		if sub := gitSubcommand(args); sub != "fetch" && sub != "push" && g.repo.stall > 0 {
+			config = append(config, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime="+strconv.Itoa(max(1, int(g.repo.stall/time.Second))))
 		}
 	}
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)

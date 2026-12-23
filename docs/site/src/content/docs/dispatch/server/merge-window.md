@@ -379,9 +379,10 @@ A change of the open pull requests the gate places for the issue moves it, thoug
 There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+It asks them subject by subject in the order it may admit them: members of a group in flight first, then ready pull requests by delivery rank, then the rest.
 The evaluator also hands a judged snapshot and its evaluation to the configured [print-only merge bot](/legion/dispatch/merge-bot/).
 The hook keeps them without I/O; the bot's separate loop reads GitHub and records proposals and outcomes outside the evaluator's lease.
-Worker reads share a five-minute deadline.
+Worker reads share a five-minute deadline, which each conflicts request carries: the worker answers by it every question it finished and an error for each other one, so a pass that cannot ask or answer every question still has every answer of the subjects it asked first, and an unanswered question leaves its subject not judged.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
 Outside a confirmed queue place, readiness in review mode needs a standing approval: one at the head, or one of an earlier head of the pull request, whatever commits follow it.
 The window counts an approval as GitHub counts it under rules that neither dismiss an approval on a push nor require an approval of the last push: an approving review GitHub has not dismissed counts at every later head, after an ordinary commit, a merge of the base or of another branch, a merge of three or more parents, and a rebase or force push alike.

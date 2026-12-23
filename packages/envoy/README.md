@@ -164,18 +164,21 @@ A commit beside a parent the branch already holds brings no `base` commit in: bo
 `base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
 Both rules reject ordinary commits and merges of three or more parents.
 
-A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
-For a future deadline, the worker returns all completed pairs `deadlineMargin` before it, or sooner if every pair has finished.
+A conflicts request and a forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
+For a future deadline, the worker returns all completed questions or pairs `deadlineMargin` before it, or sooner if every one has finished.
 It responds immediately if less than `deadlineMargin` remains.
-Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
-The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
-A request with no deadline, or one already past, waits for every pair as before.
+Each unfinished question gets an `error` answer naming the deadline, which the worker does not keep, and each unfinished pair an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
+The worker cancels the remaining work, which stops at its next cancellation point; a stopped landing, merge or re-merge keeps no result.
+A request with no deadline, or one already past, waits for every question or pair as before.
 A worker built before `deadline` was added ignores it.
-The Go client sends its context's deadline and retains completed requests' answers.
+The Go client sends a conflicts request's `deadline` as its caller sets it; the merge window sets its pass's own, five minutes after the pass starts on the evaluator's clock, and asks each pass's questions subject by subject, in the order it may admit them: members of a group in flight, then ready pull requests by delivery rank, then the rest.
+So a pass the worker cannot finish keeps every answer it got, and has every answer of the subjects the merge bot would take first.
+For forward merges the client sends its context's deadline and retains completed requests' answers.
 Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
 The worker kills a git command when its context ends.
 After cancellation or the command's own exit, it waits at most `gitWaitDelay` for output pipes held by a descendant, such as a lazy blob fetch.
 If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
+A lazy blob fetch that moves less than a byte a second for 30 seconds gives up (git's `http.lowSpeedLimit` and `http.lowSpeedTime`), so a fetch the origin never answers fails its question within that bound, and the next question that needs the same landing or merge asks again; the worker's own fetches and pushes take no such bound.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`.
 `files` holds the first `maxAnswerFiles` of the files git names, sorted, up to `maxAnswerFileBytes` of names, and `file_count` counts them all, so a response stays within the size the client reads.

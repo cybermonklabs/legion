@@ -794,7 +794,7 @@ func (w *window) addUnreadRanks(f *facts, places []int) {
 }
 
 // Needed is every conflict question Evaluate reads for s, for holders and unread pull requests
-// alike, each once, at s.BaseSHA.
+// alike, each once, at s.BaseSHA, in the order a pass asks them (askOrder).
 func Needed(s Snapshot) []conflicts.Question {
 	return newWindow(s).needed()
 }
@@ -802,10 +802,7 @@ func Needed(s Snapshot) []conflicts.Question {
 func (w *window) needed() []conflicts.Question {
 	seen := map[conflicts.Question]bool{}
 	var needed []conflicts.Question
-	for i := range w.prs {
-		if !w.subject(i) {
-			continue
-		}
+	for _, i := range w.askOrder() {
 		for _, q := range w.questions(i) {
 			if q.noHead {
 				continue
@@ -818,6 +815,44 @@ func (w *window) needed() []conflicts.Question {
 		}
 	}
 	return needed
+}
+
+// askOrder is the subjects of w in the order a pass asks their questions (needed): a member of a
+// group in flight first, since it merges first, then the ready ones, then by delivery rank, a rank
+// read before one not read (postOrder), then as the queue cap orders readiness
+// (CompareAdmissionReadiness): the earliest recorded readiness first, then the lowest number. The
+// order moves no verdict, since a verdict reads its answers by key (judge); it decides only which
+// subjects a pass that cannot ask every question by its deadline (Evaluator.ask) has every answer
+// of, so a pass cut short judges those the merge bot would take first.
+func (w *window) askOrder() []int {
+	var order []int
+	for i := range w.prs {
+		if w.subject(i) {
+			order = append(order, i)
+		}
+	}
+	first := func(x, y bool) int {
+		switch {
+		case x == y:
+			return 0
+		case x:
+			return -1
+		}
+		return 1
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		if c := first(w.inFlight(a), w.inFlight(b)); c != 0 {
+			return c
+		}
+		if c := first(w.readiness[a].Ready, w.readiness[b].Ready); c != 0 {
+			return c
+		}
+		if c := postOrder(w.prs[a].Rank, w.prs[b].Rank); c != 0 {
+			return c
+		}
+		return CompareAdmissionReadiness(Admission{Since: w.readiness[a].Since, Number: w.prs[a].Number}, Admission{Since: w.readiness[b].Since, Number: w.prs[b].Number})
+	})
+	return order
 }
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap

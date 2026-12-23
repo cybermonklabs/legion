@@ -115,17 +115,17 @@ func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
-// DeadlineMargin is deadlineMargin: how long before a forward-merge request's deadline the worker
-// writes its response.
+// DeadlineMargin is deadlineMargin: how long before a request's deadline the worker writes its
+// response.
 const DeadlineMargin = deadlineMargin
 
-// NewHandlerOn is NewHandler whose forward-merge requests read their arrival on c and make the
-// context of their pair work, which ends at the moment to answer by, on c too (forwardBy): a
-// clocktest.Fake, which reaches that moment only where the test moves it. Where observe is not nil,
-// the collector of the answers of a request with a deadline (forwardAnswers.put) tells it the index
-// of each pair it was handed an answer for and whether it kept that answer, once it has let its
-// lock go. observe runs on the goroutine of that pair's work, which waits for it, so it must return
-// at once. Both are set before the handler serves.
+// NewHandlerOn is NewHandler whose comparison and forward-merge requests read their arrival on c
+// and make the context of their work, which ends at the moment to answer by, on c too (answerBy):
+// a clocktest.Fake, which reaches that moment only where the test moves it. Where observe is not
+// nil, the collector of the answers of a request with a deadline (deadlineAnswers.put) tells it the
+// index of each pair or question it was handed an answer for and whether it kept that answer, once
+// it has let its lock go. observe runs on the goroutine of that work, which waits for it, so it
+// must return at once. Both are set before the handler serves.
 func NewHandlerOn(gitDir, origin string, parallel int, c clock.Clock, observe func(k int, kept bool)) http.Handler {
 	h := newHandler(gitDir, origin, parallel, false)
 	h.clock, h.observePut = c, observe
@@ -138,10 +138,9 @@ func NewHandlerOn(gitDir, origin string, parallel int, c clock.Clock, observe fu
 // registers after this call, so the test registers there the cleanups that end every goroutine of
 // its handlers that can still run git, in this order: server.Close (httptest.Server), which waits
 // for each request the server still answers, whose comparisons and forward merges with no deadline
-// run git on the request's own goroutine; then WaitForwardMerges, for the pair work that a
-// forward-merge request with a deadline left running past its response; then WaitMaintenance, for
-// the maintenance passes that a request or that pair work started, which neither of the others
-// waits for.
+// run git on the request's own goroutine; then WaitDeadlineWork, for the work that a request with a
+// deadline left running past its response; then WaitMaintenance, for the maintenance passes that a
+// request or that work started, which neither of the others waits for.
 func SetGitWaitDelay(t testing.TB, delay time.Duration) {
 	t.Helper()
 	old := gitWaitDelay
@@ -149,19 +148,21 @@ func SetGitWaitDelay(t testing.TB, delay time.Duration) {
 	t.Cleanup(func() { gitWaitDelay = old })
 }
 
-// WaitForwardMerges waits for the pair work of every forward-merge request with a deadline that h,
-// a handler NewHandler or NewHandlerOn made, has answered to end, the work that ran on after its
-// response among it (forwardBy). Its caller calls it while h answers no request. It waits for no
+// WaitDeadlineWork waits for the work of every comparison and forward-merge request with a deadline
+// that h, a handler NewHandler or NewHandlerOn made, has answered to end, the work that ran on after
+// its response among it (answerBy). Its caller calls it while h answers no request. It waits for no
 // maintenance pass that work started (WaitMaintenance).
-func WaitForwardMerges(h http.Handler) {
-	h.(*handler).forwarding.Wait()
+func WaitDeadlineWork(h http.Handler) {
+	h.(*handler).deadlineWork.Wait()
 }
 
-// ForwardAnswers answers the put and the take of the collector forwardBy makes for the answers of
-// n forward-merge pairs whose work runs under work (forwardAnswers).
+// ForwardAnswers answers the put and the take of the collector answerBy makes for the answers of
+// n forward-merge pairs whose work runs under work (deadlineAnswers).
 func ForwardAnswers(work context.Context, n int) (put func(k int, a ForwardMergeAnswer), take func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer) {
-	c := &forwardAnswers{work: work, answers: make([]ForwardMergeAnswer, n), answered: make([]bool, n)}
-	return c.put, c.take
+	c := &deadlineAnswers[ForwardMergeAnswer]{work: work, answers: make([]ForwardMergeAnswer, n), answered: make([]bool, n)}
+	return c.put, func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
+		return c.take(deadline, "pair", func(k int, err error) ForwardMergeAnswer { return forwardErrorAnswer(pairs[k], err) })
+	}
 }
 
 // EnterBase readies the base of the repository repo of h for a request at base, with ctx, as a
