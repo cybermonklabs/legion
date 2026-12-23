@@ -2905,8 +2905,9 @@ func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 func wtobWB12dObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // wtobWB13Answer permits Nats-Expected-Stream: ENVOY_NOTIFICATIONS, and nothing else, added to each
-// outbox publish B makes (expectNotificationStream, envoy/internal/bus/async.go:392-408 at B), on
-// calls whose envelope names an events row (identifierPublishSource's outbox form).
+// outbox publish B makes (windowHeader, envoy/internal/bus/async.go:407-413 at B ccd91893, the
+// header at :408, sent at :425), on calls whose envelope names an events row
+// (identifierPublishSource's outbox form).
 func wtobWB13Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -2949,8 +2950,8 @@ func wtobWB13Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 // wtobWB13Observation permits WB-13's header where an R4 observation keeps the headers of an
 // envelope B's outbox published, beside its wire send: B's published rows (table published) and
 // the envelopes B's stream stored of the case's event (wtobFxStoredEnvelopes). Each carries
-// Nats-Expected-Stream: ENVOY_NOTIFICATIONS on B (expectNotificationStream,
-// envoy/internal/bus/async.go:392-396 at B) and none on W (wtobFxExpectedStream).
+// Nats-Expected-Stream: ENVOY_NOTIFICATIONS on B (windowHeader, envoy/internal/bus/async.go:407-413
+// at B ccd91893, the header at :408, sent at :425) and none on W (wtobFxExpectedStream).
 func wtobWB13Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, table := range []string{"published", wtobFxStoredEnvelopes} {
 		if len(c.W.Tables[table]) > 0 && slices.ContainsFunc(c.B.Tables[table], func(row r4TableRow) bool {
@@ -3711,7 +3712,16 @@ func wtobFxRankRevisionJudge(b, w wtobFxRankSide, own bool) func(event, object m
 }
 
 var wtobFxBOnlyTables = []string{"text_tree_builds", "comment_list_marks", "issue_task_progress_rules", "meaning_vectors_owner_repairs",
-	"server_process_rank_lock_order", "artifact_version_counts"}
+	"server_process_rank_lock_order", "server_process_version_forms", "artifact_version_counts", "artifact_version_forms"}
+
+// wtobFxBOnlyEntry is the entry whose rule takes table, one of wtobFxBOnlyTables, out of B's side:
+// WB-63 artifact_version_forms, WB-18 every other.
+func wtobFxBOnlyEntry(table string) string {
+	if table == "artifact_version_forms" {
+		return "WB-63"
+	}
+	return "WB-18"
+}
 
 // wtobFxImages is each image of each row of table: before and after of a request-effect row, or an
 // R4 snapshot row's columns.
@@ -3745,12 +3755,12 @@ type wtobFxBOnlyFacts struct {
 	requested     map[string]string
 }
 
-// wtobFxBOnly takes out each table of WB-18 that B holds and W's schema lacks, every row held to
-// the writer the entry names for it.
-func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *identifierWToBRules) error {
+// wtobFxBOnly takes out each table of entry (wtobFxBOnlyEntry) that B holds and W's schema lacks,
+// every row held to the writer the entry names for it.
+func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *identifierWToBRules, entry string) error {
 	for _, table := range wtobFxBOnlyTables {
 		rows, present := facts.tables[table]
-		if _, wHas := wTables[table]; !present || wHas {
+		if _, wHas := wTables[table]; !present || wHas || wtobFxBOnlyEntry(table) != entry {
 			continue
 		}
 		var err error
@@ -3764,14 +3774,18 @@ func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *i
 		case "meaning_vectors_owner_repairs":
 			err = wtobFxOwnerRepairs(rows, facts)
 		case "server_process_rank_lock_order":
-			err = wtobFxRankLockOrders(rows, facts.tables)
+			err = wtobFxProcessRows(rows, facts.tables, "rank_lock_order", wtobFxRankLockOrder)
+		case "server_process_version_forms":
+			err = wtobFxProcessRows(rows, facts.tables, "version_forms", wtobFxVersionForms)
 		case "artifact_version_counts":
 			err = wtobFxArtifactVersionCounts(rows, facts, wTables)
+		case "artifact_version_forms":
+			err = wtobFxArtifactVersionForms(rows, facts.tables)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
-		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-18", Source: "table W's schema lacks", Side: 1, Table: table, WholeTable: true})
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: entry, Source: "table W's schema lacks", Side: 1, Table: table, WholeTable: true})
 	}
 	return nil
 }
@@ -3780,14 +3794,21 @@ func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *i
 // entry's value, never read from B's source, so another order needs its own entry.
 const wtobFxRankLockOrder = 1
 
-// wtobFxRankLockOrders holds each row to the registration that writes it, in the statement that
-// inserts the server_processes row (processes/processes.go:577-579 at B), or the removal that
-// deletes it (:811,:845): a row added with the launched process's registry row inserted in the
-// window, a row deleted with the stopped process's registry row deleted, each naming an instance
-// whose server_process_keyword_spec_vectors row, which every build's registration writes and
-// removal deletes, the window added or deleted the same way, and each holding exactly instance and
-// rank_lock_order 1.
-func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) error {
+// wtobFxVersionForms is the version forms B ccd91893's registration records for its process: 2, a
+// build that reads a delta row as well as a whole row (processes.VersionForms,
+// processes/processes.go:208,600 at B ccd91893). The entry's value, never read from B's source.
+const wtobFxVersionForms = 2
+
+// wtobFxProcessRows holds each row of a process registration table to the registration that
+// writes it, in the statement that inserts the server_processes row
+// (server_process_rank_lock_order, processes/processes.go:577-579 at B 222d669e;
+// server_process_version_forms, :600 at B ccd91893), or the removal or pruning that deletes it
+// (:811,:845 at B 222d669e; :834,:870 at B ccd91893): a row added with the launched process's
+// registry row inserted in the window, a row deleted with the stopped process's registry row
+// deleted, each naming an instance whose server_process_keyword_spec_vectors row, which every
+// build's registration writes and removal deletes, the window added or deleted the same way, and
+// each holding exactly instance and column at value.
+func wtobFxProcessRows(rows []r4TableRow, tables map[string][]r4TableRow, column string, value int64) error {
 	changed := map[string]bool{}
 	for _, row := range tables[identifierProcessChangesTable] {
 		changed[row.Key] = true
@@ -3799,19 +3820,67 @@ func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) err
 	for _, row := range rows {
 		op := wtobFxOperation(row)
 		image := wtobFxRowImage(row)
-		order, _ := wtobFxInt(image["rank_lock_order"])
+		got, _ := wtobFxInt(image[column])
 		instance := wtobFxText(image["instance"])
 		switch {
 		case registry[op] == "":
 			return fmt.Errorf("a row was %s, where registration adds it and removal deletes it", op)
-		case len(image) != 2 || order != wtobFxRankLockOrder:
-			return fmt.Errorf("a row is not exactly instance and rank_lock_order %d", wtobFxRankLockOrder)
+		case len(image) != 2 || got != value:
+			return fmt.Errorf("a row is not exactly instance and %s %d", column, value)
 		case !changed[registry[op]]:
 			return fmt.Errorf("a row was %s in a window whose registry changes hold no %q", op, registry[op])
 		case !slices.ContainsFunc(tables["server_process_keyword_spec_vectors"], func(process r4TableRow) bool {
 			return wtobFxOperation(process) == op && wtobFxText(wtobFxRowImage(process)["instance"]) == instance
 		}):
 			return fmt.Errorf("a row's instance has no server_process_keyword_spec_vectors row %s in the same window", op)
+		}
+	}
+	return nil
+}
+
+// wtobFxVersionFormColumns are the columns of an artifact_version_forms row, sorted
+// (store/migrations/20261222010748_artifact_versions_text_form.up.sql at B ccd91893), and
+// wtobFxVersionFormDelta those a whole version's row holds null.
+var (
+	wtobFxVersionFormColumns = []string{"delta", "delta_base", "schema_version", "text_form", "text_length", "text_sha256", "version_id"}
+	wtobFxVersionFormDelta   = []string{"delta", "delta_base", "text_form", "text_length", "text_sha256"}
+)
+
+// wtobFxArtifactVersionForms holds each artifact_version_forms row to the statement that writes it
+// with its version (versions.Insert, versions/versions.go:706-748 at B ccd91893, the form row at
+// :736; versions.DeleteVersionsOf, :424-426):
+//   - a row added with its artifact_versions row, which the same window added: exactly the table's
+//     columns, the delta columns null and schema_version 1 or more (CheckSchemaVersion, :58-63);
+//   - a row deleted with its artifact_versions row, which the same window deleted.
+//
+// A changed row, or a row whose version the window did not add or delete with it, is a gap.
+func wtobFxArtifactVersionForms(rows []r4TableRow, tables map[string][]r4TableRow) error {
+	versions := map[string]string{}
+	for _, row := range tables["artifact_versions"] {
+		if id := wtobFxText(wtobFxRowImage(row)["id"]); id != "" {
+			versions[id] = wtobFxOperation(row)
+		}
+	}
+	for _, row := range rows {
+		op, image := wtobFxOperation(row), wtobFxRowImage(row)
+		version := wtobFxText(image["version_id"])
+		switch {
+		case op != "added" && op != "deleted":
+			return fmt.Errorf("a form row was %s, where B writes a form row only with its version and deletes it only with its version", op)
+		case version == "" || versions[version] != op:
+			return fmt.Errorf("a form row was %s where the window's artifact_versions rows hold no version %q %s with it", op, version, op)
+		case op == "deleted":
+			continue
+		case !slices.Equal(slices.Sorted(maps.Keys(image)), wtobFxVersionFormColumns):
+			return fmt.Errorf("an added form row holds the columns %v, not the table's %v", slices.Sorted(maps.Keys(image)), wtobFxVersionFormColumns)
+		}
+		for _, column := range wtobFxVersionFormDelta {
+			if image[column] != nil {
+				return fmt.Errorf("an added form row holds %s %s, where B writes each version whole, its delta columns null", column, wtobFxShownJSON(image[column]))
+			}
+		}
+		if schema, ok := wtobFxInt(image["schema_version"]); !ok || schema < 1 {
+			return fmt.Errorf("an added form row holds schema_version %s, where B writes a document version's at 1 or more", wtobFxShownJSON(image["schema_version"]))
 		}
 	}
 	return nil
@@ -4205,12 +4274,18 @@ func wtobFxOwnerRepairs(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
 	return nil
 }
 
-// wtobWB18Answer takes out each of the six tables B's schema adds that a window's delta holds. Where
-// the window is a write W refused and B accepted, WB-11b's walk of it, with the write's own
-// transactions read, binds the counts it changed (wtobFxRefusedWriteCount); a walk WB-11b refuses or
-// marks a gap binds none, and WB-11b's own rule names why. Where each side's own request names its
-// document, B's document is paired with W's through them (wtobFxRequestDocument).
+// wtobWB18Answer takes out each of the seven tables of WB-18 that B's schema adds and a window's
+// delta holds (wtobFxBOnlyAnswer).
 func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	return wtobFxBOnlyAnswer(c, out, "WB-18")
+}
+
+// wtobFxBOnlyAnswer takes out each table of entry that B's schema adds and a window's delta holds.
+// Where the window is a write W refused and B accepted, WB-11b's walk of it, with the write's own
+// transactions read, binds the counts it changed (wtobFxRefusedWriteCount); a walk WB-11b refuses
+// or marks a gap binds none, and WB-11b's own rule names why. Where each side's own request names
+// its document, B's document is paired with W's through them (wtobFxRequestDocument).
+func wtobFxBOnlyAnswer(c *identifierWToBCase, out *identifierWToBRules, entry string) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
 		return nil
@@ -4226,7 +4301,7 @@ func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if bDoc, wDoc := wtobFxRequestDocument(c.B.Sent), wtobFxRequestDocument(c.W.Sent); bDoc != "" && wDoc != "" && c.B.Sent.Pattern == c.W.Sent.Pattern {
 		facts.requested = map[string]string{bDoc: wDoc}
 	}
-	return wtobFxBOnly(w.Tables, facts, out)
+	return wtobFxBOnly(w.Tables, facts, out, entry)
 }
 
 // wtobFxRequestDocument is the document a request to a route under /api/v1/artifacts/{id} or
@@ -4246,13 +4321,19 @@ func wtobFxRequestDocument(sent *identifierSentRequest) string {
 }
 
 func wtobWB18Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxBOnlyObservation(c, out, "WB-18")
+}
+
+// wtobFxBOnlyObservation takes out each table of entry that B's schema adds and an R4
+// observation's own tables hold, B's build being the first answer's that names one.
+func wtobFxBOnlyObservation(c *identifierWToBObservationCase, out *identifierWToBRules, entry string) error {
 	own := ""
 	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
 		if own = c.B.Answers[name].BuildCommit; own != "" {
 			break
 		}
 	}
-	return wtobFxBOnly(c.W.Tables, wtobFxBOnlyFacts{own: own, window: c.B.Window, tables: c.B.Tables, wAfter: c.LeftAfter, after: c.RightAfter}, out)
+	return wtobFxBOnly(c.W.Tables, wtobFxBOnlyFacts{own: own, window: c.B.Window, tables: c.B.Tables, wAfter: c.LeftAfter, after: c.RightAfter}, out, entry)
 }
 
 // wtobFxVersionRule permits a version column that W stamps w and B stamps b; equal values pass on.

@@ -1,0 +1,1220 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// The entries of the W-to-B list for main's tip ccd91893fa34555c182f7d76a900ce083359971d (B'), WB-54
+// to WB-65. Each cite "at B ccd91893" is a line of that commit.
+
+// wtobFxRowPaths adds a path rule of entry for each form B's rows of table take: before and after
+// images of a request-effect delta's rows, and the columns of an R4 snapshot's rows.
+func wtobFxRowPaths(out *identifierWToBRules, entry, table string, rows []r4TableRow, image func(left, right any) (any, any, bool, error)) {
+	for _, name := range []string{"before", "after"} {
+		if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxImage(row, name) != nil }) {
+			out.Paths = append(out.Paths, wtobFxPath(entry, "table:"+table+"[*]."+name, image))
+		}
+	}
+	if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxOperation(row) == "" }) {
+		out.Paths = append(out.Paths, wtobFxPath(entry, "table:"+table+"[*]", image))
+	}
+}
+
+// ---- WB-54: B' names a personal token's expiry on each answer to it ----
+
+// wtobWB54Header is the header B' names a personal token's expiry in (tokenExpiresHeader,
+// api/agent_tokens.go:571 at B ccd91893).
+const wtobWB54Header = "Dispatch-Token-Expires"
+
+// wtobFxPresentedToken is B's window's row of the personal token the request presented, the one
+// the stack minted for its credential: idref-person of agent_tokens for a personal token, and
+// idref-read of agent_read_tokens for a read token.
+func wtobFxPresentedToken(c *identifierWToBCase) (identifierWindowToken, bool) {
+	name, readOnly := "", false
+	switch c.Request.Credential {
+	case credPersonalPerson:
+		name = "idref-person"
+	case credPersonalRead:
+		name, readOnly = "idref-read", true
+	default:
+		return identifierWindowToken{}, false
+	}
+	if c.B.RequestEffects == nil {
+		return identifierWindowToken{}, false
+	}
+	tokens := c.B.RequestEffects.Tokens
+	i := slices.IndexFunc(tokens, func(t identifierWindowToken) bool {
+		return t.Owner == idRefPersonEmail && t.Name == name && t.ReadOnly == readOnly
+	})
+	if i < 0 {
+		return identifierWindowToken{}, false
+	}
+	return tokens[i], true
+}
+
+// wtobWB54Answer permits B's Dispatch-Token-Expires on the answer to a request a personal token
+// sent, where W's answer has none: one line, an RFC 3339 time equal to the expires_at of B's row
+// of that token (WB-55), which the limited-token gate names before any answer, a refusal's too
+// (nameTokenExpiry, api/agent_tokens.go:579-583, called at api/server.go:2688 at B ccd91893). The
+// header on W, two lines or another time fails naming WB-54; on an answer to another credential it
+// stays a difference no entry names.
+func wtobWB54Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if _, named := c.B.Header[wtobWB54Header]; !named {
+		return nil
+	}
+	if c.Request.Credential != credPersonalPerson && c.Request.Credential != credPersonalRead {
+		return nil
+	}
+	token, ok := wtobFxPresentedToken(c)
+	if !ok {
+		return errors.New("WB-54: B's answer names a token expiry, and B's window holds no row of the personal token the request presented")
+	}
+	want, err := time.Parse(time.RFC3339Nano, token.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("WB-54: B's row of the request's token holds expires_at %q, which is no RFC 3339 time", token.ExpiresAt)
+	}
+	rule := wtobRule("WB-54")
+	rule.HeaderChecks[wtobWB54Header] = func(lVals []string, lPresent bool, rVals []string, rPresent bool, res *identifierComparisonResult) bool {
+		fail := func(why string) bool {
+			res.Differences = append(res.Differences, fmt.Sprintf("compat rule WB-54 header:%s %s: left=%q(%t) right=%q(%t)", wtobWB54Header, why, lVals, lPresent, rVals, rPresent))
+			return true
+		}
+		switch {
+		case lPresent:
+			return fail("is on W, which names no token's expiry")
+		case !rPresent || len(rVals) != 1:
+			return fail("must be one line on B")
+		}
+		if at, err := time.Parse(time.RFC3339Nano, rVals[0]); err != nil || !at.Equal(want) {
+			return fail("must be " + token.ExpiresAt + ", the expires_at of B's row of the request's token")
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:" + wtobWB54Header, Kind: "compat", Source: "WB-54"})
+		return true
+	}
+	out.Answer = append(out.Answer, rule)
+	return nil
+}
+
+func wtobWB54Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-55: B' token answers and rows carry expires_at ----
+
+// wtobWB55Days is how long after its mint a token whose mint named no expiry works on B': the
+// column's default, now() + interval '90 days', taken in the insert that takes created_at's default
+// now() (store/migrations/20261222114300_agent_token_expiry.up.sql:27-30 at B ccd91893).
+const wtobWB55Days = 90
+
+// wtobWB55Prefixes are the agent-token routes, each with the routes below it, whose answers carry a
+// token (model.AgentToken, model/model.go:456-465 at B ccd91893).
+var wtobWB55Prefixes = []string{"/api/v1/me/agent-tokens", "/api/v2/me/agent-tokens"}
+
+func wtobWB55Route(pattern string) bool {
+	return slices.ContainsFunc(wtobWB55Prefixes, func(prefix string) bool { return pattern == prefix || strings.HasPrefix(pattern, prefix+"/") })
+}
+
+// wtobWB55Named is the expires_at the request's mint body names, nil where the request is no mint
+// (POST /api/v{1,2}/me/agent-tokens) or names none (createAgentTokenInput, api/agent_tokens.go:121-132
+// at B ccd91893).
+func wtobWB55Named(c *identifierWToBCase) *time.Time {
+	if !strings.EqualFold(c.Request.Method, http.MethodPost) || !slices.Contains(wtobWB55Prefixes, c.Request.Pattern) {
+		return nil
+	}
+	var body struct {
+		ExpiresAt *time.Time `json:"expires_at"`
+	}
+	if json.Unmarshal(c.Request.Body, &body) != nil {
+		return nil
+	}
+	return body.ExpiresAt
+}
+
+// wtobWB55Expiry holds the expires_at of a token object or row image to B's mechanism: 90 days
+// after its created_at, or, where named, the time the mint's body named, which Postgres keeps to
+// the microsecond.
+func wtobWB55Expiry(object map[string]any, named *time.Time) error {
+	text := wtobFxText(object["expires_at"])
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return fmt.Errorf("expires_at %s is no RFC 3339 time", wtobFxShownJSON(object["expires_at"]))
+	}
+	if named != nil {
+		if want := named.Round(time.Microsecond); !at.Equal(want) {
+			return fmt.Errorf("expires_at %s is not %s, the expiry the mint's body named", text, want.UTC().Format(time.RFC3339Nano))
+		}
+		return nil
+	}
+	created, err := time.Parse(time.RFC3339Nano, wtobFxText(object["created_at"]))
+	if err != nil {
+		return fmt.Errorf("created_at %s is no RFC 3339 time, so expires_at is after no mint", wtobFxShownJSON(object["created_at"]))
+	}
+	if want := created.UTC().AddDate(0, 0, wtobWB55Days); !at.Equal(want) {
+		return fmt.Errorf("expires_at %s is not %s, %d days after created_at", text, want.Format(time.RFC3339Nano), wtobWB55Days)
+	}
+	return nil
+}
+
+// wtobWB55Body takes expires_at out of each token of B's agent-token answer, an object with a
+// prefix, where W's object at the same place lacks it, held to wtobWB55Expiry: the answer's root
+// to the expiry the mint's body named where it named one, every other token to its created_at.
+func wtobWB55Body(named *time.Time) func(left, right any) (any, any, bool, error) {
+	var strip func(l, r any, root bool) (any, error)
+	strip = func(l, r any, root bool) (any, error) {
+		switch rv := r.(type) {
+		case map[string]any:
+			lv, _ := l.(map[string]any)
+			if lv == nil {
+				return r, nil
+			}
+			o := maps.Clone(rv)
+			if _, bHas := rv["expires_at"]; bHas && rv["prefix"] != nil {
+				if _, wHas := lv["expires_at"]; wHas {
+					return nil, errors.New("W's token carries expires_at, which W's answers never carry")
+				}
+				var given *time.Time
+				if root {
+					given = named
+				}
+				if err := wtobWB55Expiry(rv, given); err != nil {
+					return nil, fmt.Errorf("B's token: %w", err)
+				}
+				delete(o, "expires_at")
+			}
+			for _, k := range slices.Sorted(maps.Keys(o)) {
+				le, ok := lv[k]
+				if !ok {
+					continue
+				}
+				e, err := strip(le, o[k], false)
+				if err != nil {
+					return nil, err
+				}
+				o[k] = e
+			}
+			return o, nil
+		case []any:
+			la, _ := l.([]any)
+			if len(la) != len(rv) {
+				return r, nil
+			}
+			o := make([]any, len(rv))
+			for i := range rv {
+				e, err := strip(la[i], rv[i], false)
+				if err != nil {
+					return nil, err
+				}
+				o[i] = e
+			}
+			return o, nil
+		}
+		return r, nil
+	}
+	return func(left, right any) (any, any, bool, error) {
+		o, err := strip(left, right, true)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return left, o, false, nil
+	}
+}
+
+// wtobWB55Image takes expires_at out of B's image of a row of table, where W's image lacks it,
+// held to wtobWB55Expiry: 90 days after the row's created_at, or the time the window's mint named.
+func wtobWB55Image(table string, named *time.Time) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		if _, bHas := r["expires_at"]; !bHas {
+			return left, right, false, nil
+		}
+		if _, wHas := l["expires_at"]; wHas {
+			return nil, nil, false, fmt.Errorf("W's %s row holds expires_at, a column W's schema lacks", table)
+		}
+		err := wtobWB55Expiry(r, nil)
+		if err != nil && named != nil && wtobWB55Expiry(r, named) == nil {
+			err = nil
+		}
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("B's %s row: %w", table, err)
+		}
+		o := maps.Clone(r)
+		delete(o, "expires_at")
+		return left, o, false, nil
+	}
+}
+
+// wtobWB55Answer permits B's expires_at in its agent-token answers (wtobWB55Body) and in its
+// window's agent_tokens and agent_read_tokens images (wtobWB55Image), which W's answers and schema
+// lack: B's migration adds the column, its mint takes the default or the named expiry
+// (api/agent_tokens.go:55-58,174-188 at B ccd91893), and its token answers carry it
+// (agentTokenColumns, :34; model.AgentToken.ExpiresAt, model/model.go:464).
+func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	named := wtobWB55Named(c)
+	if wtobWB55Route(c.Request.Pattern) && wtobFxSucceeded(c.B) && len(c.B.Body) > 0 {
+		out.Paths = append(out.Paths, wtobFxPath("WB-55", "$", wtobWB55Body(named)))
+	}
+	if _, b, ok := wtobFxObserved(c); ok {
+		for _, table := range identifierTokenTables {
+			wtobFxRowPaths(out, "WB-55", table, b.Tables[table], wtobWB55Image(table, named))
+		}
+	}
+	return nil
+}
+
+// wtobWB55Observation permits B's expires_at in an R4 observation's own token rows.
+func wtobWB55Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, table := range identifierTokenTables {
+		wtobFxRowPaths(out, "WB-55", table, c.B.Tables[table], wtobWB55Image(table, nil))
+	}
+	return nil
+}
+
+// ---- WB-56: B' times authentication on /metrics ----
+
+// wtobWB56Families is the histogram B' times each request's authentication in (authSecondsMetric,
+// api/auth_series.go:31 at B ccd91893), labelled by the kind of credential it presented (:42-59).
+var wtobWB56Families = []wtobFxMetricFamily{
+	{name: "envoy_dispatch_auth_duration_seconds", histogram: true, labels: map[string]func(string) bool{
+		"credential": wtobFxOneOf("cookie", "iap", "header", "personal_token", "broker_token", "shared_token", "service_token", "none"),
+	}},
+}
+
+// wtobWB56Bounds are the histogram's bucket bounds as B' writes them (authSecondsBuckets,
+// api/auth_series.go:36 at B ccd91893, with the +Inf bucket), sorted as text.
+var wtobWB56Bounds = slices.Sorted(slices.Values([]string{"0.0025", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "+Inf"}))
+
+func wtobWB56Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB56Observation takes B's authentication histogram out of a W-to-B comparison of a metrics
+// scrape, where W's holds none of it, once it holds WB-40's histogram shape, its one label and
+// exactly B's ten buckets for each credential.
+func wtobWB56Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	shape := wtobFxMetricShape(wtobWB56Families)
+	return wtobFxMetricTakeOut(c, out, "WB-56", "the series of B's time on authentication", wtobWB56Families, func(samples map[string]wtobFxMetricSample) error {
+		if err := shape(samples); err != nil {
+			return err
+		}
+		bounds := map[string][]string{}
+		for _, series := range slices.Sorted(maps.Keys(samples)) {
+			if s := samples[series]; s.name == wtobWB56Families[0].name+"_bucket" {
+				bounds[s.labels["credential"]] = append(bounds[s.labels["credential"]], s.labels["le"])
+			}
+		}
+		for _, credential := range slices.Sorted(maps.Keys(bounds)) {
+			if got := slices.Sorted(slices.Values(bounds[credential])); !slices.Equal(got, wtobWB56Bounds) {
+				return fmt.Errorf("B's %s{credential=%q} has the buckets %v, where the entry permits exactly %v", wtobWB56Families[0].name, credential, got, wtobWB56Bounds)
+			}
+		}
+		return nil
+	})
+}
+
+// ---- WB-57: B' ties a broker-token session to its person ----
+
+// wtobWB57Columns are the columns of a session_owners row, sorted
+// (store/migrations/20261121130000_session_owners.up.sql at B ccd91893).
+var wtobWB57Columns = []string{"first_at", "login", "session_id"}
+
+// wtobWB57Rows judges B's session_owners rows of a window against proved, the sessions the broker
+// tokens of the window's requests proved: each row is one TieSession inserted for such a session
+// and the token's person, at most one for a pair, first_at inside B's window
+// (recordSessionToken, api/broker_token.go:404,624-649; access.TieSession, access/store.go:706-723
+// at B ccd91893), and W's window holds none, since nothing outside W's and B 222d669e's tests calls
+// TieSession. It answers the keys of the rows to take out.
+func wtobWB57Rows(wTables, bTables map[string][]r4TableRow, window identifierTimeWindow, proved map[string]bool) ([]string, error) {
+	if rows := wTables["session_owners"]; len(rows) > 0 {
+		return nil, fmt.Errorf("W's window changed session_owners row %s, which nothing at W writes", rows[0].Key)
+	}
+	login := model.CanonicalLogin(idRefPersonEmail)
+	pairs := map[string]bool{}
+	var keys []string
+	for _, row := range bTables["session_owners"] {
+		image := wtobFxImage(row, "after")
+		session := wtobFxText(image["session_id"])
+		first, err := time.Parse(time.RFC3339Nano, wtobFxText(image["first_at"]))
+		switch {
+		case wtobFxOperation(row) != "added" || image == nil:
+			return nil, fmt.Errorf("a session_owners row was %s, where B' only inserts a tie", wtobFxOperation(row))
+		case !slices.Equal(slices.Sorted(maps.Keys(image)), wtobWB57Columns):
+			return nil, fmt.Errorf("a session_owners row holds the columns %v, not the table's %v", slices.Sorted(maps.Keys(image)), wtobWB57Columns)
+		case !proved[session]:
+			return nil, fmt.Errorf("a session_owners row names session %q, which no broker token of the window's requests proved", session)
+		case wtobFxText(image["login"]) != login:
+			return nil, fmt.Errorf("a session_owners row names %q, not the broker token's person %s", wtobFxText(image["login"]), login)
+		case pairs[session]:
+			return nil, fmt.Errorf("a second session_owners row of the pair (%s, %s)", session, login)
+		case err != nil || !window.contains(first):
+			return nil, fmt.Errorf("a session_owners row's first_at %s is outside B's window", wtobFxShownJSON(image["first_at"]))
+		}
+		pairs[session] = true
+		keys = append(keys, row.Key)
+	}
+	return keys, nil
+}
+
+// wtobWB57Answer takes out of B's window the tie of the session the request's broker token proved
+// to the token's person (wtobWB57Rows).
+func wtobWB57Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok || len(b.Tables["session_owners"]) == 0 {
+		return nil
+	}
+	proved := map[string]bool{}
+	if c.Request.Credential == credBrokerPerson && c.Request.ProvedSession != "" {
+		proved[c.Request.ProvedSession] = true
+	}
+	keys, err := wtobWB57Rows(w.Tables, b.Tables, b.Window, proved)
+	if err != nil {
+		return fmt.Errorf("WB-57: %w", err)
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-57", Source: "the tie of the broker token's session to its person", Side: 1, Table: "session_owners", Rows: keys})
+	return nil
+}
+
+// wtobWB57Observation takes out of an R4 observation's own tables the ties of the sessions the
+// broker tokens of its requests proved (wtobWB57Rows).
+func wtobWB57Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	if len(c.B.Tables["session_owners"]) == 0 {
+		return nil
+	}
+	proved := map[string]bool{}
+	for _, request := range c.Requests {
+		if request.Credential == credBrokerPerson && request.ProvedSession != "" {
+			proved[request.ProvedSession] = true
+		}
+	}
+	keys, err := wtobWB57Rows(c.W.Tables, c.B.Tables, c.B.Window, proved)
+	if err != nil {
+		return fmt.Errorf("WB-57: %w", err)
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-57", Source: "the tie of a broker token's session to its person", Side: 1, Table: "session_owners", Rows: keys})
+	return nil
+}
+
+// ---- WB-58: B' logs each scheduled architecture pass ----
+
+// The two lines B's scheduled architecture pass logs on the importer's scheduled log
+// (architecture/ticker.go:129-130,133 at B ccd91893), each with exactly its attributes, sorted, as
+// the JSON handler writes them (cmd/dispatch/startup_github_loops.go:226).
+const (
+	wtobWB58Source   = "dispatch architecture: scheduled source"
+	wtobWB58Finished = "dispatch architecture: scheduled pass finished"
+)
+
+var (
+	wtobWB58SourceAttrs   = []string{"due", "github_requests", "level", "msg", "pass_at", "project", "repo", "time"}
+	wtobWB58FinishedAttrs = []string{"level", "msg", "pass_at", "sources", "time"}
+)
+
+func wtobWB58Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB58Observation takes B's scheduled-pass lines out of each of an R4 observation's streams that
+// holds one, wherever they stand, where W's stream holds none: each an INFO line with exactly its
+// attributes, its pass_at not after the line's own time and not before the earliest line of B's
+// logs that is not such a line, a source line's due a boolean and github_requests a non-negative
+// integer, and each pass_at exactly one finished line, which a pass logs once
+// (architecture/ticker.go:132-134 at B ccd91893), naming as sources the number of the stream's
+// source lines of its pass_at. Any other such line fails by name.
+func wtobWB58Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	scheduled := func(e r4LogEntry) bool { return e.Attrs["msg"] == wtobWB58Source || e.Attrs["msg"] == wtobWB58Finished }
+	var first time.Time
+	for _, stream := range slices.Sorted(maps.Keys(c.B.Logs)) {
+		for _, e := range c.B.Logs[stream] {
+			if at, err := time.Parse(time.RFC3339Nano, wtobFxText(e.Attrs["time"])); err == nil && !scheduled(e) && (first.IsZero() || at.Before(first)) {
+				first = at
+			}
+		}
+	}
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		if !slices.ContainsFunc(c.B.Logs[stream], scheduled) {
+			continue
+		}
+		if slices.ContainsFunc(c.W.Logs[stream], scheduled) {
+			return fmt.Errorf("WB-58: log:%s: W's stream holds a scheduled architecture pass's line, which W never logs", stream)
+		}
+		var lines []int
+		sources, finished := map[string]int64{}, map[string][]int64{}
+		for j, e := range c.B.Logs[stream] {
+			if !scheduled(e) {
+				continue
+			}
+			lines = append(lines, j)
+			fail := func(why string, args ...any) error {
+				return fmt.Errorf("WB-58: log:%s line %d: %s", stream, j, fmt.Sprintf(why, args...))
+			}
+			msg, passText := wtobFxText(e.Attrs["msg"]), wtobFxText(e.Attrs["pass_at"])
+			want := wtobWB58SourceAttrs
+			if msg == wtobWB58Finished {
+				want = wtobWB58FinishedAttrs
+			}
+			passAt, passErr := time.Parse(time.RFC3339Nano, passText)
+			logged, loggedErr := time.Parse(time.RFC3339Nano, wtobFxText(e.Attrs["time"]))
+			switch {
+			case !slices.Equal(slices.Sorted(maps.Keys(e.Attrs)), want):
+				return fail("%q holds the attributes %v, where it carries exactly %v", msg, slices.Sorted(maps.Keys(e.Attrs)), want)
+			case e.Attrs["level"] != "INFO":
+				return fail("%q is at level %v, where the pass logs it at INFO", msg, e.Attrs["level"])
+			case passErr != nil || loggedErr != nil:
+				return fail("pass_at %q or time %v is no RFC 3339 time", passText, e.Attrs["time"])
+			case passAt.After(logged):
+				return fail("pass_at %s is after the line's own time %s", passText, logged.Format(time.RFC3339Nano))
+			case first.IsZero():
+				return fail("no line of B's logs but the pass's own bounds its pass_at %s by the process's first line", passText)
+			case passAt.Before(first):
+				return fail("pass_at %s is before the process's first line, at %s", passText, first.Format(time.RFC3339Nano))
+			}
+			if msg == wtobWB58Source {
+				if _, isBool := e.Attrs["due"].(bool); !isBool {
+					return fail("due is %s, no boolean", wtobFxShownJSON(e.Attrs["due"]))
+				}
+				if n, ok := wtobFxInt(e.Attrs["github_requests"]); !ok || n < 0 {
+					return fail("github_requests is %s, no non-negative integer", wtobFxShownJSON(e.Attrs["github_requests"]))
+				}
+				sources[passText]++
+				continue
+			}
+			n, ok := wtobFxInt(e.Attrs["sources"])
+			if !ok || n < 0 {
+				return fail("sources is %s, no non-negative integer", wtobFxShownJSON(e.Attrs["sources"]))
+			}
+			finished[passText] = append(finished[passText], n)
+		}
+		passes := slices.Sorted(maps.Keys(finished))
+		for _, passText := range slices.Sorted(maps.Keys(sources)) {
+			if _, ended := finished[passText]; !ended {
+				passes = append(passes, passText)
+			}
+		}
+		for _, passText := range passes {
+			switch counts := finished[passText]; {
+			case len(counts) != 1:
+				return fmt.Errorf("WB-58: log:%s holds %d finished lines of the pass at %s, where a pass logs one", stream, len(counts), passText)
+			case counts[0] != sources[passText]:
+				return fmt.Errorf("WB-58: log:%s: the pass at %s finished naming %d sources, where the stream holds %d of its source lines", stream, passText, counts[0], sources[passText])
+			}
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-58", Source: "the scheduled architecture pass's lines", Side: 1, Stream: stream, Lines: lines})
+	}
+	return nil
+}
+
+// ---- WB-59: B' appends step.recorded or plan.recorded for a step or plan write that sets a field ----
+
+// wtobWB59Types is, by route, the event a write of it that sets a field of its record appends at
+// B' (commitRecordWrite, api/steps.go:437,449-466 and api/plans.go:167 at B ccd91893;
+// model.StepRecordedEventType and PlanRecordedEventType, model/model.go:4575-4576).
+var wtobWB59Types = func() map[identifierWToBRouteKey]string {
+	out := map[identifierWToBRouteKey]string{}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, suffix := range []string{"", "/rating", "/experiment", "/commit-set"} {
+			out[identifierWToBRouteKey{http.MethodPut, version + "/issues/{key}/steps/{id}" + suffix}] = model.StepRecordedEventType
+		}
+		out[identifierWToBRouteKey{http.MethodPut, version + "/issues/{key}/plans/{id}"}] = model.PlanRecordedEventType
+	}
+	return out
+}()
+
+// wtobWB59Owners are the owner columns of an events row, null on a record event, which no issue,
+// document or project owns (events/broker.go:409-412,435-440 at B ccd91893).
+var wtobWB59Owners = []string{"issue_key", "artifact_id", "project_key"}
+
+// wtobWB59Answer takes out of B's window the one record event a step or plan write B answered 2xx
+// appends, and its one publish, which W's window lacks: an events row of the route's type with no
+// owner, seq 0 (events/broker.go:234-235 at B ccd91893), notify false, since both types are quiet
+// (:594,661-664), written in the transaction of the write's workflow rows (its xmin), its actor the
+// maker of the record's node where the window holds that node, and its payload B's answer record,
+// write_recipients aside, beside changed, a non-empty list of the record's members
+// (model.StepRecordedEventPayload, model/model.go:4591-4605); its publish is one copy on the record
+// subject of its issue (contracts.DispatchRecordSubject; outbox/publisher.go:1992-1996), whose
+// envelope carries the event with its issue, project and quiet set (wtobWB59Envelope), and whose
+// stream message goes with it, B's stream head one past W's. A write that set no field appends
+// none (api/steps.go:450-452), and nothing is taken out. The id in B's write_recipients is WB-1's:
+// the refusal-build class predicts the event (identifierRefusalBuildKinds).
+func wtobWB59Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	typ := wtobWB59Types[identifierWToBRouteKey{strings.ToUpper(c.Request.Method), c.Request.Pattern}]
+	w, b, ok := wtobFxObserved(c)
+	if typ == "" || !ok || !wtobFxSucceeded(c.B) {
+		return nil
+	}
+	records := func(d *identifierRequestEffectDelta) []r4TableRow {
+		return slices.DeleteFunc(wtobFxAdded(d, "events"), func(row r4TableRow) bool { return wtobFxImage(row, "after")["type"] != typ })
+	}
+	rows := records(b)
+	switch {
+	case len(rows) == 0:
+		return nil
+	case len(records(w)) > 0:
+		return fmt.Errorf("WB-59: W's window appended a %s event, which W never appends", typ)
+	case len(rows) > 1:
+		return fmt.Errorf("WB-59: B's window appended %d %s events, where a write appends one", len(rows), typ)
+	}
+	row := rows[0]
+	event := wtobFxImage(row, "after")
+	id := wtobFxEventID(event)
+	for _, column := range wtobWB59Owners {
+		if event[column] != nil {
+			return fmt.Errorf("WB-59: B's %s event %s names %s %s, where a record event has no owner", typ, id, column, wtobFxShownJSON(event[column]))
+		}
+	}
+	if seq, ok := wtobFxInt(event["seq"]); !ok || seq != 0 {
+		return fmt.Errorf("WB-59: B's %s event %s holds seq %s, where a record event draws none", typ, id, wtobFxShownJSON(event["seq"]))
+	}
+	if event["notify"] != false {
+		return fmt.Errorf("WB-59: B's %s event %s holds notify %s, where both record types are quiet", typ, id, wtobFxShownJSON(event["notify"]))
+	}
+	if err := wtobWB59Payload(c, event); err != nil {
+		return fmt.Errorf("WB-59: B's %s event %s: %w", typ, id, err)
+	}
+	if err := wtobWB59Written(c, b, row, event); err != nil {
+		return fmt.Errorf("WB-59: B's %s event %s: %w", typ, id, err)
+	}
+	key, _ := wtobFxParam(c.Request, "key")
+	project := wtobProjectOf(key)
+	subject := contracts.DispatchRecordSubject(project, key, typ)
+	var copies []int
+	for i, call := range b.Calls["nats"] {
+		if wtobFxCallEvent(call) != id {
+			continue
+		}
+		if call["subject"] != subject {
+			return fmt.Errorf("WB-59: B published its %s event %s on %v, where its record subject is %s", typ, id, call["subject"], subject)
+		}
+		if err := wtobWB59Envelope(call, id, typ, key, project); err != nil {
+			return fmt.Errorf("WB-59: B's publish of its %s event %s: %w", typ, id, err)
+		}
+		copies = append(copies, i)
+	}
+	if len(copies) != 1 {
+		return fmt.Errorf("WB-59: B published %d copies of its %s event %s, where the outbox publishes one on %s", len(copies), typ, id, subject)
+	}
+	bHead, bCounted := b.Probes["nats_stream_head"]
+	if wHead, wCounted := w.Probes["nats_stream_head"]; bCounted && wCounted && bHead-wHead != 1 {
+		return fmt.Errorf("WB-59: B's stream head moved %d past W's, where its %s event's one message is the difference", bHead-wHead, typ)
+	}
+	out.TakeOuts = append(out.TakeOuts,
+		identifierWToBTakeOut{Entry: "WB-59", Source: "the write's " + typ + " event", Side: 1, Table: "events", Rows: []string{row.Key}},
+		wtobFxTakeCalls("WB-59", "the publish of the write's "+typ+" event", 1, "nats", copies, b, "nats_stream_head"))
+	return nil
+}
+
+func wtobWB59Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB59Envelope holds the envelope of a record event's publish to the event the outbox carries
+// on its record subject (envelope, outbox/publisher.go:1979-1987 at B ccd91893): its payload the
+// event, of id and typ, naming the record's issue as issue_key and its project, which the row
+// leaves null, and quiet true.
+func wtobWB59Envelope(call map[string]any, id, typ, key, project string) error {
+	text, _ := identifierPublishEnvelope(call)["payload"].(string)
+	decoded, err := decodeStrictJSON([]byte(text))
+	carried, _ := decoded.(map[string]any)
+	switch {
+	case err != nil || carried == nil:
+		return errors.New("its envelope carries no event")
+	case wtobFxText(carried["id"]) != id || carried["type"] != typ:
+		return fmt.Errorf("its envelope carries event %v of type %v", carried["id"], carried["type"])
+	case carried["issue_key"] != key || carried["project"] != project:
+		return fmt.Errorf("its envelope's event names issue %v of project %v, not the record's %s of %s", carried["issue_key"], carried["project"], key, project)
+	case carried["quiet"] != true:
+		return fmt.Errorf("its envelope's event holds quiet %v, where both record types are quiet", carried["quiet"])
+	}
+	return nil
+}
+
+// wtobWB59Payload holds a record event's payload to B's answer: the answer's record, its
+// write_recipients aside, beside changed, a non-empty list of members of that record.
+func wtobWB59Payload(c *identifierWToBCase, event map[string]any) error {
+	record, ok := identifierDecodedBody(c.B).(map[string]any)
+	if !ok {
+		return errors.New("B's answer is no record to hold the payload to")
+	}
+	record = maps.Clone(record)
+	delete(record, "write_recipients")
+	payload, _ := event["payload"].(map[string]any)
+	payload = maps.Clone(payload)
+	changed, ok := wtobFxStrings(payload["changed"])
+	if !ok || len(changed) == 0 {
+		return fmt.Errorf("its payload's changed is %s, where a write that sets a field names each", wtobFxShownJSON(payload["changed"]))
+	}
+	for _, member := range changed {
+		if _, held := record[member]; !held {
+			return fmt.Errorf("its payload's changed names %q, which is no member of B's record", member)
+		}
+	}
+	delete(payload, "changed")
+	if !jsonEqualExact(payload, record) {
+		return fmt.Errorf("its payload %s is not B's answer record %s", wtobFxShownJSON(payload), wtobFxShownJSON(record))
+	}
+	return nil
+}
+
+// wtobWB59Written holds a record event to the write's own transaction: its xmin is one of the
+// workflow_nodes or workflow_tuples rows B's window wrote, and where the window holds the node of
+// the record the request names, its actor is that node's maker (workflow_nodes.made_by,
+// workflowstore/write.go:345-357 at B ccd91893) by kind and id.
+func wtobWB59Written(c *identifierWToBCase, b *identifierRequestEffectDelta, row r4TableRow, event map[string]any) error {
+	xmin := b.XMins["events"][row.Key]["after"]
+	written := false
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		for _, workflow := range b.Tables[table] {
+			written = written || xmin != "" && b.XMins[table][workflow.Key]["after"] == xmin
+		}
+	}
+	if !written {
+		return fmt.Errorf("its xmin %q is no transaction of the write's workflow rows", xmin)
+	}
+	id, _ := wtobFxParam(c.Request, "id")
+	actor, _ := event["actor"].(map[string]any)
+	for _, node := range b.Tables["workflow_nodes"] {
+		image := wtobFxImage(node, "after")
+		if image == nil || wtobFxText(image["id"]) != id {
+			continue
+		}
+		maker, _ := image["made_by"].(map[string]any)
+		if actor == nil || maker == nil || actor["kind"] != maker["kind"] || actor["id"] != maker["id"] {
+			return fmt.Errorf("its actor %s is not the maker %s of the record's node", wtobFxShownJSON(event["actor"]), wtobFxShownJSON(image["made_by"]))
+		}
+	}
+	return nil
+}
+
+// ---- WB-60: B' lists in its build announcement the events it emits ----
+
+// wtobWB60Emits and wtobWB60Fields are the lists B's announcer writes in its own build's row
+// (startup/started.go:251-254 at B ccd91893; model.RecordEventTypes and RecordEventFields,
+// model/model.go:4583,4589).
+var (
+	wtobWB60Emits  = []any{model.StepRecordedEventType, model.PlanRecordedEventType}
+	wtobWB60Fields = []any{}
+)
+
+// wtobWB60Image takes emits and emits_fields out of B's image of a server_build_announcements row,
+// where W's image lacks both, a column B's migration adds
+// (store/migrations/20261222051742_server_build_announcements_emits.up.sql:33 at B ccd91893): on a
+// row of B's own build, own, exactly B's two lists; on a row of another build, null. The server.started
+// payload's lists are each side's own row's, which the comparator binds (bindAnnouncement).
+func wtobWB60Image(own string) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		_, emits := r["emits"]
+		_, fields := r["emits_fields"]
+		if !emits && !fields {
+			if own != "" && wtobFxText(r["commit"]) == own {
+				return nil, nil, false, errors.New("B's own build's announcement row lacks emits and emits_fields, which B' writes in it")
+			}
+			return left, right, false, nil
+		}
+		for _, column := range []string{"emits", "emits_fields"} {
+			if _, wHas := l[column]; wHas {
+				return nil, nil, false, fmt.Errorf("W's server_build_announcements row holds %s, a column W's schema lacks", column)
+			}
+		}
+		commit := wtobFxText(r["commit"])
+		switch {
+		case !emits || !fields:
+			return nil, nil, false, errors.New("B's server_build_announcements row holds one of emits and emits_fields, where B's schema adds both")
+		case own != "" && commit == own && (!jsonEqualExact(r["emits"], wtobWB60Emits) || !jsonEqualExact(r["emits_fields"], wtobWB60Fields)):
+			return nil, nil, false, fmt.Errorf("B's own build's announcement lists emits %s and emits_fields %s, where B' writes %s and %s",
+				wtobFxShownJSON(r["emits"]), wtobFxShownJSON(r["emits_fields"]), wtobFxShownJSON(wtobWB60Emits), wtobFxShownJSON(wtobWB60Fields))
+		case commit != own && (r["emits"] != nil || r["emits_fields"] != nil):
+			return nil, nil, false, fmt.Errorf("the announcement of build %s lists what it emits, where only B's own build writes the lists", commit)
+		}
+		o := maps.Clone(r)
+		delete(o, "emits")
+		delete(o, "emits_fields")
+		return left, o, false, nil
+	}
+}
+
+// wtobWB60Answer permits the two lists in B's window's announcement rows (wtobWB60Image).
+func wtobWB60Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	_, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	own := c.B.BuildCommit
+	if own == "" {
+		own = b.BuildCommit
+	}
+	wtobFxRowPaths(out, "WB-60", "server_build_announcements", b.Tables["server_build_announcements"], wtobWB60Image(own))
+	return nil
+}
+
+// wtobWB60Observation permits the two lists in an R4 observation's own announcement rows, B's own
+// build being the first answer's that names one.
+func wtobWB60Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	own := ""
+	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
+		if own = c.B.Answers[name].BuildCommit; own != "" {
+			break
+		}
+	}
+	wtobFxRowPaths(out, "WB-60", "server_build_announcements", c.B.Tables["server_build_announcements"], wtobWB60Image(own))
+	return nil
+}
+
+// ---- WB-61: B' listener answers a stored registration with subagent_direct ----
+
+// wtobWB61Pattern is the listener's registration route (packages/envoy/cmd/listener/api.go:5059 at
+// B ccd91893).
+const wtobWB61Pattern = "/v1/interests/subscribe"
+
+// wtobWB61Answer takes subagent_direct out of B's 200 to a registration, where W's answer lacks it:
+// B' answers every registration it stores with it, true (subscribeHandler,
+// packages/envoy/cmd/listener/api.go:4585; listenerwire.SubscribeResponse,
+// packages/envoy/listenerwire/listenerwire.go:784-791 at B ccd91893).
+func wtobWB61Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodPost, wtobWB61Pattern) || c.B.Status != http.StatusOK {
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-61", "$", func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return nil, nil, false, errors.New("WB-61 requires both registration answers to be objects")
+		}
+		if _, wHas := l["subagent_direct"]; wHas {
+			return nil, nil, false, errors.New("W's registration answer carries subagent_direct, which W never answers")
+		}
+		v, bHas := r["subagent_direct"]
+		switch {
+		case !bHas:
+			return nil, nil, false, errors.New("B's registration answer lacks subagent_direct, which B' answers on every registration it stores")
+		case v != true:
+			return nil, nil, false, fmt.Errorf("B's subagent_direct is %s, where B' answers true", wtobFxShownJSON(v))
+		}
+		o := maps.Clone(r)
+		delete(o, "subagent_direct")
+		return left, o, false, nil
+	}))
+	return nil
+}
+
+func wtobWB61Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-62: B' project controller carries status_session ----
+
+// wtobWB62Patterns are the controller routes (api/route_api_v{1,2}_projects_{key}_controller+put.go
+// at B ccd91893).
+var wtobWB62Patterns = []string{"/api/v1/projects/{key}/controller", "/api/v2/projects/{key}/controller"}
+
+// wtobWB62Pair takes each member of pairs, [member, partner], out of B's object where W's lacks
+// it: null or its partner's value, or, strict, its partner's value alone.
+func wtobWB62Pair(where string, pairs [][2]string, strict bool) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		o := maps.Clone(r)
+		for _, pair := range pairs {
+			member, partner := pair[0], pair[1]
+			if _, wHas := l[member]; wHas {
+				return nil, nil, false, fmt.Errorf("W's %s holds %s, which W's controller record has not", where, member)
+			}
+			v, bHas := r[member]
+			switch {
+			case !bHas:
+				return nil, nil, false, fmt.Errorf("B's %s lacks %s, which B' holds beside %s", where, member, partner)
+			case (strict || v != nil) && !jsonEqualExact(v, r[partner]):
+				return nil, nil, false, fmt.Errorf("B's %s holds %s %s, not its %s %s", where, member, wtobFxShownJSON(v), partner, wtobFxShownJSON(r[partner]))
+			}
+			delete(o, member)
+		}
+		return left, o, false, nil
+	}
+}
+
+// wtobWB62Rows are the members B's project_controllers rows add beside W's, each with its partner
+// (api/project_controller.go:265-281 at B ccd91893).
+var wtobWB62Rows = [][2]string{{"status_session", "session"}, {"published_status_session", "published_session"}}
+
+// wtobWB62Images adds WB-62's rules on B's project_controllers rows: an after image, a row the
+// window wrote, holds each member at its partner's value, and any other image null or that value.
+func wtobWB62Images(out *identifierWToBRules, rows []r4TableRow) {
+	for _, name := range []string{"before", "after"} {
+		if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxImage(row, name) != nil }) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-62", "table:project_controllers[*]."+name,
+				wtobWB62Pair("project_controllers "+name+" image", wtobWB62Rows, name == "after")))
+		}
+	}
+	if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxOperation(row) == "" }) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-62", "table:project_controllers[*]", wtobWB62Pair("project_controllers row", wtobWB62Rows, false)))
+	}
+}
+
+// wtobWB62Names reports whether body names status_session, which takes it out of WB-62's state.
+func wtobWB62Names(body []byte) bool {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return false
+	}
+	_, named := members["status_session"]
+	return named
+}
+
+// wtobWB62Answer permits, where the request names no status_session, B's controller answer's
+// status_session at session's value or null, which B' takes from session (api/project_controller.go:22-27,
+// 190-197 at B ccd91893), and B's window's project_controllers members (wtobWB62Images).
+func wtobWB62Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if wtobWB62Names(c.Request.Body) {
+		return nil
+	}
+	if identifierWToBRoute(c, "", wtobWB62Patterns...) && wtobFxSucceeded(c.B) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-62", "$", wtobWB62Pair("controller answer", [][2]string{{"status_session", "session"}}, false)))
+	}
+	if _, b, ok := wtobFxObserved(c); ok {
+		wtobWB62Images(out, b.Tables["project_controllers"])
+	}
+	return nil
+}
+
+// wtobWB62Observation permits B's project_controllers members in an R4 observation's own rows.
+func wtobWB62Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	wtobWB62Images(out, c.B.Tables["project_controllers"])
+	return nil
+}
+
+// ---- WB-63: B' records each document version's form ----
+
+// wtobWB63Answer takes out B's artifact_version_forms rows, each held to its version
+// (wtobFxArtifactVersionForms), where W's schema lacks the table.
+func wtobWB63Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	return wtobFxBOnlyAnswer(c, out, "WB-63")
+}
+
+func wtobWB63Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	return wtobFxBOnlyObservation(c, out, "WB-63")
+}
+
+// ---- WB-64: B' declares its document replacement and repair counters at 0 ----
+
+// wtobWB64Series are the two counters B' declares at 0 from start (Counter.Declare;
+// api/unguarded_replacements.go:30,37,45-65 at B ccd91893), each with no label.
+var wtobWB64Series = []string{"envoy_dispatch_document_replacements_unguarded_total", "envoy_dispatch_document_repairs_total"}
+
+func wtobWB64Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB64Observation takes each of B's two declared counters out of a metrics scrape where W's
+// scrape has no sample of it and B's reads 0, the declaration's value. Where W counted too, the two
+// values compare; where W has none and B's is not 0, B counted, which fails naming WB-64.
+func wtobWB64Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	w, b := c.W.Logs[wtobFxMetricsStream], c.B.Logs[wtobFxMetricsStream]
+	if len(w) != 1 || len(b) != 1 {
+		return nil
+	}
+	var taken []string
+	for _, series := range wtobWB64Series {
+		value, bHas := b[0].Attrs[series]
+		if _, wHas := w[0].Attrs[series]; !bHas || wHas {
+			continue
+		}
+		if wtobFxText(value) != "0" {
+			return fmt.Errorf("WB-64: log:%s: B's %s is %s where W's scrape has no sample of it: a count, not the declaration's 0", wtobFxMetricsStream, series, wtobFxShownJSON(value))
+		}
+		taken = append(taken, series)
+	}
+	if len(taken) > 0 {
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-64", Source: "B's counters declared at 0", Side: 1,
+			Stream: wtobFxMetricsStream, Lines: []int{0}, Attrs: taken})
+	}
+	return nil
+}
+
+// ---- WB-65: B' records a person-scoped session's close of another session's ask as the person ----
+
+// wtobWB65Routes are the closes of an ask that askCloser decides the actor of (resolveAsk,
+// api/ask_transitions.go:422-427; putAskStateV2's resolved and retracted, api/v2_asks.go:947-956 at
+// B ccd91893).
+var wtobWB65Routes = []identifierWToBRouteKey{{http.MethodPost, "/api/v1/asks/{id}/resolve"}, {http.MethodPut, "/api/v2/asks/{id}/state"}}
+
+// wtobWB65Closes reports whether c is a close WB-65 names: a resolve, or a state write of resolved
+// or retracted, sent with a credential that holds the person scope, a personal token or the
+// broker's person token.
+func wtobWB65Closes(c *identifierWToBCase) bool {
+	if !wtobOnRoutes(c, wtobWB65Routes) || c.Request.Credential != credPersonalPerson && c.Request.Credential != credBrokerPerson {
+		return false
+	}
+	if c.Request.Pattern != "/api/v2/asks/{id}/state" {
+		return true
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	return json.Unmarshal(c.Request.Body, &body) == nil && (body.State == "resolved" || body.State == "retracted")
+}
+
+// wtobWB65Actor reports whether B's actor b stands for W's a as askCloser records the close of
+// another session's ask (api/ask_transitions.go:442-455 at B ccd91893): W's the session the
+// request acts as, B's the person, a user of the person's canonical login with that session in
+// its act (personWithAgent, api/asks.go:668-674). author, where the place shows it, is the ask's
+// author, which must be another than that session. Equal actors are not WB-65's.
+func wtobWB65Actor(a, b, author any) (bool, error) {
+	w, _ := a.(map[string]any)
+	r, _ := b.(map[string]any)
+	if w == nil || r == nil || jsonEqualExact(a, b) || w["kind"] != "session" {
+		return false, nil
+	}
+	session, person := wtobFxText(w["id"]), model.CanonicalLogin(idRefPersonEmail)
+	act, _ := r["act"].(map[string]any)
+	asker, _ := author.(map[string]any)
+	switch {
+	case r["kind"] != "user" || wtobFxText(r["id"]) != person:
+		return false, fmt.Errorf("B's actor %s is not the person %s", wtobFxShownJSON(b), person)
+	case wtobFxText(act["session"]) != session:
+		return false, fmt.Errorf("B's actor's act names session %s, not %s, the session W records", wtobFxShownJSON(act["session"]), session)
+	case asker != nil && asker["kind"] == "session" && wtobFxText(asker["id"]) == session:
+		return false, errors.New("B records the person on a close of the session's own ask, which B' records as the session")
+	}
+	return true, nil
+}
+
+// wtobWB65At is the path rule that, at path in an object, puts W's actor in B's copy where B's
+// stands for it (wtobWB65Actor): applies, where given, picks the objects it judges, and author
+// reads the ask's author from one, where it holds it.
+func wtobWB65At(path []string, applies func(map[string]any) bool, author func(map[string]any) any) func(left, right any) (any, any, bool, error) {
+	get := func(m map[string]any) any {
+		var v any = m
+		for _, k := range path {
+			o, _ := v.(map[string]any)
+			v = o[k]
+		}
+		return v
+	}
+	return func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		if l == nil || r == nil || applies != nil && !applies(r) {
+			return left, right, false, nil
+		}
+		var asker any
+		if author != nil {
+			asker = author(r)
+		}
+		ok, err := wtobWB65Actor(get(l), get(r), asker)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("WB-65: %w", err)
+		}
+		if !ok {
+			return left, right, false, nil
+		}
+		return left, wtobWB65Set(r, path, get(l)), false, nil
+	}
+}
+
+// wtobWB65Set is m with v at path, each object on the way copied.
+func wtobWB65Set(m map[string]any, path []string, v any) map[string]any {
+	o := maps.Clone(m)
+	if len(path) == 1 {
+		o[path[0]] = v
+		return o
+	}
+	inner, _ := o[path[0]].(map[string]any)
+	o[path[0]] = wtobWB65Set(inner, path[1:], v)
+	return o
+}
+
+// wtobWB65Answer permits, on a close WB-65 names, B's record of the person where W records the
+// session, at each place the close writes its actor: the answer's resolution, the ask row's
+// resolution (docs.AskResolution, docs/ask_row.go:136-157 at B ccd91893), the ask node's tuples'
+// who (asks.Resolved's Who, :137-138), and the ask.resolved event with what its actor's kind
+// decides (wtobWB65Event). Any other actor, an own ask's close, or a credential without the person
+// scope stays a difference.
+func wtobWB65Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !wtobWB65Closes(c) {
+		return nil
+	}
+	author := func(image map[string]any) any { return image["author"] }
+	if wtobFxSucceeded(c.B) && len(c.B.Body) > 0 {
+		out.Paths = append(out.Paths, wtobFxPath("WB-65", "$", wtobWB65At([]string{"resolution", "actor"}, nil, author)))
+	}
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	after := func(table string) bool {
+		return slices.ContainsFunc(b.Tables[table], func(row r4TableRow) bool { return wtobFxImage(row, "after") != nil })
+	}
+	if after("asks") {
+		out.Paths = append(out.Paths, wtobFxPath("WB-65", "table:asks[*].after", wtobWB65At([]string{"resolution", "actor"}, nil, author)))
+	}
+	if after("graph_tuples") {
+		out.Paths = append(out.Paths, wtobFxPath("WB-65", "table:graph_tuples[*].after", wtobWB65At([]string{"who"}, nil, nil)))
+	}
+	return wtobWB65Event(w, b, out)
+}
+
+// wtobWB65Resolved is each ask.resolved row d's window added.
+func wtobWB65Resolved(d *identifierRequestEffectDelta) []r4TableRow {
+	return slices.DeleteFunc(wtobFxAdded(d, "events"), func(row r4TableRow) bool { return wtobFxImage(row, "after")["type"] != "ask.resolved" })
+}
+
+// wtobWB65Event holds the close's ask.resolved, one on each side, where B's actor stands for W's
+// (wtobWB65Actor), to what the actor's kind decides at B ccd91893: B's event notifies and W's does
+// not (events/broker.go:671); each subject B's event reaches beyond W's is a routed copy of a
+// notifying event (outbox/publisher.go:1355-1368), a copy of B's owner publish taken out of B's
+// side with its stream message; W's envelope carries the session as source_session and B's none
+// (:2021-2022); and where W's window adds the issue's issue_sessions row of the session, whose
+// trigger takes a session actor's event alone
+// (store/migrations/20261204124951_events_issue_sessions.up.sql:75-84,130-131), it is exactly
+// that row, at W's event's created_at, taken out of W's side, and B's window adds none. The
+// event's and its envelope's actor, notify and payload.resolution.actor, and its
+// published_destinations, then compare as W's.
+func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
+	wRows, bRows := wtobWB65Resolved(w), wtobWB65Resolved(b)
+	if len(wRows) != 1 || len(bRows) != 1 {
+		return nil
+	}
+	wEvent, bEvent := wtobFxImage(wRows[0], "after"), wtobFxImage(bRows[0], "after")
+	ok, err := wtobWB65Actor(wEvent["actor"], bEvent["actor"], nil)
+	if err != nil || !ok {
+		if err != nil {
+			err = fmt.Errorf("WB-65: %w", err)
+		}
+		return err
+	}
+	wActor, _ := wEvent["actor"].(map[string]any)
+	session := wtobFxText(wActor["id"])
+	if wEvent["notify"] != false || bEvent["notify"] != true {
+		return fmt.Errorf("WB-65: B's ask.resolved holds notify %v and W's %v, where the person's event notifies and the session's does not", bEvent["notify"], wEvent["notify"])
+	}
+	wDests, _ := wtobFxDestinations(wEvent["published_destinations"])
+	bDests, _ := wtobFxDestinations(bEvent["published_destinations"])
+	for _, dest := range wDests {
+		if !slices.Contains(bDests, dest) {
+			return fmt.Errorf("WB-65: W's ask.resolved reaches %s, which B's does not", dest)
+		}
+	}
+	id := wtobFxEventID(bEvent)
+	owner := slices.IndexFunc(b.Calls["nats"], func(call map[string]any) bool {
+		return len(bDests) > 0 && call["subject"] == bDests[0] && wtobFxCallEvent(call) == id
+	})
+	var copies []int
+	for _, dest := range bDests {
+		if slices.Contains(wDests, dest) {
+			continue
+		}
+		copied := slices.IndexFunc(b.Calls["nats"], func(call map[string]any) bool { return call["subject"] == dest && wtobFxCallEvent(call) == id })
+		if owner < 0 || copied < 0 {
+			return fmt.Errorf("WB-65: B's ask.resolved reaches %s, and B's window holds no copy of it there beside its owner publish", dest)
+		}
+		if err := wtobFxCopyOf("B's routed copy on "+dest, "its owner publish", b.Calls["nats"][owner], b.Calls["nats"][copied], "dispatch-"+id, dest); err != nil {
+			return fmt.Errorf("WB-65: %w", err)
+		}
+		copies = append(copies, copied)
+	}
+	if len(copies) > 0 {
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-65", "B's routed copies of the person's notifying ask.resolved", 1, "nats", copies, b, "nats_stream_head"))
+	}
+	if n := len(b.Tables["issue_sessions"]); n > 0 {
+		return fmt.Errorf("WB-65: B's window changed %d issue_sessions rows, where the person's event adds none", n)
+	}
+	if rows := w.Tables["issue_sessions"]; len(rows) > 0 {
+		issued := wtobFxImage(rows[0], "after")
+		firstAt, firstOK := wtobFxTime(issued["first_at"])
+		createdAt, createdOK := wtobFxTime(wEvent["created_at"])
+		if len(rows) != 1 || wtobFxOperation(rows[0]) != "added" || len(issued) != 3 || issued["issue_key"] != wEvent["issue_key"] || issued["session_id"] != session ||
+			!firstOK || !createdOK || !firstAt.Equal(createdAt) {
+			return errors.New("WB-65 requires W's window to add at most the one issue_sessions row of the ask's issue and the closing session at its ask.resolved's created_at")
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-65", Source: "W's issue_sessions row of the closing session", Side: 0, Table: "issue_sessions", Rows: []string{rows[0].Key}})
+	}
+	out.Paths = append(out.Paths,
+		wtobFxPath("WB-65", "table:events[*].after", func(left, right any) (any, any, bool, error) {
+			l, _ := left.(map[string]any)
+			r, _ := right.(map[string]any)
+			if l == nil || r == nil || l["type"] != "ask.resolved" || r["type"] != "ask.resolved" {
+				return left, right, false, nil
+			}
+			o := wtobWB65Set(r, []string{"actor"}, l["actor"])
+			o["notify"], o["published_destinations"] = l["notify"], l["published_destinations"]
+			if lResolution, _ := wtobFxMemberAt(l, "$.payload.resolution").(map[string]any); lResolution != nil {
+				o = wtobWB65Set(o, []string{"payload", "resolution", "actor"}, lResolution["actor"])
+			}
+			return left, o, false, nil
+		}),
+		wtobFxPath("WB-65", "effect:nats-calls[*].data", func(left, right any) (any, any, bool, error) {
+			lData, lok := wtobFxOpenData(left)
+			rData, rok := wtobFxOpenData(right)
+			if !lok || !rok {
+				return left, right, false, nil
+			}
+			lEvent, lText, lok := lData.event()
+			rEvent, rText, rok := rData.event()
+			if !lok || !rok || lEvent["type"] != "ask.resolved" || rEvent["type"] != "ask.resolved" {
+				return left, right, false, nil
+			}
+			if _, has := rData.env["source_session"]; has || lData.env["source_session"] != session {
+				return nil, nil, false, errors.New("WB-65 requires W's envelope's source_session to be the closing session and B's to carry none")
+			}
+			text, err := wtobWB65AsW(lText, rText)
+			if err != nil {
+				return nil, nil, false, fmt.Errorf("WB-65: B's envelope: %w", err)
+			}
+			if err := rData.set("payload", string(text)); err != nil {
+				return nil, nil, false, err
+			}
+			if err := lData.cut("source_session"); err != nil {
+				return nil, nil, false, err
+			}
+			return lData.value(), rData.value(), false, nil
+		}))
+	return nil
+}
+
+// wtobWB65AsW is B's ask.resolved text with W's actor, notify and payload.resolution.actor, every
+// other byte as B wrote it.
+func wtobWB65AsW(lText, rText []byte) ([]byte, error) {
+	text := rText
+	for _, member := range []string{"actor", "notify"} {
+		value, err := wtobFxMemberBytes(lText, member)
+		if err == nil {
+			text, err = wtobFxSetMemberBytes(text, member, value)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var lActor, rPayload, rResolution []byte
+	lPayload, err := wtobFxMemberBytes(lText, "payload")
+	if err == nil {
+		var lResolution []byte
+		if lResolution, err = wtobFxMemberBytes(lPayload, "resolution"); err == nil {
+			lActor, err = wtobFxMemberBytes(lResolution, "actor")
+		}
+	}
+	if err == nil {
+		if rPayload, err = wtobFxMemberBytes(text, "payload"); err == nil {
+			rResolution, err = wtobFxMemberBytes(rPayload, "resolution")
+		}
+	}
+	if err == nil {
+		if rResolution, err = wtobFxSetMemberBytes(rResolution, "actor", lActor); err == nil {
+			if rPayload, err = wtobFxSetMemberBytes(rPayload, "resolution", rResolution); err == nil {
+				text, err = wtobFxSetMemberBytes(text, "payload", rPayload)
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return text, nil
+}
+
+func wtobWB65Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }

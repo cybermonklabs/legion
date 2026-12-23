@@ -1597,13 +1597,18 @@ func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 // gone: " (delivery/github_runs.go:405 and checkActionsAnswer :317-330 at W), and B's "workflow run
 // not found or gone: list jobs of <run> (page N): " (githubapp/pages.go:355, then
 // classifyActionsRead, delivery/github_runs.go:431,366 at B): the not-found words moved before the
-// step's. Each pattern names its page "page".
+// step's. A failed page of the merged-pull-request search is W's "page after "<cursor>" (after 3
+// attempts): " (delivery/github_prs.go:577,580 and pageAttemptsNote, delivery/github_pages.go:139-140
+// at W), and B's "page after "<cursor>": " (delivery/github_prs.go:654,657 at B ccd91893,
+// f4e9cc8cca, #11195), the note dropped; its page is the quoted cursor. Each pattern names its page
+// "page".
 var wtobWB36Words = []wtobWB36Wording{
 	{regexp.MustCompile(`page (?P<page>\d+) \(after 3 attempts\): `), regexp.MustCompile(`list workflow runs \(page (?P<page>\d+)\): `), "page ${page} (after 3 attempts): "},
 	{regexp.MustCompile(`page (?P<page>\d+): mint installation token: `), regexp.MustCompile(`mint installation token for workflow runs \(page (?P<page>\d+)\): `), "page ${page}: mint installation token: "},
 	{regexp.MustCompile(`decode page (?P<page>\d+): `), regexp.MustCompile(`decode workflow runs \(page (?P<page>\d+)\): `), "decode page ${page}: "},
 	{regexp.MustCompile(`list jobs of [^:]+? \(page (?P<page>\d+)\): workflow run not found or gone: `),
 		regexp.MustCompile(`workflow run not found or gone: (?P<step>list jobs of [^:]+? \(page (?P<page>\d+)\): )`), "${step}workflow run not found or gone: "},
+	{regexp.MustCompile(`page after (?P<page>"(?:[^"\\]|\\.)*") \(after 3 attempts\): `), regexp.MustCompile(`page after (?P<page>"(?:[^"\\]|\\.)*"): `), "page after ${page} (after 3 attempts): "},
 }
 
 // wtobWB36Wording is one wording of a failed page: W's words, B's, and W's words for B's page.
@@ -1636,7 +1641,7 @@ func wtobFxPageError(left, right any) (any, any, bool, error) {
 		}
 		wPages := words.w.FindAllStringSubmatch(l, -1)
 		if len(wPages) != len(bPages) {
-			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in go-github's words %q, W's %d in its own", len(bPages), words.b, len(wPages))
+			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in B's words %q, W's %d in its own", len(bPages), words.b, len(wPages))
 		}
 		for i := range bPages {
 			bPage, wPage := bPages[i][words.b.SubexpIndex("page")], wPages[i][words.w.SubexpIndex("page")]
@@ -1658,9 +1663,10 @@ func wtobFxMemberAt(v any, path string) any {
 	return v
 }
 
-// wtobWB36BodyPlaces are the members of a delivery read's answer and of the healthz read's that
-// hold a failed pass's text.
-var wtobWB36BodyPlaces = []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause"}
+// wtobWB36BodyPlaces are the members of a delivery read's answer, of the healthz read's and of a
+// live frame's snapshot body that hold a failed pass's text.
+var wtobWB36BodyPlaces = []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause",
+	"$.body.freshness.last_error", "$.body.measures.freshness.last_error"}
 
 // wtobWB36WindowPlaces are the table and column of each row a pass window wrote or found that holds
 // a failed pass's or a run's jobs listing's text.
@@ -2251,10 +2257,13 @@ var wtobWB40Callers = []string{"api", "proxy", "results", "rate_reading", "ci_ve
 	"merge_bot", "merge_window", "merge_group_cancel", "other"}
 
 // wtobWB40Families are the two series B counts and times its calls to GitHub in
-// (api/metrics_github.go:15-16,38-40 at B). A call's installation is the stand-in's installation,
-// whose token B registered, the stand-in App's JWT, app-<its client id> (idRefGitHubAppClientID),
-// or none; its resource is none, since the stand-in names no budget in X-RateLimit-Resource; and
-// its status class is one of githubrate's five.
+// (api/metrics_github.go:15-16,38-40 at B), and the count of its GitHub GraphQL queries that found
+// every connection of their lane in use, which B ccd91893 serves from start for its two lanes at 0
+// (envoy_dispatch_github_graphql_pool_waits_total{lane}, store/pool.go:967-976 and
+// cmd/dispatch/startup_services.go:234 at B ccd91893, f4e9cc8cca, #11195). A call's installation is
+// the stand-in's installation, whose token B registered, the stand-in App's JWT, app-<its client
+// id> (idRefGitHubAppClientID), or none; its resource is none, since the stand-in names no budget
+// in X-RateLimit-Resource; and its status class is one of githubrate's five.
 var wtobWB40Families = []wtobFxMetricFamily{
 	{name: "envoy_dispatch_github_requests_total", labels: map[string]func(string) bool{
 		"installation": wtobFxOneOf(strconv.FormatInt(idRefGitHubInstallationID, 10), "app-Iv1.idrefe2e", "none"),
@@ -2265,6 +2274,9 @@ var wtobWB40Families = []wtobFxMetricFamily{
 	{name: "envoy_dispatch_github_request_seconds", histogram: true, labels: map[string]func(string) bool{
 		"resource": wtobFxOneOf("none"),
 		"caller":   wtobFxOneOf(wtobWB40Callers...),
+	}},
+	{name: "envoy_dispatch_github_graphql_pool_waits_total", labels: map[string]func(string) bool{
+		"lane": wtobFxOneOf("targeted", "bulk"),
 	}},
 }
 
@@ -2384,7 +2396,9 @@ type wtobWB43Migration struct {
 
 // wtobWB43Migrations are the migrations of the merge bot's and the merge window's tables that B's
 // set holds and W's lacks, each with the commit that adds it. ee0fdefc9c's merge_bot_queue_actions
-// and merge_bot_foreign_dequeues are not listed, since 20065cea41 drops them.
+// and merge_bot_foreign_dequeues are not listed, since 20065cea41 drops them, nor its
+// merge_bot_person_order_journal, since 1c7439509c drops it
+// (20261221220100_merge_bot_drop_person_order_journal.up.sql:7 at B ccd91893).
 var wtobWB43Migrations = []wtobWB43Migration{
 	{"67d27b26a9", "20261207200400_merge_bot_groups.up.sql", []string{"merge_bot_groups", "merge_bot_judgements", "merge_bot_outcome_claims"}, nil},
 	{"67d27b26a9", "20261207200415_merge_bot_outcomes.up.sql", []string{"merge_bot_outcomes"}, nil},
@@ -2406,7 +2420,6 @@ var wtobWB43Migrations = []wtobWB43Migration{
 	{"5284aea0c3", "20261212234342_merge_bot_tree_claims.up.sql", []string{"merge_bot_tree_claims"}, nil},
 	{"8d66fe9856", "20261213070000_pull_request_window_checks_cause.up.sql", nil, []string{"pull_request_window_checks.version"}},
 	{"ee0fdefc9c", "20261213172823_design_gate_publications.up.sql", []string{"design_gate_publications"}, nil},
-	{"ee0fdefc9c", "20261213191810_merge_bot_person_order_journal.up.sql", []string{"merge_bot_person_order_journal"}, nil},
 	{"e58326e9d2", "20261215074101_merge_window_post_attempts_success_hold.up.sql", nil, []string{"merge_window_post_attempts.success_held_until"}},
 	{"550aa6cfa5", "20261217165231_design_gate_changes.up.sql", []string{"design_gate_changes"}, nil},
 	{"550aa6cfa5", "20261217165232_merge_window_events.up.sql",
@@ -2424,6 +2437,9 @@ var wtobWB43Migrations = []wtobWB43Migration{
 	{"6d9d8ebba9", "20261220151619_merge_bot_staging_left_log.up.sql", nil, []string{"merge_bot_staging_left.log"}},
 	{"9d2a3f77f6", "20261221010251_merge_bot_merges_refusals.up.sql", nil,
 		[]string{"merge_bot_merges.refused_kind", "merge_bot_merges.refused_at", "merge_bot_merges.failure_posted_at"}},
+	{"06895a7b63", "20261221220000_merge_bot_pull_request_claims.up.sql", []string{"merge_bot_pull_request_claims"}, nil},
+	{"629b2dfbb7", "20261222054128_merge_bot_runner_events.up.sql",
+		[]string{"merge_bot_runner_event_positions", "merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_bot_runner_event_failures"}, nil},
 }
 
 // wtobMigrationSet is one build's migrations of the tables of WB-43's and WB-49's families, by file
@@ -3005,9 +3021,12 @@ const wtobWB50Pattern = "/api/v1/asks/{id}/agreement"
 
 // wtobWB50Answer holds W's answer of PUT /api/v1/asks/{id}/agreement to exactly the router's 404:
 // its body (identifierWToBRouterNotFound), Content-Type application/json, the index Link, no Vary,
-// and no row, event, call or counter. B's side of the route is judged by the B-to-H comparison
-// and the inventory, not by this entry, so its answer, rows, calls and counters are taken out
-// whole. Anything else on W is an error naming it.
+// and no row, event, call or counter; anything else on W is an error naming it. B's side is held to
+// its agreement write (putAnswerAgreement, api/answer_agreements.go:60-66,69,185-210,257-275 at B
+// ccd91893): its answer is wtobWB50BAnswer's, its Vary WB-9d's two lines, a 200's window adds
+// exactly the one answer_agreements row of the ask and answer the request names and a 403's none,
+// and a broker token spends its one DPoP proof and introspection (wtobFxBrokerProof). Only those
+// are taken out of B's side; every other B row, call, counter and header stays compared.
 func wtobWB50Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodPut, wtobWB50Pattern) {
 		return nil
@@ -3040,57 +3059,94 @@ func wtobWB50Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return fmt.Errorf("WB-50: W's router 404 moved counter %s by %d", probe, n)
 		}
 	}
-	const source = "B's side of a route W has no route for"
-	for _, table := range slices.Sorted(maps.Keys(b.Tables)) {
-		take := identifierWToBTakeOut{Entry: "WB-50", Source: source, Side: 1, Table: table}
-		if _, wHas := w.Tables[table]; !wHas {
-			take.WholeTable = true
-		} else {
-			for _, row := range b.Tables[table] {
-				take.Rows = append(take.Rows, row.Key)
-			}
-		}
-		if take.WholeTable || len(take.Rows) > 0 {
-			out.TakeOuts = append(out.TakeOuts, take)
-		}
+	want, err := wtobWB50BAnswer(c)
+	if err != nil {
+		return fmt.Errorf("WB-50: %w", err)
 	}
-	for _, log := range slices.Sorted(maps.Keys(b.Calls)) {
-		if n := len(b.Calls[log]); n > 0 {
-			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: source, Side: 1, Log: log, Calls: wtobFxIndexes(n)})
+	switch rows := b.Tables["answer_agreements"]; {
+	case c.B.Status != http.StatusOK && len(rows) > 0:
+		return fmt.Errorf("WB-50: B's refusal changed answer_agreements row %s", rows[0].Key)
+	case c.B.Status == http.StatusOK:
+		added := wtobFxAdded(b, "answer_agreements")
+		if len(added) != 1 || len(rows) != 1 {
+			return fmt.Errorf("WB-50: B's window changed %d answer_agreements rows, where its agreement adds one", len(rows))
 		}
-	}
-	probes := map[string]int64{}
-	for probe, n := range b.Probes {
-		if n > 0 {
-			probes[probe] = n
+		image := wtobFxImage(added[0], "after")
+		mark, _ := want.(map[string]any)
+		if wtobFxText(image["ask_id"]) != wtobFxText(mark["ask_id"]) || wtobFxText(image["answer_event_id"]) != wtobFxText(mark["answer_event_id"]) {
+			return fmt.Errorf("WB-50: B's answer_agreements row marks ask %v answer %v, not the ask and answer the request names", image["ask_id"], image["answer_event_id"])
 		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: "B's agreement mark", Side: 1, Table: "answer_agreements", Rows: []string{added[0].Key}})
 	}
-	if len(probes) > 0 {
-		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-50", Source: source, Side: 1, Probes: probes})
+	if c.Request.Credential == credBrokerPerson {
+		if err := wtobFxBrokerProof("WB-50", c, b, out); err != nil {
+			return fmt.Errorf("WB-50: %w", err)
+		}
 	}
 	rule := wtobRule("WB-50")
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: c.B.Status}
-	rule.UnwrapBody = func(_, _ any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+	rule.UnwrapBody = func(_, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		got, _ := right.(map[string]any)
+		if mark, ok := want.(map[string]any); ok && got != nil {
+			at, err := time.Parse(time.RFC3339Nano, wtobFxText(got["agreed_at"]))
+			if err != nil || !c.B.Window.contains(at) {
+				return nil, nil, false, fmt.Errorf("WB-50 requires B's agreed_at inside B's window, got %s", wtobFxShownJSON(got["agreed_at"]))
+			}
+			mark = maps.Clone(mark)
+			mark["agreed_at"] = got["agreed_at"]
+			want = mark
+		}
+		if !jsonEqualExact(right, want) {
+			return nil, nil, false, fmt.Errorf("WB-50 requires B's answer to be %s", wtobFxShownJSON(want))
+		}
 		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-50"})
 		return nil, nil, true, nil
 	}
-	for _, header := range sortedMapKeys(map[string][]string(c.W.Header), map[string][]string(c.B.Header)) {
-		rule.HeaderChecks[header] = func(_ []string, _ bool, _ []string, _ bool, res *identifierComparisonResult) bool {
-			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "header:" + header, Kind: "compat", Source: "WB-50"})
-			return true
-		}
-	}
+	rule.HeaderChecks["Vary"] = wtobHeader("WB-50", "Vary", nil, wtobVaryLines)
 	out.Answer = append(out.Answer, rule)
 	return nil
 }
 
 func wtobWB50Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobFxIndexes is 0 to n-1, every call of a log of n.
-func wtobFxIndexes(n int) []int {
-	out := make([]int, n)
-	for i := range out {
-		out[i] = i
+// wtobWB50BAnswer is the answer B's agreement write gives the case's request, agreed_at aside: the
+// 200 mark of the ask and answer the body names, agreed, its through_token the request's maker
+// (agreementToken, api/answer_agreements.go:263-275 at B ccd91893) - a broker token's own session,
+// or a personal token's name beside the request's session parameter trimmed, which it leaves out
+// where that is empty - and a known audience of no event; or, where a broker token's session
+// parameter names another session, 403 ACTOR_SESSION_MISMATCH with WB-9a's text.
+func wtobWB50BAnswer(c *identifierWToBCase) (any, error) {
+	session, named := wtobFxQuery(c.Request, "session")
+	trimmed := strings.TrimSpace(session)
+	switch {
+	case c.B.Status == http.StatusForbidden && c.Request.Credential == credBrokerPerson && named && trimmed != c.Request.ProvedSession:
+		return wtobNormalJSON(map[string]any{"code": "ACTOR_SESSION_MISMATCH", "error": wtobSessionParamText})
+	case c.B.Status != http.StatusOK:
+		return nil, fmt.Errorf("B's answer is %d, where its agreement answers 200, or 403 ACTOR_SESSION_MISMATCH to a broker token naming another session", c.B.Status)
 	}
-	return out
+	var body struct {
+		AnswerEventID *json.Number `json:"answer_event_id"`
+		Agreed        *bool        `json:"agreed"`
+	}
+	if json.Unmarshal(c.Request.Body, &body) != nil || body.AnswerEventID == nil || body.Agreed == nil || !*body.Agreed {
+		return nil, errors.New("the request names no answer_event_id it agrees with, which the entry states no answer for")
+	}
+	ask, _ := wtobFxParam(c.Request, "id")
+	through := map[string]any{}
+	switch c.Request.Credential {
+	case credBrokerPerson:
+		through["session"] = c.Request.ProvedSession
+	case credPersonalPerson:
+		through["token_name"] = "idref-person"
+		if token, ok := wtobFxPresentedToken(c); ok {
+			through["token_name"] = token.Name
+		}
+		if trimmed != "" {
+			through["session"] = trimmed
+		}
+	default:
+		return nil, fmt.Errorf("B's agreement through a %s credential names a maker the entry does not state", c.Request.Credential)
+	}
+	return wtobNormalJSON(map[string]any{"ask_id": ask, "answer_event_id": *body.AnswerEventID, "agreed": true, "agreed_at": nil, "through_token": through,
+		"write_recipients": map[string]any{"known": true, "items": []any{}, "event_ids": []any{}}})
 }

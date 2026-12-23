@@ -13134,12 +13134,12 @@ func TestIdentifierReadTablesReachTheBuildersUncompared(t *testing.T) {
 }
 
 // identifierWindowToken is a personal token row as a snapshot read it: its id, owner, name, hash
-// (token_hash as Postgres writes a bytea, \x and hex) and scopes, and whether it is a read-only
-// token's, of agent_read_tokens.
+// (token_hash as Postgres writes a bytea, \x and hex), scopes and expires_at, "" where the build's
+// schema has no such column, and whether it is a read-only token's, of agent_read_tokens.
 type identifierWindowToken struct {
-	ID, Owner, Name, Hash string
-	Scopes                []string
-	ReadOnly              bool
+	ID, Owner, Name, Hash, ExpiresAt string
+	Scopes                           []string
+	ReadOnly                         bool
 }
 
 // identifierWindowTokensOf is each personal token row snapshot holds (identifierWindowToken).
@@ -13149,7 +13149,7 @@ func identifierWindowTokensOf(snapshot identifierEffectSnapshot) []identifierWin
 		for _, key := range slices.Sorted(maps.Keys(snapshot.Rows[table].Rows)) {
 			row := snapshot.Rows[table].Rows[key]
 			token := identifierWindowToken{ReadOnly: table == "agent_read_tokens"}
-			for column, into := range map[string]any{"id": &token.ID, "owner": &token.Owner, "name": &token.Name, "token_hash": &token.Hash, "scopes": &token.Scopes} {
+			for column, into := range map[string]any{"id": &token.ID, "owner": &token.Owner, "name": &token.Name, "token_hash": &token.Hash, "scopes": &token.Scopes, "expires_at": &token.ExpiresAt} {
 				_ = json.Unmarshal(row[column], into)
 			}
 			tokens = append(tokens, token)

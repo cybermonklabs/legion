@@ -70,6 +70,18 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-52", wtobV3TestWB52)
 	t.Run("WB-52-rewrite", wtobV3TestWB52Rewrite)
 	t.Run("WB-53", wtobV3TestWB53)
+	t.Run("WB-54", wtobV3TestWB54)
+	t.Run("WB-55", wtobV3TestWB55)
+	t.Run("WB-56", wtobV3TestWB56)
+	t.Run("WB-57", wtobV3TestWB57)
+	t.Run("WB-58", wtobV3TestWB58)
+	t.Run("WB-59", wtobV3TestWB59)
+	t.Run("WB-60", wtobV3TestWB60)
+	t.Run("WB-61", wtobV3TestWB61)
+	t.Run("WB-62", wtobV3TestWB62)
+	t.Run("WB-63", wtobV3TestWB63)
+	t.Run("WB-64", wtobV3TestWB64)
+	t.Run("WB-65", wtobV3TestWB65)
 }
 
 // wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
@@ -1247,6 +1259,50 @@ func wtobV3TestWB18(t *testing.T) {
 		wtobFxExpect(t, "an added row whose instance's process row the window deleted", false,
 			wtobFxEffects(compareWToB, build("added", 1, "server_processes registry: the launched process's row inserted"), wtobWB18Answer))
 	})
+	t.Run("server_process_version_forms", func(t *testing.T) {
+		// A process B ccd91893 launches registers its version forms in the statement that inserts its
+		// registry row (processes/processes.go:600 at B ccd91893), beside its keyword vectors.
+		const instance = "6b7c2f0e-2a51-4d7f-9a43-0c1b9d1e5f21"
+		const launched = "server_processes registry: the launched process's row inserted"
+		build := func(op string, forms int64, extra map[string]any, changes ...string) identifierWToBCase {
+			var rows []r4TableRow
+			for _, text := range changes {
+				rows = append(rows, wtobFxRow(text, "added", nil, map[string]any{"change": text}))
+			}
+			vectors := wtobFxRow("instance="+instance, "added", nil, map[string]any{"instance": instance, "keyword_spec_vectors": wtobFxNum(1)})
+			tables := func() map[string][]r4TableRow {
+				return map[string][]r4TableRow{identifierProcessChangesTable: rows, "server_process_keyword_spec_vectors": {vectors}}
+			}
+			image := map[string]any{"instance": instance, "version_forms": wtobFxNum(forms)}
+			maps.Copy(image, extra)
+			row := wtobFxRow("instance="+instance, op, nil, image)
+			if op == "deleted" {
+				row = wtobFxRow("instance="+instance, op, image, nil)
+			}
+			bTables := tables()
+			bTables["server_process_version_forms"] = []r4TableRow{row}
+			return identifierWToBCase{Mode: compareWToB, CaseID: "r4/roster/drain", Answer: "drain|v1",
+				W: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxLWin, tables(), nil, nil), nil),
+				B: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil)}
+		}
+		recorded := build("added", 2, nil, launched)
+		wtobFxExpect(t, "the launched process's row", true, wtobFxEffects(compareWToB, recorded, wtobWB18Answer))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB18Answer))
+		wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+		for name, tc := range map[string]struct {
+			c    identifierWToBCase
+			want string
+		}{
+			"another version forms": {build("added", 1, nil, launched), "server_process_version_forms: a row is not exactly instance and version_forms 2"},
+			"another column":        {build("added", 2, map[string]any{"rank_lock_order": wtobFxNum(1)}, launched), "a row is not exactly instance and version_forms 2"},
+			"no registry insert":    {build("added", 2, nil), `a row was added in a window whose registry changes hold no "server_processes registry: the launched process's row inserted"`},
+			"a deleted row with the launched process's insert": {build("deleted", 2, nil, launched), "server_processes registry: the stopped process's row deleted"},
+		} {
+			res := wtobFxEffects(compareWToB, tc.c, wtobWB18Answer)
+			wtobV3ExpectNamed(t, name, "compat rule", res)
+			wtobV3ExpectNamed(t, name, tc.want, res)
+		}
+	})
 	t.Run("artifact_version_counts", func(t *testing.T) {
 		const doc = "be0f6f2e-8141-4043-a6b2-0bc50dbae069"
 		build := func(artifact string, count int64, op string) identifierWToBCase {
@@ -1811,6 +1867,25 @@ func wtobV3TestWB36(t *testing.T) {
 		wtobFxExpect(t, name, false, wtobFxAnswers(compareWToB, read(w, bText), wtobWB36Answer))
 	}
 	wtobFxExpect(t, "W after 2 attempts", false, wtobFxAnswers(compareWToB, read(head+"page 1 (after 2 attempts): status 422: R4P10CAL1REPAIRSHRINKS", b), wtobWB36Answer))
+	// The live frame of the delivery read keeps the read's snapshot under body, beside the frame's
+	// own members, as census 22's r02-put-1 shard recorded r4/last-error/repair-shrinks's
+	// "repair-shrinks|copy|live timeline" answer.
+	live := func(wText, bText string) identifierWToBCase {
+		frame := func(text string) string {
+			raw, err := json.Marshal(map[string]any{"type": "snapshot", "seq": 3, "sub": "delivery", "revs": map[string]any{}, "changed_at": "2026-12-20T23:47:55Z",
+				"body": map[string]any{"freshness": map[string]any{"last_error": text}, "measures": map[string]any{"freshness": map[string]any{"last_error": text}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw)
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/last-error/repair-shrinks", Answer: "repair-shrinks|copy|live timeline",
+			W: wtobFxAnswer(http.MethodGet, http.StatusOK, frame(wText), nil, nil, nil), B: wtobFxAnswer(http.MethodGet, http.StatusOK, frame(bText), nil, nil, nil)}
+	}
+	wtobFxExpect(t, "the live frame", true, wtobFxAnswers(compareWToB, live(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the live frame in B-to-H", false, wtobFxAnswers(compareBToH, live(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the live frame with another page", false, wtobFxAnswers(compareWToB, live(w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"), wtobWB36Answer))
+	wtobFxExpect(t, "the live frame with another status", false, wtobFxAnswers(compareWToB, live(w, head+"list workflow runs (page 1): status 500: R4P10CAL1REPAIRSHRINKS"), wtobWB36Answer))
 	const (
 		mintW   = head + "page 1: mint installation token: GET http://github-stand-in/repos/acme/deploy/installation: status 422: UNLISTAA"
 		mintB   = head + "mint installation token for workflow runs (page 1): GET http://github-stand-in/repos/acme/deploy/installation: status 422: UNLISTAA"
@@ -1912,6 +1987,50 @@ func wtobV3TestWB36(t *testing.T) {
 	for _, stream := range []string{"repair-shrinks|error-log", "pass-log", "backfill-log|backfill/runs/deploy"} {
 		t.Run(stream, func(t *testing.T) { wtobV3TestWB36Lines(t, stream, w, b, head) })
 	}
+	t.Run("search-page", wtobV3TestWB36SearchPage)
+}
+
+// wtobV3TestWB36SearchPage holds WB-36's search-page wording (f4e9cc8cca) to the delivery
+// reconcile's last_error r4/last-error/search writes once GitHub answers its merged-pull-request
+// search 422: W's text with the attempts note, B's without it, at the read's body and at the
+// window's delivery_settings row.
+func wtobV3TestWB36SearchPage(t *testing.T) {
+	const head = "reconcile merged pull requests: search merged pull requests of acme/search in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
+	const tail = "status 422: R4LASTSEARCHAA"
+	const w, b = head + `page after "" (after 3 attempts): ` + tail, head + `page after "": ` + tail
+	read := func(wText, bText string) identifierWToBCase {
+		body := func(text string) string {
+			raw, err := json.Marshal(map[string]any{"last_error": text})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw)
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/last-error/search/ordinary", Answer: "search|copy|/api/v2/settings/delivery",
+			W: wtobFxAnswer(http.MethodGet, http.StatusOK, body(wText), nil, nil, nil), B: wtobFxAnswer(http.MethodGet, http.StatusOK, body(bText), nil, nil, nil)}
+	}
+	window := func(wText, bText string) identifierWToBCase {
+		row := func(text string) r4TableRow {
+			return wtobFxRow("singleton=true", "changed", map[string]any{"singleton": true, "last_error": nil}, map[string]any{"singleton": true, "last_error": text})
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/last-error/search/ordinary", Answer: "window:search|delivery reconcile",
+			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"delivery_settings": {row(wText)}}, nil, nil), nil),
+			B: wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"delivery_settings": {row(bText)}}, nil, nil), nil)}
+	}
+	wtobFxExpect(t, "the predicted read", true, wtobFxAnswers(compareWToB, read(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the predicted window row", true, wtobFxEffects(compareWToB, window(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "a cursor that is not empty", true, wtobFxAnswers(compareWToB,
+		read(head+`page after "Y3Vyc29y" (after 3 attempts): `+tail, head+`page after "Y3Vyc29y": `+tail), wtobWB36Answer))
+	wtobFxExpect(t, "the read in B-to-H", false, wtobFxAnswers(compareBToH, read(w, b), wtobWB36Answer))
+	wtobFxExpect(t, "the read with no rule", false, wtobFxAnswers(compareWToB, read(w, b)))
+	wtobFxExpect(t, "the window row with no rule", false, wtobFxEffects(compareWToB, window(w, b)))
+	wtobFxExpect(t, "another cursor", false, wtobFxAnswers(compareWToB, read(w, head+`page after "Y3Vyc29y": `+tail), wtobWB36Answer))
+	wtobFxExpect(t, "another count on W", false, wtobFxAnswers(compareWToB, read(head+`page after "" (after 2 attempts): `+tail, b), wtobWB36Answer))
+	wtobFxExpect(t, "the note on B", false, wtobFxAnswers(compareWToB, read(w, w), wtobWB36Answer))
+	wtobFxExpect(t, "B's words on W", false, wtobFxAnswers(compareWToB, read(b, b+"; "+b), wtobWB36Answer))
+	wtobFxExpect(t, "another error after it", false, wtobFxAnswers(compareWToB, read(w, head+`page after "": status 500: R4LASTSEARCHAA`), wtobWB36Answer))
+	wtobV3ExpectNamed(t, "two pages where W has one", `B's text names 2 failed pages in B's words`,
+		wtobFxAnswers(compareWToB, read(w, head+`page after "": page after "": `+tail), wtobWB36Answer))
 }
 
 // wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the
@@ -2202,6 +2321,30 @@ func wtobV3TestWB40(t *testing.T) {
 	wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, b(func(s map[string]any) {
 		s[`envoy_dispatch_github_graphql_points_total{installation="app-Iv1.idrefe2e",caller="api"}`] = "0"
 	}), wtobWB40Observation))
+	t.Run("graphql-pool-waits", func(t *testing.T) {
+		// B ccd91893 serves its two lanes' waits at 0 from start (store/pool.go:967-976 at B
+		// ccd91893): predicted for every r4/outputs scrape, beside the recorded call series.
+		const waits = "envoy_dispatch_github_graphql_pool_waits_total"
+		lanes := map[string]any{waits + `{lane="targeted"}`: "0", waits + `{lane="bulk"}`: "0"}
+		withLanes := func(edit func(series map[string]any)) identifierWToBObservationCase {
+			series := wtobV3Series(recordedB, lanes)
+			edit(series)
+			return wtobV3Scrape(wtobV3ScrapeCommon, series)
+		}
+		keep := func(map[string]any) {}
+		wtobFxExpect(t, "both lanes at 0 beside the recorded calls", true, wtobFxR4(compareWToB, withLanes(keep), wtobWB40Observation))
+		wtobFxExpect(t, "a lane that waited", true, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="bulk"}`] = "3" }), wtobWB40Observation))
+		wtobFxExpect(t, "the lanes in B-to-H", false, wtobFxR4(compareBToH, withLanes(keep), wtobWB40Observation))
+		wtobFxExpect(t, "the lanes with no rule", false, wtobFxR4(compareWToB, withLanes(keep), noRule))
+		wtobV3ExpectNamed(t, "the lanes on W", "W's scrape holds",
+			wtobFxR4(compareWToB, wtobV3Scrape(wtobV3Series(wtobV3ScrapeCommon, lanes), wtobV3Series(recordedB, lanes)), wtobWB40Observation))
+		wtobV3ExpectNamed(t, "another lane", `names lane "slow"`, wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="slow"}`] = "0" }), wtobWB40Observation))
+		wtobV3ExpectNamed(t, "another label", "has the labels", wtobFxR4(compareWToB, withLanes(func(s map[string]any) {
+			s[waits+`{lane="bulk",installation="1"}`] = "0"
+		}), wtobWB40Observation))
+		wtobV3ExpectNamed(t, "a value that is no integer", "where the entry permits only a non-negative integer",
+			wtobFxR4(compareWToB, withLanes(func(s map[string]any) { s[waits+`{lane="targeted"}`] = "0.5" }), wtobWB40Observation))
+	})
 }
 
 func wtobV3TestWB41(t *testing.T) {
@@ -2649,6 +2792,21 @@ func wtobV3TestWB43(t *testing.T) {
 	if _, err := wtobWB43Judge(compareWToB, w, noRefusedAt); err == nil || !strings.Contains(err.Error(), "WB-43: 9d2a3f77f6's migration "+refusals+" adds no column merge_bot_merges.refused_at") {
 		t.Fatalf("B's set whose %s lacks merge_bot_merges.refused_at must fail naming 9d2a3f77f6, got %v", refusals, err)
 	}
+	noClaims := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
+	delete(noClaims.Migrations, "20261221220000_merge_bot_pull_request_claims.up.sql")
+	if _, err := wtobWB43Judge(compareWToB, w, noClaims); err == nil || !strings.Contains(err.Error(), "06895a7b63's migration 20261221220000_merge_bot_pull_request_claims.up.sql is not in B's set less W's") {
+		t.Fatalf("B's set without the claims' migration must fail naming 06895a7b63, got %v", err)
+	}
+	const runner = "20261222054128_merge_bot_runner_events.up.sql"
+	threeRunnerTables := b.with(runner, wtobMigrationStatements{Creates: []string{"merge_bot_runner_event_positions", "merge_bot_runner_events", "merge_bot_runner_events_parked"}})
+	if _, err := wtobWB43Judge(compareWToB, w, threeRunnerTables); err == nil || !strings.Contains(err.Error(), "WB-43: 629b2dfbb7's migration "+runner+" creates no table merge_bot_runner_event_failures") {
+		t.Fatalf("B's set whose %s lacks merge_bot_runner_event_failures must fail naming 629b2dfbb7, got %v", runner, err)
+	}
+	journalKept := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
+	delete(journalKept.Migrations, "20261221220100_merge_bot_drop_person_order_journal.up.sql")
+	if unexplained, err := wtobWB43Judge(compareWToB, w, journalKept); err != nil || !slices.Equal(unexplained, []string{"merge_bot_person_order_journal"}) {
+		t.Fatalf("B's set that keeps merge_bot_person_order_journal must name it unexplained, since 1c7439509c drops it, got %v %v", unexplained, err)
+	}
 	records := wtobWB43Records([]string{"merge_bot_groups", "merge_window_post_attempts", "merge_bot_staging_left"})
 	if len(records) != 2 || records[0].Path != "table:merge_bot_groups" || !strings.HasPrefix(records[0].Source, "WB-43: W's schema lacks the table (67d27b26a9") ||
 		records[1].Path != "table:merge_bot_staging_left" {
@@ -2802,16 +2960,23 @@ func wtobV3TestWB44(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB50 holds the agreement write W has no route for to W's router 404, as the pairing
-// census's r02-put-1 shard recorded refusal-build's r02-put-api-v1-asks-id-agreement-q-session-*
-// (run 20261221T110313Z-eff2cf14f2d7-5fd8): W's exact 404 with no row, event or call passes beside
-// any B answer and its effects, which this entry does not judge.
+// wtobV3TestWB50 holds the agreement write W has no route for to W's router 404 beside B's
+// agreement write, as the pairing census's r02-put-1 shard recorded refusal-build's
+// r02-put-api-v1-asks-id-agreement-q-session-* (run 20261221T110313Z-eff2cf14f2d7-5fd8): B's 200
+// mark or its 403 to a broker token naming another session, its two Vary lines, its one mark row
+// and the broker token's one proof and introspection pass; anything else on either side fails.
 func wtobV3TestWB50(t *testing.T) {
-	const path = "/api/v1/asks/325fdf3b-2f82-4893-b9ee-5ca20842c94e/agreement"
-	sent := &identifierSentRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, Credential: credBrokerPerson}
+	const ask = "325fdf3b-2f82-4893-b9ee-5ca20842c94e"
+	const path = "/api/v1/asks/" + ask + "/agreement"
+	const body = `{"answer_event_id":37,"agreed":true}`
 	routerBody := `{"code":"NOT_FOUND","error":"no route for PUT ` + path + `","hint":"GET /api/v1 lists every route"}` + "\n"
 	routerHeader := func() http.Header {
 		return http.Header{"Content-Type": {"application/json"}, "Link": {wtobLinkV1Index}}
+	}
+	bHeader := func(vary ...string) http.Header {
+		h := routerHeader()
+		h["Vary"] = vary
+		return h
 	}
 	// Both stacks capture the same call logs, so W's holds the broker's introspection log with no
 	// call, as the census recorded it.
@@ -2824,45 +2989,78 @@ func wtobV3TestWB50(t *testing.T) {
 		}
 		return wtobFxDelta(wtobFxLWin, tables, calls, nil)
 	}
-	bDelta := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{
-		"answer_agreements": {wtobFxRow("login=alice,ask_id=a-1", "added", nil, map[string]any{"login": "alice", "ask_id": "a-1", "answer_event_id": wtobFxNum(37)})},
-		"dpop_proofs":       {wtobFxRow("jti=j-1", "added", nil, map[string]any{"jti": "j-1"})},
-	}, map[string][]map[string]any{"broker-introspection": {{"escaped_path": "/v1/oauth/introspect"}}}, nil)
-	build := func(wStatus int, wBody string, wHeader http.Header, w *identifierRequestEffectDelta, bStatus int, bBody string) identifierWToBCase {
-		return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/refusal-build/r02-put-api-v1-asks-id-agreement-q-session-broker-own-session/crlf", Answer: "answer",
-			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, Credential: credBrokerPerson},
-			W:       wtobFxAnswer(http.MethodPut, wStatus, wBody, wHeader, w, sent),
-			B:       wtobFxAnswer(http.MethodPut, bStatus, bBody, http.Header{"Content-Type": {"application/json"}, "Vary": {"Accept-Encoding", "Dispatch-Trees"}}, bDelta, sent)}
+	mark := func(askID string, event int64) r4TableRow {
+		return wtobFxRow(fmt.Sprintf("login=alice,answer_event_id=%d", event), "added", nil, map[string]any{"login": "alice", "ask_id": askID, "answer_event_id": wtobFxNum(event)})
 	}
-	agreed := `{"ask_id":"325fdf3b-2f82-4893-b9ee-5ca20842c94e","answer_event_id":37,"agreed":true,"agreed_at":"2026-12-21T11:38:47.209991Z",` +
-		`"through_token":{"session":"0195d1a0-3242-7000-8000-00000000e2e2"},"write_recipients":{"known":true,"items":[],"event_ids":[]}}` + "\n"
+	introspection := map[string]any{"escaped_path": "/v1/oauth/introspect"}
+	bDelta := func(marks []r4TableRow, calls map[string][]map[string]any) *identifierRequestEffectDelta {
+		if calls == nil {
+			calls = map[string][]map[string]any{"broker-introspection": {introspection}}
+		}
+		return wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"answer_agreements": marks,
+			"dpop_proofs": {wtobFxRow("jti=j-1", "added", nil, map[string]any{"jti": "j-1", "htu": "http://127.0.0.1:8080" + path})}}, calls, nil)
+	}
+	build := func(query string, wStatus int, wBody string, wHeader http.Header, w *identifierRequestEffectDelta, bStatus int, bBody string, bHeader http.Header, b *identifierRequestEffectDelta) identifierWToBCase {
+		sent := &identifierSentRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/refusal-build/r02-put-api-v1-asks-id-agreement-q-session-broker-own-session/crlf", Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: wtobWB50Pattern, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson, ProvedSession: idRefBrokerSession},
+			W:       wtobFxAnswer(http.MethodPut, wStatus, wBody, wHeader, w, sent),
+			B:       wtobFxAnswer(http.MethodPut, bStatus, bBody, bHeader, b, sent)}
+	}
+	inWindow := wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)
+	agreed := func(session, agreedAt, extra string) string {
+		return `{"ask_id":"` + ask + `","answer_event_id":37,"agreed":true,"agreed_at":"` + agreedAt + `","through_token":{"session":"` + session + `"},` +
+			`"write_recipients":{"known":true,"items":[],"event_ids":[]}` + extra + `}` + "\n"
+	}
 	mismatch := `{"code":"ACTOR_SESSION_MISMATCH","error":"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session"}` + "\n"
-	recorded := build(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusOK, agreed)
+	const own, other = "session=" + idRefBrokerSession, "session=ses-other"
+	vary := bHeader("Accept-Encoding", "Dispatch-Trees")
+	marks := []r4TableRow{mark(ask, 37)}
+	mine := agreed(idRefBrokerSession, inWindow, "")
+	recorded := build(own, http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusOK, mine, vary, bDelta(marks, nil))
 	wtobFxExpect(t, "W's router 404 beside B's agreement", true, wtobFxAnswers(compareWToB, recorded, wtobWB50Answer))
 	wtobFxExpect(t, "W's router 404 beside B's session refusal", true,
-		wtobFxAnswers(compareWToB, build(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusForbidden, mismatch), wtobWB50Answer))
+		wtobFxAnswers(compareWToB, build(other, http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), http.StatusForbidden, mismatch, vary, bDelta(nil, nil)), wtobWB50Answer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB50Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 	withVary := routerHeader()
 	withVary.Set("Vary", "Accept-Encoding")
 	withoutLink := routerHeader()
 	withoutLink.Del("Link")
+	bSide := func(wStatus int, wBody string, wHeader http.Header, w *identifierRequestEffectDelta) identifierWToBCase {
+		return build(own, wStatus, wBody, wHeader, w, http.StatusOK, mine, vary, bDelta(marks, nil))
+	}
+	wSide := func(query string, bStatus int, bBody string, bHeader http.Header, b *identifierRequestEffectDelta) identifierWToBCase {
+		return build(query, http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, nil), bStatus, bBody, bHeader, b)
+	}
 	for name, tc := range map[string]struct {
 		c    identifierWToBCase
 		want string
 	}{
-		"W answering other than the router's 404": {build(http.StatusForbidden, mismatch, routerHeader(), wDelta(nil, nil), http.StatusOK, agreed), "not the router's 404"},
-		"W's 404 naming another route":            {build(http.StatusNotFound, strings.Replace(routerBody, "/agreement", "/agreements", 1), routerHeader(), wDelta(nil, nil), http.StatusOK, agreed), "not the router's 404"},
-		"W's 404 with Vary":                       {build(http.StatusNotFound, routerBody, withVary, wDelta(nil, nil), http.StatusOK, agreed), "carries Vary"},
-		"W's 404 without the index Link":          {build(http.StatusNotFound, routerBody, withoutLink, wDelta(nil, nil), http.StatusOK, agreed), "not the index's"},
-		"a row on W": {build(http.StatusNotFound, routerBody, routerHeader(), wDelta(map[string][]r4TableRow{
-			"answer_agreements": {wtobFxRow("login=alice,ask_id=a-1", "added", nil, map[string]any{"login": "alice"})}}, nil), http.StatusOK, agreed), "W's router 404 changed answer_agreements row"},
-		"a call on W": {build(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, map[string][]map[string]any{"broker-introspection": {{"escaped_path": "/v1/oauth/introspect"}}}), http.StatusOK, agreed),
+		"W answering other than the router's 404": {bSide(http.StatusForbidden, mismatch, routerHeader(), wDelta(nil, nil)), "not the router's 404"},
+		"W's 404 naming another route":            {bSide(http.StatusNotFound, strings.Replace(routerBody, "/agreement", "/agreements", 1), routerHeader(), wDelta(nil, nil)), "not the router's 404"},
+		"W's 404 with Vary":                       {bSide(http.StatusNotFound, routerBody, withVary, wDelta(nil, nil)), "carries Vary"},
+		"W's 404 without the index Link":          {bSide(http.StatusNotFound, routerBody, withoutLink, wDelta(nil, nil)), "not the index's"},
+		"a row on W": {bSide(http.StatusNotFound, routerBody, routerHeader(), wDelta(map[string][]r4TableRow{
+			"answer_agreements": {wtobFxRow("login=alice,ask_id=a-1", "added", nil, map[string]any{"login": "alice"})}}, nil)), "W's router 404 changed answer_agreements row"},
+		"a call on W": {bSide(http.StatusNotFound, routerBody, routerHeader(), wDelta(nil, map[string][]map[string]any{"broker-introspection": {introspection}})),
 			"W's router 404 made 1 broker-introspection calls"},
+		"B's 500":                         {wSide(own, http.StatusInternalServerError, `{"code":"INTERNAL"}`+"\n", vary, bDelta(marks, nil)), "where its agreement answers 200"},
+		"another member on B":             {wSide(own, http.StatusOK, agreed(idRefBrokerSession, inWindow, `,"extra":1`), vary, bDelta(marks, nil)), "WB-50 requires B's answer to be"},
+		"another maker":                   {wSide(own, http.StatusOK, agreed("ses-other", inWindow, ""), vary, bDelta(marks, nil)), "WB-50 requires B's answer to be"},
+		"an agreed_at outside B's window": {wSide(own, http.StatusOK, agreed(idRefBrokerSession, wtobFxStart.Format(time.RFC3339Nano), ""), vary, bDelta(marks, nil)), "agreed_at inside B's window"},
+		"a second mark":                   {wSide(own, http.StatusOK, mine, vary, bDelta(append(slices.Clone(marks), mark(ask, 38)), nil)), "changed 2 answer_agreements rows"},
+		"a mark of another ask":           {wSide(own, http.StatusOK, mine, vary, bDelta([]r4TableRow{mark("a-2", 37)}, nil)), "not the ask and answer the request names"},
+		"a refusal with a mark":           {wSide(other, http.StatusForbidden, mismatch, vary, bDelta(marks, nil)), "B's refusal changed answer_agreements row"},
+		"another Vary on B":               {wSide(own, http.StatusOK, mine, bHeader("Accept-Encoding"), bDelta(marks, nil)), "compat rule WB-50 header:Vary"},
+		"a second introspection": {wSide(own, http.StatusOK, mine, vary, bDelta(marks, map[string][]map[string]any{"broker-introspection": {introspection, introspection}})),
+			"B made 2 broker token introspections"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB50Answer))
 	}
-	other := build(http.StatusNotFound, strings.Replace(routerBody, "/agreement", "/answers", 1), routerHeader(), wDelta(nil, nil), http.StatusOK, agreed)
-	other.Request.Pattern, other.Request.Path = "/api/v1/asks/{id}/answers", strings.Replace(path, "/agreement", "/answers", 1)
-	wtobFxExpect(t, "another route", false, wtobFxAnswers(compareWToB, other, wtobWB50Answer))
+	published := wSide(own, http.StatusOK, mine, vary, bDelta(marks, map[string][]map[string]any{"broker-introspection": {introspection}, "nats": {{"subject": "notifications.dispatch.ask"}}}))
+	wtobFxExpect(t, "a publish on B", false, wtobFxAnswers(compareWToB, published, wtobWB50Answer))
+	another := recorded
+	another.Request.Pattern, another.Request.Path = "/api/v1/asks/{id}/answers", strings.Replace(path, "/agreement", "/answers", 1)
+	wtobFxExpect(t, "another route", false, wtobFxAnswers(compareWToB, another, wtobWB50Answer))
 }

@@ -2227,11 +2227,14 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 	acceptance := wtobTestUnkeyed(http.MethodPut, stepPattern, stepPath).with(func(r *wtobTestRequest) {
 		r.cred, r.body = credPersonalPerson, `{`+facts+`,"actor":{"kind":"session","id":"ses-a"}}`
 	})
+	// recorded is the audience of B's accepted step write: known, no item, and the id of the
+	// step.recorded event the write appends (WB-59), which the case predicts.
+	const recorded = `{"known":true,"items":[],"event_ids":[41]}`
 	record := func(endCommit string) string {
 		return `{"plan_document":null,"id":"` + runID + `","issue":"` + key + `","task":"default","step":4,"kind":"step","role":"acceptance","type":"","agent":"","session":"",` +
 			`"model":"","set_model":"","answers":null,"profile":null,"generation":1,"attempt":1,"started_at":null,"ended_at":"2026-01-02T03:04:05Z",` +
 			`"result":"passed","returned_to":null,"report":null,"rating":null,"rating_reason":null,"experiment":null,"variant":null,` +
-			`"start_commit":null,"end_commit":` + endCommit + `,"fix_check":null,"repo":"acme/widgets","pull_request":12,"write_recipients":` + wtobTestKnownEmpty + `}` + "\n"
+			`"start_commit":null,"end_commit":` + endCommit + `,"fix_check":null,"repo":"acme/widgets","pull_request":12,"write_recipients":` + recorded + `}` + "\n"
 	}
 	// planDocument is record with its plan_document, WB-38's member, written as value, or gone
 	// where value is empty.
@@ -2251,12 +2254,14 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 		return wtobTestRun{kind: "step", id: runID, issue: key, made: made, maker: person, attrs: attrs(),
 			written: []string{"issue", "project", "task", "step", "kind", "role", "generation", "result", "ended_at", "repo", "pull_request"}}
 	}
-	// accepted is the case of a write B accepts: its window holds run's rows and, as the step routes
-	// append no event, the case predicts a known audience of no event.
+	// accepted is the case of a write B accepts: its window holds run's rows and the step.recorded
+	// event the write appends (commitRecordWrite, api/steps.go:437,449-466 at B ccd91893), which the
+	// case predicts.
 	accepted := func(r wtobTestRequest, w identifierObservedAnswer, body string, lines []string, run wtobTestRun) identifierWToBCase {
 		b := wtobTestAnswer(1, http.StatusOK, body, wtobTestHeaders("Vary", lines))
 		w.RequestEffects, b.RequestEffects = wtobTestDelta(0, nil, nil), wtobTestRunDelta(run)
-		return wtobTestCase(r, w, b, identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictNoEvent()}})
+		b.RequestEffects.Tables["events"] = []r4TableRow{wtobTestEvent(41, "step.recorded", nil)}
+		return wtobTestCase(r, w, b, identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("step.recorded"))}})
 	}
 	wRefusal := func(status int, body string) identifierObservedAnswer {
 		return wtobTestAnswer(0, status, body, wtobTestHeaders("Vary", vary))
@@ -2295,6 +2300,7 @@ func TestIdentifierWToBListV3StepWriters(t *testing.T) {
 			})), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestRefused},
 			{"plan-document-named", accepted(acceptance, wRefusal(403, daemonOnly), planDocument(record("null"), namedPlan), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
 			{"plan-document-absent", accepted(acceptance, wRefusal(403, daemonOnly), planDocument(record("null"), ""), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
+			{"record-naming-no-event", accepted(acceptance, wRefusal(403, daemonOnly), strings.Replace(record("null"), recorded, wtobTestKnownEmpty, 1), vary, madeRun()), wtobShapeRefusedWrite, wtobWB30Answer, wtobTestFails},
 		})
 
 		t.Run("plan-document-fails-by-name", func(t *testing.T) {
