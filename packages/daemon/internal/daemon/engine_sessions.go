@@ -107,6 +107,31 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	})
 }
 
+func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim, state, cause string) error {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return nil
+	}
+	var attempt record.SessionAttempt
+	var found bool
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
+		return err
+	}); err != nil || !found {
+		return err
+	}
+	if attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
+		return nil
+	}
+	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {
+		return err
+	}
+	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := record.FinishSessionAttempt(ctx, tx, attempt.ID, attempt.LaunchGeneration, state, cause, w.clockNow())
+		return err
+	})
+}
+
 func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt record.SessionAttempt, state, cause string, eventKey ...string) error {
 	writer, ok := w.dispatch.(engineSessionFactWriter)
 	if !ok {

@@ -70,10 +70,13 @@ func ReadSessionAttempt(ctx context.Context, tx pgx.Tx, id string) (SessionAttem
 	return readSessionAttempt(tx.QueryRow(ctx, `select `+sessionAttemptColumns+` from session_attempts where attempt_id = $1`, id))
 }
 
+// StartSessionAttempt may move an unreceipted launch to a newer supervisor generation
+// without changing the attempt or its reserved session. Receipt checks still require an exact generation.
 func StartSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'starting',
 		launch_generation = $2, session_id = $3 where attempt_id = $1 and
-		(state = 'wanted' or (state = 'starting' and launch_generation = $2 and session_id = $3))
+		(state = 'wanted' or (state = 'starting' and receipt_at is null
+		  and launch_generation <= $2 and session_id = $3))
 		returning `+sessionAttemptColumns, id, generation, session))
 }
 
@@ -84,7 +87,7 @@ func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uin
 		returning `+sessionAttemptColumns, id, generation, session, at))
 }
 
-func FinishSessionAttempt(ctx context.Context, tx pgx.Tx, id, state, cause string, at time.Time) (SessionAttempt, bool, error) {
-	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = $2, cause = $3, ended_at = $4
-		where attempt_id = $1 and `+liveSessionAttempt+` returning `+sessionAttemptColumns, id, state, cause, at))
+func FinishSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, state, cause string, at time.Time) (SessionAttempt, bool, error) {
+	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = $3, cause = $4, ended_at = $5
+		where attempt_id = $1 and launch_generation = $2 and `+liveSessionAttempt+` returning `+sessionAttemptColumns, id, generation, state, cause, at))
 }

@@ -434,6 +434,9 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
 // one it holds to: a start that fails and backs off holds back none of the rows behind it.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil || owns {
+		return err
+	}
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}

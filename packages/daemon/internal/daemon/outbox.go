@@ -4785,6 +4785,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
+	if payload.Op == "start" && payload.Role != claim.RoleArchitect {
+		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+			return err
+		}
+	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
