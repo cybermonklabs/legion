@@ -394,7 +394,8 @@ structure Boundary where
 /-- An admitted architect is owed only if no current attempt is doing or
     starting its job. A running row does not create another start debt. -/
 def ArchitectOwed (s : RuleRunner.State) (key : EscalationKey) : Prop :=
-  (fleet s).admission.wanted key ∧ ¬ LiveOrReplacing (world s) key
+  (fleet s).admission.wanted key ∧ ¬ LiveOrReplacing (world s) key ∧
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key
 
 def OfferedStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) (key : EscalationKey) : Prop :=
   ArchitectOwed (r.state n) key ∧ (fleet (r.state n)).startsOpen ∧
@@ -406,8 +407,8 @@ def OfferedStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) (ke
 def WorkerOwed (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : Prop :=
   (timed s).current key ∧ (fleet s).hasAdmittedSlot key ∧
     (world s).daemon.attempts id = none ∧
-    ∃ req work, (world s).dispatch.work key.issue req = some work ∧
-      req.runEpoch = key.epoch ∧ work.worker = id
+    RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∧
+    RuleRunner.currentWorkerAuthorization s.native.drain s.fleet key id
 
 def StartWritten {rules : Rules} (r : Runner rules) (n : Nat) (id : SessionId) (ticket : StartClock) : Prop :=
   (timed (r.state n)).starts id = none ∧ (timed (r.state (n + 1))).starts id = some ticket ∧
@@ -418,8 +419,8 @@ def SubmittedStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) (
   StartWritten r n id ticket ∧
   (ticket.role = .architect ∧ OfferedStart r b n ticket.key ∨
    ticket.role = .worker ∧ (fleet (r.state n)).hasAdmittedSlot ticket.key ∧
-     ∃ req work, (world (r.state n)).dispatch.work ticket.key.issue req = some work ∧
-       req.runEpoch = ticket.key.epoch ∧ work.worker = id)
+     RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) ticket.key ∧
+     RuleRunner.currentWorkerAuthorization (r.state n).native.drain (timed (r.state n)) ticket.key id)
 
 def StartNoLongerOwed {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (id : SessionId) (key : EscalationKey) : Prop :=
@@ -533,7 +534,9 @@ def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key id, WorkerOwed (r.state n) key id → (fleet (r.state n)).startsOpen →
     JointLaunchAvailability r b (.worker key id) →
     ∃ m ≥ n, (∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r b m id ticket) ∨
-      IssueReplaced r m key ∨ b.cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id)) ∧
+      IssueReplaced r m key ∨ b.cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id) ∨
+      (∃ x y, (world (r.state n)).dispatch.issues key.issue = some x ∧
+        (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch)) ∧
   (∀ n id ticket, SubmittedStart r b n id ticket → JointLaunchAvailability r b (.send id ticket) →
     ((∃ m > n, StartDisposition r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket)) ∧
     ((∃ m > n, StartSettled r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket))) ∧
@@ -542,7 +545,8 @@ def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     (∃ cause, (fleet (r.state (n + 1))).engine.failures id = some cause) →
     (world (r.state n)).daemon.attempts id = some ⟨key, .architect, .pending⟩ →
     ((fleet (r.state (n + 1))).admission.wanted key →
-      ArchitectOwed (r.state (n + 1)) key ∧ key ∉ (world (r.state (n + 1))).daemon.exhausted ∧
+      (RuleRunner.nativeDeciderOwns (r.state (n + 1)).native.drain (timed (r.state (n + 1))) key →
+        ArchitectOwed (r.state (n + 1)) key) ∧ key ∉ (world (r.state (n + 1))).daemon.exhausted ∧
       ∃ retry, (fleet (r.state (n + 1))).engine.retries key = some retry ∧
         retry.nextAt ≤ (timed (r.state n)).now + (timed (r.state n)).backoffCap)) ∧
   (∀ n id ticket, (timed (r.state n)).pending id ticket → (timed (r.state n)).sent id = some () →
@@ -2227,7 +2231,7 @@ def SingleFault (m : Rules) : Prop :=
   ExactlyOne [m.fleet ≠ Original.fleet, m.merge ≠ Original.merge, m.mode ≠ Original.mode,
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
     m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
-    m.dropsCrashedReady ≠ Original.dropsCrashedReady]
+    m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧

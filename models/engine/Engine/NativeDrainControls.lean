@@ -319,7 +319,8 @@ theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
   have p3 := liftCapture (s := eligible) reserve rfl rfl trivial ⟨trivial, trivial⟩ reserveCapture
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
   have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial
-    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl⟩ intentCapture
+    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl,
+      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ intentCapture
   have sending : Rules.permitsNativeFleet {} pending (.send 3) grantSent := by
     refine ⟨trivial, trivial, ?_⟩
     intro a known
@@ -674,7 +675,17 @@ the native decider no longer owns its start. -/
 theorem nativeAuthoringRejectsA1 (merge : OpaqueMerge.State) (t : State) :
     ¬ Step {} (handoverReplied merge) .daemon (.fleet (.start grantKey 3)) t := by
   intro impossible
-  cases impossible <;> simp_all [Rules.permitsNativeFleet, handoverReplied]
+  have wrongMode : ¬ nativeDeciderOwns (handoverReplied merge).native.drain (handoverReplied merge).fleet grantKey := by
+    rintro ⟨row, found, _, stepless, _⟩
+    have exactRow : a1Working = row := Option.some.inj found
+    subst row
+    cases stepless
+  cases impossible <;>
+    (obtain ⟨next, guard⟩ : ∃ next, ({} : Rules).permitsNativeFleet (handoverReplied merge)
+        (.start grantKey 3) next := ⟨_, by assumption⟩
+     rcases guard.2.2.2 with owner | fault
+     · exact wrongMode owner
+     · cases fault)
 
 /-- The old authoring rule creates an actual pending ticket after A2 hands the
 same held reservation to A1; the send guard is too late to prevent this write. -/
@@ -683,13 +694,14 @@ theorem oldAuthoringWritesA1Ticket (merge : OpaqueMerge.State) :
     ∃ t, Step {} (handoverBefore merge) .dispatch (.drain (.fence 0 .a1)) (handoverFenced merge) ∧
       Step {} (handoverFenced merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (handoverSwitched merge) ∧
       Step {} (handoverSwitched merge) .dispatch (.fleet grantEdge) s ∧
-      Step {} s .daemon (.fleet (.start grantKey 3)) t ∧
+      Step { authorsForeignStart := true } s .daemon (.fleet (.start grantKey 3)) t ∧
       s.fleet.fleet.hasAdmittedSlot grantKey ∧
       (NativeDrain.world s.fleet).dispatch.issues 0 = some a1Working ∧
       t.fleet.pending 3 grantTicket := by
   exact ⟨_, handoverFences merge, handoverSwitches merge, handoverReplies merge,
-    liftCapture (a1TimedAuthoring merge) rfl rfl trivial
-      ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl⟩ (a1AuthoringCapture merge),
+    .fleet (handoverReplied merge) (.native (a1TimedAuthoring merge)) (by intro i impossible; cases impossible)
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inr rfl⟩
+      (a1AuthoringCapture merge),
     ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, rfl, rfl, rfl, rfl⟩
 
 #print axioms nativeAuthoringRejectsA1
