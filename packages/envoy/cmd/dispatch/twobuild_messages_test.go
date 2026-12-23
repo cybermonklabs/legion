@@ -165,6 +165,7 @@ type pullRequestFake struct {
 	done      map[int][]handling
 	abandoned map[int]int
 	gate      *pullRequestGate
+	changed   chan struct{}
 }
 
 // pullRequestGate affects only the stopping build and only pull requests in this hand-over.
@@ -191,6 +192,21 @@ func (f *pullRequestFake) holdCommits(t *testing.T, build string, numbers []int)
 	release := sync.OnceFunc(func() { close(gate.released) })
 	t.Cleanup(release)
 	return gate.ready, release
+}
+
+func (f *pullRequestFake) handledCount(numbers []int) (int, <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.changed == nil {
+		f.changed = make(chan struct{})
+	}
+	count := 0
+	for _, number := range numbers {
+		if len(f.done[number]) != 0 {
+			count++
+		}
+	}
+	return count, f.changed
 }
 
 // handling is one done handling of a pull request: the build whose server answered it, and when.
@@ -242,6 +258,10 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 				}
 			}
 			f.done[number] = append(f.done[number], handling{build: build, at: time.Now()})
+			if f.changed != nil {
+				close(f.changed)
+				f.changed = nil
+			}
 		}
 		held = held && gate.seen >= pullsBeforeStop
 		f.mu.Unlock()
@@ -358,14 +378,20 @@ func boundLines(p *dispatchProcess, durable string) int {
 }
 
 // waitForBound waits for p to have logged that it bound durable more than before times.
-func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int, within time.Duration) {
+func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for boundLines(p, durable) <= before {
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s did not bind %s within %v:\n%s", name, durable, within, p.Output.String())
+	bound := testwait.UntilChanged(t, fmt.Sprintf("the %s to bind %s", name, durable), func() (withOutput[int], bool, <-chan struct{}) {
+		_, changed := p.Output.Snapshot()
+		count := boundLines(p, durable)
+		select {
+		case <-p.Exited:
+			return readWith(count, p.Output), true, nil
+		default:
+			return readWith(count, p.Output), count > before, changed
 		}
-		time.Sleep(100 * time.Millisecond)
+	})
+	if bound.read <= before {
+		t.Fatalf("the %s exited before binding %s:\n%s", name, durable, p.Output)
 	}
 }
 
@@ -551,7 +577,7 @@ func (r *messagesRow) readEventsDurable(when string) (*natsgo.ConsumerInfo, erro
 func (r *messagesRow) waitForBinds(t *testing.T, p *dispatchProcess, name string, before map[string]int) {
 	t.Helper()
 	for _, durable := range deliveryDurables {
-		waitForBound(t, p, name, durable, before[durable], 60*time.Second)
+		waitForBound(t, p, name, durable, before[durable])
 		if durable == bus.DispatchDeliveryDurable {
 			r.readEventsDurable("once the " + name + " bound it")
 		}
@@ -669,24 +695,20 @@ func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 // ack floor; the row goes on, so its failure still reports every other finding.
 func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
 	t.Helper()
-	handledOf := func() int {
-		done, _ := r.fake.handled()
-		count := 0
-		for _, number := range numbers {
-			if len(done[number]) > 0 {
-				count++
-			}
-		}
-		return count
-	}
 	ready, release := r.fake.holdCommits(t, r.builds.buildName(holder), numbers)
 	for _, number := range numbers {
 		r.sequences[number] = publishMergedPullRequest(t, r.js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
 	}
 	// Stop with completed work before the blocked read and with unacknowledged work behind it.
-	if _, ok := testwait.Within(ready, 60*time.Second); !ok {
-		t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", r.builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
-	}
+	testwait.UntilChanged(t, "the holder to reach its blocked pull request", func() (withOutput[int], bool, <-chan struct{}) {
+		count, _ := r.fake.handledCount(numbers)
+		select {
+		case <-ready:
+			return readWith(count, holder.Output), true, nil
+		default:
+			return readWith(count, holder.Output), false, ready
+		}
+	})
 	standbyBound := make(map[string]int, len(deliveryDurables))
 	for _, durable := range deliveryDurables {
 		standbyBound[durable] = boundLines(standby, durable)
@@ -707,19 +729,16 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	release()
 	holder.WaitExit(t, "SIGTERM")
 	over.exited = time.Now()
-	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handledOf(), len(numbers))
+	handled, _ := r.fake.handledCount(numbers)
+	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handled, len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
 	over.handedBack = handedBackNumbers(holder)
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
-	deadline := time.Now().Add(120 * time.Second)
-	for handledOf() < len(numbers) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d pull requests were handled within 120s of the %s's stop:\n%s",
-				handledOf(), len(numbers), over.stopping, standby.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testwait.UntilChanged(t, "each published pull request to be handled after the hand-over", func() (withOutput[int], bool, <-chan struct{}) {
+		count, changed := r.fake.handledCount(numbers)
+		return readWith(count, standby.Output), count == len(numbers), changed
+	})
 	return over
 }
 

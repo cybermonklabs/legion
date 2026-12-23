@@ -1206,6 +1206,9 @@ dispatch_build_test(
     tag = "twobuild",
     tags = [
         "release-comparison",
+        # Peak 3,755,069 kB proportional memory across a serial run's five test actions,
+        # plus 10% rounded up (build run 20261223T015352Z-9fdb9de9518f-458d).
+        "resources:memory:4300",
         "x86_64",
     ],
 )
