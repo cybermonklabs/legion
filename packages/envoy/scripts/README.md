@@ -2158,10 +2158,8 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-A two-build target reads each earlier Dispatch build either as a Bazel output it holds or as a
-build it prepares itself from git history, in a directory of its own, so no test has to run before
-another and none shares a directory with another. The prepared builds come from
-`dispatch-build-prepare.sh`:
+`dispatch-build-prepare.sh` prepares earlier Dispatch builds from Git history for the browser
+cross-build test. The Go two-build tests described below use Bazel outputs instead.
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
@@ -2170,9 +2168,8 @@ packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
 release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
-first-rollout tag must still name it). The base release, the keyed-write rollback build, the
-rank-first build and this tree's own build are Bazel outputs a cacheable target holds, so nothing
-prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+first-rollout tag must still name it). `resolve` prints the full commit with
+`build-dispatch-build.sh --resolve`'s checks.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
@@ -2202,7 +2199,7 @@ from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workfl
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
 
-The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
+The Go two-build tests read their builds as Bazel outputs. For each pinned commit, `dispatch_release_source`
 (`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
 --frozen-lockfile --ignore-scripts`, every `node_modules` directory, with each cyclic bin link Bun
 skipped added by `bazel/bun/finalize-cyclic-bins.mjs`: `release-install-tar.sh`) and its Go modules
@@ -2224,42 +2221,36 @@ edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
 pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
-`dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
-build into `$TEST_TMPDIR`, then runs the scenario's inner test binary (the package's `go_test`
-compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
-one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
-holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
-test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
-the target starts its own servers first (`bazel/go/services.bzl`). With `tools`, names of
-`bazel/tools/defs.bzl`'s tools, `with-tools.sh` readies each tool before the runner and puts its
-directory first on `PATH`, as `postgresql` gives the read-back test
-the `pg_dump` and `pg_restore` of the test server's PostgreSQL.
+`dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
+The script exports each build's runfiles path and runs the inner Go test binary through
+`bazel/go/wrapper.sh`. It selects either the build tag's tests or one test, whose pass
+`require-one-go-test-pass.sh` checks in `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`.
+When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
+runs on its own shard, and the remaining shards exclude those tests.
+With `tools`, names of `bazel/tools/defs.bzl`'s tools, `with-tools.sh` readies each tool before the
+runner and puts its directory first on `PATH`, as `postgresql` gives the read-back test the
+`pg_dump` and `pg_restore` of the test server's PostgreSQL.
 
-`//packages/envoy/cmd/dispatch` holds six. `dispatch_twobuild_previous_test` pairs this tree with
+In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
 first-rollout build and the step rows against the pinned rollback floor. It,
 `dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
-`dispatch_twobuild_version_pass_previous_test` and `dispatch_twobuild_version_pass_same_test` run
-the version pass's two tests (the reading build beside this one while the pass writes delta rows,
-and the reading build alone after a rollback) beside the pinned version pass floor
-(`VERSION_PASS_FLOOR_COMMIT`, the lowest build a rollback can go to once the pass has written a
-delta row) and beside this tree's own build; the first two targets skip them.
-`dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
-the one a release dispatch names) and runs in the schedule and the release route.
+On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
+`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release as an action input before the test runs.
+`dispatch_twobuild_previous_test` also declares the version pass floor (`VERSION_PASS_FLOOR_COMMIT`,
+the lowest build a rollback can go to once the pass has written a delta row) as
+`DISPATCH_VERSION_PASS_FLOOR_BUILD`. The version pass's two tests (the reading build beside this
+one while the pass writes delta rows, and the reading build alone after a rollback) read with that
+build where it is set, and with the previous build where it is not, as in
+`dispatch_twobuild_same_test`, where that is this tree's own build.
 
 `version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
 outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare previous`
 builds: the read-back test beside a build of the merge base, and a control beside a release before
 the reading build. Its header names the memory and disk it needs on the remote route.
-
-A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
-runfile to the checkout and verifies that it is the git root, so such a target runs outside the
-sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
-history.
 
 ## capture-stored-formats.sh
 
@@ -2831,8 +2822,7 @@ and a corpus of production's size is more disk than an issue pod may use;
 the script refuses to start where a server already answers on that port.
 It needs the worker image, which carries Go, the PostgreSQL 18 server with pgvector and `legion-testpg`,
 and a scratch disk of about 10 GB for scales 1 and 2:
-one scale's database at a time, the write-ahead log, the Go caches and the clone;
-under `COVERAGE_SCALE_SERVE=1`, room for a second database at the largest scale, the copy below.
+one scale's database at a time, the write-ahead log, the Go caches and the clone.
 The Job runs it from `packages/envoy` of a clone:
 
 ```bash
@@ -2840,7 +2830,7 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch scripts/coverage-scale.sh
 ```
 
 `COVERAGE_SCALE_SCRATCH` (default `/scratch`) names the scratch disk.
-The server's data directory (`LEGION_TESTPG_DIR`), `GOCACHE`, `GOTMPDIR`, `GOMODCACHE` and the tests' logs, `coverage-scale.log` and `coverage-fill.log`, go under it.
+The server's data directory (`LEGION_TESTPG_DIR`), `GOCACHE`, `GOTMPDIR`, `GOMODCACHE` and `coverage-scale.log` go under it.
 `DISPATCH_COVERAGE_SCALES` (default `1 2`) lists the scales, space-separated, and reaches the test as it is.
 The fit needs two scales, so a run names at least two.
 The script sets `LEGION_TEST_PG_DSN` and `DISPATCH_COVERAGE_SCALE_URL` itself,
@@ -2866,41 +2856,6 @@ or the states where the recount did not grow between the two scales and no fit i
 `FAIL` means one of them is not.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
 CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
-
-### A server's start at the largest scale (`COVERAGE_SCALE_SERVE=1`)
-
-`COVERAGE_SCALE_SERVE=1`, which reaches the test as it is, adds the fill-length check's start of the head's server on the corpus at S, the largest scale (`TestTheServerFillsTheCoverageCountsAtScale`):
-
-```bash
-cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISPATCH_COVERAGE_SCALES="1 $S" scripts/coverage-scale.sh
-```
-
-At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
-the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
-The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
-`done_at` is unset, as the first deploy of the counts finds production.
-On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
-autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,
-the boot's `document_search` pass (`store.FillDocumentSearch`) recorded as done, as on every database a server has booted on since that table's release
-(the load writes the document versions with their triggers off, so none holds the search vector the pass copies, and the pass would end the boot),
-and the corpus's tables vacuumed and analyzed, so the server's fill reads pages whose hint bits and visibility map are set, as the scale test's own fill does.
-It prints the copy's name on a line that starts `coverage-scale-database:` and leaves the copy.
-
-The script then runs `TestTheServerFillsTheCoverageCountsAtScale` (`cmd/dispatch/coverage_fill_scale_test.go`) with `DISPATCH_COVERAGE_FILL_URL` naming the copy, whatever the scale test's verdict,
-and drops the copy after it.
-The test starts the head's binary on the copy, reads from the server's own lines `since_start_ms` of `dispatch: listening`,
-the timeout the fill's start line names (`coverageFillTimeout` in force), the fill's `elapsed_ms`, and the fill's end against the listening line's time,
-and stops the server once the fill line is logged.
-It starts it again, now with `done_at` set, and reads whether it logged a fill, `since_start_ms`, the timeout the recount's start line names (`coverageRecountTimeout` in force), the recount's `elapsed_ms`, and the recount's end against the listening line's time.
-It prints one line that starts `fill-length:` for each of these, and last a line that starts `fill-length: pass` or `fill-length: FAIL` naming every one.
-A missing line fails it at once.
-The first start fails it when the server listened after its fill ended, when the fill failed or reached its timeout, or when `coverageFillTimeout` is less than four times the fill's time;
-the second when it logged a fill, when the server listened after its recount ended, when the recount failed or reached its bound, or when `coverageRecountTimeout` is less than four times the recount's time.
-The test hands `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, when its own environment sets it, to both starts: the negative control's way to run the server with a fill timeout below four times the fill.
-
-The script prints the `coverage-scale:` lines again and then the `fill-length:` lines, each test's verdict last.
-It exits with the scale test's status when that is not 0, and otherwise with the server test's;
-and with 1 also when the test printed no `coverage-scale-database:` line, when the server test printed no `fill-length:` line, or when the copy was not dropped.
 
 ## session-titles-scale.sh
 

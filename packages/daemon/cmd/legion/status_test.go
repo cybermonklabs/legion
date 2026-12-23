@@ -14,7 +14,6 @@ import (
 )
 
 func TestStatusIssueRequiresTheOperatorTokenFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	d := newControllerDaemon(t)
 	t.Setenv("LEGION_DAEMON_URL", d.url)
 	code, out, errb := issueStatus(t, "LEGION-208", "todo")
@@ -39,7 +38,6 @@ func issueStatus(t *testing.T, args ...string) (int, string, string) {
 }
 
 func TestStatusWithTheOperatorTokenFileMintsAGrantAndSetsTheStatus(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	d := newControllerDaemon(t)
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	t.Setenv("LEGION_DAEMON_URL", "http://127.0.0.1:1")

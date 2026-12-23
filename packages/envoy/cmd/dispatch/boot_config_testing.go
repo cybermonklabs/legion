@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
+
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	for _, setting := range []struct {
 		name   string
@@ -33,6 +35,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
+		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
@@ -76,6 +79,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", boot.TestHooksEnabled, &boot.IntakeTakeDeadline))
 	problems.invalid("DISPATCH_TEST_DELIVERY_SHORT_HOLDS", testHookBool(env, "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", boot.TestHooksEnabled, &boot.DeliveryShortHolds))
+	problems.invalid("DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", testHookBool(env, "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", boot.TestHooksEnabled, &boot.DeliveryStandbyReports))
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", boot.TestHooksEnabled, &boot.RoomQueryDeadline))
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline))
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
@@ -88,8 +92,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))
 	}
-	// Beside a refused lock timeout the statement timeout is the least any fix of it gives, the
-	// floor's: a read timeout no longer than that is refused whatever the lock timeout is fixed to.
 	statement, against := searchFillBounds(boot.SearchFillLockTimeout).statement, "the reads' statement timeout"
 	if problems.has("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT") {
 		statement, against = searchFillBounds(searchFillTableLockTimeoutFloor).statement, "the shortest statement timeout any lock timeout gives"
@@ -108,6 +110,8 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_INDEX_RETRY")), api.SearchIndexBuildRetry))
 	}
 	problems.invalid("DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground))
+	problems.invalid(blockIndexWakeSetting, testHookBool(env, blockIndexWakeSetting, boot.TestHooksEnabled, &boot.BlockIndexTestWake))
+	problems.invalid(cursorFillBatchSetting, testHookCount(env, cursorFillBatchSetting, boot.TestHooksEnabled, &boot.CursorFillBatchSize))
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
@@ -147,14 +151,8 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	return boot
 }
 
-// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
-// background wait after a failed discovery (1 s), the shorter of the two waits the setting
-// replaces, so a test shortens both and lengthens neither.
 const oidcDiscoveryRetryBound = time.Second
 
-// testHookDuration reads the test-only duration setting name into target, leaving target as it
-// is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so
-// is any value that is not a positive Go duration.
 func testHookDuration(env settingValues, name string, testHooksEnabled bool, target *time.Duration) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -187,12 +185,6 @@ func testHookDeadline(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
-// testHookURL reads the test-only URL setting name into target, leaving target as it is when the
-// setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any value
-// that is not an absolute http or https URL with a host and no query or fragment: a test process
-// reaches its stand-ins over plain HTTP, which only the hooks allow. A value that can carry a
-// credential is refused by the setting alone (credentialURLRefusal), and the shape refusal names
-// the value through redact.URL, as a model group's endpoint is named (resolveModelGroup).
 func testHookURL(env settingValues, name string, testHooksEnabled bool, target *string) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -212,10 +204,6 @@ func testHookURL(env settingValues, name string, testHooksEnabled bool, target *
 	return nil
 }
 
-// testHookBool reads the test-only yes/no setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1; set, only "1"
-// turns the hook on, so a value meant as a yes in another spelling leaves it off rather than
-// quietly changing the server a test reads.
 func testHookBool(env settingValues, name string, testHooksEnabled bool, target *bool) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -228,9 +216,6 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 	return nil
 }
 
-// testHookCount reads the test-only count setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
-// value positiveSetting refuses.
 func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
 	if strings.TrimSpace(env.get(name)) == "" {
 		return nil
@@ -246,11 +231,6 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	return nil
 }
 
-// testHookPoolBudget reads DISPATCH_TEST_POOL_BUDGET, how many connections a test process may open
-// to Postgres in all, which its pools scale to (store.WithPoolBudget); zero when it is unset,
-// which keeps production's sizes. Like every test-only setting it is refused without
-// DISPATCH_TEST_HOOKS=1, and so is a value that is not a whole number of at least
-// store.MinBudget.
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	const name = "DISPATCH_TEST_POOL_BUDGET"
 	raw := strings.TrimSpace(env.get(name))

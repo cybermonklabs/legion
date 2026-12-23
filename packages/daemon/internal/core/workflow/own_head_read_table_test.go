@@ -5,20 +5,12 @@ import (
 	"testing"
 )
 
-// The own-head read rules of the core: a task is finished only on the ancestry read of its own head;
-// a passed task, or a task that merges waiting at the merge's gate, whose own head's read lacks an
-// input returns to its last implementation step; a task whose own pull request merged stands as on
-// main and holds no task. A read answers only for the inputs it compared.
-
 var ownHeadReadStep = []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl", Implements: true}}
 
 func ownHeadReadA() Task {
 	return Task{ID: "a", Line: ownHeadReadStep, At: 1, State: TaskDone, PassedHead: "head-a"}
 }
 
-// ownHeadReadC: c needs a and passed at head-c with the record inputs, its pull request in state pull
-// at head-c. A read of head-c, where inputs holds one, compared a@head-a (ReadCompared), the inputs c
-// needs now.
 func ownHeadReadC(inputs []Input, pull string) Task {
 	return Task{ID: "c", Line: ownHeadReadStep, At: 1, State: TaskPassed, Needs: []string{"a"}, PassedHead: "head-c",
 		JoinedHead: "head-c", JoinedInputs: inputs, PullState: pull, PullHead: "head-c",
@@ -53,9 +45,6 @@ func effectKindsOf(effects []Effect) []EffectKind {
 
 func TestOwnHeadReadTable(t *testing.T) {
 	t.Parallel()
-	// m's pull request merged into another issue's branch, which is no merge of its work (the spec's
-	// R24 at v105): a task whose own pull request merged to main stands as merged at the gate instead
-	// (TestMergedGateTable).
 	gateMerged := State{Attests: true,
 		Tasks: []Task{
 			{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, PassedHead: "h", JoinedHead: "h",
@@ -80,7 +69,6 @@ func TestOwnHeadReadTable(t *testing.T) {
 		Needs: []string{"c"}, PassedHead: "head-e", JoinedHead: "head-e",
 		JoinedInputs: []Input{{Key: "c", Head: "head-c"}, {Key: "head:e", Head: "head-e"}},
 		PullState:    PullRequestOpen, PullHead: "head-e", ReadCompared: []Input{{Key: "c", Head: "head-c"}}, ReadComparedKnown: true})
-	// a passed again at head-a2, and a's attestation by x, which does not read c, was added.
 	inputsChanged := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
 	inputsChanged.Tasks[0].PassedHead = "head-a2"
 	attestationAdded := ownHeadReadPlan(ownHeadHolding, PullRequestOpen)
@@ -90,8 +78,6 @@ func TestOwnHeadReadTable(t *testing.T) {
 	})
 	attestationAdded.Evidence = []Attestation{{Task: "a", Attester: "x", Position: 1, Entry: 1, SourceHead: "head-a",
 		ReadHead: "r1", Verdict: VerdictPass}}
-	// c needs a and b, both done, and the read of head-c, which compared both,
-	// found neither.
 	ownHeadBoth := []Input{{Key: "a", Head: "head-a"}, {Key: "b", Head: "head-b"}}
 	lackingBoth := ownHeadReadPlan(ownHeadLacking, PullRequestOpen)
 	b := ownHeadReadA()
@@ -103,8 +89,8 @@ func TestOwnHeadReadTable(t *testing.T) {
 		name   string
 		start  State
 		task   int
-		want   Task // the task's State, At, Pass and Wait, and JoinedInputs where Check is set
-		whole  bool // the task's whole value is want
+		want   Task
+		whole  bool
 		inputs bool
 		kinds  []EffectKind
 		read   *ReadInputs
@@ -136,21 +122,14 @@ func TestOwnHeadReadTable(t *testing.T) {
 		{name: "merge_gate_lacking_returns", start: gateLacking, task: 1,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "m", Place: 1, Input: "m", Head: "h", Lacking: ownHeadCarried}},
-		// The read of head-c compared a@head-a; a passed again at head-a2. The
-		// read stands for nothing c needs now, so c is neither done nor returned, and head-c is read again.
 		{name: "inputs_changed_is_read_again", start: inputsChanged, task: 1,
 			want: ownHeadReadC(ownHeadHolding, PullRequestOpen), whole: true,
 			kinds: []EffectKind{EffectReadInputs}, read: &ownHeadCRead},
-		// The inputs c needs now hold the head at which x attested a, which the read never compared: after the
-		// tell of a's passed head, head-c is read again.
 		{name: "attestation_added_is_read_again", start: attestationAdded, task: 1,
 			want: ownHeadReadC(ownHeadHolding, PullRequestOpen), whole: true,
 			kinds: []EffectKind{EffectTell, EffectReadInputs}, read: &ownHeadCRead},
-		// The control: the read compared what c needs now and found it, so c is done.
 		{name: "inputs_unchanged_read_stands", start: ownHeadReadPlan(ownHeadHolding, PullRequestOpen), task: 1,
 			want: Task{State: TaskDone, At: 1}, kinds: []EffectKind{}},
-		// Row 5: c returns, its start carrying its joined head and both inputs it does not contain, for its
-		// implementer to merge.
 		{name: "lacking_start_names_inputs", start: lackingBoth, task: 2,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadBoth}},
