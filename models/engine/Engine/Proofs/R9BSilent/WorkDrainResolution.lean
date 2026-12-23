@@ -116,7 +116,7 @@ theorem recurringOpenWorkCarryRecorded (r : Runner Original) (n issue epoch id :
   classical
   apply Classical.byContradiction
   intro missing
-  obtain ⟨k, lower, owner, chosen, label, _⟩ := service.2.2 issue epoch (.work id) n (recurs missing)
+  obtain ⟨k, lower, owner, chosen, label, _⟩ := service.2.2.1 issue epoch (.work id) n (recurs missing)
   obtain ⟨unproposed, frozen, snapshot, pending, live, sameDebt⟩ :=
     persists k lower (fun j later _ wrote => missing ⟨j, later, wrote⟩)
   have actual := r.nativeStepAt k _ label (by intro _ impossible; cases impossible)

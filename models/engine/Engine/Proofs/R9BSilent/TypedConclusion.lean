@@ -32,9 +32,14 @@ theorem cutoverWritesTypedConclusion (r : Runner Original) (m issue generation :
     (target : Mode) (abort : Bool) (limits : Limits)
     (configured : (r.state m).native.limits = some limits)
     (conclusion : CutoverConclusion r m issue generation .a2 target abort) :
-    (r.state (m + 1)).native.dutyDrain = (r.state m).native.dutyDrain.conclude (timed (r.state m))
-      issue .a2 (generation - 1) (if abort then .a2 else target) (if abort then generation + 1 else generation) := by
+    let before := (r.state m).native.dutyDrain
+    let installed := if abort then generation + 1 else generation
+    let decided := before.conclude (timed (r.state m)) issue .a2 (generation - 1)
+      (if abort then .a2 else target) installed
+    (r.state (m + 1)).native.dutyDrain =
+      before.installWorkerNudges decided (timed (r.state m)) issue generation installed := by
   obtain ⟨_, route, phase, epoch, _⟩ := conclusion
+  change ((r.state m).native.drain.ledger (timed (r.state m)) issue).phase = .draining .a2 target at phase
   have pinned : r.policy m = Original := by simp [Runner.policy]
   rcases route with native | ⟨bound, mirrored⟩
   · have actual := r.nativeStepAt m _ native (by intro _ impossible; cases impossible)
@@ -55,6 +60,19 @@ theorem cutoverWritesTypedConclusion (r : Runner Original) (m issue generation :
     cases abort <;> simp [Original, RuleRunner.Rules.afterAttachedDutyDrain,
       RuleRunner.Rules.afterDutyDrain, opaquePhase, opaqueEpoch, configured]
 
+/-- Installing an inherited nudge changes the auxiliary worker table, not
+the exact final disposition and successor recorded by the compare-and-set. -/
+theorem cutoverWritesTypedRows (r : Runner Original) (m issue generation : Nat)
+    (target : Mode) (abort : Bool) (limits : Limits)
+    (configured : (r.state m).native.limits = some limits)
+    (conclusion : CutoverConclusion r m issue generation .a2 target abort) :
+    let decided := (r.state m).native.dutyDrain.conclude (timed (r.state m)) issue .a2 (generation - 1)
+      (if abort then .a2 else target) (if abort then generation + 1 else generation)
+    (r.state (m+1)).native.dutyDrain.dispositions = decided.dispositions ∧
+      (r.state (m+1)).native.dutyDrain.successors = decided.successors := by
+  rw [cutoverWritesTypedConclusion r m issue generation target abort limits configured conclusion]
+  exact ⟨rfl, rfl⟩
+
 /-- At a selected CAS, an exact carried work proposal installs the same
 clock and nudge on the same address. This applies to both finish and abort. -/
 theorem selectedCutoverInstallsWorkSuccessor (r : Runner Original) (m issue epoch id : Nat)
@@ -71,11 +89,12 @@ theorem selectedCutoverInstallsWorkSuccessor (r : Runner Original) (m issue epoc
     (current : NativeDutyDrain.eligible (timed (r.state m)) issue (.work id) = some debt) :
     (r.state (m + 1)).native.dutyDrain.successors (issue, epoch, .work id) =
       some ⟨debt, if abort then .a2 else target, if abort then epoch + 2 else epoch + 1⟩ := by
-  rw [cutoverWritesTypedConclusion r m issue (epoch + 1) target abort limits configured conclusion]
+  rw [(cutoverWritesTypedRows r m issue (epoch + 1) target abort limits configured conclusion).2]
   rw [Nat.add_sub_cancel]
   exact exactWorkSuccessor _ _ _ _ _ _ _ _ noFinal noSuccessor proposal pending live current
 
 #print axioms cutoverWritesTypedConclusion
+#print axioms cutoverWritesTypedRows
 #print axioms selectedCutoverInstallsWorkSuccessor
 
 end Engine.V7.Contracts.Proofs.R9BSilent

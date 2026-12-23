@@ -6,37 +6,51 @@ open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
 
 private def TypedOrigin (s : NativeDutyDrain.State) : Prop :=
-  ∀ i epoch duty, s.snapshots (i, epoch, duty) = none → s.proposals (i, epoch, duty) = none ∧
+  ∀ i epoch duty, s.snapshots (i, epoch, duty) = none → s.legacyWorkerCuts (i, epoch, duty) = none →
+    s.proposals (i, epoch, duty) = none ∧
     s.dispositions (i, epoch, duty) = none ∧ s.successors (i, epoch, duty) = none
 
 private theorem fenceKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedFleet.State)
     (owner epoch : Nat) (old : Mode) (before : TypedOrigin s) : TypedOrigin (s.fence f owner old epoch) := by
   cases old with
-  | a1 => exact before
+  | a1 =>
+    intro i scope duty snapshot legacy
+    apply before i scope duty snapshot
+    by_cases same : i = owner ∧ scope = epoch
+    · cases saved : s.legacyWorkerCuts (i, scope, duty) with
+      | none => rfl
+      | some row => simp [NativeDutyDrain.State.fence, same, saved] at legacy
+    · simpa [NativeDutyDrain.State.fence, same] using legacy
   | a2 =>
-    intro i scope duty missing
+    intro i scope duty missing legacy
     by_cases same : i = owner ∧ scope = epoch
     · obtain ⟨a,b⟩ := same
       subst i scope
       cases eligible : NativeDutyDrain.eligible f owner duty with
-      | none => exact before owner epoch duty (by simpa [NativeDutyDrain.State.fence, eligible] using missing)
+      | none => exact before owner epoch duty (by simpa [NativeDutyDrain.State.fence, eligible] using missing) legacy
       | some debt => simp [NativeDutyDrain.State.fence, eligible] at missing
-    · exact before i scope duty (by simpa [NativeDutyDrain.State.fence, same] using missing)
+    · exact before i scope duty (by simpa [NativeDutyDrain.State.fence, same] using missing) legacy
 
 private theorem concludeKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedFleet.State)
     (owner epoch installed : Nat) (old target : Mode) (before : TypedOrigin s) :
     TypedOrigin (s.conclude f owner old epoch target installed) := by
-  cases old with
-  | a1 => exact before
-  | a2 =>
-    intro i scope duty missing
-    obtain ⟨noProposal, noFinal, noSuccessor⟩ := before i scope duty missing
-    by_cases same : i = owner ∧ scope = epoch
-    · obtain ⟨a,b⟩ := same
-      subst i scope
+  intro i scope duty missing legacy
+  obtain ⟨noProposal, noFinal, noSuccessor⟩ := before i scope duty missing legacy
+  by_cases same : i = owner ∧ scope = epoch
+  · obtain ⟨a,b⟩ := same
+    subst i scope
+    cases old with
+    | a2 =>
       have unresolved := NativeDutyDrain.State.resolveWithoutProposal (f := f) noFinal noProposal
       simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor, unresolved]
-    · simp [NativeDutyDrain.State.conclude, same, noProposal, noFinal, noSuccessor]
+    | a1 =>
+      cases duty <;> simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor] <;>
+        change ((s.legacyWorkerCuts (owner, epoch, .work _)).bind _) = none ∧ _ <;> simp [legacy]
+  · simp [NativeDutyDrain.State.conclude, same, noProposal, noFinal, noSuccessor]
+
+private theorem installedKeepsTypedOrigin (s t : NativeDutyDrain.State) (f : TimedFleet.State)
+    (issue fence installed : Nat) (origin : TypedOrigin t) :
+    TypedOrigin (s.installWorkerNudges t f issue fence installed) := origin
 
 private theorem phaseChangeKeepsTypedOrigin (s : RuleRunner.State) (i epoch : Nat)
     (phase : OpaqueModeDrain.Phase) (action : Option (Option Mode)) (before : TypedOrigin s.native.dutyDrain) :
@@ -52,13 +66,14 @@ private theorem phaseChangeKeepsTypedOrigin (s : RuleRunner.State) (i epoch : Na
     | draining old target =>
       cases action with
       | none => exact before
-      | some action => cases action <;> exact concludeKeepsTypedOrigin _ _ _ _ _ _ _ before
+      | some action => cases action <;>
+          exact installedKeepsTypedOrigin _ _ _ _ _ _ (concludeKeepsTypedOrigin _ _ _ _ _ _ _ before)
 
 private theorem recordKeepsTypedOrigin {s : RuleRunner.State} {i epoch duty record}
     (frozen : s.native.dutyDrain.growingCuts (i, epoch) = none)
     (allowed : s.dutyDrainMayRecord i epoch duty record) (before : TypedOrigin s.native.dutyDrain) :
     TypedOrigin (s.native.dutyDrain.record i epoch duty record) := by
-  intro issue stamp picked missing
+  intro issue stamp picked missing noLegacy
   by_cases same : (issue, stamp, picked) = (i, epoch, duty)
   · obtain ⟨a, rest⟩ := Prod.mk.inj same
     obtain ⟨b, c⟩ := Prod.mk.inj rest
@@ -72,11 +87,15 @@ private theorem recordKeepsTypedOrigin {s : RuleRunner.State} {i epoch duty reco
       obtain ⟨d, present⟩ := someCut
       rw [emptyCut] at present
       cases present
-    · rw [(before i epoch duty absent).1] at found
+    · have legacy : s.native.dutyDrain.legacyWorkerCuts (i, epoch, duty) = none := by
+        cases kind : record.conclusion <;> simpa [NativeDutyDrain.State.record, kind] using noLegacy
+      rw [(before i epoch duty absent legacy).1] at found
       cases found
   · have absent : s.native.dutyDrain.snapshots (issue, stamp, picked) = none := by
       cases kind : record.conclusion <;> simpa [NativeDutyDrain.State.record, kind] using missing
-    have old := before issue stamp picked absent
+    have legacy : s.native.dutyDrain.legacyWorkerCuts (issue, stamp, picked) = none := by
+      cases kind : record.conclusion <;> simpa [NativeDutyDrain.State.record, kind] using noLegacy
+    have old := before issue stamp picked absent legacy
     cases kind : record.conclusion <;> simpa [NativeDutyDrain.State.record, kind, put, same] using old
 
 
@@ -95,6 +114,12 @@ private theorem nativeFrame {s t : RuleRunner.State} {p event}
       cases move
       cases identified
       simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] using before
+    case cancelWorkerReservation owner attempt source successor =>
+      cases move
+      cases identified
+      cases successor <;> cases stamp : source.nudge <;>
+        simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+          NativeDutyDrain.State.seedWorkerNudge, stamp] using before
   case dutyDrain => exact recordKeepsTypedOrigin (frozen _ _) (by assumption) before
   case gap =>
     unfold RuleRunner.NativeState.captureGap
@@ -110,7 +135,7 @@ private theorem bootedTypedOrigin (r : Runner Original) (boot : Boots r) (n : Na
   | zero =>
     obtain ⟨_, _, _, _, _, blank⟩ := boot
     rw [blank]
-    exact fun _ _ _ _ => ⟨rfl, rfl, rfl⟩
+    exact fun _ _ _ _ _ => ⟨rfl, rfl, rfl⟩
   | succ n prior =>
     cases sender : r.senderEvent n with
     | some a => rwa [((r.senderMoveAt n a).mp sender).2.1]
@@ -121,14 +146,15 @@ private theorem bootedTypedOrigin (r : Runner Original) (boot : Boots r) (n : Na
         by simpa only [Runner.policy, ite_self] using valid.1
       exact nativeFrame move (bootedTypedCutIsFrozen r boot n) prior
 
-/-- An address with no snapshot has no proposal, disposition, or successor.
-This excludes a pre-existing final row for a genuinely new fence era. -/
+/-- A final row must have either a native snapshot or an inherited legacy
+cut. An address with neither cannot have an existing successor. -/
 theorem typedRowsRequireSnapshot (r : Runner Original) (boot : Boots r) (n i epoch : Nat) (duty : NativeDuties.Duty)
-    (absent : (r.state n).native.dutyDrain.snapshots (i, epoch, duty) = none) :
+    (absent : (r.state n).native.dutyDrain.snapshots (i, epoch, duty) = none)
+    (notLegacy : (r.state n).native.dutyDrain.legacyWorkerCuts (i, epoch, duty) = none) :
     (r.state n).native.dutyDrain.proposals (i, epoch, duty) = none ∧
     (r.state n).native.dutyDrain.dispositions (i, epoch, duty) = none ∧
     (r.state n).native.dutyDrain.successors (i, epoch, duty) = none :=
-  bootedTypedOrigin r boot n i epoch duty absent
+  bootedTypedOrigin r boot n i epoch duty absent notLegacy
 
 private theorem otherConclusionKeepsSuccessor (s : RuleRunner.State) (owner issue generation epoch : Nat)
     (phase : OpaqueModeDrain.Phase) (conclusion : Option (Option Mode)) (duty : NativeDuties.Duty)
@@ -188,6 +214,12 @@ private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p even
       cases move
       cases identified
       simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit]
+    case cancelWorkerReservation owner attempt source successor =>
+      cases move
+      cases identified
+      cases successor <;> cases stamp : source.nudge <;>
+        simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
+          NativeDutyDrain.State.seedWorkerNudge, stamp]
   case dutyDrain => expose_names; cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]
   case gap =>
     unfold RuleRunner.NativeState.captureGap
@@ -231,6 +263,7 @@ theorem freshFenceHasNoSuccessorBeforeConclusion (r : Runner Original) (boot : B
     (fence m issue epoch : Nat) (duty : NativeDuties.Duty) (row : Issue)
     (seen : (world (r.state fence)).dispatch.issues issue = some row)
     (stamp : row.modeEpoch = epoch) (later : fence ≤ m)
+    (notLegacy : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) = none)
     (noExit : ∀ k, fence ≤ k → k < m → ¬ Outbox.DrainExitLabel (r.state k) (r.event k) issue) :
     (r.state m).native.dutyDrain.successors (issue, epoch, duty) = none := by
   have empty := Outbox.typedRowsBeforeOldEpoch r boot limits configured fence issue epoch (by
@@ -239,7 +272,7 @@ theorem freshFenceHasNoSuccessorBeforeConclusion (r : Runner Original) (boot : B
     subst other
     rw [stamp]
     exact Nat.le_refl _)
-  have noPrior := (typedRowsRequireSnapshot r boot fence issue epoch duty (empty duty).1).2.2
+  have noPrior := (typedRowsRequireSnapshot r boot fence issue epoch duty (empty duty).1 notLegacy).2.2
   exact (typedSuccessorStaysBeforeConclusion r fence m issue epoch duty later noExit).trans noPrior
 
 #print axioms freshFenceHasNoSuccessorBeforeConclusion

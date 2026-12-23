@@ -82,22 +82,24 @@ private theorem dutyNudgeChange {s t : NativeDuties.State} {a b za zb p e label}
 
 private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) (id : Nat) :
-    NudgeChange (world s) (world t) id (timedEvent e = some (label id)) := by
+    NudgeChange (world s) (world t) id
+      (timedEvent e = some (label id) ∨ ∃ attempt, e = .applyCarriedWorkerNudge attempt id) := by
   cases step <;> try exact nudgeNoChange rfl
-  case fleet => exact liftNudgeChange (timedNudgeChange (Audit.originalStep (by assumption)) id) (fun same => by cases same; rfl)
+  case fleet => exact liftNudgeChange (timedNudgeChange (Audit.originalStep (by assumption)) id)
+    (fun same => Or.inl (by cases same; rfl))
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-      | exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => by cases same; rfl)
+      | exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => Or.inl (by cases same; rfl))
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact nudgeNoChange rfl)
       | (expose_names; cases mutant)
   case parent =>
     rcases ParentCapacityControls.originalMoves (by assumption) with native | ⟨_, observed⟩
-    · exact liftNudgeChange (timedNudgeChange native id) (fun same => by cases same; rfl)
+    · exact liftNudgeChange (timedNudgeChange native id) (fun same => Or.inl (by cases same; rfl))
     · cases observed <;> exact nudgeNoChange rfl
   case gap =>
     expose_names
     cases move <;> first | exact nudgeNoChange rfl |
-      exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => by cases same <;> rfl)
+      exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => Or.inl (by cases same <;> rfl))
   case acceptReady | recoverReady =>
     expose_names
     cases receives
@@ -107,6 +109,15 @@ private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
     split <;> rfl
   case workerClock => expose_names; cases move <;> exact nudgeNoChange rfl
   case workerDueSource => expose_names; cases move <;> exact nudgeNoChange rfl
+  case applyCarriedWorkerNudge =>
+    expose_names
+    intro changed
+    by_cases same : id = owed
+    · exact Or.inr ⟨attempt, same.symm ▸ rfl⟩
+    · apply False.elim
+      apply changed
+      change put (world s).daemon.nudged owed (some stamp) id = _
+      simp [put, same]
   case drain => expose_names; cases move <;> first | exact nudgeNoChange rfl | contradiction
   case dutyInput => expose_names; cases move <;> first | exact nudgeNoChange rfl | exact dutyNudgeChange (by assumption) id
   case trainInput => expose_names; cases move <;> first | exact nudgeNoChange rfl | exact finalizationNudgeChange (by assumption) id
@@ -121,7 +132,8 @@ private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
 
 /-- A change to the exact work nudge must come from the actual nudge event. -/
 theorem workNudgeChangeHasWriter (r : Runner Original) (n id : Nat)
-    (changed : (world (r.state (n+1))).daemon.nudged id ≠ (world (r.state n)).daemon.nudged id) : Nudged r n id := by
+    (changed : (world (r.state (n+1))).daemon.nudged id ≠ (world (r.state n)).daemon.nudged id) :
+    Nudged r n id ∨ ∃ attempt, r.event n = .applyCarriedWorkerNudge attempt id := by
   cases sender : r.senderEvent n with
   | some a => exact (changed (congrArg (fun s => (world s).daemon.nudged id) ((r.senderMoveAt n a).mp sender).2.1)).elim
   | none =>
@@ -130,6 +142,24 @@ theorem workNudgeChangeHasWriter (r : Runner Original) (n id : Nat)
     have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
       by simpa only [Runner.policy, ite_self] using valid.1
     exact nativeNudgeChange actual id changed
+
+private theorem appliedNudgeGuard {s t : RuleRunner.State} {p attempt id}
+    (move : RuleRunner.Step Original s p (.applyCarriedWorkerNudge attempt id) t) :
+    ∃ stamp, s.carriedWorkerNudgeEnabled attempt id stamp ∧ (world t).daemon.nudged id = some stamp := by
+  cases move
+  expose_names
+  refine ⟨stamp, allowed, ?_⟩
+  change put (world s).daemon.nudged id (some stamp) id = _
+  simp [put]
+
+theorem selectedInheritedNudgeRestoresStamp (r : Runner Original) (n attempt id : Nat)
+    (selected : r.event n = .applyCarriedWorkerNudge attempt id) :
+    ∃ stamp, (r.state n).carriedWorkerNudgeEnabled attempt id stamp ∧
+      (world (r.state (n+1))).daemon.nudged id = some stamp := by
+  have actual := r.nativeStepAt n _ selected (by intro _ impossible; cases impossible)
+  have pinned : r.policy n = Original := by simp [Runner.policy]
+  rw [pinned] at actual
+  exact appliedNudgeGuard actual
 
 /-- An original active drain cannot update the nudge of its own frozen
 work duty, including one whose fence snapshot had no nudge. -/
@@ -140,12 +170,19 @@ theorem frozenWorkNudgeStays (r : Runner Original) (n id : Nat) (owed : OwedReco
     (world (r.state (n + 1))).daemon.nudged id = (world (r.state n)).daemon.nudged id := by
   apply Classical.byContradiction
   intro changed
-  obtain ⟨_, actual, _, found, _, _, reader⟩ := selectedNudgeUsesSample r n id limits configured (workNudgeChangeHasWriter r n id changed)
-  have same := Option.some.inj (found.symm.trans stored)
-  subst actual
-  obtain ⟨_, _, _, _, active, _⟩ := reader.2.1
-  cases draining.symm.trans active
+  rcases workNudgeChangeHasWriter r n id changed with ordinary | ⟨attempt, inherited⟩
+  · obtain ⟨_, actual, _, found, _, _, reader⟩ := selectedNudgeUsesSample r n id limits configured ordinary
+    have same := Option.some.inj (found.symm.trans stored)
+    subst actual
+    obtain ⟨_, _, _, _, active, _⟩ := reader.2.1
+    cases draining.symm.trans active
+  · obtain ⟨_, guard, _⟩ := selectedInheritedNudgeRestoresStamp r n attempt id inherited
+    obtain ⟨record, _, _, _, found, _, _, _, _, row, _, active, _⟩ := guard
+    have same : record.source.clock = owed := Option.some.inj (found.symm.trans stored)
+    rw [same] at active
+    cases draining.symm.trans active
 
 #print axioms frozenWorkNudgeStays
+#print axioms selectedInheritedNudgeRestoresStamp
 
 end Engine.V7.Contracts.Proofs.R9BSilent
