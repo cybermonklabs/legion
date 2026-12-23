@@ -101,17 +101,13 @@ stop_setup_watch() {
     setup_watch=
   fi
 }
-if [ -n "${LEGION_DEADLINE_END:-}" ]; then
-  if ! [[ $LEGION_DEADLINE_END =~ ^[1-9][0-9]*$ ]]; then
-    echo "runner.sh: LEGION_DEADLINE_END '$LEGION_DEADLINE_END' is no whole number of epoch seconds" >&2
-    exit 2
-  fi
+if [ -n "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   trap stop_setup_watch EXIT
   # deadline.sh sends TERM 5 s after LEGION_DEADLINE_END, and Bazel's own timer, which started
   # before deadline.sh, ends at about the same moment: the setup stops early enough that this
   # runner's exit and the stop of the target's servers fit before both.
   setup_margin=2
-  setup_end=$((LEGION_DEADLINE_END - setup_margin))
+  setup_end=$((10#$LEGION_DEADLINE_END - setup_margin))
   setup_overran() {
     printf 'runner.sh: %s was still running at %s, %s s before the end of the deadline'\''s budget (LEGION_DEADLINE_END), so the run stops there and Bun does not start\n' \
       "$setup_step" "$(date -u -d "@$setup_end" +%FT%TZ)" "$setup_margin" >&2
