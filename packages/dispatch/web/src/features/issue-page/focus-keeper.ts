@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { useFocusLossOwner } from "../../components/focus-place";
 import { focusOnDocument } from "../shell/roving";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -197,6 +198,56 @@ function watchLayer(
   return stop;
 }
 
+/**
+ * Keeps a reader's place in a region when a change takes away the control that holds the focus
+ * (decision 216). It remembers which element inside `root` holds the focus. When that element is
+ * removed, disabled, hidden or made inert while it holds the focus, the browser drops the focus to
+ * the page's body; the keeper then asks `fallbacks` in order and focuses the first answer that
+ * can hold the focus, so a keyboard reader goes on from where they were rather than from the top
+ * of the page. A fallback reads the loss: the lost element, where it stood and what the same
+ * change added, so it can find the control drawn in the lost one's place.
+ *
+ * The keeper waits one task before it moves the focus, and moves it only if the focus is still on
+ * the body or on the lost element then: a site that hands the focus on itself, even from a passive
+ * effect that runs after the change, keeps its own choice.
+ *
+ * The keeper is also the focus-loss owner of `root` (`useFocusLossOwner`), which the shared
+ * hand-off of a held control (`components/focus-place.ts`) asks before it walks the page. Where
+ * the element the keeper holds has left the page with the focus and a fallback can hold the
+ * focus, the keeper takes that loss, and its own move places the focus: a press still live as
+ * its write lands would otherwise have the shared walk land on whatever control of the page's
+ * main content took the lost one's place, outside the region. Where no fallback can hold it, the
+ * shared hand-off answers the loss.
+ *
+ * When the keeper moved the focus off a control because that control was disabled, and the
+ * control is enabled again while the focus still rests where the keeper put it, the keeper gives
+ * the focus back to it: a Retry that is disabled while its read runs again and enabled when that
+ * read fails keeps the reader on the Retry. Any act of the reader in between ends that claim - a
+ * key or a pointer press anywhere on the page, or a focus on any other element - and so do the
+ * focus leaving the region and the control being removed.
+ *
+ * Apart from that give-back, it never moves the focus when nothing was lost. A focus the reader
+ * moved elsewhere, a focus the reader put on the body (a press on the page, a `blur()`), and a
+ * focus a handler already handed to another control all stay where they are. When no fallback can
+ * hold the focus it stays on the body. A region nobody has focused costs nothing: the keeper
+ * watches the region only while the focus is inside it.
+ *
+ * When the focus leaves the region for a layer outside it - the outermost dialog or Details'
+ * drawer (`aside[data-details]`) around the element that took the focus, so a dialog inside
+ * Details does not narrow the watch to that dialog - the keeper stops watching the region as
+ * above, and watches that layer for the control the focus left (`watchLayer`): a write may take
+ * that control away while the layer is open, and the layer then has nothing to give the focus
+ * back to as it closes. That watch ends in four ways: when the focus comes back into the region,
+ * whose own watch keeps the focus from there, even where it comes back into a dialog the region
+ * draws, which is a layer of its own; when it goes on to an element of the page that stands in no
+ * layer, from which a later fall to the body is no loss of the control's; once the layer has
+ * closed, whether the keeper placed the focus, the layer's own code gave it back to the control,
+ * or the reader moved it; and on unmount. A focus in another layer - a dialog the app draws in its
+ * root, or a popover the layer opened on the page's body - keeps it going, since that layer gives
+ * the focus back as it closes.
+ *
+ * `fallbacks` may be a new array on every render; the keeper always asks the latest one.
+ */
 export function useFocusKeeper(
   root: RefObject<HTMLElement | null>,
   fallbacks: readonly FocusFallback[]
@@ -205,6 +256,10 @@ export function useFocusKeeper(
   useLayoutEffect(() => {
     latestFallbacks.current = fallbacks;
   });
+  /** Whether the keeper takes the loss the shared hand-off asks the owners around a lost control
+   *  about: the watch's own reading while it runs, else none. */
+  const ownsLoss = useRef<() => boolean>(() => false);
+  useFocusLossOwner(root, () => ownsLoss.current());
 
   useEffect(() => {
     const region = root.current;
@@ -345,6 +400,20 @@ export function useFocusKeeper(
       if (next instanceof Node && region.contains(next)) return;
       queueMicrotask(check);
     };
+    ownsLoss.current = () => {
+      const lost = held;
+      if (lost === null || lost.isConnected) return false;
+      // The shared hand-off can ask before the keeper's own observer has heard the change.
+      check();
+      if (waiting === undefined || held !== lost) return false;
+      const loss: FocusLoss = {
+        added: addedBy(heard),
+        lost,
+        place: placeOf(lost, heard),
+        root: region,
+      };
+      return firstHolder(latestFallbacks.current, loss) !== null;
+    };
 
     const active = page.activeElement;
     if (active instanceof HTMLElement && region.contains(active)) hold(active);
@@ -354,6 +423,7 @@ export function useFocusKeeper(
       region.removeEventListener("focusin", noteFocus);
       region.removeEventListener("focusout", noteLeave);
       forget();
+      ownsLoss.current = () => false;
       stopLayerWatch?.();
     };
   }, [root]);

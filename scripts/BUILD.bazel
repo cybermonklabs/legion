@@ -206,6 +206,7 @@ bun_script_test(
         "semantic-line-breaks*.ts",
     ]),
     directory = "",
+    tools = ["node"],
 )
 
 filegroup(

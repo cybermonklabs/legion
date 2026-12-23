@@ -38,7 +38,7 @@ import {
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
 } from "./outstanding-answers";
-import type { PlacedRow } from "./pane-selection";
+import type { PlacedRow } from "./selection-place";
 
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;
@@ -411,6 +411,22 @@ export function landWhereRowStood(
   if (!landFirstInSight(candidates)) focusOwnStop(list);
 }
 
+/** The one rule for a focus that a leave took with what held it, once the commit that takes the
+ *  row away draws neither a reading column nor a reading view stop and the list holds no row.
+ *  Where a recorded act of the reader's took the row (`readerLoss`) and the focus is lost
+ *  (`focusLost`), it lands on the list's own stop, the last place `landWhereRowStood` lands on.
+ *  The records are the reader's own Answer, whose record stays from the press until the first
+ *  read after its write is adopted (`useInboxOwnSend`'s `tookRow`), and their Dismiss, Move to
+ *  Inbox, snooze, Assign to me, hand-on, Priority pick, question back or review while it is out
+ *  or once it landed, any write of theirs that takes a row and may have been made while its press
+ *  is still theirs, and their own act that ended a change the column kept the row for
+ *  (`readerTook` in `Inbox.tsx`). A Reply keeps its row, and a write Dispatch refused takes none,
+ *  so a row that another write takes away while either is out is no loss of the
+ *  reader's, whatever press of theirs is live: a press is no record. Such a loss, as a live read
+ *  that takes the last row away, leaves the focus on the body and scrolls nothing
+ *  (`focus-place.ts`). Its hand-offs: a form an own Send took away with no row around it
+ *  (`landAfterOwnSend`), the reading column's or view's own hand-off, and the hand-off of a
+ *  focused list row (both in `Inbox.tsx`). */
 export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
   if (list !== null && focusLost() && readerLoss && list.querySelector(ROW_SELECTOR) === null) {
     focusOwnStop(list);

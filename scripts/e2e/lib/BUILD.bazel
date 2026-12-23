@@ -41,6 +41,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tools = ["tar"],
 )
 
 bun_script_test(
@@ -71,6 +72,7 @@ bun_script_test(
     ],
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 # keep

@@ -11,20 +11,10 @@ import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import { type KeepBegun, useKeepStart } from "./keep-start";
 import { type InboxListRow, rowId } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import type { InboxSection } from "./sections";
-
-export interface PlacedRow {
-  group: string;
-  row: InboxListRow;
-  section: InboxSection;
-}
-
-interface Neighbours {
-  above: string | undefined;
-  below: string | undefined;
-}
+import { type PlacedRow, useSelectionPlace } from "./selection-place";
 
 type SelectMode = "column-default" | "push" | "replace";
 
@@ -72,6 +62,8 @@ function dropStrandedCaret(): void {
 }
 
 export interface PaneSelectionOptions {
+  /** Whether the reader's answer has been recorded, even before the Inbox read removes it. */
+  answerRecorded: (id: string) => boolean;
   bulkSnoozing: ReadonlySet<string>;
   candidates: readonly InboxListRow[];
   changeUnderWay: (row: InboxListRow) => boolean;
@@ -80,6 +72,10 @@ export interface PaneSelectionOptions {
   filter: InboxRoute;
   focusUndrawnRow: (id: string) => boolean;
   leftByReader: (id: string) => boolean;
+  /** Whether the reader's act took the row with this id (`readerTook` in `Inbox.tsx`): the
+   *  Inbox's one answer, which the reading view reads beside `leftByReader` to hand the view on
+   *  rather than say the row left. */
+  readerTook: (id: string) => boolean;
   listRef: RefObject<HTMLElement | null>;
   onOpenRowLeft: (id: string) => void;
   ownSendLanded: (id: string) => boolean;
@@ -106,7 +102,16 @@ export interface PaneSelection {
   selectedRow: () => HTMLElement | null;
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
+  /** The row the column shows, as the Inbox last held it, if it has this id: a row the column
+   *  keeps past the list included; undefined otherwise. */
+  retainedRow: (id: string) => InboxListRow | undefined;
+  /** Where the column began keeping the row with this id past the list (`useKeepStart`), while
+   *  it keeps the row and in the commit that ends that keep; undefined otherwise. */
+  keepBegun: (id: string) => KeepBegun | undefined;
   keptForWriting: () => boolean;
+  /** Where the selection goes when the row it is on leaves the bands: the row below where that
+   *  one stood, else the row above it, read off the list as it stood while it still held it, else,
+   *  where it stood alone, the first other row the list draws now, which stands at its place. */
   nextAfterSelected: () => string | undefined;
   dismissFromBar: (ids: readonly string[], dismiss: () => void) => void;
   snoozeFromBar: (ids: readonly string[], snooze: () => void) => void;
@@ -115,6 +120,7 @@ export interface PaneSelection {
 }
 
 export function usePaneSelection({
+  answerRecorded,
   bulkSnoozing,
   candidates,
   changeUnderWay,
@@ -123,6 +129,7 @@ export function usePaneSelection({
   filter,
   focusUndrawnRow,
   leftByReader,
+  readerTook,
   listRef,
   onOpenRowLeft,
   openFoldedBand,
@@ -155,9 +162,13 @@ export function usePaneSelection({
   const paneSubject = useRef<
     { row: InboxListRow; kept: boolean; keptForWriting: boolean; writing: boolean } | undefined
   >(undefined);
-  const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
-  const nextAfterSelected = (): string | undefined =>
-    stoodBetween.current.below ?? stoodBetween.current.above;
+  // Declared before the settling effect below, which can let the kept row go and reads the start
+  // of its keep for it (`readerTook` in `Inbox.tsx`).
+  const keepBegun = useKeepStart(() =>
+    paneSubject.current?.kept === true ? paneSubject.current.row : undefined
+  );
+  const { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt } =
+    useSelectionPlace(presented, selectedId, keepBegun);
   const revealNext = useRef(true);
 
   const leaving = useRef<string | undefined>(undefined);
@@ -216,10 +227,10 @@ export function usePaneSelection({
       const next = visible[at + delta];
       return next === undefined ? undefined : rowId(next.row);
     }
-    const { above, below } = stoodBetween.current;
-    const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
-    const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
-    const stood = belowAt !== -1 ? belowAt : aboveAt !== -1 ? aboveAt + 1 : -1;
+    // The column is holding a row past the list (their unsent answer, or a reply under way), so
+    // there is no row to step from: the step runs from the place that row held rather than from
+    // the top of the list.
+    const stood = stoodAt(visible);
     const next =
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
@@ -457,17 +468,7 @@ export function usePaneSelection({
     listedRows.current = listed;
     listAnswered.current = true;
     const visible = presented.current;
-    if (selectedId === undefined) {
-      stoodBetween.current = { above: undefined, below: undefined };
-    } else if (!snoozing.has(selectedId) && bulkSnoozing.size === 0) {
-      const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
-      if (at !== -1) {
-        stoodBetween.current = {
-          above: visible[at - 1] === undefined ? undefined : rowId(visible[at - 1].row),
-          below: visible[at + 1] === undefined ? undefined : rowId(visible[at + 1].row),
-        };
-      }
-    }
+    notePlace(selectedId !== undefined && (snoozing.has(selectedId) || bulkSnoozing.size !== 0));
     return paneRow(visible.find(({ row }) => rowId(row) === paneId)?.row);
   };
 
@@ -522,7 +523,8 @@ export function usePaneSelection({
     }
     if (paneSubject.current?.kept === true) return;
     const pressed = handedTo();
-    const next = pressed ?? nextAfterSelected();
+    // Where the row stood alone the column takes the first row as its own pick, below.
+    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
     if (shown(visible, next)) {
       select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
       revealNext.current = false;
@@ -533,6 +535,12 @@ export function usePaneSelection({
     revealNext.current = false;
   };
 
+  /** Below the column's width the address is the selection: no `?item=` is the list, and a row
+   *  the column picked by itself is not open either. An open row the reader took out of the list
+   *  - by their own write, even one Dispatch refused (`leftByReader`), or by any act the Inbox
+   *  counts as theirs (`readerTook`) - hands the view to where it was heading; one that leaves on
+   *  its own brings the list back at its place, saying so; with nowhere to go the view gives way
+   *  to the list. */
   const settleReadingView = (): void => {
     if (filter.item === undefined) {
       shownItem.current = undefined;
@@ -545,7 +553,7 @@ export function usePaneSelection({
     }
     if (listedRows.current.length === 0) {
       if (listAnswered.current && paneSubject.current?.kept !== true) {
-        if (selectedId !== undefined && !leftByReader(selectedId)) {
+        if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
           dropStrandedCaret();
           onOpenRowLeft(selectedId);
         }
@@ -568,7 +576,13 @@ export function usePaneSelection({
         return;
       }
     }
-    if (selectedId !== undefined && !leftByReader(selectedId)) {
+    // A row whose ask the list draws under another id has moved, not left: the view follows it.
+    const moved = movedSelected();
+    if (moved !== undefined && shown(visible, moved)) {
+      select(moved);
+      return;
+    }
+    if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
       dropStrandedCaret();
       onOpenRowLeft(selectedId);
       leaveView();
@@ -630,6 +644,9 @@ export function usePaneSelection({
       return;
     }
     if (focusTo.current?.acted.has(left) === true) return;
+    // A recorded answer can close the reading view before its row leaves the list. Only
+    // the Inbox's write hand-off places focus then; this return would focus the stale row.
+    if (answerRecorded(left)) return;
     const row = rowElement(left);
     if (row === null) {
       focusUndrawnRow(left);
@@ -650,6 +667,11 @@ export function usePaneSelection({
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
+    retainedRow: (id) => {
+      const row = paneSubject.current?.row;
+      return row !== undefined && rowId(row) === id ? row : undefined;
+    },
+    keepBegun,
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
     selectByKey,

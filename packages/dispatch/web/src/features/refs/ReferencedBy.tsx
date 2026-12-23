@@ -383,6 +383,9 @@ export function ReferencedBy({
     ) => ReactNode;
   };
   reference: string;
+  /** Notes the reader's press of Retry for its host's focus hand-off (`useFocusHandOff`).
+   *  It is set when the reader presses Retry, and cleared if the read fails and the line stays.
+   *  Details passes it and keeps the list without a failure line if a refresh fails. */
   retried?: RefObject<boolean>;
   retryRef?: Ref<HTMLButtonElement>;
   toggle?: { id: string };
@@ -411,16 +414,15 @@ export function ReferencedBy({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
-  const retry =
-    retried === undefined
-      ? () => void query.refetch()
-      : () => {
-          retried.current = true;
-          void query.refetch({ cancelRefetch: false }).then((answer) => {
-            if (answer.isError) retried.current = false;
-          });
-        };
-  const failed = retried === undefined ? query.isError : standsFailed(query);
+  const retry = () => {
+    if (retried !== undefined) retried.current = true;
+    void query.refetch({ cancelRefetch: false }).then((answer) => {
+      if (retried !== undefined && answer.isError) retried.current = false;
+    });
+  };
+  // Keep the failure line and its focused Retry in place even when a repeat of the first
+  // read puts the query back in pending. Outside Details, keep showing refresh errors too.
+  const failed = standsFailed(query) || (retried === undefined && query.isError);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -442,7 +444,7 @@ export function ReferencedBy({
             ref={retryRef}
             type="button"
           >
-            Retry
+            {query.isFetching ? "Retrying…" : "Retry"}
           </button>
         </p>
       ) : null}

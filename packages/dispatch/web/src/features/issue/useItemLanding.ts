@@ -9,6 +9,22 @@ import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
+/**
+ * Where an item deep link lands.
+ *
+ * - `redirect` — the item lives beside a document (an anchored comment or ask, or an ask block),
+ *   so its link opens that document with the thread in view; or it belongs to another issue
+ *   (`owner`, that issue's key), so its link opens that issue's address of the item.
+ * - `rewrite` — the address wrote the id short and it named one item: the page replaces the
+ *   address with the whole id, and reads the item under that (`useItemLanding`).
+ * - `ambiguous` — the address wrote the id short and it names several items, which the server
+ *   listed in its refusal; the page shows them for the reader to choose between.
+ * - `turn` — the item has no document; the Conversation focuses its turn.
+ * - `missing` — the id names nothing openable: the server rejected it as malformed (400) or has
+ *   no such item (404). Either way retrying cannot help; the link is dead.
+ * - `unavailable` — the lookup itself failed; the reader can retry it, and `retrying` says the
+ *   lookup sent again is out.
+ */
 export type ItemLanding =
   | { kind: "pending" }
   | { kind: "redirect"; to: string; owner?: string }
@@ -16,7 +32,7 @@ export type ItemLanding =
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn" }
   | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void };
+  | { kind: "unavailable"; retry: () => void; retrying: boolean };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
@@ -61,7 +77,11 @@ export function useItemLanding(
         (resolution.error.status === 404 || resolution.error.status === 400);
       return dead
         ? { kind: "missing" }
-        : { kind: "unavailable", retry: () => void resolution.refetch() };
+        : {
+            kind: "unavailable",
+            retry: () => void resolution.refetch(),
+            retrying: resolution.isFetching,
+          };
     }
     return whole === undefined
       ? { kind: "missing" }
@@ -98,7 +118,9 @@ export function useItemLanding(
   if (query.isError) {
     const dead =
       query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
-    return dead ? { kind: "missing" } : { kind: "unavailable", retry: () => void query.refetch() };
+    return dead
+      ? { kind: "missing" }
+      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
   }
 
   if (item === undefined) {
