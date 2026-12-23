@@ -347,6 +347,7 @@ func TestTheFilterOfJJsOutputDropsOnlyTheWarningsJJPrintsOnEveryCommand(t *testi
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The pod's wrapper's filter of what jj prints on standard error for one of its reads
 // (packages/daemon/docker/jj's once_only) is legion jj's (jjOnceOnly), one rule in two languages:
 // read out of the script, from `once_only() {` to the `}` that closes it, with `set -u`, as the

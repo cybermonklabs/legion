@@ -163,6 +163,9 @@ func TestACommentNodeCarriesItsProject(t *testing.T) {
 	answered := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
 		"body": "Does this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// The rig runs no relay beside its server, and a reply is refused while the attempt names no
+	// session, so the test relays the mention's intent itself (dispatch://INFRA-7343).
+	relaySeededIntents(t, rig.served, rig.database, answered.ID)
 	settledCommentDeliveries(t, rig.database, answered.ID)
 	replied := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+answered.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it ships.",

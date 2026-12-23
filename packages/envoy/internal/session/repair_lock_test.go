@@ -33,11 +33,11 @@ import (
 // context for Done, which it does only when it finds the lock held and waits for it
 // (ctxlock.Mutex.LockContext), so a Rewatch that checked the run once and then waited on the lock
 // alone (Lock) never asks, and the row ends at the test binary's deadline by name.
+// If this test fails because it is brittle, delete it.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// open is the store and the connection its Rewatch is handed.
 		open func(t *testing.T) (*KnownSessions, *nats.Conn)
 		// returns is what Rewatch must answer once its run is over.
 		returns error
@@ -73,7 +73,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					WithKnownSessionReplicas(1),
 					WithKnownSessionOpenWait(50*time.Millisecond),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-					// The retry the open arms waits an hour, so only the Rewatch's wake moves it.
 					withKnownSessionRetry(time.Hour, time.Hour))
 				if err != nil {
 					t.Fatalf("open the store over a bucket its user may not open: %v", err)

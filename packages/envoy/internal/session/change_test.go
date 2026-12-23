@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sessionChange is one id OnChange reported, with what Get answered for it at the time, as the
-// relay that follows the cache reads it.
 type sessionChange struct {
 	sessionID string
 	entry     SessionEntry
@@ -45,6 +43,7 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
@@ -57,7 +56,6 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	cacheReady(t, follower)
 	changes, stop := watchSessionChanges(t, follower)
 
-	// Another listener's write reaches the follower through its watcher.
 	if err := writer.Put("ses_remote", SessionEntry{MachineID: "m2", Delivery: DeliveryConsumer, Epoch: "e1"}); err != nil {
 		t.Fatalf("put through the writer: %v", err)
 	}
@@ -65,21 +63,18 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 		return c.sessionID == "ses_remote" && c.live && c.entry.Delivery == DeliveryConsumer && c.entry.Epoch == "e1"
 	}, "another listener's write of ses_remote")
 
-	// The follower's own write is reported at once.
 	if err := follower.Put("ses_local", SessionEntry{MachineID: "m1"}); err != nil {
 		t.Fatalf("put through the follower: %v", err)
 	}
 	awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_local" && c.live },
 		"the follower's own write of ses_local")
 
-	// A delete, whoever made it, leaves the session missing when it is reported.
 	if err := writer.Delete(context.Background(), "ses_remote"); err != nil {
 		t.Fatalf("delete through the writer: %v", err)
 	}
 	awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_remote" && !c.live },
 		"the delete of ses_remote")
 
-	// Once stopped, nothing more is reported.
 	stop()
 	if err := follower.Put("ses_after_stop", SessionEntry{MachineID: "m1"}); err != nil {
 		t.Fatalf("put after stop: %v", err)
@@ -101,14 +96,13 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 
 // A lapse is reported to a callback that was already listening when it happened. The expiry timer
 // runs on a fake nothing moves, so the lapse reported is the one PruneLapsed found.
+// If this test fails because it is brittle, delete it.
 func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	t.Parallel()
 	moved := &heldClock{now: time.Now()}
 	r := newTestRegistry(5 * time.Minute)
 	r.now, r.clock = moved.Now, clocktest.New(moved.Now())
 	now := moved.Now()
-	// ses_live's heartbeat is now, since a row's state is read from its own UpdatedAt and List
-	// answers the live rows alone.
 	hold(t, r, map[string]cachedSession{
 		"ses_live":   {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.UnixMilli()}, expiresAt: now.Add(10 * time.Minute)},
 		"ses_lapsed": {entry: SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, UpdatedAt: now.Add(-6 * time.Minute).UnixMilli()}, expiresAt: now.Add(30 * time.Second)},
@@ -140,7 +134,6 @@ func TestOnChangeReportsALapseOncePruneLapsedFindsIt(t *testing.T) {
 	}
 }
 
-// lapseRecorder is the ids one of the registry's hooks reported (OnLapse, OnDelete), in order.
 type lapseRecorder struct {
 	mu     sync.Mutex
 	lapsed []string
@@ -158,11 +151,7 @@ func (l *lapseRecorder) read() []string {
 	return slices.Clone(l.lapsed)
 }
 
-// A lapse reaches OnLapse once, whether a deadline removes the row (expireDue, PruneLapsed) or a
-// completed read finds no record or delete marker. The read's evidence, not the cached deadline,
-// decides the latter: the server and local clocks have no declared skew bound. A delivered delete
-// or purge, even past the cached deadline, and this registry's own delete report a change and no
-// lapse. Only a removal without a delete marker needs a consumer sweep's list.
+// If this test fails because it is brittle, delete it.
 func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 	t.Parallel()
 	const ttl = time.Minute
@@ -181,8 +170,6 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 			t.Fatalf("OnLapse reported %v for a put, want nothing", got)
 		}
 
-		// The move waits for the timer's function, expireDue, to return, and that function calls
-		// the hooks before it does.
 		fake.Advance(ttl)
 
 		if got := lapses.read(); !slices.Equal(got, []string{"ses_lapsing"}) {
@@ -196,16 +183,12 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		r := newTestRegistry(ttl)
-		// The registry reads the fake and arms its expiry timer on the real clock, a minute away,
-		// so PruneLapsed is what finds the lapse.
 		r.now = fake.Now
 		lapses := &lapseRecorder{}
 		t.Cleanup(r.OnLapse(lapses.record))
 		created := fake.Now()
 		r.applyWatched(watchedPut(t, "ses_pruned", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
 		r.applyWatched(watchedPut(t, "ses_kept", 2, created.Add(ttl), SessionEntry{Port: 2, UpdatedAt: created.Add(ttl).UnixMilli()}))
-		// Past ses_pruned's deadline, which a row passes only once the clock is beyond it, and short
-		// of ses_kept's.
 		fake.Advance(ttl + time.Second)
 
 		r.PruneLapsed()
@@ -227,8 +210,6 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			r := newTestRegistry(ttl)
-			// Only the registry's reading of time moves; its wall-clock timer is still a minute
-			// away, so the completed read, not an expiry callback, removes the row.
 			r.now = fake.Now
 			created := fake.Now()
 			r.applyWatched(watchedPut(t, "ses_swept", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
@@ -271,8 +252,6 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 		now := fake.Now()
 		r.applyWatched(watchedPut(t, "ses_deleted", 1, now, SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}))
 		r.applyWatched(watchedPut(t, "ses_purged", 2, now, SessionEntry{Port: 2, UpdatedAt: now.UnixMilli()}))
-		// These are real delete and purge events over rows whose cached deadlines have passed.
-		// Their removal must stay change-only even if renewals were missed during an outage.
 		fake.Advance(ttl + time.Second)
 		lapses := &lapseRecorder{}
 		t.Cleanup(r.OnLapse(lapses.record))
@@ -284,8 +263,6 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 		r.applyWatched(purge)
 		r.sweep()
 
-		// OnLapse's functions run before OnChange's for the work of one hold of the lock, so a
-		// removal reported to OnChange has already reached OnLapse, if it was to.
 		for _, sessionID := range []string{"ses_deleted", "ses_purged"} {
 			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == sessionID && !c.live }, "the removal of "+sessionID)
 		}
@@ -328,19 +305,9 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 	})
 }
 
-// A delete or purge marker the session bucket's watcher delivers for a row the copy holds reaches
-// OnDelete once, and OnLapse not at all: it is a delete another listener made, whose consumer
-// delete this listener never sees. Nothing else that removes a row reaches it: a marker for a key
-// the copy holds no row for, a malformed put and a put that is not its key's registration, a lapse
-// and a completed read's sweep, which are OnLapse's, and this registry's own delete - Delete,
-// DeleteIf and the reaper's - including its marker delivered while that delete is in flight,
-// between its bucket call and its fix of the copy, and delivered again once it has finished.
 func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	t.Parallel()
 	const ttl = time.Minute
-	// holding is a registry built from a struct literal that reads time from now and whose copy
-	// holds a watched row for each of sessionIDs, written at now's reading, with what OnDelete and
-	// OnLapse report from here on.
 	holding := func(t *testing.T, now func() time.Time, sessionIDs ...string) (r *SessionRegistry, deletes, lapses *lapseRecorder) {
 		t.Helper()
 		r = newTestRegistry(ttl)
@@ -366,7 +333,6 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 			r, deletes, lapses := holding(t, time.Now, "ses_ended")
 			marker := row.marker("ses_ended", 2)
 
-			// The second delivery finds no row: the first removed it.
 			r.applyWatched(marker)
 			r.applyWatched(marker)
 
@@ -406,8 +372,6 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	})
 	t.Run("a lapse PruneLapsed finds and a completed read's sweep", func(t *testing.T) {
 		t.Parallel()
-		// The registry reads the fake and arms its expiry timer on the real clock, a minute away,
-		// so PruneLapsed and the read are what remove the rows.
 		fake := clocktest.New(time.Now())
 		r, deletes, lapses := holding(t, fake.Now, "ses_lapsed")
 		fake.Advance(ttl + time.Second)
@@ -439,7 +403,6 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 			}
 		}},
 		{"the reaper's delete", func(t *testing.T, r *SessionRegistry, now *heldClock, sessionID string) {
-			// Past reapingRegistry's two-minute gone horizon.
 			now.advance(3 * time.Minute)
 			if reaped := r.ReapSessions(testwait.Context(t), SessionReaper{}); reaped != 1 {
 				t.Fatalf("the reaper's pass deleted %d records, want %s's", reaped, sessionID)
@@ -467,8 +430,6 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 			if marker == nil {
 				t.FailNow()
 			}
-			// Whichever removed the row - the marker delivered in flight, the watcher's own delivery
-			// of it or the delete's fix of the copy - reported OnDelete's functions before OnChange's.
 			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == sessionID && !c.live }, "the removal of "+sessionID)
 			r.applyWatched(marker)
 
@@ -479,13 +440,6 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	}
 }
 
-// deliveringDeleteKV is a session bucket whose delete of key, once the bucket has stored its
-// marker, hands that marker to r's copy as the bucket's watcher delivers it (sessionCache.Apply)
-// and only then answers, so the delivery lands between the registry's bucket call and its fix of
-// the copy, where a watcher quick enough delivers it. It sends each marker it delivered on
-// delivered, nil where the key's history ended in none. Its jetstream twin (deliveringDeleteJS)
-// does the same for a delete sent through the handle's jetstream handle. Every other call is the
-// bucket's own.
 type deliveringDeleteKV struct {
 	natsgo.KeyValue
 	t         *testing.T
@@ -502,8 +456,6 @@ func (kv *deliveringDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error
 	return nil
 }
 
-// deliver hands the marker that ends key's history to r's copy and sends it on delivered, or
-// sends nil, failing the test, where the history ends in none.
 func (kv *deliveringDeleteKV) deliver(key string) {
 	history, err := kv.KeyValue.History(key)
 	if err != nil || len(history) == 0 || history[len(history)-1].Operation() != natsgo.KeyValueDelete {

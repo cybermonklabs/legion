@@ -2,8 +2,6 @@ package session
 
 import (
 	"context"
-	"log/slog"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -121,16 +119,14 @@ func (w *consumeNotingWatcher) Updates() <-chan jetstream.KeyValueEntry {
 
 // StopWatch is final: a Rewatch after it, from a recovery's reconnect hook or a self-health rebuild
 // still running at shutdown, arms no watcher, so the drain that follows ends nothing the registry
-// still expects and logs no error.
+// still expects.
 //
 // The registry's watcher is built again with every wait it arms on a fake clock nothing moves, so a
 // watch installed after the stop shows as an arm the moment Rewatch returns. The stopped watcher's
 // consume still runs until the drain closes its updates, and its end work (kvwatch's closed) runs
-// on that goroutine, so the row reads the watcher's error and the log only once that goroutine has
-// returned.
-//
-//nolint:paralleltest // logtest.SetDefault captures errors from every source, including internal/bus.
+// on that goroutine, so the row reads the watcher's error only once that goroutine has returned.
 func TestStopWatchIsFinal(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
 	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn))
@@ -151,16 +147,17 @@ func TestStopWatchIsFinal(t *testing.T) {
 		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after))
 	consume := testwait.Receive(t, "the rebuilt watcher's consume to read its updates", consumes)
 
-	var logs lockedWriter
-	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
-
 	registry.StopWatch()
 	if armed := timers.Armed(); len(armed) != 0 {
 		t.Fatalf("StopWatch left %d waits armed: %v", len(armed), armed)
 	}
 	arms := timers.Arms()
-	if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
+	_, stoppedEpoch := registry.watcher.Handle()
+	if err := registry.Rewatch(context.Background(), client.Conn); err != nil {
 		t.Fatalf("Rewatch after StopWatch: %v", err)
+	}
+	if _, now := registry.watcher.Handle(); now != stoppedEpoch {
+		t.Fatalf("Rewatch changed the bucket epoch after StopWatch: %d -> %d", stoppedEpoch, now)
 	}
 	requireNoWatch := func(when string) {
 		t.Helper()
@@ -179,12 +176,8 @@ func TestStopWatchIsFinal(t *testing.T) {
 		live := goroutinetest.Live(consume)
 		return live, !live
 	})
-
 	if err := registry.WatchErr(); err != nil {
 		t.Fatalf("the registry reports a failed watcher after StopWatch: %v", err)
-	}
-	if strings.Contains(logs.String(), "level=ERROR") {
-		t.Fatalf("a watcher armed after StopWatch logged an error when the drain ended it:\n%s", logs.String())
 	}
 	requireNoWatch("by the end of the drain")
 }

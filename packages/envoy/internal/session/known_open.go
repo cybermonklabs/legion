@@ -32,9 +32,6 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	for _, o := range options {
 		o(&opts)
 	}
-	// A connection that gives no JetStream context can open nothing, now or later. It is this
-	// function's one error, read here so the caller is answered it rather than meeting it on
-	// every attempt; each attempt builds a context of its own, on the connection it runs against.
 	if _, err := knownJetStream(conn, opts.openWait); err != nil {
 		return nil, err
 	}
@@ -55,9 +52,6 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	return s, nil
 }
 
-// knownSessionsDefaults is the options a store opened with no option of its own takes: one
-// replica, the wall clock, and the production waits, among them knownBucketServeWait as the wait
-// its bucket handle gives each call (openKnownBucket).
 func knownSessionsDefaults() knownSessionsOpts {
 	return knownSessionsOpts{
 		replicas:   1,
@@ -69,9 +63,6 @@ func knownSessionsDefaults() knownSessionsOpts {
 	}
 }
 
-// knownGrantWait reads the shared wait. A permission error not recorded there, for example a
-// refused watcher create, or one whose recorded wait already ran out, still waits the client's
-// backoff (bus.CopiedBucketNoGrantBackoffOf).
 func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 	wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
 	if wait <= 0 && errors.Is(err, nats.ErrPermissionViolation) {

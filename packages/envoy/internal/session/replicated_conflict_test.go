@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// openReplicatedRegistry opens a registry whose bucket holds three copies on a cluster of three,
-// on a connection to member 0, and has member 0 lead the bucket, so a write the registry sends
-// reaches the leader without a route (testnats.Cluster.RaceKeyValue). The connection is a
-// fixture's (bustest.Connect), so the open creates the bucket, since no listener creates one.
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -41,8 +37,6 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Parallel()
 	cluster, reg := openReplicatedRegistry(t)
 	const instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
-	// Any copy may answer a read, and the leader answers a write once a quorum holds it, so each
-	// read of what a write left waits until every copy holds it.
 	replicated := func(t *testing.T) { cluster.AwaitReplicated(t, "KV_"+bus.SessionBucket) }
 
 	t.Run("a conditional delete", func(t *testing.T) {

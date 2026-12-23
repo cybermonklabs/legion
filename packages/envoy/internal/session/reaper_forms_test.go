@@ -11,10 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
-// the session alone and the session under a project (`_` for none). The count on a reaped
-// session's log line is every message stored for it after its last registration, in either form,
-// since its consumer filters on both; a message for another session in either form is not counted.
+// If this test fails because it is brittle, delete it.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)

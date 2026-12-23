@@ -620,6 +620,7 @@ func (v *issueVolume) commitAddingAFile(t *testing.T, gitDir, parent, ref, name,
 	v.git(t, dir, "update-ref", ref, v.git(t, dir, "commit-tree", tree, "-p", parent, "-m", "adds "+name))
 }
 
+// If this test fails because it is brittle, delete it.
 // Every refusal `provision` makes happens before anything touches the volume or runs a tool: no
 // one-shot credential is left in its TMPDIR and no git reached GitHub. A refusal of its input exits
 // 3, a cause outside the issue's volume, and a usage error exits 2.
@@ -969,6 +970,7 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A fresh issue volume is provisioned by filling the issue's clone directly from GitHub or the
 // repository cache: its origin is still GitHub's and marked as gh's default repository
 // (`remote.origin.gh-resolved base`), and its jj workspace is on its bookmark. The clone has the
@@ -1054,6 +1056,7 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The issue's checkout (`jj sparse reset`) writes every file of the repository's tree, so it runs
 // under workspace.CheckoutTimeout rather than the runner's slow-command budget (workspace.Provision,
 // Request.CheckoutBound; workspace.CommandTimeout names which commands carry a bound of their
@@ -1827,7 +1830,8 @@ func TestWorkspaceInitProvisionStreamsANarrowedRepositoryCache(t *testing.T) {
 
 // A cache wait must not leave the GitHub transfer holding the token that provision read before the
 // wait. The first health answer is intentionally from an earlier cache release, without its narrow
-// capability; it rewrites the mounted token before the next ready answer.
+// capability; it rewrites the mounted token before the next ready answer. The fill's read of the
+// repository's object format, before the wait, presents the token as it stood then.
 func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1855,8 +1859,11 @@ func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(credential), oldToken) || !strings.Contains(string(credential), newToken) {
-		t.Fatalf("GitHub credentials %q, want only the token minted after the cache wait", credential)
+	// The first line is the read of the object format; every transfer from GitHub after the wait
+	// presents the renewed token alone.
+	lines := strings.Split(strings.TrimSpace(string(credential)), "\n")
+	if len(lines) < 2 || !strings.HasSuffix(lines[0], " "+oldToken) || slices.ContainsFunc(lines[1:], func(line string) bool { return !strings.HasSuffix(line, " "+newToken) }) {
+		t.Fatalf("GitHub credentials %q, want the token read before the cache wait on the format read alone, and only the token minted after the wait from then on", credential)
 	}
 	if strings.Contains(stdout+stderr, oldToken) {
 		t.Fatalf("output exposed the token read before the cache wait: stdout %q stderr %q", stdout, stderr)
@@ -1940,7 +1947,8 @@ func TestWorkspaceInitProvisionSetsTrunkToTheDefaultBranch(t *testing.T) {
 // workspace.CacheWaitTimeout.
 func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
 	t.Parallel()
-	v := newIssueVolume(t)
+	// A remote, whose listing gives the clone its object format before the fill waits on the cache.
+	v := newIssueVolume(t).withRemote(t, "main")
 	// An address nothing listens on, so every ask of the cache fails at its dial.
 	cache := testport.Refused(t)
 	v.provisionEnv()

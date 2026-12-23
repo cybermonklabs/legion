@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// losingUpdateKV is a session bucket whose every conditional update loses, as to writers that keep
-// landing first; every other call is the bucket's own. It counts the updates it refused, and once
-// it has refused stop of them it ends the writer's context, so a write loop with no bound of its
-// own ends there.
 type losingUpdateKV struct {
 	nats.KeyValue
 	updates *atomic.Int64
@@ -27,19 +23,11 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 	if kv.updates.Add(1) >= kv.stop {
 		kv.cancel()
 	}
-	// What nats.go v1.55.0 answers an Update over a revision another write moved.
 	moved := &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
 	return 0, fmt.Errorf("%w: %w", moved, nats.ErrKeyRevisionMismatch)
 }
 
-// A write of an entry ends once it has lost entryWriteLosses writes, whatever its context allows:
-// a lost write is another writer's progress, and a run of writers that keeps landing first would
-// otherwise keep the write looping at the bucket's round trip, holding a registration or a
-// relay's frames, for as long as its context lasts. Both loops end so, a registration's
-// (PutWithin) and a change of the stored entry's (SetRepositoryGap through rewriteStoredEntry).
-// Here every update loses. Control: with the loops writing until a write lands or ctx ends
-// (writeEntryAt's stop rule before this row), each write loses until the bucket ends its context,
-// a thousand updates in, and the row fails.
+// If this test fails because it is brittle, delete it.
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
@@ -71,10 +59,6 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	}
 }
 
-// staleGetKV is a session bucket whose direct get of key answers stale, an entry the bucket has
-// since written over, as a copy of a replicated bucket that stays a write behind does; every other
-// call is the bucket's own, a read from the stream's leader (bus.KeyValue.GetLatestFromLeader)
-// among them, which does not go through this handle.
 type staleGetKV struct {
 	nats.KeyValue
 	key   string
@@ -88,15 +72,6 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A write of an entry that lost to another write reads the entry again from the bucket stream's
-// leader, which holds every write the bucket took, so a copy that keeps answering its direct gets
-// a write behind cannot spend the write's bound of lost writes (entryWriteLosses): a
-// registration (PutWithin) over a stale copy of the entry and a change of the stored entry
-// (SetRepositoryGap through rewriteStoredEntry) each land at their second write. Here the
-// registry's copy is held behind the bucket by stopping its watch, and its direct get answers the
-// entry the bucket held before. Control: with every read after a lost write a direct get
-// (readLatest answering GetLatest whatever fromLeader asks), each write reads the stale entry
-// again until it has lost 32 writes, and the row fails.
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
@@ -146,16 +121,6 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	}
 }
 
-// An entry write carries the gap mark of the entry it replaces (SessionEntry.RepositoryGap),
-// whatever the written entry says, and never on the strength of a copy of the bucket that trails
-// the bucket: a mark another listener set after this registry last read the entry stays on the
-// entry this registry writes over it, also where this registry's copy holds no entry of the
-// session at all, and a mark another listener cleared since stays cleared. So a registration or a
-// renewal written over a stale read neither loses a mark no frame has carried nor gives the next
-// frame a mark no withheld event owes. The writing registry's watch is stopped, so its copy holds
-// each entry as it last wrote it, and each write is made over an entry the bucket no longer holds.
-// Control: with the entry written unconditionally as given (PutWithin before this row), the first
-// write loses the mark and the row fails.
 func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -183,7 +148,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	}
 	writer.StopWatch()
 
-	// The mark lands after the writer's last read of the entry.
 	if err := marker.SetRepositoryGap(ctx, known, "mark-1", nil); err != nil {
 		t.Fatalf("mark %s: %v", known, err)
 	}
@@ -197,8 +161,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 		t.Fatalf("after a write over a copy that lacks the mark %s's stored entry is %+v, want the write's title and the mark another listener set", known, got)
 	}
 
-	// The mark is cleared after the writer's last read, which carried it: the writer's next
-	// write raises it no more, though the entry it writes says it is owed.
 	if err := marker.ClearRepositoryGap(ctx, known, "mark-1", nil); err != nil {
 		t.Fatalf("clear %s's mark: %v", known, err)
 	}
@@ -212,8 +174,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 		t.Fatalf("after a write over a copy that holds a cleared mark %s's stored entry is %+v, want the write's title and no mark", known, got)
 	}
 
-	// Another listener registered and marked a session the writer's copy holds nothing of, as a
-	// session that moves to the writer's listener is: the writer's first write keeps the mark.
 	if err := marker.Put(unknown, SessionEntry{MachineID: "listener-b"}); err != nil {
 		t.Fatalf("register %s on the other listener: %v", unknown, err)
 	}
@@ -231,14 +191,6 @@ func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	}
 }
 
-// A clear of the gap mark removes only the mark it names, the one the clearing relay's frame
-// carried: while two relays of one session run at once, as while it moves from one listener to
-// another, a mark the other relay set since for an event it withheld later stays on the entry
-// for that relay's own frame to clear, and so for the next listener to send after a move. A mark
-// is set over another one, and an entry the bucket does not hold takes none: the relay then gives
-// its event back. Control: with the clear writing no mark whatever mark the entry holds
-// (ClearRepositoryGap before this row), the first clear removes the other relay's mark and the
-// row fails.
 func TestAGapMarkClearLeavesAMarkAnotherRelaySetSince(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -291,14 +243,6 @@ func TestAGapMarkClearLeavesAMarkAnotherRelaySetSince(t *testing.T) {
 	}
 }
 
-// The outage renewal writes the entry back only as the bucket held it when its check read it: a
-// registration another listener wrote between the renewal's read and its write is never
-// overwritten with what the renewal read, and the renewal reads the entry again and asks its
-// check again, which the other listener's entry fails. Here the check itself writes the other
-// listener's registration the first time it is asked, which makes that interleaving certain. A
-// renewal no write races renews the entry, stamped now, with its mark. Control: with the renewal
-// written as the outage renewal was before this row (a read, then PutWithin over it), the other
-// listener's registration is overwritten and the row fails.
 func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
