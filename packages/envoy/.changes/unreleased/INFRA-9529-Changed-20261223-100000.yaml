@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The listener's durable and each session consumer filter on `notifications.envoy.brokerwake.>`
+  and `notifications.envoy.notice.>`, which the stream does not carry until a deployment captures
+  them, and the publish route refuses a topic on either lane by name whatever the stream captures.
+  `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session
+  forms, and the subject the message was stored on for every other frame; the edge relay socket
+  withholds a frame that shows a form's subject (`shown_form_subject`).
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

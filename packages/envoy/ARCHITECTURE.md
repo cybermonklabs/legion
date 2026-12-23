@@ -112,6 +112,18 @@ The three share one module, which pins their dependency versions, and one image;
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
 
+- A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
+  A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
+  The relay shows the named session its copy under the session's agent subject in `Envoy-Subject`, since every deployed client takes a frame as its own only there; that header gives no authority, since the relay judged the stored subject first.
+
+- Each listener forward and keep names the subject its message was first published on in `Envoy-Origin-Subject` (`native.HeaderOriginSubject`), one value the listener sets and never takes from a route's caller.
+  The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, the subjects a listener writes it on, and takes the stored subject everywhere else, so a publisher's own header proves nothing.
+  An edge listener's NATS user can publish on those subjects too (`natsgrant`), so the header proves where a message was first published only against publishers that are not listeners.
+
+- A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), judged by the subject it is stored under and from its raw header block as stored, never as a direct get's answer: a block with bytes past its first empty line, or holding a direct get's headers, is refused.
+  `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
+  The id form checks shape, not the writer, since a listener's or a host's NATS user may still publish on the lanes until their grants close them.
+
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
   Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
@@ -140,6 +152,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

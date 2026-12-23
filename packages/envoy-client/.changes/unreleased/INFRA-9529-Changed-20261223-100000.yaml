@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A session takes each per-session form that names it (Dispatch's
+  `notifications.dispatch.agent.<project>.<session>`, the merge-state copy, the broker's wake and
+  the listener's notice) as its own subject, with no follow, and none that names another session.
+  A quiet Dispatch event on the session's own Dispatch form is shown as it is on its agent subject:
+  the renderer skips quiet events only on an owner topic.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

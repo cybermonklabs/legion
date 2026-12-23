@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The listener reads the four per-session forms (Dispatch's
+  `notifications.dispatch.agent.<project>.<session>`, the merge-state copy
+  `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>`, the broker's wake
+  `notifications.envoy.brokerwake.<session>` and the notice
+  `notifications.envoy.notice.<project>.<session>`) as the named session's own subject: its
+  consumer filters on them with no follow, the durable path holds, wakes and hands off a form's
+  copy for that session, a successor's hand-over carries it, and the relay withholds another
+  session's form (`another_session_form`) and shows the session its own copy under its agent
+  subject. Each listener forward and keep names the subject its message was first published on in
+  `Envoy-Origin-Subject`, which no route takes from a caller. A message on the broker's lane or the
+  notice lane reaches a session only under its writer's `Nats-Msg-Id` form and never as a direct
+  get's answer, counted by `envoy_lane_messages_refused_total{reason,path}`. Dispatch reads a
+  delivery recorded on Dispatch's form as the session's, and the event store's reader drops the
+  copies on Dispatch's form and the merge-state form.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529

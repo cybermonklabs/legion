@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch's per-session form `notifications.dispatch.agent.<project>.<session>` and the merge-state
+  form `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>` have builders and parsers
+  in TypeScript and Go (`dispatchAgentSubject`, `mergeStateSubject`, `parseMergeStateSubject`,
+  `native.DispatchAgentSubject`, `native.ParseDispatchAgentSubject`, `native.MergeStateSubject`,
+  `native.ParseMergeStateSubject`) and rows in `SUBJECT_PROJECT_ROWS`: Dispatch's form names the
+  project of its first token, and the merge-state form the repository of its seventh and eighth
+  tokens, never `_/_`. `perSessionForm` and `underPerSessionFormPrefix`, with their Go twins
+  `contracts.PerSessionFormOf` and `contracts.UnderPerSessionFormPrefix`, classify the four
+  per-session forms (Dispatch's, the merge-state copy, the broker's wake and the listener's notice)
+  and the session each names. The publisher-source table `publisherSourceAllowed`,
+  with its Go twin `native.PublisherSourceAllowed`, holds its two fixed rows at table version 1; no
+  reader applies it yet.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: INFRA-9529
