@@ -10,6 +10,7 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_REPLAY_TIMEOUT_MS,
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
@@ -5005,6 +5006,54 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
+  // The case above with W bound in this process: its binding goes on past the move's cancel of
+  // its wake's run, so the records it writes until that binding stops are this process's own, but
+  // that run, once ended, owns no work begun after its end, as another process's run of W starts
+  // W.H2.
+  test("back on a session after `/resume` away past the list's retention, the work another process's run of a bound child started while the host was away ends at the take-up, while the work of the wake's run this process saw runs on", async () => {
+    const host = await omp("bound-wake-other", "ses_lc_bwake_other1");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["W"]);
+      const worker = await bind(host, "W");
+      await worker.run("prompt");
+      await worker.end();
+      lifecycle(host, "W", "completed", "T");
+      host.jobs.running.length = 0;
+      lifecycle(host, "W", "started", "T");
+      await worker.run("wake");
+      await worker.call("n2", "task", { tasks: ["W.H"] });
+      await worker.result("n2", "task", {
+        async: { jobId: "W.H", state: "running", type: "task" },
+        progress: [{ assignment: "Sleep", id: "W.H", status: "running" }],
+        results: [],
+      });
+      const own = new Journal("WH-", path.join(worker.file.file.slice(0, -6), "W.H.jsonl"), "W.H");
+      own.add({
+        message: { content: "Sleep", role: "user", timestamp: Date.now() },
+        type: "message",
+      });
+      await viewUntil(host, "W.H running", (at) => stateOf(at, "W.H") === "running");
+      await resume(host, "ses_lc_bwake_other2");
+      await worker.end({ stopReason: "aborted" });
+      lifecycle(host, "W", "aborted", "T");
+      worker.file.add({ ...wake, type: "custom_message" }, await past(Date.now()));
+      recordCall(worker.file, "n3", "task", {
+        async: { jobId: "W.H2", state: "running", type: "task" },
+        progress: [{ assignment: "Sleep", id: "W.H2", status: "running" }],
+        results: [],
+      });
+      await resume(host, "ses_lc_bwake_other1");
+      const back = await viewUntil(host, "W.H2 read", (at) => stateOf(at, "W.H2") !== "absent");
+      seen = [stateOf(back, "W.H"), stateOf(back, "W.H2")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["running", "incomplete"]);
+  });
+
   // The runs past those the process keeps whole stay apart, so the time between two of them,
   // while another process served the session, is no run of this process's.
   test("back on a session after `/resume` away, the work another process's run of a worker child started while the host was away ends at the take-up, though this process woke that child again more times than the runs it keeps whole", async () => {
@@ -5755,15 +5804,21 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     const storage = new RowSessionStorage();
     const host = await omp("tree-unread", "ses_lc_tree_unread", { storage });
     let seen: unknown;
+    let took = Number.NaN;
     try {
       const { file } = await parkedWithGrandchild(host);
       storage.held.set(file, Promise.withResolvers<void>().promise);
       await movedAlongTree(host);
+      const asked = Date.now();
       seen = viewOf(await replay(host)).subagents.map(({ id }) => id);
+      took = Date.now() - asked;
     } finally {
       await stop(host);
     }
+    // The answer goes out at the bound past the request's arrival, a quarter of the viewer's wait
+    // before that wait ends, so it comes while the viewer still waits for it.
     expect(seen).toEqual(["G"]);
+    expect(took).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS);
   });
 
   test("a new process's first replay holds the grandchild the session's records hold, in its place, though its parent's own session is read only after the replay was asked", async () => {
@@ -5796,6 +5851,56 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await stop(second);
     }
     expect(seen).toEqual(rows);
+  });
+
+  // G's own session ends with a foreground `task` call naming E, which registers no job and whose
+  // progress no file keeps, so only that call's arguments and E's own session in G's folder name
+  // G.E (`RequestedChildren`), found by a look the read of G's session begins.
+  test("a new process's first replay holds the grandchild only an open task call of its parent's own session requests, in its place, though that parent's session is read only after the replay was asked", async () => {
+    const storage = new RowSessionStorage();
+    const host = await omp("requested-grandchild", "ses_lc_requested_gc", { storage });
+    const t0 = Date.now() - 60_000;
+    const held = Promise.withResolvers<void>();
+    let seen: unknown;
+    try {
+      const parent = earlierTask(host, ["G"], t0).get("G");
+      if (parent === undefined) throw new Error("no child session");
+      written(parent, "user", "Task G", t0 + 10);
+      const call = { arguments: { tasks: ["E"] }, id: "n1", name: "task", type: "toolCall" };
+      parent.add(
+        {
+          message: {
+            content: [call],
+            role: "assistant",
+            stopReason: "toolUse",
+            timestamp: t0 + 12,
+          },
+          type: "message",
+        },
+        t0 + 12
+      );
+      const own = new Journal(
+        "G.E-",
+        path.join(parent.file.slice(0, -".jsonl".length), "G.E.jsonl"),
+        "G.E-session",
+        host.write
+      );
+      written(own, "user", "Task E", t0 + 20);
+      written(own, "assistant", [{ text: "Done.", type: "text" }], t0 + 30);
+      storage.held.set(parent.file, held.promise);
+      await host.main.hook("session_start");
+      const asked = replay(host);
+      await settle();
+      held.resolve();
+      seen = rowsOf(viewOf(await asked));
+    } finally {
+      held.resolve();
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["G", "incomplete", t0 + 30],
+      ["G.E", "completed", t0 + 30],
+    ]);
   });
 
   test("a replay asked with no watch while a new process reads its children's own sessions is answered at once, and empty", async () => {

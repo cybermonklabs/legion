@@ -18,7 +18,7 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
-  AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  AGENT_STREAM_REPLAY_WAIT_MS,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamInterruptAnswer,
@@ -5656,29 +5656,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  /** The longest a replay waits for the reads a restore of its session's records began
-   *  (`OmpAgentStreamTools.restored`): three quarters of the time the viewer waits for the answer
-   *  (AGENT_STREAM_REPLAY_TIMEOUT_MS), as claude-envoy's transcript read waits, which leaves the
-   *  answer a quarter of it to arrive in. A child's own session that cannot be read in that time
-   *  holds the answer no longer: a later `subagents` frame gives the children it names. */
-  const AGENT_STREAM_RESTORE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4;
-
-  /** Answers a replay of the armed `ring` on `reply` once `restored` settles, or once
-   *  AGENT_STREAM_RESTORE_WAIT_MS passed: the restore cleared the work each child's own session
-   *  names, which those reads give back, so an answer taken before them would leave out a
-   *  descendant the session's records hold. */
+  /** Answers a replay of the armed `ring` on `reply` once `restored` settles, the reads a restore
+   *  of its session's records began (`OmpAgentStreamTools.restored`), or at the bound past the
+   *  request's arrival at `arrivedAt` (AGENT_STREAM_REPLAY_WAIT_MS), whichever comes first: the
+   *  restore cleared the work each child's own session names, which those reads give back, so an
+   *  answer taken before them would leave out a descendant the session's records hold, and a
+   *  child's own session that cannot be read by the bound holds the answer no longer, a later
+   *  `subagents` frame giving the children it names. */
   const answerRestoredReplay = async (
     ring: AgentStreamPublisher,
     session: string,
     frames: readonly AgentStreamStateFrameName[] | undefined,
     restored: Promise<void>,
+    arrivedAt: number,
     transport: SessionInbound,
     reply: string
   ): Promise<void> => {
-    const bound = Promise.withResolvers<void>();
-    const timer = setTimeout(bound.resolve, AGENT_STREAM_RESTORE_WAIT_MS);
-    await Promise.race([restored, bound.promise]);
-    clearTimeout(timer);
+    const left = Math.max(0, arrivedAt + AGENT_STREAM_REPLAY_WAIT_MS - Date.now());
+    // Past the bound the answer goes out with what the reads gave so far.
+    await within(restored, left, "the reads the session's restore began").catch(() => undefined);
     if (transport.isClosed()) return;
     transport.publish(reply, codec.encode(JSON.stringify(ring.replay(session, frames))));
   };
@@ -5697,6 +5693,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
     try {
       for await (const message of subscription) {
+        const arrivedAt = Date.now();
         // Everything a control message can do runs inside this guard. Any client on the bus can
         // publish here, and an unhandled throw ends the `for await` — nats.js unsubscribes, and
         // the session goes deaf to watch and replay until the resubscribe delay below. A `null`
@@ -5801,6 +5798,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               session,
               request.frames,
               restored,
+              arrivedAt,
               transport,
               reply
             ).catch(warn);

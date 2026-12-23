@@ -5,7 +5,7 @@ import {
   agentStreamSubagentEnded,
   agentStreamSubagentToEvict,
 } from "@legion/contracts/agent-stream-tools";
-import { CallsWork, PendingResumes, runningIn } from "./agent-work-calls";
+import { CallsWork, PendingResumes, runningIn, takesNextRun } from "./agent-work-calls";
 import { WorkEndings } from "./agent-work-endings";
 import { type AgentWorkOwned, type ProcessBoundary, ProcessEnds } from "./agent-work-ends";
 import {
@@ -438,12 +438,11 @@ export class AgentWork<T> {
    * move (`AgentWorkOptions.resumed`). A message to a child with no end yet, or whose one end is a
    * process's that came before any record said it ran, waits for the end its own records give the
    * run before, read later as a reader reads a parent's records before a child's, which reaches
-   * the call before: where that end is dated before the message, the message's call takes the next
-   * run then (`PendingResumes`). A message dated at that end's own millisecond went to the run it
-   * ended, read before that end or after it, as Codex records a `followup_task` and the interrupt
-   * that ends the run it went to. Whether it moved: false for an id that is no child the module
-   * knows, one the call already runs, older news, a message to the run that ended, and a message
-   * that waits.
+   * the call before: where that end leaves the next run to the message (`takesNextRun`), the
+   * message's call takes that run then (`PendingResumes`), and read after the end it takes it by
+   * the same rule at once. Whether it moved: false for an id that is no child the module knows,
+   * one the call already runs, older news, a message to the run that ended, and a message that
+   * waits.
    */
   resumed(id: string, toolCallId: string, at?: number): boolean {
     const work = this.#work(id);
@@ -458,7 +457,9 @@ export class AgentWork<T> {
       if (at !== undefined) this.#resumes.keep(id, toolCallId, at);
       return false;
     }
-    if (at !== undefined && at === work.endedAt) return false;
+    if (at !== undefined && work.endedAt !== undefined && !takesNextRun(at, work.endedAt)) {
+      return false;
+    }
     this.#calls.handedOver(work.toolCallId);
     work.toolCallId = toolCallId;
     work.startedAt = at;

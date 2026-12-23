@@ -1902,6 +1902,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const requested = new RequestedChildren(work, {
       found: () => undefined,
       generation: () => 0,
+      looking: () => () => undefined,
       storage: () => counted,
     });
     const parentFile = path.join(

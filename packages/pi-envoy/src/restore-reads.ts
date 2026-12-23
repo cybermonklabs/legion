@@ -1,6 +1,6 @@
-/** The reads of the children's own sessions one restore began, and those such a read began of
- *  the children it named, while any is under way: `reads` counts them, and the restore's own pass
- *  until it ends. */
+/** The reads of the children's own sessions one restore began, those such a read began of the
+ *  children it named, and the looks they began for the children an open `task` call requests,
+ *  while any is under way: `reads` counts them, and the restore's own pass until it ends. */
 interface Batch {
   reads: number;
   readonly done: PromiseWithResolvers<void>;

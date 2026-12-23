@@ -7,17 +7,24 @@ import type { AgentWorkEnd, AgentWorkServed } from "@legion/pi-shared/agent-work
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 
 /** A run of a subagent this process saw start: from its start until this process last ran it,
- *  `Infinity` while it runs it still, and whether it was a later run (a wake's or a revive's)
- *  rather than the one its `task` call began. */
+ *  `Infinity` while it runs it still, its records written then being this process's own
+ *  (`until`); until when it owns the work begun in it (`owns`); and whether it was a later run (a
+ *  wake's or a revive's) rather than the one its `task` call began. */
 export interface OmpLiveWindow {
   readonly from: number;
   readonly until: number;
+  readonly owns: number;
   readonly later: boolean;
 }
 
-/** Whether `at` lies in one of `windows`. */
+/** Whether `at` lies in one of `windows`, as a record this process wrote then does. */
 export function ranIn(windows: readonly OmpLiveWindow[] | undefined, at: number): boolean {
   return windows?.some(({ from, until }) => from <= at && at <= until) === true;
+}
+
+/** Whether one of `windows` owns the work begun at `at`. */
+export function ownsIn(windows: readonly OmpLiveWindow[] | undefined, at: number): boolean {
+  return windows?.some(({ from, owns }) => from <= at && at <= owns) === true;
 }
 
 /** The windows this process ran a subagent in, by its runs, oldest first, that this process saw
@@ -25,16 +32,28 @@ export function ranIn(windows: readonly OmpLiveWindow[] | undefined, at: number)
  *  where its end was not heard; the last one to `lastUntil` where that is given, the stop of the
  *  binding that ran it, the release writing its records, its dispose's exit among them, until
  *  then, else to its end, its end frame for one no binding of this process ran, which the release
- *  sends once it disposed the session. A run whose start this process did not hear gives none. */
+ *  sends once it disposed the session. The last one owns the work begun in it only to its end
+ *  where that run ended, as only its binding goes on past that end, but for a run the release
+ *  parked at a terminal `yield` and goes on from, which no end frame finalized. A run whose start
+ *  this process did not hear gives none. */
 export function runWindows(
-  runs: readonly { readonly start?: number; readonly end?: number; readonly first: boolean }[],
+  runs: readonly {
+    readonly start?: number;
+    readonly end?: number;
+    readonly first: boolean;
+    readonly parked?: boolean;
+    readonly framedEnd?: boolean;
+  }[],
   lastUntil?: number
 ): OmpLiveWindow[] {
-  return runs.flatMap(({ end, first, start }, place) => {
+  return runs.flatMap(({ end, first, framedEnd, parked, start }, place) => {
     if (start === undefined) return [];
     const last = place === runs.length - 1;
-    const until = last ? (lastUntil ?? end) : (end ?? runs[place + 1]?.start);
-    return [{ from: start, later: !first, until: until ?? Number.POSITIVE_INFINITY }];
+    const until =
+      (last ? (lastUntil ?? end) : (end ?? runs[place + 1]?.start)) ?? Number.POSITIVE_INFINITY;
+    const goesOn = end === undefined || (parked === true && framedEnd !== true);
+    const owns = last && !goesOn ? end : until;
+    return [{ from: start, later: !first, owns, until }];
   });
 }
 
@@ -171,10 +190,8 @@ export class EndedServings {
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
     const given = earlier.windows ?? [];
-    const windows = [
-      ...(kept?.windows ?? []).filter(({ from }) => !given.some((each) => each.from === from)),
-      ...given,
-    ]
+    const starts = new Set(given.map(({ from }) => from));
+    const windows = [...(kept?.windows ?? []).filter(({ from }) => !starts.has(from)), ...given]
       .sort((one, other) => one.from - other.from)
       .slice(-this.#bound);
     const open = windows.at(-1);
@@ -183,7 +200,11 @@ export class EndedServings {
       open?.until === Number.POSITIVE_INFINITY &&
       open.from <= closedAt
     ) {
-      windows[windows.length - 1] = { ...open, until: closedAt };
+      windows[windows.length - 1] = {
+        ...open,
+        owns: Math.min(open.owns, closedAt),
+        until: closedAt,
+      };
     }
     if (windows.length === 0 && end === undefined) return;
     const now = {
@@ -196,8 +217,9 @@ export class EndedServings {
   }
 
   /** Keeps what `runs`, the subagent `id`'s runs in a serving of `session`, give its last run,
-   *  but an end its binding's stop gave, since that says nothing of how the run went, and
-   *  `windows`, when this process ran it (`runWindows`). */
+   *  but an end its binding's stop gave, since that says nothing of how the run went, and when
+   *  this process ran it: `windows` (`runWindows`), after `past`, the windows of the runs it let
+   *  go of. */
   keepLast(
     session: string,
     id: string,
@@ -208,7 +230,8 @@ export class EndedServings {
       readonly stopped?: boolean;
       readonly first: boolean;
     }[],
-    windows: readonly OmpLiveWindow[]
+    windows: readonly OmpLiveWindow[],
+    past: readonly OmpLiveWindow[] = []
   ): void {
     const last = runs.at(-1);
     this.keep(session, id, {
@@ -216,8 +239,20 @@ export class EndedServings {
         last.state !== undefined &&
         last.stopped !== true && { end: { at: last.end, state: last.state } }),
       ...(last?.first === false && last.start !== undefined && { start: last.start }),
-      windows,
+      windows: past.length === 0 ? windows : [...past, ...windows],
     });
+  }
+
+  /** Whether a later run of the subagent `id` of `session` kept here owns the work begun at `at`
+   *  (`OmpLiveWindow.owns`): the release cancels only the turn of a later run, whose work runs on,
+   *  but reaps every job a subagent owns as the run its call began ends
+   *  (`task/executor.ts:3553-3581`, `:5413-5425`). */
+  laterOwns(session: string, id: string, at: number): boolean {
+    return (
+      this.windows(session, id)?.some(
+        ({ from, later, owns }) => later && from <= at && at <= owns
+      ) === true
+    );
   }
 
   /** The windows this process ran the subagent `id` of `session` in, as what was kept of it gives

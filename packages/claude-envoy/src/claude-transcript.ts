@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import {
   AGENT_STREAM_LIMITS,
-  AGENT_STREAM_REPLAY_TIMEOUT_MS,
+  AGENT_STREAM_REPLAY_WAIT_MS,
   type AgentStreamToolResultView,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -324,13 +324,13 @@ async function refreshIndex<Row>(
  * the worst run the median window was 0.019 ms, the 99th percentile 45.2 ms and the 99.9th 210 ms.
  * So a read that finds its file changed in place looks again every REREAD_PAUSE_MS until the file
  * grows or proves rewritten, for at most CHANGE_WAIT_MS, measured on the reader's clock
- * (`TranscriptOptions.clock`): three quarters of the 2 s the first replay waits on
- * (AGENT_STREAM_REPLAY_TIMEOUT_MS), which covers the longest window measured and leaves a quarter
- * for the read itself. A longer wait gains nothing: the replay's deadline has passed by then, and a
- * later replay reads again. A change still unsettled past the wait fails the read with its
- * warning. */
+ * (`TranscriptOptions.clock`): the longest a session works on a replay before it answers
+ * (AGENT_STREAM_REPLAY_WAIT_MS), three quarters of the 2 s the first replay waits on, which covers
+ * the longest window measured and leaves a quarter for the read itself. A longer wait gains
+ * nothing: the replay's deadline has passed by then, and a later replay reads again. A change
+ * still unsettled past the wait fails the read with its warning. */
 const REREAD_PAUSE_MS = 10
-export const CHANGE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4
+export const CHANGE_WAIT_MS = AGENT_STREAM_REPLAY_WAIT_MS
 
 /** One read's wait on the reader's clock: `expired` once CHANGE_WAIT_MS have passed since the read
  * began, and `pause` for REREAD_PAUSE_MS between two looks at a changing file. */
