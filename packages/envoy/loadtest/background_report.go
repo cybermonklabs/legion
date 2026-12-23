@@ -374,9 +374,16 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintln(b, "\nStep 1's drains:\n\n| loop | owed at its start | left | waited | bound | how |")
 		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
 		for _, d := range p.Drain.Drained {
-			fmt.Fprintf(b, "| %s | %d | %d | %.0f s | %.0f s | %s |\n", d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, strings.ReplaceAll(d.How, "|", "\\|"))
+			left := fmt.Sprintf("%d", d.Left)
+			if d.FinalUnconfirmed {
+				left = fmt.Sprintf("unconfirmed (last read %d at %.0f s)", d.Left, d.WaitedSeconds)
+			}
+			fmt.Fprintf(b, "| %s | %d | %s | %.0f s | %.0f s | %s |\n", d.Loop, d.OwedAtStart, left, d.WaitedSeconds, d.BoundSeconds, strings.ReplaceAll(d.How, "|", "\\|"))
 		}
 		for _, d := range p.Drain.Drained {
+			if d.FinalUnconfirmed {
+				fmt.Fprintf(b, "\n%s at step 1: final count unconfirmed; the total bound left no final read.\n", d.Loop)
+			}
 			if d.Mark != nil && d.WrittenDuring != nil {
 				fmt.Fprintf(b, "\n%s drained the %d rows at or below id %d, the largest at step 1's start; %d rows were written past it during step 1.\n", d.Loop, d.OwedAtStart, *d.Mark, *d.WrittenDuring)
 			}

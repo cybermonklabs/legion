@@ -33,7 +33,7 @@ func TestSampleFilterKeepsOnlyEachStandInsFields(t *testing.T) {
 		"identity":   strings.Replace(strings.Replace(request, "/api/v1/credential-requests", "/auth/callback", 1), "status=200", "status=302", 1),
 		"file-store": strings.Replace(request, "/api/v1/credential-requests", "/api/v2/artifacts/{id}/versions/{number}", 1),
 		"embed":      strings.Replace(request, "/api/v1/credential-requests", "/api/v1/search", 1) + " search_shape=meaning-every",
-		"legion":     `time=` + at + ` msg="legion intake: whole read" project=LGA ok=true stateSeq=5 stateId=s0 bytes=1000 duration=150ms error="record: \"quoted\" \\ backslash\nnext"`,
+		"legion":     `time=` + at + ` msg="legion intake: whole read" project=LGA ok=true stateSeq=5 stateId=s0 bytes=1000 duration=150ms error="record: failure details withheld"`,
 	} {
 		t.Run(kind, func(t *testing.T) {
 			original, err := parseLineFields(kept)

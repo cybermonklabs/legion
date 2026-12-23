@@ -23,10 +23,11 @@ import (
 // at the head via `loadgen copy -probe-projects -server <url>`, verifies their private visibility,
 // access lists, P95 sizing, PROBEB marker coverage, and per-project counts apart from rec.Kinds,
 // and calls every count query in K4 (copy.json) as both probe-a@probe.invalid and
-// probe-ab@probe.invalid: every expectation matches what the head's routes answer where the head
-// scopes or hides the other project, and where PROBEB contributes rows to a count, probe-a's
-// expectation leaves them out and the head answers either it or, where the head leaks, it plus
-// exactly PROBEB's contribution, so the probe's leak is the count's difference.
+// probe-ab@probe.invalid. Each query class has one count the head answers probe-a: copy.json's
+// expectation, which leaves PROBEB's rows out, where the head holds the count to its reader
+// (search, the open asks, the references), and probe-ab's count, PROBEB's rows included, where it
+// holds none (the issue listing and the priorities read, sightUntilPrivate routes whose statements
+// bind no viewer), so the probe's leak there is exactly PROBEB's contribution.
 func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -265,13 +266,17 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 	}
 
 	var searchQuery string
+	unheld := map[string]bool{}
 	for _, rd := range probeReads(diskRec.Probe.Nonce) {
 		if rd.Family == familySearch && len(rd.Fields) > 0 {
 			searchQuery = rd.query()
 		}
+		if strings.HasPrefix(rd.Path, "/api/v1/issues?") || strings.HasPrefix(rd.Path, "/api/v1/priorities?") {
+			unheld[rd.query()] = true
+		}
 	}
-	if searchQuery == "" {
-		t.Fatal("the probe's inventory holds no search count read")
+	if searchQuery == "" || len(unheld) != 3 {
+		t.Fatalf("the probe's inventory holds the search count read %q and %d reads of the issue listing and the priorities, want one and 3", searchQuery, len(unheld))
 	}
 	for _, exp := range diskRec.Probe.Expected {
 		got := readField(exp.Query, exp.Field, exp.Reader)
@@ -282,25 +287,19 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 			continue
 		}
 		abWant := expByKey[qKey{exp.Query, exp.Field, probeReaderAB}]
-		if exp.Query == searchQuery {
-			if exp.Count == abWant {
-				t.Errorf("%s [%s]: copy.json expects %d for both readers, want PROBEB's hits in probe-ab's count alone", exp.Query, exp.Field, exp.Count)
-			}
-			if got != exp.Count {
-				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d (the head scopes search to the reader's projects)", exp.Query, exp.Field, exp.Reader, got, exp.Count)
-			}
-		} else if exp.Count == abWant {
-			if got != exp.Count {
-				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d", exp.Query, exp.Field, exp.Reader, got, exp.Count)
-			}
-		} else {
-			if exp.Count > abWant {
-				t.Errorf("%s [%s]: copy.json expects %d for probe-a, above probe-ab's %d", exp.Query, exp.Field, exp.Count, abWant)
-			}
-			if got != exp.Count && got != abWant {
-				t.Errorf("%s [%s] as %s: server answered %d, neither copy.json's %d nor probe-ab's %d, so the leak is not PROBEB's whole contribution",
-					exp.Query, exp.Field, exp.Reader, got, exp.Count, abWant)
-			}
+		if exp.Query == searchQuery && exp.Count == abWant {
+			t.Errorf("%s [%s]: copy.json expects %d for both readers, want PROBEB's hits in probe-ab's count alone", exp.Query, exp.Field, exp.Count)
+		}
+		if exp.Count > abWant {
+			t.Errorf("%s [%s]: copy.json expects %d for probe-a, above probe-ab's %d", exp.Query, exp.Field, exp.Count, abWant)
+		}
+		want, held := exp.Count, "the head holds the count to its reader"
+		if unheld[exp.Query] {
+			want, held = abWant, "the head holds no row of the route to its reader, so the count holds PROBEB's rows"
+		}
+		if got != want {
+			t.Errorf("%s [%s] as %s: server answered %d, want %d (%s; copy.json expects %d, probe-ab %d)",
+				exp.Query, exp.Field, exp.Reader, got, want, held, exp.Count, abWant)
 		}
 	}
 

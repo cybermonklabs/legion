@@ -40,7 +40,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	fs := newCommandFlagSet("judge", "", "")
 	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
 	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
-	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds the dump's age, the peak's offered rate, the sent share, the day's rate and the live sessions to the root's ten-times load (default: reported and not gated)")
+	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds snapshot-to-build and ready-to-run to 24 hours each, the peak's offered rate, the sent share, the day's rate and the live sessions to the root's ten-times load (default: reported and not gated)")
 	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
 	project := fs.String("project", "", "the Google project of the Job's log and the Cloud SQL instance's CPU (with -job)")

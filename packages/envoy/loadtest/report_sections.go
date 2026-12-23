@@ -157,6 +157,9 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []meas
 			if in.AnswerTime == standInSample {
 				answer = fmt.Sprintf("drawn from a sample: p50 %g s, p95 %g s", in.P50Seconds, in.P95Seconds)
 				from = fmt.Sprintf("%d answers of %s, from %s", in.Answers, in.Day, in.Source)
+				if in.Why != "" {
+					from += "; " + in.Why
+				}
 				if slices.Contains(chatKeys, key) && in.Day < stubChatModelChangeLanded {
 					before = append(before, fmt.Sprintf("%s (%s)", key, in.Day))
 				}

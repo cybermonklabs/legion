@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -118,7 +119,7 @@ func syntheticProseBytes(n int, rng *rand.Rand) string {
 	return b.String()
 }
 
-func replacePrivateJSON(raw []byte, seed uint64) ([]byte, error) {
+func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
 	}
@@ -127,14 +128,18 @@ func replacePrivateJSON(raw []byte, seed uint64) ([]byte, error) {
 		return json.Marshal(replacePrivateString(string(raw), seed))
 	}
 	seq := seed
-	scrubbed := scrubJSONValue(val, "", &seq)
+	scrubbed := scrubJSONIn(val, "", "", keep, &seq)
 	return json.Marshal(scrubbed)
 }
 
 func scrubJSONValue(v any, field string, seed *uint64) any {
+	return scrubJSONIn(v, field, field, nil, seed)
+}
+
+func scrubJSONIn(v any, path, field string, keep map[string]bool, seed *uint64) any {
 	switch x := v.(type) {
 	case string:
-		if structuralJSONString(field, x) {
+		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
 			return x
 		}
 		*seed++
@@ -142,7 +147,7 @@ func scrubJSONValue(v any, field string, seed *uint64) any {
 	case []any:
 		out := make([]any, len(x))
 		for i, elem := range x {
-			out[i] = scrubJSONValue(elem, field, seed)
+			out[i] = scrubJSONIn(elem, path, field, keep, seed)
 		}
 		return out
 	case map[string]any:
@@ -153,12 +158,34 @@ func scrubJSONValue(v any, field string, seed *uint64) any {
 		}
 		slices.Sort(keys)
 		for _, k := range keys {
-			out[k] = scrubJSONValue(x[k], k, seed)
+			child := k
+			if path != "" {
+				child = path + "." + k
+			}
+			out[k] = scrubJSONIn(x[k], child, k, keep, seed)
 		}
 		return out
 	default:
 		return v
 	}
+}
+
+// copyIssueReferences are the JSON paths of model.IssueEventPayload that hold issue keys. The scrub
+// keeps a key there in a private issue's whole-issue event, where asof's issue shadows and api's
+// parent history read the issue's relations back, so the private key rename and each replica's key
+// map rewrite it as they rewrite the issue's own key; the same name anywhere else is prose.
+var copyIssueReferences = map[string]bool{
+	"parent": true, "blocked_by": true, "needs": true, "priority_from": true, "ancestors": true,
+	"components.inherited_from": true, "forced.past": true,
+}
+
+var copyIssueStateTypes = asof.IssueStateTypes()
+
+func issueReferencesKept(table, col, eventType string) map[string]bool {
+	if table == "events" && col == "payload" && slices.Contains(copyIssueStateTypes, eventType) {
+		return copyIssueReferences
+	}
+	return nil
 }
 
 var scrubStructuralJSONFields = map[string]bool{
@@ -263,6 +290,9 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 
 	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, renamed); err != nil {
 		return nil, nil, fmt.Errorf("recompute private search_text_versions.search: %w", err)
+	}
+	if err := rebuildPrivateDeltaSearch(ctx, database.Pool, renamed); err != nil {
+		return nil, nil, err
 	}
 
 	if err := scrubPrivateEmbeddings(ctx, database.Pool, renamed, seedBase); err != nil {
@@ -382,6 +412,10 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	for _, col := range rule.TextCols {
 		selectCols = append(selectCols, "t."+quoteIdent(col))
 	}
+	typed := table == "events"
+	if typed {
+		selectCols = append(selectCols, "t.type")
+	}
 	selectSQL := fmt.Sprintf("select %s from %s t where %s order by %s",
 		strings.Join(selectCols, ", "),
 		quoteIdent(table),
@@ -443,10 +477,14 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		}
 		pkVals := make([]any, len(rule.PKCols))
 		copy(pkVals, rawVals[:len(rule.PKCols)])
+		eventType := ""
+		if typed {
+			eventType, _ = rawVals[len(rule.PKCols)+len(rule.TextCols)].(string)
+		}
 		newVals := make([]any, len(rule.TextCols))
 		for i, col := range rule.TextCols {
 			orig := rawVals[len(rule.PKCols)+i]
-			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx))
+			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, eventType))
 			if err != nil {
 				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
 			}
@@ -483,7 +521,7 @@ func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {
 	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-func scrubColumnValue(orig any, ct colTypeInfo, seed uint64) (any, error) {
+func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool) (any, error) {
 	if orig == nil {
 		return nil, nil
 	}
@@ -520,20 +558,20 @@ func scrubColumnValue(orig any, ct colTypeInfo, seed uint64) (any, error) {
 	case dt == "json" || dt == "jsonb" || udt == "json" || udt == "jsonb":
 		switch v := orig.(type) {
 		case []byte:
-			scrubbed, err := replacePrivateJSON(v, seed)
+			scrubbed, err := replacePrivateJSON(v, seed, keep)
 			if err != nil {
 				return nil, err
 			}
 			return string(scrubbed), nil
 		case string:
-			scrubbed, err := replacePrivateJSON([]byte(v), seed)
+			scrubbed, err := replacePrivateJSON([]byte(v), seed, keep)
 			if err != nil {
 				return nil, err
 			}
 			return string(scrubbed), nil
 		default:
 			seq := seed
-			out, err := json.Marshal(scrubJSONValue(v, "", &seq))
+			out, err := json.Marshal(scrubJSONIn(v, "", "", keep, &seq))
 			if err != nil {
 				return nil, err
 			}

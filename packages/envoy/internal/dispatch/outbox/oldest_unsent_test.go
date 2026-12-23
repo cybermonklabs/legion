@@ -257,9 +257,6 @@ func busSeries(t *testing.T, registry *metrics.Registry) (int64, float64) {
 	return count, sum
 }
 
-// An event's publish is timed once, from its commit to the acknowledgement of the attempt that
-// published it: a first attempt that failed on one destination observes nothing, and the retry 3
-// s after the commit, on the delivery clock, observes 3 s.
 func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -277,10 +274,21 @@ func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 		},
 	})
 	broker.Publish(event)
-	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	publisher := &recordingPublisher{failTopic: "notifications.agent.planner", attempt: make(chan struct{}, 1)}
+	outbox := outboxOn(database, publisher, broker)
+	settled := make(chan struct{}, 1)
+	notifySettled := notify(settled)
+	outbox.afterRetryArmed = func(time.Duration) { notifySettled() }
+	stop, retryNow := startRetryTest(t, outbox)
 	defer stop()
-	waitFor(t, "the first attempt, failing on the author route", func() bool { return len(publisher.all()) == 1 })
+	testwait.Receive(t, "the failed author-route publication", publisher.attempt)
+	testwait.Receive(t, "the failed attempt's settlement and delivery observation", settled)
+	if row := readEventRow(t, database, event.ID); row.attempts != 1 || row.nextAttempt == nil || row.publishedAt != nil {
+		t.Fatalf("the failed author route left %+v, want one backed-off, unpublished attempt", row)
+	}
+	if sent := len(publisher.all()); sent != 2 {
+		t.Fatalf("the failed attempt sent %d envelopes, want both issue subjects before the author-route retry", sent)
+	}
 	if count, _ := busSeries(t, registry); count != 0 {
 		t.Fatalf("a failed attempt observed %d bus deliveries, want none", count)
 	}
@@ -294,40 +302,40 @@ func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 		count, sum = busSeries(t, registry)
 		return count > 0
 	})
+	stop()
+	count, sum = busSeries(t, registry)
 	if count != 1 || math.Abs(sum-3) > 1e-9 {
 		t.Fatalf("the publish was observed %d times summing %g s, want once at 3 s from its commit", count, sum)
 	}
 }
 
-// A batch's sent batch line names the slowest of its bus deliveries from its event's commit, as the
-// committing process stamped it, to the acknowledgement, over every settle of the batch (an
-// owner's own and the batch's final one): of events 11, 12 and 13, committed 100, 700 and 300 ms
-// before the stamps arrive, and acknowledged 50 ms after, it names 12 at 750 ms, though 11 was
-// settled first and its row's created_at is the oldest. An event not yet stamped when acknowledged
-// (14) is counted on the line apart and left out of the slowest, not taken as none; an event the
-// batch did not publish (15) counts for nothing.
 func TestTheSentBatchLineNamesItsSlowestCommitToAck(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
 	fake := clocktest.New(now)
 	broker := events.NewBroker()
 	broker.TimeDelivery(events.NewLiveDelivery(metrics.New(), fake))
-	broker.Delivery().Heard("", fmt.Sprintf("%d:11,15;%d:12;%d:13", now.Add(-100*time.Millisecond).UnixMicro(),
-		now.Add(-700*time.Millisecond).UnixMicro(), now.Add(-300*time.Millisecond).UnixMicro()))
+	broker.Delivery().Heard("", fmt.Sprintf("%d:11,15;%d:12;%d:13;%d:16", now.Add(-100*time.Millisecond).UnixMicro(),
+		now.Add(-700*time.Millisecond).UnixMicro(), now.Add(-300*time.Millisecond).UnixMicro(), now.Add(-200*time.Millisecond).UnixMicro()))
 	event := func(id int64, created time.Duration, state outcomeState) *batchEvent {
 		e := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: id, CreatedAt: now.Add(-created)}}}
 		e.outcome = outcome{id: id, state: state, reached: []string{"notifications.dispatch.issue.T-1.updated"}}
+		e.sends = []*chainSend{{event: e, state: reached}, {event: e, state: reached},
+			{event: e, dest: destination{forward: &roleForward{skip: "no holder"}}, state: reached}}
 		return e
 	}
 	acked := now.Add(50 * time.Millisecond)
+	skipped := event(16, 10*time.Second, published)
+	skipped.sends = skipped.sends[2:]
 	var batch batchResult
 	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(11, 5*time.Second, published), event(15, 2*time.Second, owedAgain)}, acked))
 	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(12, 701*time.Millisecond, published), event(13, 301*time.Millisecond, published),
-		event(14, 10*time.Second, published)}, acked))
-	batch.sent, batch.published, batch.firstID, batch.lastID = 4, 4, 11, 14
+		event(14, 10*time.Second, published), skipped}, acked))
+	batch.sent, batch.published, batch.firstID, batch.lastID = 5, 5, 11, 15
 	var line bytes.Buffer
 	slog.New(slog.NewTextHandler(&line, nil)).Info(sentBatchMessage, sentBatchAttrs(uuid.Nil, batch)...)
-	for _, want := range []string{`msg="dispatch outbox: sent batch"`, " first_id=11 last_id=14 ", " max_commit_to_ack_ms=750 max_commit_to_ack_id=12 commit_to_ack_unstamped=1\n"} {
+	for _, want := range []string{`msg="dispatch outbox: sent batch"`, " first_id=11 last_id=15 ", " max_commit_to_ack_ms=750 max_commit_to_ack_id=12 ",
+		" commit_to_ack_sent_stamped=3 ", "commit_to_ack_unstamped=1"} {
 		if !strings.Contains(line.String(), want) {
 			t.Errorf("the sent batch line %q does not hold %q", line.String(), want)
 		}

@@ -607,6 +607,9 @@
 #       db-cpu.json and the final metrics lines in the Job's log and runs no judge: loadgen judge
 #       -floors tenfold, in the issue pod, reads that log and gives the verdict. Any exit after up
 #       runs down.
+#       A run on production's data (without --seed) requires --github-fake before anything is created.
+#       Section 8 of the plan requires a stand-in for every outside service production calls, including GitHub.
+#       --merges-per-day is optional for production's data. --seed requires both --github-fake and --merges-per-day.
 #       --seed is the source that copies nothing of production: in place of the restore, the
 #       harness's seed in the copy's Postgres pod (what cluster.sh seed does: loadgen seed, seed-refs
 #       and seed-finish in the runner, the template database dispatch_seed), then database dispatch
@@ -629,9 +632,9 @@
 #       is created (up's help, the named day). --background-multiple is held to the copy's multiple
 #       before anything is created where the run gives it (--multiple, --seed-multiple) or reads it
 #       from --reuse-copy's copy.json, and, where the copy chooses it, once it has chosen, before any
-#       step of the replay. With --github-fake, a tenfold of production's data, or of the pre-window
-#       phase, needs --webhook-rates or --webhook-no-record (replay-mix's help); tenfold --seed with
-#       no phase, a reduced run, may leave both out.
+#       step of the replay. A run on production's data, or with a pre-window phase, requires
+#       --webhook-rates or --webhook-no-record (replay-mix's help). tenfold --seed with no phase,
+#       a reduced run, may leave both out.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
@@ -7238,6 +7241,8 @@ cmd_tenfold() {
         ;;
       *) die "tenfold: --database '$database' is not incluster (the copy's Postgres pod, the default) or cloudsql (a database outside the pod)" ;;
     esac
+    [ -n "${OPT[github-fake]:-}" ] ||
+      die "tenfold: production's data needs --github-fake. Section 8 of the plan requires a stand-in for every outside service production calls, including GitHub. Nothing was created."
   fi
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"

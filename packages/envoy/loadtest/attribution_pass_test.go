@@ -352,43 +352,72 @@ func sentBatchLine(first, last int64, ackMS int, ackID int64) string {
 	line := fmt.Sprintf(`time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" instance=i-1 sent=%d published=%d first_id=%d last_id=%d started=2026-12-01T12:04:02.900Z`,
 		last-first+1, last-first+1, first, last)
 	if ackMS >= 0 {
-		line += fmt.Sprintf(" max_commit_to_ack_ms=%d max_commit_to_ack_id=%d", ackMS, ackID)
+		line += fmt.Sprintf(" max_commit_to_ack_ms=%d max_commit_to_ack_id=%d commit_to_ack_sent_stamped=%d", ackMS, ackID, last-first+1)
 	}
 	return line + "\n"
 }
 
-// On a build whose sent batch lines carry max_commit_to_ack_ms, the commit-to-acknowledgement line
-// is the most of it over the batches whose span holds one of the pass's events, read by judge-input
-// from the Dispatch pods' logs the run followed; a batch of no event of the pass counts for
-// nothing. On a build whose lines carry no such field it is unmeasured, saying no server signal
-// gives it yet.
 func TestTheAckLineReadsTheSentBatchLinesWhereTheBuildLogsThem(t *testing.T) {
 	t.Parallel()
-	rec := &attributionPassesRecord{Window: attributionWindow, Staging: &attributionStaging{At: winStart.Add(-time.Minute), Rows: 120, Issue: "LGA-1"},
-		Passes: []attributionPass{stagedPass, lonePass}}
+	complete := sentBatchLine(4990, 5100, 850, 5100) + sentBatchLine(5101, 5130, 1240, 5120) +
+		sentBatchLine(5200, 5300, 9000, 5250) + sentBatchLine(6000, 6000, 30000, 6000)
+	firstHalf := sentBatchLine(5001, 5060, 500, 5060)
+	lastHalf := sentBatchLine(5061, 5120, 900, 5120)
 	for _, c := range []struct {
-		name string
-		log  string
+		name   string
+		log    string
+		want   float64
+		reason string
 	}{
-		{"logged", sentBatchLine(4990, 5100, 850, 5100) + sentBatchLine(5101, 5130, 1240, 5120) + sentBatchLine(5200, 5300, 9000, 5250) + sentBatchLine(6000, 6000, 30000, 6000)},
-		{"unlogged", sentBatchLine(4990, 5100, -1, 0) + sentBatchLine(5101, 5130, -1, 0)},
+		{name: "complete", log: complete, want: 1.24},
+		{name: "timing-variant", log: strings.Replace(complete, "max_commit_to_ack_ms=1240", "max_commit_to_ack_ms=2200", 1), want: 2.2},
+		{name: "complete-duplicate", log: complete + complete, want: 1.24},
+		{name: "extra-no-send-publication", log: strings.Replace(complete, "published=111", "published=112", 1), want: 1.24},
+		{name: "complete-reversed", log: lastHalf + firstHalf, want: 0.9},
+		{name: "missing-half", log: firstHalf, reason: "60 of 120"},
+		{name: "duplicate-half", log: firstHalf + firstHalf, reason: "60 of 120"},
+		{name: "foreign-slowest", log: sentBatchLine(4990, 5060, 9000, 4990) + lastHalf, reason: "maximum event 4990 is not in the pass"},
+		{name: "sparse-span", log: strings.NewReplacer("sent=141", "sent=2", "published=141", "published=2", "commit_to_ack_sent_stamped=141", "commit_to_ack_sent_stamped=2").
+			Replace(sentBatchLine(4990, 5130, 9000, 5001)), reason: "does not prove membership"},
+		{name: "gap", log: sentBatchLine(5001, 5060, 500, 5060) + sentBatchLine(5062, 5120, 900, 5120), reason: "119 of 120"},
+		{name: "not-all-published", log: strings.Replace(firstHalf, "published=60", "published=59", 1) + lastHalf, reason: "published"},
+		{name: "unstamped-with-maximum", log: strings.Replace(firstHalf, "commit_to_ack_sent_stamped=60", "commit_to_ack_sent_stamped=59 commit_to_ack_unstamped=1", 1) + lastHalf,
+			reason: "1 event without a commit stamp"},
+		{name: "unstamped-last-half", log: firstHalf + strings.Replace(sentBatchLine(5061, 5120, -1, 0), "\n", " commit_to_ack_unstamped=60\n", 1),
+			reason: "60 events without a commit stamp"},
+		{name: "missing-maximum-id", log: strings.Replace(firstHalf, " max_commit_to_ack_id=5060", "", 1) + lastHalf, reason: "max_commit_to_ack_id"},
+		{name: "maximum-outside-span", log: sentBatchLine(5001, 5060, 500, 5120) + lastHalf, reason: "outside its sent span"},
+		{name: "missing-stamped-count", log: strings.Replace(firstHalf, " commit_to_ack_sent_stamped=60", "", 1) + lastHalf, reason: "commit_to_ack_sent_stamped"},
+		{name: "incomplete-stamped-count", log: strings.Replace(firstHalf, "commit_to_ack_sent_stamped=60", "commit_to_ack_sent_stamped=59", 1) + lastHalf, reason: "stamped"},
+		{name: "distinct-duplicate-span", log: firstHalf + strings.Replace(firstHalf, "instance=i-1", "instance=i-2", 1) + lastHalf, reason: "overlap"},
+		{name: "conflicting-duplicate", log: firstHalf + strings.Replace(firstHalf, "max_commit_to_ack_ms=500", "max_commit_to_ack_ms=600", 1) + lastHalf, reason: "overlap"},
+		{name: "unstamped-overlap", log: complete + strings.Replace(firstHalf, "\n", " commit_to_ack_unstamped=1\n", 1), reason: "1 event without a commit stamp"},
+		{name: "bad-timing-overlap", log: complete + strings.Replace(firstHalf, "max_commit_to_ack_ms=500", "max_commit_to_ack_ms=bad", 1), reason: "max_commit_to_ack_ms"},
+		{name: "negative-unstamped", log: strings.Replace(firstHalf, "\n", " commit_to_ack_unstamped=-1\n", 1) + lastHalf, reason: "commit_to_ack_unstamped"},
+		{name: "overlapping-batches", log: firstHalf + sentBatchLine(5060, 5120, 900, 5120), reason: "overlap"},
+		{name: "missing-sent-count", log: strings.Replace(firstHalf, " sent=60", "", 1) + lastHalf, reason: "sent"},
+		{name: "missing-published-count", log: strings.Replace(firstHalf, " published=60", "", 1) + lastHalf, reason: "published"},
+		{name: "no-pass-batch", log: sentBatchLine(5200, 5300, 9000, 5250), reason: "no sent batch"},
+		{name: "unlogged", log: sentBatchLine(4990, 5100, -1, 0) + sentBatchLine(5101, 5130, -1, 0), reason: attributionNoSignal},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			dir := attributionLineFixture(t)
+			rec := &attributionPassesRecord{Window: attributionWindow, Staging: &attributionStaging{At: winStart.Add(-time.Minute), Rows: 120, Issue: "LGA-1"},
+				Passes: []attributionPass{stagedPass, lonePass}}
 			if err := os.WriteFile(filepath.Join(dir, "final-metrics-outbox.log"), []byte(c.log), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			m := measureByID(t, judgedAttribution(t, dir, rec), measureAttributionCommitToAck)
-			if c.name == "unlogged" {
-				if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, attributionNoSignal) {
-					t.Errorf("with no max_commit_to_ack_ms on the sent batch lines the line is %+v, want reported unmeasured: %s", m, attributionNoSignal)
+			if c.reason != "" {
+				if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, c.reason) {
+					t.Errorf("the acknowledgement line is %+v, want unmeasured with reason containing %q", m, c.reason)
 				}
 				return
 			}
-			if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 1.24 || m.Unit != unitSeconds ||
-				!strings.Contains(m.Reason, "2 sent batches hold the pass at 12:04Z's events") {
-				t.Errorf("with the fields logged the line is %+v, want reported, 1.24 s, the most of the 2 batches that hold the pass's events", m)
+			if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != c.want || m.Unit != unitSeconds ||
+				!strings.Contains(m.Reason, "120 events") || !strings.Contains(m.Reason, "12:04Z") {
+				t.Errorf("the acknowledgement line is %+v, want reported, %g s for all 120 events of the pass at 12:04Z", m, c.want)
 			}
 		})
 	}

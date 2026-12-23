@@ -271,7 +271,7 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    packages/envoy/loadtest/cluster/cluster.sh run-job \
      --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
      --active-deadline-seconds "$deadline_seconds" -- \
-     tenfold --namespace dispatch-scratch <up's flags> \
+     tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects "$private_keys" \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
@@ -280,13 +280,13 @@ A check that runs on one machine and reads no copy of production, such as a `sta
 
    `replay-mix` drives the mix. For in-cluster Postgres it records CPU in *db-cpu.json* (`loadgen pod-cpu`); Cloud SQL CPU is read separately from Cloud Monitoring.
    Its flags add merges (`--merges-per-day`, `--merge-views`, requiring `--github-fake`), signed webhooks (`--webhook-rates`, which `loadgen webhooks` refuses unless they are of its `-mix`'s day), access probes, faults and rolls.
-   With `--github-fake`, the pre-window phase and a `tenfold` of production's data need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
+   A `tenfold` of production's data needs `--github-fake`; with it, that run and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
    On `--layout split`, `--background-multiple` adds the pre-window phase; a failed step stops the run and names its error.
    An M above the copy's multiple is refused before the replay makes anything; `tenfold` refuses it before creating anything where the run gives or reuses the multiple.
    Each step counts covered background work at both window edges (`loadgen background`); excluded or unmeasured loops appear with reasons.
    With `--github-fake`, `loadgen pr-subscribers` holds the day's peak pull-request subscriptions times the multiple, from before the phase to teardown.
    Outside services have `loadgen` stand-ins: chat, model gateway, embedding, broker, merge window, file store, Legion and identity.
-   Each takes a sample of the mix's day, 04:00Z to 04:00Z; all but Legion's may instead take a missing-day reason, `--<name>-no-record`, and a stated fallback, such as `--file-store-no-record` for `--file-store-sample`.
+   Each takes a sample of the mix's day, 04:00Z to 04:00Z; all but Legion's may instead take a missing-day reason, `--<name>-no-record`, and a stated fallback.
    `up --mix`, which `tenfold` gives, and `replay-mix` refuse a sample of another day before making anything. Each step's *stand-ins.json* gives timing and served counts.
    People sign in to the copy's Dispatch as production's do, with Google's settings, at `stub-identity`: every `loadgen` and `browsertype` of the runner signs in through `/auth/start` and `/auth/callback` (`loadtest/signin`) and sends the session's cookies.
    The header form (`DISPATCH_IDENTITY=header:X-Dispatch-User`) stays where no issuer runs: the local stack, the VM driver (`vm/vm.sh`), and the tests that start Dispatch so.
@@ -313,7 +313,7 @@ It then copies the seed at multiple 1 (`--seed-multiple N` for more) with no pri
 Nothing of production's database reaches the run; the replayed mix is step 1's.
 On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`); delivery reconcile moves them in one transaction of 120 events on one issue. This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
 Each run is one in-cluster `run-job` manifest in `dispatch-scratch`, judged as in step 3. The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.
-The seed needs no production-tier Postgres; Autopilot refuses above 30 CPU or 110Gi without its own ComputeClass.
+The seed's Postgres is smaller: Autopilot refuses over 30 CPU or 110Gi without a ComputeClass.
 Give each image by digest: the build under test as `--dispatch-image`, an older build as `--seed-image`, and a roll's second build as `--to-image`, beside its commit as `--to-commit`.
 
 `c-copy-migrate` makes the seed with an older build whose migrations are behind the build under test (`--seed-image`). It then starts the build that carries `envoy-dispatch migrate` on that seed, so its migrate Job migrates the seed forward before any of its servers starts.
@@ -431,7 +431,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `hub.views`, `hub.github_requests_per_changed_head` | The delivery views the run opened (`-merge-views`), with how many a snapshot answered; and the requests the fake answered in the window over the merges published, unmeasured without the fake's counts at both ends of the window or with no merge; both reported. |
 | `pods.restarts` | At most 0 container restarts over the window, gated. An observed restart fails; otherwise a missing or unread listing is unmeasured, as is a pod gone before the end listing unless *pods-window-deleted.json*, a complete watch from the start listing's resourceVersion, holds its DELETED event in the window with the same UID. |
 | `nats.store.<pod>.peak` | Each hub pod's peak use of its claim in GiB, at most the store watch's 80% stop line, reported, in a run that declares `hub_store`. |
-| `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: each window attribution pass, as the load test's staging, against 110 events; its largest lane against 100; a send's median and the slowest commit-to-ack, unmeasured without their server signals. Reported. |
+| `delivery.attribution_pass` (`.largest_lane`, `.send_p50`, `.commit_to_last_ack`) | On a seed: each window attribution pass, as the load test's staging, against 110 events; its largest lane against 100; a send's median and the slowest commit-to-ack, measured where batch lines time each event. Reported. |
 | `bus.stream` | The bus stream's `allow_batched` (set by `up --bus-allow-batched` or as made), `allow_atomic` and `dispatch.stream-generation`, or absent. Reported. |
 | `effects.lost`, `effects.doubled`, `effects.number_gaps`, `effects.cross_project_cycles`, `effects.out_of_order`, `effects.missed_frames` | Each acknowledged write stored once, dense issue numbers, no cross-project cycle, and complete ordered subscriber frames: at most 0, gated (`loadgen effects -h`). Missing evidence is unmeasured; the cycle line is reported when no link was created. |
 | `probe.<family>.leaks` | At most 0 forbidden items, counts, ranks or events per family, gated. No read, failed control or unread count/rank is unmeasured; sockets also need both probe writes answered 2xx. |

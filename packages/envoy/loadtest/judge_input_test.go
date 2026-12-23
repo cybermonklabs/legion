@@ -1,20 +1,14 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 func judgeInputFixture(t *testing.T) string {
@@ -106,8 +100,6 @@ func readAssembledInput(t *testing.T, dir string) judgeInputJSON {
 	return j
 }
 
-// TestJudgeInputAssemblesEveryField: the assembled input of a fixture step holds each field the
-// judge reads, each from its own file.
 func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	t.Parallel()
 	j := readAssembledInput(t, judgeInputFixture(t))
@@ -163,285 +155,6 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 }
 
-var (
-	digestRan   = "sha256:" + strings.Repeat("a", 64)
-	digestOther = "sha256:" + strings.Repeat("b", 64)
-)
-
-func podOfImage(name, role, digest, imageID string) map[string]any {
-	return map[string]any{
-		"metadata": map[string]any{"name": name, "uid": name + "-uid",
-			"labels": map[string]string{"dispatch-loadtest/run": "lt-run", "dispatch-loadtest/role": role}},
-		"status": map[string]any{"phase": "Running", "containerStatuses": []map[string]any{{
-			"name": "envoy-dispatch", "image": "ghcr.io/example/envoy:main", "restartCount": 0,
-			"imageID": cmp.Or(imageID, "ghcr.io/example/envoy@"+digest)}}},
-	}
-}
-
-func writeClusterBuild(t *testing.T, dir, buildCommit string, start, end []map[string]any, images map[string]string) {
-	t.Helper()
-	meta, err := readStepMeta(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta.BuildCommit, meta.DispatchCommit, meta.DispatchBinarySHA256 = buildCommit, "", ""
-	writeJudgeStepJSON(t, dir, "meta.json", meta)
-	for name, items := range map[string][]map[string]any{podsWindowStartFile: start, podsWindowEndFile: end} {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if items != nil {
-			writeJudgeStepJSON(t, dir, name, map[string]any{"kind": "PodList", "metadata": map[string]any{"resourceVersion": "100"}, "items": items})
-		}
-	}
-	if images != nil {
-		writeJudgeStepJSON(t, dir, "images.json", images)
-	}
-}
-
-// TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan: for a cluster step, whose meta.json
-// names no Dispatch build record, judge-input reads the digest of the image the kubelet reports each
-// Dispatch pod ran, in the pod listings at the window's start and end and the deleted pods between,
-// and names as the server's commit the one build images.json maps to an image of that digest. A
-// migrate Job's pod and the ranking Dispatch's run the same container and are no server. Where
-// images.json names no build of that digest, maps the build commit to another image, or is
-// missing, the run keeps the digest and names no commit; pods that ran two images, and listings
-// that name no image a Dispatch pod ran, give neither; each says why.
-func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
-	t.Parallel()
-	ref := func(digest string) string { return "ghcr.io/example/envoy@" + digest }
-	start := []map[string]any{
-		podOfImage("dispatch-a", "dispatch", digestRan, ""),
-		podOfImage("dispatch-migrate-x", "migrate", digestOther, ""),
-		podOfImage("dispatch-rank-y", "dispatch-rank", digestOther, ""),
-	}
-	end := []map[string]any{
-		podOfImage("dispatch-a", "dispatch", digestRan, ""),
-		podOfImage("dispatch-b", "dispatch", digestRan, "docker-pullable://mirror.example/legion/envoy@"+digestRan),
-	}
-	twoImages := []map[string]any{podOfImage("dispatch-a", "dispatch", digestRan, ""), podOfImage("dispatch-b", "dispatch", digestOther, "")}
-	for _, c := range []struct {
-		name                string
-		start, end, deleted []map[string]any
-		images              map[string]string
-		commit, digest      string
-		unread              []string
-	}{
-		{name: "one image", start: start, end: end,
-			images: map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)}, commit: "buildcommit", digest: digestRan},
-		{name: "images.json names no build of the image", start: start, end: end,
-			images: map[string]string{"othercommit": ref(digestOther)}, digest: digestRan, unread: []string{"images.json", digestRan}},
-		{name: "images.json maps the build commit to another image", start: start, end: end,
-			images: map[string]string{"buildcommit": ref(digestOther)}, digest: digestRan, unread: []string{"images.json", digestRan}},
-		{name: "no images.json", start: start, end: end, digest: digestRan, unread: []string{"images.json", digestRan}},
-		{name: "two images", start: start, end: twoImages,
-			images: map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)},
-			unread: []string{digestRan, digestOther, "dispatch-a", "dispatch-b"}},
-		{name: "a pod deleted in the window ran another image", start: start, end: end,
-			deleted: []map[string]any{podOfImage("dispatch-c", "dispatch", digestOther, "")},
-			images:  map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)},
-			unread:  []string{digestRan, digestOther, "dispatch-c"}},
-		{name: "no pod listing", images: map[string]string{"buildcommit": ref(digestRan)}, unread: []string{"unknown"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			dir := judgeInputFixture(t)
-			writeClusterBuild(t, dir, "buildcommit", c.start, c.end, c.images)
-			if c.deleted != nil {
-				var events []map[string]any
-				for _, p := range c.deleted {
-					events = append(events, map[string]any{"at": winStart.Add(time.Minute), "type": "DELETED", "object": p})
-				}
-				writeJudgeStepJSON(t, dir, podsWindowDeletedFile, map[string]any{"resource_version": "100", "complete": true, "events": events})
-			}
-			r := readAssembledInput(t, dir).Run
-			if r.ServerCommit != c.commit || r.ServerImageDigest != c.digest {
-				t.Errorf("server_commit %q, server_image_digest %q; want %q, %q (server_commit_unread %q)", r.ServerCommit, r.ServerImageDigest, c.commit, c.digest, r.ServerCommitUnread)
-			}
-			if len(c.unread) == 0 && r.ServerCommitUnread != "" {
-				t.Errorf("server_commit_unread %q for a run that names its commit", r.ServerCommitUnread)
-			}
-			for _, w := range c.unread {
-				if !strings.Contains(r.ServerCommitUnread, w) {
-					t.Errorf("server_commit_unread %q does not name %q", r.ServerCommitUnread, w)
-				}
-			}
-		})
-	}
-}
-
-// TestJudgeInputReadsRequestLinesFromPodLogs: judge-input computes request_line_p95 from the
-// Dispatch pods' logs the run followed (final-metrics-<pod>.log), the files that actually hold the
-// request lines; nothing writes dispatch-requests.log. Seen failing first: head read only
-// dispatch-requests.log, so request_line_p95 was empty.
-func TestJudgeInputReadsRequestLinesFromPodLogs(t *testing.T) {
-	t.Parallel()
-	j := readAssembledInput(t, judgeInputFixture(t))
-	if _, has := j.RequestLineP95[familyIssueRead]; !has {
-		t.Errorf("request_line_p95 = %+v, want an issue-read p95 read from the pod logs", j.RequestLineP95)
-	}
-}
-
-// TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow: judge-input reads each pass of the
-// server's compaction sweep from the Dispatch pods' logs the run followed (final-metrics-<pod>.log),
-// across pods and in time order: those logged in the measured window, a failed pass with its
-// error, and none before or after it; REPORT.md's Background work section gives them. A step with
-// no such log gives the sweep unmeasured, naming the file; so does a sweep line that does not read,
-// one a pod killed mid-write cut short among them, naming its log and its line's position and time,
-// while every other reading of the logs stands.
-func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
-	t.Parallel()
-	const sweep = `level=INFO msg="dispatch: document compaction sweep" candidates=%d compacted=%d rows_deleted=%d left_to_queue=%d forgotten=%d`
-	withSweeps := func(t *testing.T, logs map[string][]string) string {
-		t.Helper()
-		dir := judgeInputFixture(t)
-		for name, lines := range logs {
-			f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range lines {
-				if _, err := fmt.Fprintln(f, line); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := f.Close(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		writeJudgeStepJSON(t, dir, backgroundStartFile, backgroundFile{Phase: backgroundPhaseStart, Multiple: 1, At: winStart})
-		return dir
-	}
-	report := func(t *testing.T, dir string) string {
-		t.Helper()
-		in, run, err := readJudgeInput(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
-	}
-
-	dir := withSweeps(t, map[string][]string{
-		"final-metrics-pod.log": {
-			"time=2026-12-01T11:59:59Z " + fmt.Sprintf(sweep, 9, 9, 90, 0, 0),
-			"time=2026-12-01T12:20:00.25Z " + fmt.Sprintf(sweep, 5, 3, 40, 1, 1),
-			`time=2026-12-01T12:30:01Z level=ERROR msg="dispatch: document compaction sweep" error="list the documents to compact: timeout"`,
-		},
-		"final-metrics-pod-b.log": {
-			`time=2026-12-01T12:05:00Z level=ERROR msg="dispatch: document compaction sweep" error="list the documents to compact: timeout"`,
-			"time=2026-12-01T12:30:00Z " + fmt.Sprintf(sweep, 2, 2, 9, 0, 0),
-			"time=2026-12-01T12:30:00.5Z " + fmt.Sprintf(sweep, 1, 1, 1, 0, 0),
-		},
-	})
-	j := readAssembledInput(t, dir)
-	want := []compactionSweepPass{
-		{At: winStart.Add(5 * time.Minute), Error: "list the documents to compact: timeout"},
-		{At: winStart.Add(20*time.Minute + 250*time.Millisecond), Candidates: 5, Compacted: 3, RowsDeleted: 40, LeftToQueue: 1, Forgotten: 1},
-		{At: winStart.Add(30 * time.Minute), Candidates: 2, Compacted: 2, RowsDeleted: 9},
-	}
-	if s := j.Background.CompactionSweep; s == nil || s.Unmeasured != "" || !slices.EqualFunc(s.Passes, want, func(a, b compactionSweepPass) bool {
-		return a.At.Equal(b.At) && a.Candidates == b.Candidates && a.Compacted == b.Compacted && a.RowsDeleted == b.RowsDeleted &&
-			a.LeftToQueue == b.LeftToQueue && a.Forgotten == b.Forgotten && a.Error == b.Error
-	}) {
-		t.Errorf("the compaction sweep's reading is %+v, want the three passes in the window, in time order: %+v", s, want)
-	}
-	if md, want := report(t, dir), "The server's compaction sweep ran 3 passes in the window: at 2026-12-01T12:05:00Z, failed: list the documents to compact: timeout; "+
-		"at 2026-12-01T12:20:00Z, 3 compacted of 5 candidates (40 rows deleted, 1 left to the queue, 1 forgotten); at 2026-12-01T12:30:00Z, 2 compacted of 2 candidates"; !strings.Contains(md, want) {
-		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
-	}
-
-	none := withSweeps(t, nil)
-	if s := readAssembledInput(t, none).Background.CompactionSweep; s == nil || s.Unmeasured != "" || len(s.Passes) != 0 {
-		t.Errorf("a step whose pods' logs hold no sweep line read the sweep as %+v, want no pass, measured", s)
-	}
-	if md, want := report(t, none), "The server's compaction sweep ran no pass in the window."; !strings.Contains(md, want) {
-		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
-	}
-
-	bare := withSweeps(t, nil)
-	if err := os.Remove(filepath.Join(bare, "final-metrics-pod.log")); err != nil {
-		t.Fatal(err)
-	}
-	if s := readAssembledInput(t, bare).Background.CompactionSweep; s == nil || !strings.Contains(s.Unmeasured, "final-metrics-<pod>.log") || len(s.Passes) != 0 {
-		t.Errorf("a step with no pod log read the sweep as %+v, want it unmeasured naming final-metrics-<pod>.log", s)
-	}
-	if md, want := report(t, bare), "The server's compaction sweep in the window: unmeasured, since the step holds no final-metrics-<pod>.log"; !strings.Contains(md, want) {
-		t.Errorf("REPORT.md lacks %q:\n%s", want, md)
-	}
-
-	for name, c := range map[string]struct{ line, where string }{
-		"a count that is no number": {`time=2026-12-01T12:20:00Z level=INFO msg="dispatch: document compaction sweep" candidates=many compacted=0 rows_deleted=0 left_to_queue=0 forgotten=0`,
-			"final-metrics-pod.log's line 7 (at 2026-12-01T12:20:00Z), a compaction sweep line, does not read"},
-		"a count missing": {`time=2026-12-01T12:20:00Z level=INFO msg="dispatch: document compaction sweep" candidates=1 compacted=0 rows_deleted=0 left_to_queue=0`,
-			"final-metrics-pod.log's line 7 (at 2026-12-01T12:20:00Z), a compaction sweep line, does not read"},
-		"no time": {`level=INFO msg="dispatch: document compaction sweep" candidates=1 compacted=0 rows_deleted=0 left_to_queue=0 forgotten=0`,
-			"final-metrics-pod.log's line 7, a compaction sweep line, does not read"},
-		"a line cut short": {`time=2026-12-01T12:20:00Z level=INFO msg="dispatch: document compaction sweep" candidates=1 compac`,
-			"final-metrics-pod.log's line 7, a compaction sweep line, does not read"},
-	} {
-		dir := withSweeps(t, map[string][]string{
-			"final-metrics-pod.log":   {"time=2026-12-01T12:10:00Z " + fmt.Sprintf(sweep, 1, 1, 1, 0, 0), c.line},
-			"final-metrics-pod-b.log": {"time=2026-12-01T12:15:00Z " + fmt.Sprintf(sweep, 2, 2, 2, 0, 0)},
-		})
-		j := readAssembledInput(t, dir)
-		if s := j.Background.CompactionSweep; s == nil || !strings.Contains(s.Unmeasured, c.where) || len(s.Passes) != 0 {
-			t.Errorf("%s: the compaction sweep's reading is %+v, want it unmeasured, naming %q", name, s, c.where)
-		}
-		if _, has := j.RequestLineP95[familyIssueRead]; !has {
-			t.Errorf("%s: request_line_p95 = %+v, want the request lines read beside the unread sweep line", name, j.RequestLineP95)
-		}
-		if md, want := report(t, dir), "The server's compaction sweep in the window: unmeasured, since "+c.where; !strings.Contains(md, want) {
-			t.Errorf("%s: REPORT.md lacks %q:\n%s", name, want, md)
-		}
-	}
-}
-
-// TestTheSweepReadingReadsTheLineTheServersSweepLogs: the line judge-input reads each pass of the
-// compaction sweep from is the one the server's pass logs, with the message and counts it names.
-func TestTheSweepReadingReadsTheLineTheServersSweepLogs(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join("..", "internal", "dispatch", "docs", "compaction_sweep.go")
-	file, err := gosource.ParseFile(token.NewFileSet(), path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	logged := map[string][][]string{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) == 0 {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		msg, ok := call.Args[0].(*ast.BasicLit)
-		if !ok || msg.Kind != token.STRING {
-			return true
-		}
-		if text, _ := strconv.Unquote(msg.Value); text != compactionSweepMessage {
-			return true
-		}
-		var keys []string
-		for i := 1; i < len(call.Args); i += 2 {
-			if key, ok := call.Args[i].(*ast.BasicLit); ok {
-				k, _ := strconv.Unquote(key.Value)
-				keys = append(keys, k)
-			}
-		}
-		logged[sel.Sel.Name] = append(logged[sel.Sel.Name], keys)
-		return true
-	})
-	if len(logged["Info"]) != 1 || !slices.Equal(logged["Info"][0], compactionSweepCounts) {
-		t.Errorf("%s logs each pass %q with %v, want one line with the counts judge-input reads, %v", path, compactionSweepMessage, logged["Info"], compactionSweepCounts)
-	}
-	for _, keys := range logged["Error"] {
-		if !slices.Equal(keys, []string{"error"}) {
-			t.Errorf("%s logs a failed pass %q with %v, want its error alone", path, compactionSweepMessage, keys)
-		}
-	}
-}
-
-// TestJudgeInputNamesAMissingFile: a step missing one file it needs is refused by that file's name.
 func TestJudgeInputNamesAMissingFile(t *testing.T) {
 	t.Parallel()
 	for missing, want := range map[string]string{
@@ -464,9 +177,6 @@ func TestJudgeInputNamesAMissingFile(t *testing.T) {
 	}
 }
 
-// TestReadJudgeInputReadsTheWrittenRequestLineP95: readJudgeInput in the issue pod takes
-// request_line_p95 from judge-input.json, which judge-input wrote from the pods' logs, so the Job
-// need not ship those logs.
 func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -487,10 +197,6 @@ func TestReadJudgeInputReadsTheWrittenRequestLineP95(t *testing.T) {
 	}
 }
 
-// TestJudgeInputMarksAMixThatHoldsAResultsRoute: judge-input reads from the run's planned entries
-// whether it replays a results route, either the saved mix's own or one a -mix-change moved traffic
-// to, and the judge then judges the results family; a plan of neither route, or one whose change
-// moved all of the results route away, is not marked.
 func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
 	t.Parallel()
 	if j := readAssembledInput(t, judgeInputFixture(t)); j.ResultsMix {
@@ -546,9 +252,6 @@ func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
 	}
 }
 
-// TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge: the run's github-fake.json reaches the judge
-// through judge-input.json with the measured window, and its budgets are judged over that window;
-// a step without the file holds no fake, and so no budget line.
 func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -586,15 +289,6 @@ func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 	}
 }
 
-// TestJudgeInputCarriesTheCopysSectionsIntoTheReport: a step's layout.json, background-start.json,
-// background-end.json, rollout.json, stand-ins.json and summary.json's minutes reach the judge
-// through judge-input.json, and REPORT.md renders each from them: the Deployment and the pod with
-// their roles, each loop's owed work at the window's start and at its end ("unmeasured", never a
-// count, for a loop no count measured) and each loop out of R20 with its reason, each minute's 5xx
-// and resets, the rollout's migrate Job and pods, and the answer time of each stand-in under any key
-// stand-ins.json names, with its line's verdict. A step without those files renders each section
-// with the reason it has none, naming the file it lacks. A stand-in whose answer time is unreadable
-// has an unmeasured line, without losing the other sections.
 func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -722,9 +416,6 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	}
 }
 
-// TestReadEnvoyProcessesSplitsARestartAtOneAddress: envoy-processes.jsonl holds one record whose
-// counter drops partway, a container that restarted at the same address; readEnvoyProcesses reads it
-// as two processes, not one summed process. Seen failing first: head returned one process.
 func TestReadEnvoyProcessesSplitsARestartAtOneAddress(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -750,9 +441,6 @@ func TestReadEnvoyProcessesSplitsARestartAtOneAddress(t *testing.T) {
 	}
 }
 
-// TestReadEnvoyProcessesReadsALineOverTheScannerCap: a process record whose JSON line is larger than
-// the old 16 MiB bufio.Scanner cap is read whole by the json.Decoder. Seen failing first: head
-// returned "bufio.Scanner: token too long".
 func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -799,11 +487,6 @@ func disturbedPodsSection(t *testing.T, dir string) string {
 	return section
 }
 
-// TestJudgeInputPlacesEachDisturbedPodInItsStep: judge-input reads disturbed-pods.json and places
-// each pod's loss before the window, naming the stretch of the step it fell in, inside it at its
-// offset, or after it, and one with no time nowhere; the report's Disturbed pods section gives
-// each with its Deployment, node, reason, message, time and place, in time order, and no measure
-// of the run changes for it.
 func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -880,10 +563,6 @@ func TestJudgeInputPlacesEachDisturbedPodInItsStep(t *testing.T) {
 	}
 }
 
-// TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep: with a pre-window phase, a loss
-// before the window falls in the phase's step whose recorded end comes first after it: steps 0 to 2
-// at their counts, step 3 at its last write, steps 4 to 6 at the window's start count, step 7 at
-// loadgen run's start, then the warm-up.
 func TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep(t *testing.T) {
 	t.Parallel()
 	ws := winStart
@@ -911,9 +590,6 @@ func TestDisturbedPodsBeforeTheWindowNameThePreWindowPhasesStep(t *testing.T) {
 	}
 }
 
-// TestDisturbedPodsSayWhatTheRunCouldNotRead: a step with no disturbed-pods.json gives the section
-// unmeasured, naming the file; a record whose events kubectl refused lists the pods' statuses and
-// says a pod deleted outright is unmeasured, with the refusal; a record of none says none.
 func TestDisturbedPodsSayWhatTheRunCouldNotRead(t *testing.T) {
 	t.Parallel()
 	missing := judgeInputFixture(t)

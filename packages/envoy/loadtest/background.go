@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -177,7 +177,7 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "step 2's stop of the worker cannot hold (the check states settler, whose count there is its issues with a mark")
 		_, _ = fmt.Fprintln(fs.Output(), "due now, since no pass takes a mark due later before it falls due), until its count reads 0 and 0 again a poll")
 		_, _ = fmt.Fprintf(fs.Output(), "later, within its bound of its own start; the whole step within %s, and writes {\"phase\",\"multiple\",\"at\",\"drained\":[{\"loop\",\n", phaseDrainBound)
-		_, _ = fmt.Fprintln(fs.Output(), `"how","bound_seconds","waited_seconds","owed_at_start","left","read","read_failed","unread","refused","owed_deleted",`)
+		_, _ = fmt.Fprintln(fs.Output(), `"how","bound_seconds","waited_seconds","owed_at_start","left","final_unconfirmed","read","read_failed","unread","refused","owed_deleted",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"owed_no_row","set_apart_count","set_apart","mark","written_during"}]}; a loop that work outside the phase keeps writing`)
 		_, _ = fmt.Fprintln(fs.Output(), "to drains the rows at or below the mark it read at the start.")
 		_, _ = fmt.Fprintln(fs.Output(), "Both drains of the compaction sweep count and read only its live documents: an owed document deleted, or with")
@@ -188,6 +188,8 @@ func runBackground(args []string) error {
 		_, _ = fmt.Fprintf(fs.Output(), "document apart too (set_apart_count, and the first %d in set_apart), counted no more by the drain; refused names\n", refusedKept)
 		_, _ = fmt.Fprintf(fs.Output(), "the first %d reads Dispatch refused otherwise, a 404 in a project the token sees among them. It exits non-zero\n", refusedKept)
 		_, _ = fmt.Fprintln(fs.Output(), "naming each loop that still owed work at its bound, with the reads Dispatch refused and the documents left unread.")
+		_, _ = fmt.Fprintln(fs.Output(), "If the whole step's bound leaves no final read, final_unconfirmed is true: left is only the last observed count,")
+		_, _ = fmt.Fprintln(fs.Output(), "read waited_seconds after that drain started, not a confirmed count at its bound; the phase stops without reading past its total.")
 		_, _ = fmt.Fprintln(fs.Output(), "Loops: "+backgroundLoopNames()+". Drained by -phase drain: "+strings.Join(phaseLoops(), ", ")+".")
 		fs.PrintDefaults()
 	}
@@ -200,41 +202,41 @@ func runBackground(args []string) error {
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}, credentialFile{"-token", "-token-file", tokenFile, &token}); err != nil {
 		return err
 	}
-	switch {
-	case pg == "":
-		return errors.New("-pg or -pg-file is required: the copy's dispatch database")
-	case !backgroundPhase(*phase):
-		return fmt.Errorf("-phase must be %s, %s, %s, %s or %s, not %q", backgroundPhaseBefore, backgroundPhaseDrain, backgroundPhaseHeld, backgroundPhaseStart, backgroundPhaseEnd, *phase)
-	case math.IsNaN(*multiple) || math.IsInf(*multiple, 0) || *multiple < 1:
-		return fmt.Errorf("-multiple must be a number of at least 1, not %g", *multiple)
-	case (*beforePath != "" || *heldPath != "" || *phaseRecord != "") && *phase != backgroundPhaseStart:
-		return fmt.Errorf("-before, -held and -phase-record belong to -phase %s, which raises each re-mark loop from them", backgroundPhaseStart)
-	case (*beforePath == "") != (*heldPath == ""):
-		return errors.New("-before and -held come together: the raise M × max(B, R) − R needs both counts")
-	case (*beforePath == "") != (*phaseRecord == ""):
-		return fmt.Errorf("-before and -held come with -phase-record: the start of a pre-window phase records its T and its pods' stops (%s), which a base made of the file carries", prewindowFile)
-	case *phase == backgroundPhaseStart && *multiple != 1 && *beforePath == "":
-		return errors.New("-multiple above 1 at -phase start needs -before and -held: each re-mark loop is raised by M × max(B, R) − R, from its count B before the pre-window phase and R after its step 2")
-	case *copyPath != "" && *phase != backgroundPhaseBefore:
-		return fmt.Errorf("-copy belongs to -phase %s, the pre-window phase's first step", backgroundPhaseBefore)
-	case *phase == backgroundPhaseBefore && *multiple > 1 && *copyPath == "":
-		return fmt.Errorf("-phase %s at -multiple %g needs -copy: the phase sends copy k of each write to replica k of its item, so its multiple must be one the copy holds", backgroundPhaseBefore, *multiple)
-	case *embedPending != 0 && *phase != backgroundPhaseBefore:
-		return fmt.Errorf("-embed-pending belongs to -phase %s, the pre-window phase's step 0", backgroundPhaseBefore)
-	case *embedPending < 0 || (*embedPending > 0 && *embedPending <= *embedFloor):
-		return fmt.Errorf("-embed-pending %d is not above -embed-floor %d: step 0 reads B with the queue between its floor and its target, and a draining queue passes a target at its floor between two reads", *embedPending, *embedFloor)
-	case (*dispatchURL != "" || token != "") && *phase != backgroundPhaseDrain && *phase != backgroundPhaseBefore:
-		return fmt.Errorf("-url and -token-file belong to -phase %s and -phase %s, which read each owed document through Dispatch", backgroundPhaseDrain, backgroundPhaseBefore)
-	case (*dispatchURL == "") != (token == ""):
-		return errors.New("-url and -token-file come together: each owed document is read through the copy's Dispatch with its agent token")
-	case *phase == backgroundPhaseDrain && *dispatchURL == "":
-		return errors.New("-phase drain needs -url and -token-file: the compaction sweep's documents are each read through the copy's Dispatch")
-	case *apiPods != 0 && (*phase != backgroundPhaseBefore || *dispatchURL == ""):
-		return fmt.Errorf("-api-pods belongs to -phase %s -url, whose setup wait records it beside each loop's rate", backgroundPhaseBefore)
-	case *apiPods < 0:
-		return fmt.Errorf("-api-pods must be at least 0, not %d", *apiPods)
-	case *out == "":
-		return errors.New("-out is required: where the file is written")
+	for _, rule := range []struct {
+		invalid bool
+		phases  []string
+		message string
+		values  []any
+	}{
+		{pg == "", nil, "-pg or -pg-file is required: the copy's dispatch database", nil},
+		{!backgroundPhase(*phase), nil, "-phase must be %s, %s, %s, %s or %s, not %q",
+			[]any{backgroundPhaseBefore, backgroundPhaseDrain, backgroundPhaseHeld, backgroundPhaseStart, backgroundPhaseEnd, *phase}},
+		{math.IsNaN(*multiple) || math.IsInf(*multiple, 0) || *multiple < 1, nil, "-multiple must be a number of at least 1, not %g", []any{*multiple}},
+		{*beforePath != "" || *heldPath != "" || *phaseRecord != "", []string{backgroundPhaseStart},
+			"-before, -held and -phase-record belong to -phase %s, which raises each re-mark loop from them", []any{backgroundPhaseStart}},
+		{(*beforePath == "") != (*heldPath == ""), nil, "-before and -held come together: the raise M × max(B, R) − R needs both counts", nil},
+		{(*beforePath == "") != (*phaseRecord == ""), nil,
+			"-before and -held come with -phase-record: the start of a pre-window phase records its T and its pods' stops (%s), which a base made of the file carries", []any{prewindowFile}},
+		{*phase == backgroundPhaseStart && *multiple != 1 && *beforePath == "", nil,
+			"-multiple above 1 at -phase start needs -before and -held: each re-mark loop is raised by M × max(B, R) − R, from its count B before the pre-window phase and R after its step 2", nil},
+		{*copyPath != "", []string{backgroundPhaseBefore}, "-copy belongs to -phase %s, the pre-window phase's first step", []any{backgroundPhaseBefore}},
+		{*phase == backgroundPhaseBefore && *multiple > 1 && *copyPath == "", nil,
+			"-phase %s at -multiple %g needs -copy: the phase sends copy k of each write to replica k of its item, so its multiple must be one the copy holds", []any{backgroundPhaseBefore, *multiple}},
+		{*embedPending != 0, []string{backgroundPhaseBefore}, "-embed-pending belongs to -phase %s, the pre-window phase's step 0", []any{backgroundPhaseBefore}},
+		{*embedPending < 0 || (*embedPending > 0 && *embedPending <= *embedFloor), nil,
+			"-embed-pending %d is not above -embed-floor %d: step 0 reads B with the queue between its floor and its target, and a draining queue passes a target at its floor between two reads", []any{*embedPending, *embedFloor}},
+		{*dispatchURL != "" || token != "", []string{backgroundPhaseDrain, backgroundPhaseBefore},
+			"-url and -token-file belong to -phase %s and -phase %s, which read each owed document through Dispatch", []any{backgroundPhaseDrain, backgroundPhaseBefore}},
+		{(*dispatchURL == "") != (token == ""), nil, "-url and -token-file come together: each owed document is read through the copy's Dispatch with its agent token", nil},
+		{*phase == backgroundPhaseDrain && *dispatchURL == "", nil, "-phase drain needs -url and -token-file: the compaction sweep's documents are each read through the copy's Dispatch", nil},
+		{*apiPods != 0 && *dispatchURL == "", nil, "-api-pods belongs to -phase %s -url, whose setup wait records it beside each loop's rate", []any{backgroundPhaseBefore}},
+		{*apiPods != 0, []string{backgroundPhaseBefore}, "-api-pods belongs to -phase %s -url, whose setup wait records it beside each loop's rate", []any{backgroundPhaseBefore}},
+		{*apiPods < 0, nil, "-api-pods must be at least 0, not %d", []any{*apiPods}},
+		{*out == "", nil, "-out is required: where the file is written", nil},
+	} {
+		if rule.invalid && (len(rule.phases) == 0 || !slices.Contains(rule.phases, *phase)) {
+			return fmt.Errorf(rule.message, rule.values...)
+		}
 	}
 	if _, ok := parsePG(pg); !ok {
 		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))
@@ -281,33 +283,16 @@ func runBackground(args []string) error {
 	}
 	var file backgroundFile
 	var drainErr error
-	wait := func(ctx context.Context, d time.Duration) bool {
-		return sleepUntil(ctx, time.Now().Add(d))
-	}
 	switch *phase {
 	case backgroundPhaseDrain:
-		client := &http.Client{Timeout: time.Minute}
-		file = backgroundFile{Phase: *phase, Multiple: *multiple, At: time.Now().UTC()}
-		file.Drained, drainErr = drainPhaseLoops(ctx, conn, js, backgroundLoops, phaseDrainBound, phaseDrainPoll, httpDocumentReader(client, *dispatchURL, token), httpProjectsSeen(client, *dispatchURL, token), wait)
+		file, drainErr = runBackgroundDrain(ctx, conn, js, *multiple, *dispatchURL, token)
 		if file.Drained == nil {
 			return drainErr
 		}
 	default:
-		var setup *backgroundSetup
-		if *dispatchURL != "" {
-			client := &http.Client{Timeout: time.Minute}
-			setup = &backgroundSetup{APIPods: *apiPods}
-			if setup.Drained, err = drainSetupDebts(ctx, conn, js, backgroundLoops, httpDocumentReader(client, *dispatchURL, token), httpProjectsSeen(client, *dispatchURL, token), phaseDrainPoll, time.Now, wait); err != nil {
-				return err
-			}
-			for _, d := range setup.Drained {
-				newLogger("background").Print(d.logLine(setup.APIPods))
-			}
-		}
-		if *embedPending > 0 {
-			if _, err := waitEmbeddingPending(ctx, conn, *embedPending, *embedFloor, *embedWait, wait); err != nil {
-				return err
-			}
+		setup, err := runBackgroundSetup(ctx, conn, js, *dispatchURL, token, *apiPods, *embedPending, *embedFloor, *embedWait)
+		if err != nil {
+			return err
 		}
 		if file, err = countBackground(ctx, conn, js, *phase, *multiple, before, held, time.Now, newLogger("background")); err != nil {
 			return err

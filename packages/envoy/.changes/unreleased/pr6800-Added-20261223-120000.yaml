@@ -10,11 +10,13 @@ body: |-
   `attribution-passes.json`, and the judge reports `delivery.attribution_pass` (each pass's minute
   and events, named as the load test's staging, against 110), its largest lane against 100, the
   median outbox send (`envoy_dispatch_outbox_send_seconds`) and the slowest commit-to-ack of the
-  pass's events, each unmeasured on a build that gives no such signal. Dispatch's outbox logs, on
-  each `dispatch outbox: sent batch` line, the slowest of the batch's bus deliveries from the event's
-  commit to the bus's acknowledgement (`max_commit_to_ack_ms`, `max_commit_to_ack_id`) and how many
-  of them had no commit stamp yet (`commit_to_ack_unstamped`). Each `replay-mix` step records its
-  bus stream's info as the copy's NATS gives it once the copy is up (`bus-stream.json`, the
+  pass's events, unmeasured unless batch lines prove every pass event was sent with a commit stamp
+  and each batch's maximum belongs to the pass. Dispatch's outbox logs, on each
+  `dispatch outbox: sent batch` line, the slowest bus delivery's commit-to-ack time and event id
+  (`max_commit_to_ack_ms`, `max_commit_to_ack_id`), the count of published, stamped events with an
+  actual send (`commit_to_ack_sent_stamped`), and the count without a stamp
+  (`commit_to_ack_unstamped`). Each `replay-mix` step records its bus stream's info as the copy's
+  NATS gives it once the copy is up (`bus-stream.json`, the
   `bus_stream` part), and the judge reports `bus.stream`: the stream's name, its `allow_batched`
   and how it was set, its `allow_atomic` and its `dispatch.stream-generation` metadata, each absent
   where the stream holds none. `cluster.sh up --bus-allow-batched` (also taken by `tenfold`, refused

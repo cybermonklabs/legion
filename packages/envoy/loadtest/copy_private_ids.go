@@ -188,9 +188,12 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		rule := copyRules[table]
 		var cols []copyRepoColumn
 		for _, c := range byTable[table] {
-			if !slices.Contains(rule.TextCols, c.name) && !slices.Contains(rule.RepoCols, c.name) {
-				cols = append(cols, c)
+			// A bytea column a rule names as metadata holds a digest's bytes, which spell no word.
+			if slices.Contains(rule.TextCols, c.name) || slices.Contains(rule.RepoCols, c.name) ||
+				(c.typ == "bytea" && slices.Contains(rule.MetaTextCols, c.name)) {
+				continue
 			}
+			cols = append(cols, c)
 		}
 		if len(cols) == 0 {
 			continue

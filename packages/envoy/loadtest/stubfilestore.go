@@ -104,27 +104,42 @@ type stubFileStoreAnswer struct {
 	message string
 	call    string
 	refusal string
+	upload  stubFileStoreUploadData
+}
+
+type stubFileStoreUploadData struct {
+	key    string
+	object stubFileStoreObject
 }
 
 // ServeHTTP answers a call after its drawn time, unless it refuses it at once. Cloud Storage's own
 // answers of a status past 400, a missing object's metadata (the check before an upload, the
 // health probe) and an object already held, are counted answers (standInAnswer); a refusal is
-// counted by its status and logged with its reason.
+// counted by its status and logged with its reason. An upload is stored only once its drawn time
+// has passed with its caller still waiting, so an abandoned upload leaves nothing stored.
 func (s *stubFileStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a := s.answer(w, r)
+	if a.refusal == "" {
+		wait := s.opts.latency
+		if s.opts.draws != nil {
+			wait = s.opts.draws.draw(a.call)
+		}
+		if !standInWait(r, wait) {
+			return
+		}
+		if a.upload.key != "" {
+			var committed bool
+			a, committed = s.commitUpload(r.Context(), &a.upload)
+			if !committed {
+				return
+			}
+		}
+	}
 	if a.refusal != "" {
 		s.lg.Printf("refusing %s %s: HTTP %d: %s", r.Method, r.URL.Path, a.status, a.refusal)
-		s.write(w, a)
-		return
+	} else {
+		standInAnswer(w)
 	}
-	wait := s.opts.latency
-	if s.opts.draws != nil {
-		wait = s.opts.draws.draw(a.call)
-	}
-	if !standInWait(r, wait) {
-		return
-	}
-	standInAnswer(w)
 	s.write(w, a)
 }
 
@@ -294,25 +309,35 @@ func (s *stubFileStore) upload(w http.ResponseWriter, r *http.Request) stubFileS
 	if metadata.Crc32c != base64.StdEncoding.EncodeToString(crc) || metadata.Md5Hash != base64.StdEncoding.EncodeToString(sum[:]) {
 		return refuse(http.StatusBadRequest, false, "invalid", "Provided CRC32C or MD5 hash doesn't match the calculated one.", "an upload whose hashes are not its body's")
 	}
+	return stubFileStoreAnswer{status: http.StatusOK, upload: stubFileStoreUploadData{
+		key: metadata.Name, object: stubFileStoreObject{mime: metadata.ContentType, body: body}}}
+}
+
+func (s *stubFileStore) commitUpload(ctx context.Context, upload *stubFileStoreUploadData) (stubFileStoreAnswer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, streamed := s.streamed[metadata.Name]
-	if _, held := s.held[metadata.Name]; held || streamed {
-		return stubFileStoreAnswer{status: http.StatusPreconditionFailed, reason: "conditionNotMet", message: "At least one of the pre-conditions you specified did not hold."}
+	object := upload.object
+	body := object.body
+	streamedBody := slices.Equal(body, s.streamPrefix(len(body)))
+	if ctx.Err() != nil {
+		return stubFileStoreAnswer{}, false
 	}
-	object := stubFileStoreObject{mime: metadata.ContentType, body: body}
-	if slices.Equal(body, s.streamPrefix(len(body))) {
-		s.streamed[metadata.Name] = len(body)
+	_, streamed := s.streamed[upload.key]
+	if _, held := s.held[upload.key]; held || streamed {
+		return stubFileStoreAnswer{status: http.StatusPreconditionFailed, reason: "conditionNotMet", message: "At least one of the pre-conditions you specified did not hold."}, true
+	}
+	if streamedBody {
+		s.streamed[upload.key] = len(body)
 		object.body = s.stream[:len(body)]
 	} else {
 		if s.heldBytes+int64(len(body)) > s.opts.holdBytes {
 			return refuse(http.StatusInsufficientStorage, false, "insufficientStorage", "the stand-in holds no more bytes of uploads",
-				fmt.Sprintf("an upload of %d bytes of no stream's prefix, past the %d bytes -hold-bytes keeps", len(body), s.opts.holdBytes))
+				fmt.Sprintf("an upload of %d bytes of no stream's prefix, past the %d bytes -hold-bytes keeps", len(body), s.opts.holdBytes)), true
 		}
-		s.held[metadata.Name] = object
+		s.held[upload.key] = object
 		s.heldBytes += int64(len(body))
 	}
-	return stubFileStoreAnswer{status: http.StatusOK, object: s.resource(metadata.Name, object)}
+	return stubFileStoreAnswer{status: http.StatusOK, object: s.resource(upload.key, object)}, true
 }
 
 var stubFileStoreDispatchRoutes = map[string]string{

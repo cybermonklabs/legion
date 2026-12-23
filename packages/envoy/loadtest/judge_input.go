@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -102,36 +101,21 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	families, routeDaily := plannedFamiliesAndRouteDaily(sum.Mix)
 
 	unread := make(map[string]string)
-	recordUnread := func(part string, err error) {
-		if err != nil {
-			unread[part] = err.Error()
-		}
-	}
 
 	stmts, partial, lockWaits, err := readStepStatements(step)
-	if err != nil {
-		recordUnread(partPGStatements, err)
-		stmts, partial, lockWaits = nil, false, nil
+	if !keepOptionalJudgePart(unread, partPGStatements, &stmts, err) {
+		partial, lockWaits = false, nil
 	}
 	restarts, err := readStepPodRestarts(step, ws, we)
-	if err != nil {
-		recordUnread(partPodRestarts, err)
-		restarts = nil
-	}
+	keepOptionalJudgePart(unread, partPodRestarts, &restarts, err)
 	shorts, err := shortEntriesOf(sum.Mix)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
 	probe, err := readStepProbe(step)
-	if err != nil {
-		recordUnread(partProbe, err)
-		probe = nil
-	}
+	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
-	if err != nil {
-		recordUnread(partEffects, err)
-		effects = nil
-	}
+	keepOptionalJudgePart(unread, partEffects, &effects, err)
 	requestLineP95, artifactsLargest, compactionSweep, sentBatches, err := readStepPodLogs(step, ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -141,34 +125,19 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		return judgeInputJSON{}, err
 	}
 	githubFake, found, err := readStepFile[githubFakeWindow](filepath.Join(step, githubFakeFile), "GitHub fake's counts", "a GitHub fake counts file", true)
-	if err != nil {
-		recordUnread(partGitHubFake, err)
-		githubFake, found = githubFakeWindow{}, false
-	}
+	found = keepOptionalJudgePart(unread, partGitHubFake, &githubFake, err) && found
 	merges, mergesFound, err := readStepFile[mergesRecord](filepath.Join(step, mergesFile), "merges", "a merges record", true)
-	if err != nil {
-		recordUnread(partMerges, err)
-		merges, mergesFound = mergesRecord{}, false
-	}
+	mergesFound = keepOptionalJudgePart(unread, partMerges, &merges, err) && mergesFound
 	copyFacts, err := readStepCopyFacts(step)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
 	layout, err := readStepLayout(step)
-	if err != nil {
-		recordUnread(partLayout, err)
-		layout = nil
-	}
+	keepOptionalJudgePart(unread, partLayout, &layout, err)
 	bgStart, err := readBackgroundFile(step, backgroundStartFile)
-	if err != nil {
-		recordUnread(partBackground, err)
-		bgStart = nil
-	}
+	keepOptionalJudgePart(unread, partBackground, &bgStart, err)
 	bgEnd, err := readBackgroundFile(step, backgroundEndFile)
-	if err != nil {
-		recordUnread(partBackground, err)
-		bgEnd = nil
-	}
+	keepOptionalJudgePart(unread, partBackground, &bgEnd, err)
 	if bgStart != nil && len(bgStart.Loops) == 0 {
 		unread[partBackground] = backgroundStartFile + " holds no loop count"
 	}
@@ -176,48 +145,24 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		unread[partBackground] = backgroundEndFile + " holds no loop count"
 	}
 	prewindow, err := readStepPrewindow(step, procs, window, ws, we)
-	if err != nil {
-		recordUnread(partPhase, err)
-		prewindow = nil
-	}
+	keepOptionalJudgePart(unread, partPhase, &prewindow, err)
 	windowWebhooks, err := readStepWebhooks(filepath.Join(step, webhooksFile))
-	if err != nil {
-		recordUnread(partWebhooks, err)
-		windowWebhooks = nil
-	}
+	keepOptionalJudgePart(unread, partWebhooks, &windowWebhooks, err)
 	if windowWebhooks != nil && (windowWebhooks.Started.IsZero() || windowWebhooks.Ended.IsZero()) {
 		unread[partWebhooks] = webhooksFile + " holds no sender start or end"
 	}
 	rollout, err := readStepRollout(step)
-	if err != nil {
-		recordUnread(partRollout, err)
-		rollout = nil
-	}
+	keepOptionalJudgePart(unread, partRollout, &rollout, err)
 	standIns, err := readStepStandIns(step)
-	if err != nil {
-		recordUnread(partStandIns, err)
-		standIns = nil
-	}
+	keepOptionalJudgePart(unread, partStandIns, &standIns, err)
 	hubStore, hubStoreFound, err := readStepFile[hubStoreRecord](filepath.Join(step, hubStoreFile), "hub store", "a hub store record", true)
-	if err != nil {
-		recordUnread(partHubStore, err)
-		hubStore, hubStoreFound = hubStoreRecord{}, false
-	}
+	hubStoreFound = keepOptionalJudgePart(unread, partHubStore, &hubStore, err) && hubStoreFound
 	subscribers, subscribersFound, err := readStepFile[prSubscribersRecord](filepath.Join(step, prSubscribersFile), "pull request subscribers", "loadgen pr-subscribers' record", true)
-	if err != nil {
-		recordUnread(partPRSubscribers, err)
-		subscribers, subscribersFound = prSubscribersRecord{}, false
-	}
+	subscribersFound = keepOptionalJudgePart(unread, partPRSubscribers, &subscribers, err) && subscribersFound
 	busStream, err := readStepBusStream(step)
-	if err != nil {
-		recordUnread(partBusStream, err)
-		busStream = nil
-	}
+	keepOptionalJudgePart(unread, partBusStream, &busStream, err)
 	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
-	if err != nil {
-		recordUnread(partAttribution, err)
-		attributionFound = false
-	}
+	attributionFound = keepOptionalJudgePart(unread, partAttribution, &attribution, err) && attributionFound
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -319,6 +264,16 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	return j, nil
 }
 
+func keepOptionalJudgePart[T any](unread map[string]string, part string, value *T, err error) bool {
+	if err == nil {
+		return true
+	}
+	unread[part] = err.Error()
+	var zero T
+	*value = zero
+	return false
+}
+
 func mixDayOf(doc mixDocument) *reportWindow {
 	if doc.Source.From.IsZero() || doc.Source.To.IsZero() {
 		return nil
@@ -396,33 +351,6 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		return nil, fmt.Errorf("%s holds no process", path)
 	}
 	return procs, nil
-}
-
-const (
-	finalLogPrefix = "final-metrics-"
-	finalLogSuffix = ".log"
-)
-
-const compactionSweepMessage = "dispatch: document compaction sweep"
-
-var (
-	compactionSweepCounts   = []string{"candidates", "compacted", "rows_deleted", "left_to_queue", "forgotten"}
-	compactionSweepMsgField = "msg=" + strconv.Quote(compactionSweepMessage)
-)
-
-type compactionSweepPass struct {
-	At          time.Time `json:"at"`
-	Candidates  int64     `json:"candidates"`
-	Compacted   int64     `json:"compacted"`
-	RowsDeleted int64     `json:"rows_deleted"`
-	LeftToQueue int64     `json:"left_to_queue"`
-	Forgotten   int64     `json:"forgotten"`
-	Error       string    `json:"error,omitempty"`
-}
-
-type compactionSweepReading struct {
-	Passes     []compactionSweepPass `json:"passes"`
-	Unmeasured string                `json:"unmeasured,omitempty"`
 }
 
 type oldestUnsentReadings struct {
@@ -689,71 +617,6 @@ func readStepFleet(step string) (*reportFleet, error) {
 	return &fleet, nil
 }
 
-func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, error) {
-	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if len(logs) == 0 {
-		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
-	}
-	rl := requestLines{byFamily: map[routeFamily][]int64{}}
-	var unread string
-	for _, path := range logs {
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
-		}
-		err = rl.read(f)
-		_ = f.Close()
-		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
-		}
-		if unread == "" && rl.sweepUnread != "" {
-			unread = filepath.Base(path) + "'s " + rl.sweepUnread
-		}
-	}
-	p95, largest := requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest
-	if unread != "" {
-		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil
-	}
-	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
-	for _, p := range rl.sweeps {
-		if !p.At.Before(ws) && !p.At.After(we) {
-			sweep.Passes = append(sweep.Passes, p)
-		}
-	}
-	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
-	return p95, largest, sweep, rl.sentBatches, nil
-}
-
-func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error) {
-	var pass compactionSweepPass
-	if !slices.Contains(fields, lineField{Key: "msg", Value: compactionSweepMessage}) {
-		return pass, false, nil
-	}
-	values := make(map[string]string, len(fields))
-	for _, f := range fields {
-		values[f.Key] = f.Value
-	}
-	at, err := time.Parse(time.RFC3339Nano, values["time"])
-	if err != nil {
-		return pass, true, fmt.Errorf("it has no time: %w", err)
-	}
-	pass.At = at
-	if pass.Error = values["error"]; pass.Error != "" {
-		return pass, true, nil
-	}
-	into := map[string]*int64{"candidates": &pass.Candidates, "compacted": &pass.Compacted, "rows_deleted": &pass.RowsDeleted,
-		"left_to_queue": &pass.LeftToQueue, "forgotten": &pass.Forgotten}
-	for _, key := range compactionSweepCounts {
-		if *into[key], err = strconv.ParseInt(values[key], 10, 64); err != nil {
-			return pass, true, fmt.Errorf("it has no whole %s: %w", key, err)
-		}
-	}
-	return pass, true, nil
-}
-
 func replayEntries(sum summary) []replayEntryCounts {
 	if sum.Mix == nil {
 		return nil
@@ -786,95 +649,4 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		}
 	}
 	return run
-}
-
-const imagesFileName = "images.json"
-
-const dispatchRoleLabel = "dispatch-loadtest/role"
-
-func serverBuildOf(step string, meta metaFile) (commit, digest, unread string) {
-	ran, err := dispatchImagesRan(step)
-	if err != nil {
-		return "", "", err.Error()
-	}
-	switch {
-	case len(ran) == 0 && meta.DispatchCommit != "":
-		return meta.DispatchCommit, meta.DispatchBinarySHA256, ""
-	case len(ran) == 0:
-		return "", "", fmt.Sprintf("the step's pod listings (%s, %s, %s) name no image a Dispatch pod ran and meta.json names no Dispatch build, so the image the run served from is unknown",
-			podsWindowStartFile, podsWindowEndFile, podsWindowDeletedFile)
-	case len(ran) > 1:
-		var each []string
-		for _, d := range sortedKeys(ran) {
-			each = append(each, fmt.Sprintf("%s (%s)", d, strings.Join(ran[d], ", ")))
-		}
-		return "", "", fmt.Sprintf("the Dispatch pods ran %d images: %s", len(ran), strings.Join(each, "; "))
-	}
-	digest = sortedKeys(ran)[0]
-	images, found, err := readStepFile[map[string]string](filepath.Join(step, imagesFileName), "images", "a map of build commit to image reference", true)
-	switch {
-	case err != nil:
-		return "", digest, err.Error()
-	case !found:
-		return "", digest, fmt.Sprintf("the step holds no %s to name the build of %s, the image the Dispatch pods ran", imagesFileName, digest)
-	}
-	var commits []string
-	for c, ref := range images {
-		if imageDigestOf(ref) == digest {
-			commits = append(commits, c)
-		}
-	}
-	slices.Sort(commits)
-	switch len(commits) {
-	case 1:
-		return commits[0], digest, ""
-	case 0:
-		return "", digest, fmt.Sprintf("%s names no build of %s, the image the Dispatch pods ran", imagesFileName, digest)
-	default:
-		return "", digest, fmt.Sprintf("%s names %d builds of %s, the image the Dispatch pods ran: %s", imagesFileName, len(commits), digest, strings.Join(commits, ", "))
-	}
-}
-
-func dispatchImagesRan(step string) (map[string][]string, error) {
-	var pods []kubePod
-	for _, f := range []struct{ name, noun string }{{podsWindowStartFile, "pods at the window's start"}, {podsWindowEndFile, "pods at the window's end"}} {
-		l, _, err := readStepFile[kubePodList](filepath.Join(step, f.name), f.noun, "a pod listing", true)
-		if err != nil {
-			return nil, err
-		}
-		pods = append(pods, l.Items...)
-	}
-	deleted, _, err := readStepFile[podDeletionRecord](filepath.Join(step, podsWindowDeletedFile), "deleted pods", "a deleted-pod watch record", true)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range deleted.Events {
-		pods = append(pods, e.Object)
-	}
-	ran := map[string][]string{}
-	for _, p := range pods {
-		if p.Metadata.Labels[dispatchRoleLabel] != "dispatch" {
-			continue
-		}
-		for _, c := range p.Status.ContainerStatuses {
-			if c.Name != cgroupDispatchContainer || c.ImageID == "" {
-				continue
-			}
-			d := imageDigestOf(c.ImageID)
-			if !slices.Contains(ran[d], p.Metadata.Name) {
-				ran[d] = append(ran[d], p.Metadata.Name)
-			}
-		}
-	}
-	for _, names := range ran {
-		slices.Sort(names)
-	}
-	return ran, nil
-}
-
-func imageDigestOf(ref string) string {
-	if i := strings.LastIndexByte(ref, '@'); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
 }

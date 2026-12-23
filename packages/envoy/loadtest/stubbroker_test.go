@@ -589,7 +589,8 @@ func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := standIn{AnswerTime: standInSample, Day: day, Source: "a test", Answers: 3, P50Seconds: 0.078, P95Seconds: 0.2}
+	want := standIn{AnswerTime: standInSample, Day: day, Source: "a test", Answers: 3, P50Seconds: 0.078, P95Seconds: 0.2,
+		Why: "token introspection delays use the pooled Dispatch request timings as a proxy; token introspection latency is not measured by this sample"}
 	if opts.answerTime != want {
 		t.Errorf("the sample's answer time is %+v, want %+v: outside times 78ms, 200ms and 30ms", opts.answerTime, want)
 	}

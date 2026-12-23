@@ -35,6 +35,8 @@ const (
 	stubBrokerAnswerTimeWhyNone = "no sample of Dispatch's request lines of the routes that call the broker was given (-sample), so each call waits the stated -latency"
 )
 
+const stubBrokerIntrospectionTiming = "token introspection delays use the pooled Dispatch request timings as a proxy; token introspection latency is not measured by this sample"
+
 var stubBrokerRoutes = map[string]func(s *stubBroker, r *http.Request) (int, any){
 	stubBrokerPending:   stubBrokerEmpty("pending"),
 	stubBrokerGrants:    stubBrokerEmpty("grants"),
@@ -162,6 +164,7 @@ func stubBrokerSample(sample stubSample) (*stubDraws[time.Duration], standIn, er
 		draws.add(route, line.outside)
 	}
 	answerTime, err := standInSampled(sample, draws.all)
+	answerTime.Why = stubBrokerIntrospectionTiming
 	return draws, answerTime, err
 }
 
@@ -190,6 +193,7 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 		_, _ = fmt.Fprintln(fs.Output(), "Serves over http the secrets broker's routes Dispatch calls (its credential pages' relays, its")
 		_, _ = fmt.Fprintln(fs.Output(), "metadata and token introspection), holding no record, each after a time drawn from -sample or")
 		_, _ = fmt.Fprintln(fs.Output(), "after -latency with none: point Dispatch's DISPATCH_AGENT_SECRETS_URL at it.")
+		_, _ = fmt.Fprintln(fs.Output(), "With -sample, "+stubBrokerIntrospectionTiming+".")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -253,6 +257,9 @@ func runStubBroker(args []string) error {
 	}
 	broker := &stubBroker{token: opts.token, introspections: opts.introspections, latency: opts.latency, draws: opts.draws, lg: lg}
 	server := &http.Server{Handler: broker.handler(), ReadHeaderTimeout: 10 * time.Second}
+	if opts.answerTime.AnswerTime == standInSample {
+		lg.Print(stubBrokerIntrospectionTiming)
+	}
 	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the secrets broker's %d routes Dispatch calls, holding no record; %s", len(stubBrokerRoutes), opts.answerTime.says()))
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

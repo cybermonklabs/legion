@@ -390,6 +390,8 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		if only.poll {
 			s.pollsPerSecond = only.total
 		}
+	}
+	if o.only != "" || o.phaseCopies > 0 {
 		s.liveSockets, s.docSockets, s.liveOpens, s.sockets = 0, 0, nil, nil
 	}
 	for _, key := range sortedKeys(s.pools.sources) {

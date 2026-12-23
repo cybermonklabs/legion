@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -601,4 +602,56 @@ func TestTheScrubsSearchOfAnIssueHoldsTheWordsOfItsSpecVersionStoredAsADelta(t *
 			t.Errorf("%d of the %d rows of SCRD-1 that name version %d of its spec hold the word \"quokka\", want %d", matched, rows, named.number, want)
 		}
 	}
+}
+
+// TestEachKeptIssueReferenceIsATypedIssueEventField holds copyIssueReferences to the server's type
+// of a whole-issue event's payload: each path names, through model.IssueEventPayload's JSON fields,
+// a string, a pointer to one or a list of them, so a renamed or retyped field fails here.
+func TestEachKeptIssueReferenceIsATypedIssueEventField(t *testing.T) {
+	t.Parallel()
+	for _, path := range slices.Sorted(maps.Keys(copyIssueReferences)) {
+		typ := reflect.TypeFor[model.IssueEventPayload]()
+		for name := range strings.SplitSeq(path, ".") {
+			field, ok := jsonFieldType(typ, name)
+			if !ok {
+				t.Errorf("%s: %s holds no JSON field %s", path, typ, name)
+				typ = nil
+				break
+			}
+			typ = field
+			for typ.Kind() == reflect.Pointer {
+				typ = typ.Elem()
+			}
+		}
+		if typ == nil {
+			continue
+		}
+		if typ.Kind() == reflect.Slice {
+			typ = typ.Elem()
+		}
+		if typ.Kind() != reflect.String {
+			t.Errorf("%s is of type %s, which holds no issue key", path, typ)
+		}
+	}
+}
+
+func jsonFieldType(typ reflect.Type, name string) (reflect.Type, bool) {
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		tag, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if field.Anonymous && tag == "" {
+			embedded := field.Type
+			for embedded.Kind() == reflect.Pointer {
+				embedded = embedded.Elem()
+			}
+			if found, ok := jsonFieldType(embedded, name); ok {
+				return found, true
+			}
+			continue
+		}
+		if tag == name {
+			return field.Type, true
+		}
+	}
+	return nil, false
 }

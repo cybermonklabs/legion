@@ -697,6 +697,7 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 	}
 	first, second := &liveFrames{nonce: nonce}, &liveFrames{nonce: nonce}
 	frames := []liveFrame{frame(first, 202), frame(first, 201), frame(second, 201)}
+	frames[2].socket = 1
 	sum := summary{Events: events, Mix: mr.record(nil, commits, frames, mixSocketCounts{Registered: 2})}
 	if err := stepFailure(sum); err != nil {
 		t.Fatalf("the step failed: %v", err)

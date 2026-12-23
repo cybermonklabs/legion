@@ -911,9 +911,11 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 	}
-	dashboard, dashURL, err := probeDashboard(ctx, cfg.ep.dispatch)
-	if err != nil {
-		return err
+	var dashboard, dashURL string
+	if cfg.mixReplay == nil || cfg.mixReplay.opt.phaseCopies == 0 {
+		if dashboard, dashURL, err = probeDashboard(ctx, cfg.ep.dispatch); err != nil {
+			return err
+		}
 	}
 	if dashboard == dashboardSSE && cfg.liveResume {
 		return fmt.Errorf("-live-resume needs the live socket: the Dispatch at %s serves the SSE feed (%s), which the harness reads without resuming", redactURL(cfg.ep.dispatch), ssePath)
@@ -1331,7 +1333,10 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 					return
 				}
 				header.Set("Accept", "text/event-stream")
-				followSSE(ctx, client, url, header, st.nonce, time.Second, onFrame, func(n int64) { d.sockets.bytes.Add(n) })
+				followSSE(ctx, client, url, header, st.nonce, time.Second, func(f liveFrame) {
+					f.socket = i
+					onFrame(f)
+				}, func(n int64) { d.sockets.bytes.Add(n) })
 			})
 			continue
 		}

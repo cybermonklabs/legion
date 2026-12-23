@@ -545,6 +545,9 @@ func (s *mixSetup) docRooms(n int) []string {
 func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	mr := st.mix
 	var wg sync.WaitGroup
+	if mr.setup.opt.phaseCopies > 0 {
+		return &wg
+	}
 	targets := mixMessageSessions(st.ids)
 	mr.messages.Sessions = len(targets)
 	r := rand.New(rand.NewPCG(st.cfg.rngSeed, 0x6d7367))
@@ -757,7 +760,6 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 		if f.replay || !ok || !owed.owes(f.socket, bySent[i]) {
 			continue
 		}
-		out.Got++
 		gotPairs = append(gotPairs, uint64(i)<<32|uint64(f.socket))
 		last = max(last, f.at)
 		if f.ownerOutOfOrder {
@@ -765,8 +767,10 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 		}
 	}
 	slices.Sort(gotPairs)
+	gotPairs = slices.Compact(gotPairs)
+	out.Got = len(gotPairs)
 	gotBy := make([]int, len(ordered))
-	for _, pair := range slices.Compact(gotPairs) {
+	for _, pair := range gotPairs {
 		gotBy[pair>>32]++
 	}
 	for i, c := range ordered {

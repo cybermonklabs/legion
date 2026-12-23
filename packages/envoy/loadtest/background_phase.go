@@ -51,22 +51,23 @@ type backgroundEmbedding struct {
 }
 
 type backgroundDrained struct {
-	Loop          string         `json:"loop"`
-	How           string         `json:"how"`
-	BoundSeconds  float64        `json:"bound_seconds"`
-	WaitedSeconds float64        `json:"waited_seconds"`
-	OwedAtStart   int64          `json:"owed_at_start"`
-	Left          int64          `json:"left"`
-	Read          int            `json:"read,omitempty"`
-	ReadFailed    int            `json:"read_failed,omitempty"`
-	Unread        int            `json:"unread,omitempty"`
-	Refused       []string       `json:"refused,omitempty"`
-	OwedDeleted   *int64         `json:"owed_deleted,omitempty"`
-	OwedNoRow     *int64         `json:"owed_no_row,omitempty"`
-	SetApartCount int            `json:"set_apart_count,omitempty"`
-	SetApart      []setApartRead `json:"set_apart,omitempty"`
-	Mark          *int64         `json:"mark,omitempty"`
-	WrittenDuring *int64         `json:"written_during,omitempty"`
+	Loop             string         `json:"loop"`
+	How              string         `json:"how"`
+	BoundSeconds     float64        `json:"bound_seconds"`
+	WaitedSeconds    float64        `json:"waited_seconds"`
+	OwedAtStart      int64          `json:"owed_at_start"`
+	Left             int64          `json:"left"`
+	FinalUnconfirmed bool           `json:"final_unconfirmed,omitempty"`
+	Read             int            `json:"read,omitempty"`
+	ReadFailed       int            `json:"read_failed,omitempty"`
+	Unread           int            `json:"unread,omitempty"`
+	Refused          []string       `json:"refused,omitempty"`
+	OwedDeleted      *int64         `json:"owed_deleted,omitempty"`
+	OwedNoRow        *int64         `json:"owed_no_row,omitempty"`
+	SetApartCount    int            `json:"set_apart_count,omitempty"`
+	SetApart         []setApartRead `json:"set_apart,omitempty"`
+	Mark             *int64         `json:"mark,omitempty"`
+	WrittenDuring    *int64         `json:"written_during,omitempty"`
 }
 
 type setApartRead struct {
@@ -98,6 +99,40 @@ type backgroundDebt struct {
 	BoundSeconds      float64        `json:"bound_seconds"`
 	WaitedSeconds     float64        `json:"waited_seconds"`
 	Left              int64          `json:"left"`
+}
+
+func runBackgroundDrain(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, multiple float64, dispatch, token string) (backgroundFile, error) {
+	client := &http.Client{Timeout: time.Minute}
+	file := backgroundFile{Phase: backgroundPhaseDrain, Multiple: multiple, At: time.Now().UTC()}
+	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	var err error
+	file.Drained, err = drainPhaseLoops(ctx, conn, js, backgroundLoops, phaseDrainBound, phaseDrainPoll,
+		httpDocumentReader(client, dispatch, token), httpProjectsSeen(client, dispatch, token), wait)
+	return file, err
+}
+
+func runBackgroundSetup(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, dispatch, token string, apiPods int, pending, floor int64, wait time.Duration) (*backgroundSetup, error) {
+	sleep := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	var setup *backgroundSetup
+	if dispatch != "" {
+		client := &http.Client{Timeout: time.Minute}
+		setup = &backgroundSetup{APIPods: apiPods}
+		var err error
+		setup.Drained, err = drainSetupDebts(ctx, conn, js, backgroundLoops,
+			httpDocumentReader(client, dispatch, token), httpProjectsSeen(client, dispatch, token), phaseDrainPoll, time.Now, sleep)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range setup.Drained {
+			newLogger("background").Print(d.logLine(setup.APIPods))
+		}
+	}
+	if pending > 0 {
+		if _, err := waitEmbeddingPending(ctx, conn, pending, floor, wait, sleep); err != nil {
+			return nil, err
+		}
+	}
+	return setup, nil
 }
 
 const embeddingQueueLoop = "embedding queue"
@@ -298,10 +333,18 @@ func (l phaseLoop) owedReads(ctx context.Context, conn *pgx.Conn, seen projectsS
 }
 
 func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, defs []backgroundLoopDef, total, poll time.Duration, read documentReader, seen projectsSeen, sleep func(context.Context, time.Duration) bool) ([]backgroundDrained, error) {
+	type readResult struct {
+		documentReads
+		err error
+	}
 	type waiting struct {
 		phaseLoop
-		result *backgroundDrained
-		apart  []string
+		result      *backgroundDrained
+		docs        []owedDocument
+		apart       []string
+		reads       <-chan readResult
+		cancelReads context.CancelFunc
+		done        bool
 	}
 	phase, err := drainedLoops(defs, "step 1")
 	if err != nil {
@@ -330,29 +373,88 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			return nil, past(err)
 		}
 		w.result.OwedAtStart, w.result.Left = n, n
+		w.result.WaitedSeconds = time.Since(start).Seconds()
+	}
+	for i := range loops {
+		w := &loops[i]
 		if w.result.OwedDeleted, w.result.OwedNoRow, err = w.setApart(ctx, conn); err != nil {
 			return nil, past(err)
 		}
-		if !w.drain.readDocuments || n == 0 {
+		if w.drain.readDocuments && w.result.OwedAtStart > 0 {
+			if w.docs, err = owedDocuments(ctx, conn, w.def); err != nil {
+				return nil, past(err)
+			}
+		}
+	}
+	defer func() {
+		for _, w := range loops {
+			if w.cancelReads != nil {
+				w.cancelReads()
+			}
+		}
+		for _, w := range loops {
+			if w.reads != nil {
+				<-w.reads
+			}
+		}
+	}()
+	for i := range loops {
+		w := &loops[i]
+		if !w.drain.readDocuments || w.result.OwedAtStart == 0 {
 			continue
 		}
-		docs, visible, err := w.owedReads(ctx, conn, seen)
-		if err != nil {
-			return nil, past(err)
-		}
 		bounded, cancelReads := context.WithDeadline(ctx, start.Add(w.drain.bound))
-		reads := readDocuments(bounded, docs, visible, read)
-		cancelReads()
+		w.cancelReads = cancelReads
+		done := make(chan readResult, 1)
+		w.reads = done
+		// Only this goroutine's HTTP calls run beside polling; the caller owns conn.
+		go func() {
+			visible, err := seen(bounded, projectsOf(w.docs))
+			if err != nil {
+				done <- readResult{err: fmt.Errorf("%s: read which projects the reader sees: %w", w.def.name, err)}
+				return
+			}
+			done <- readResult{documentReads: readDocuments(bounded, w.docs, visible, read)}
+		}()
+	}
+	collectReads := func(w *waiting, block bool) error {
+		if w.reads == nil {
+			return nil
+		}
+		var reads readResult
+		select {
+		case reads = <-w.reads:
+		default:
+			if !block {
+				return nil
+			}
+			reads = <-w.reads
+		}
+		w.reads = nil
+		w.cancelReads()
 		w.apart = reads.apart
 		w.result.Read, w.result.ReadFailed, w.result.Refused, w.result.Unread = reads.done, reads.failed, reads.refused, reads.unread
 		w.result.SetApartCount, w.result.SetApart = len(reads.apart), reads.setApart
+		return reads.err
 	}
 polling:
 	for {
 		pending := 0
-		for _, w := range loops {
-			if w.result.Left == 0 || time.Since(start) > w.drain.bound {
+		wait := poll
+		for i := range loops {
+			w := &loops[i]
+			if w.done {
 				continue
+			}
+			expired := !time.Now().Before(start.Add(w.drain.bound))
+			if expired && w.cancelReads != nil {
+				w.cancelReads()
+			}
+			if err := collectReads(w, expired); err != nil {
+				if ctx.Err() != nil {
+					break polling
+				}
+				return nil, err
 			}
 			n, err := w.owed(ctx, conn, js, w.result.Mark, w.apart)
 			switch {
@@ -362,18 +464,30 @@ polling:
 				return nil, err
 			}
 			w.result.Left, w.result.WaitedSeconds = n, time.Since(start).Seconds()
-			if n > 0 {
+			w.done = w.reads == nil && (n == 0 || expired)
+			if !w.done {
 				pending++
+				wait = min(wait, max(0, time.Until(start.Add(w.drain.bound))))
 			}
 		}
-		if pending == 0 || !sleep(ctx, poll) {
+		if pending == 0 || !sleep(ctx, wait) {
 			break
+		}
+	}
+	for i := range loops {
+		w := &loops[i]
+		if w.cancelReads != nil {
+			w.cancelReads()
+		}
+		if err := collectReads(w, true); err != nil && ctx.Err() == nil {
+			return nil, err
 		}
 	}
 	after := lastLoops(defs)
 	out := make([]backgroundDrained, 0, len(loops)+len(after))
 	var left []string
 	for _, w := range loops {
+		w.result.FinalUnconfirmed = !w.done
 		if w.result.Mark != nil && ctx.Err() == nil {
 			var since int64
 			if err := conn.QueryRow(ctx, w.drain.since, *w.result.Mark).Scan(&since); err != nil {
@@ -382,7 +496,12 @@ polling:
 			w.result.WrittenDuring = &since
 		}
 		out = append(out, *w.result)
-		if w.result.Left > 0 {
+		switch {
+		case w.result.FinalUnconfirmed:
+			left = append(left, fmt.Sprintf("%s (final count unconfirmed: step 1's total bound left no final read; last read %d %s at %.3f s; %s%s%s)",
+				w.def.name, w.result.Left, w.def.unit, w.result.WaitedSeconds, w.drain.how,
+				refusedReads(w.result.ReadFailed, w.result.Refused), unreadDocuments(w.result.Unread)))
+		case w.result.Left > 0:
 			left = append(left, fmt.Sprintf("%s (%d %s left after %s; %s%s%s)", w.def.name, w.result.Left, w.def.unit, min(w.drain.bound, total), w.drain.how,
 				refusedReads(w.result.ReadFailed, w.result.Refused), unreadDocuments(w.result.Unread)))
 		}
@@ -398,6 +517,9 @@ polling:
 		}
 		out = append(out, d)
 		switch {
+		case d.FinalUnconfirmed:
+			left = append(left, fmt.Sprintf("%s (final count unconfirmed: step 1's total bound left no final read; last read %d %s at %.3f s; %s)",
+				l.def.name, d.Left, l.def.unit, d.WaitedSeconds, l.drain.how))
 		case d.Left > 0:
 			left = append(left, fmt.Sprintf("%s (%d %s left after %s; %s)", l.def.name, d.Left, l.def.unit, l.drain.bound, l.drain.how))
 		case !readBack:
@@ -408,7 +530,7 @@ polling:
 	case len(left) == 0:
 		return out, nil
 	case ctx.Err() != nil:
-		return out, fmt.Errorf("step 1 passed its bound of %s with work owed, so the phase stops: %s", total, strings.Join(left, "; "))
+		return out, fmt.Errorf("step 1 passed its bound of %s before every drain was confirmed, so the phase stops: %s", total, strings.Join(left, "; "))
 	}
 	return out, fmt.Errorf("step 1 left work owed by its bound, so the phase stops: %s", strings.Join(left, "; "))
 }
@@ -421,6 +543,7 @@ func drainLast(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, l 
 		return d, false, err
 	}
 	d.OwedAtStart, d.Left = n, n
+	d.WaitedSeconds = time.Since(start).Seconds()
 	zeros := 0
 	if d.Left == 0 {
 		zeros = 1
@@ -429,6 +552,7 @@ func drainLast(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, l 
 		n, err = l.owed(ctx, conn, js, nil, nil)
 		switch {
 		case ctx.Err() != nil:
+			d.FinalUnconfirmed = true
 			return d, false, nil
 		case err != nil:
 			return d, false, err
@@ -440,6 +564,7 @@ func drainLast(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, l 
 			zeros++
 		}
 	}
+	d.FinalUnconfirmed = ctx.Err() != nil && zeros < 2
 	return d, zeros == 2, nil
 }
 
@@ -701,6 +826,10 @@ func (d backgroundDebt) logLine(apiPods int) string {
 }
 
 func (d backgroundDrained) logLine() string {
+	if d.FinalUnconfirmed {
+		return fmt.Sprintf("%s: %d owed at the drain's start, final count unconfirmed: step 1's total bound left no final read; last read %d at %.3f s of its %.0f s bound (%s)%s",
+			d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))
+	}
 	return fmt.Sprintf("%s: %d owed at the drain's start, %d left after %.0f s of its %.0f s bound (%s)%s",
 		d.Loop, d.OwedAtStart, d.Left, d.WaitedSeconds, d.BoundSeconds, d.How, apartClause(d.OwedDeleted, d.OwedNoRow, d.SetApartCount))
 }
