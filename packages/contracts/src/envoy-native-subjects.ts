@@ -8,7 +8,7 @@ import {
 } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
-  githubSubject,
+  GITHUB_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legionWakeSubject,
   NATS_MAX_CONTROL_LINE_BYTES,
@@ -466,11 +466,15 @@ export function noticeSubject(project: string, sid: string): string {
 /** A pull request's number as a subject writes it: a whole number from 1, with no leading zero. */
 const PULL_REQUEST_NUMBER = /^[1-9][0-9]*$/;
 
+/** What a merge-state copy's subject holds after GitHub's prefix and before its session: the
+ *  owner and name tokens, each `_`, so no follow of a repository's events holds it, and its kind. */
+const MERGE_STATE_FORM = "_._.merge_state" as const;
+
 /**
  * The merge-state copy of pull request `pullRequest` of `owner`/`repo` that names session `sid`:
- * `notifications.github.<owner>.<repo>.pr.<n>.merge_state.<sid>`, the owner and name written as
- * `githubSubject` writes them, so the GitHub family reads its repository. The Go twin,
- * `native.ParseMergeStateSubject`, reads it back.
+ * `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`, the owner and name written as
+ * `githubSubject` writes them. `parseMergeStateSubject`, and its Go twin
+ * `native.ParseMergeStateSubject`, read it back.
  */
 export function mergeStateSubject(
   owner: string,
@@ -478,15 +482,40 @@ export function mergeStateSubject(
   pullRequest: string,
   sid: string
 ): string {
-  for (const part of [owner, repo]) {
-    if (!isSubjectToken(sanitizeSubjectSegment(part))) {
-      refuse("not a repository part of one subject token", part);
-    }
-  }
+  const parts = [owner, repo].map((part) => {
+    const token = sanitizeSubjectSegment(part);
+    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+    return token;
+  });
   if (!PULL_REQUEST_NUMBER.test(pullRequest)) refuse("not a pull request number", pullRequest);
   return bounded(
-    githubSubject(owner, repo, `pr.${pullRequest}.merge_state.${nativeSessionId(sid)}`)
+    `${GITHUB_TOPIC_PREFIX}${MERGE_STATE_FORM}.${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
   );
+}
+
+/** A merge-state copy's subject read back: the session it names, and the owner and name tokens and
+ *  the number of its pull request, the owner and name as the subject writes them. */
+export interface MergeStateCopy {
+  readonly owner: string;
+  readonly repo: string;
+  readonly pullRequest: string;
+  readonly sid: string;
+}
+
+/** The merge-state copy `subject` names (`mergeStateSubject`), or undefined for any other subject. */
+export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
+  const prefix = `${GITHUB_TOPIC_PREFIX}${MERGE_STATE_FORM}.`;
+  if (!subject.startsWith(prefix)) return undefined;
+  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
+    .slice(prefix.length)
+    .split(".");
+  return extra.length === 0 &&
+    isNativeSessionId(sid) &&
+    isSubjectToken(owner) &&
+    isSubjectToken(repo) &&
+    PULL_REQUEST_NUMBER.test(pullRequest)
+    ? { owner, repo, pullRequest, sid }
+    : undefined;
 }
 
 /** A Legion daemon's trusted read, under its project token. */

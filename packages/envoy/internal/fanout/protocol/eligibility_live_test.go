@@ -1005,17 +1005,17 @@ func envoyLanes(source, subject string) bool {
 // contexts whose authority admits its repository, and the listener's notice only that session's
 // contexts whose scope permits its project, each from its subject alone and never by a follow.
 // ses_a has c1, of scope INFRA, which acme/widget's set in force names, and c2, consented to LEGION,
-// whose scope permits project-less mail but not INFRA; ses_b follows acme/widget's events and
-// Envoy's lanes. The merge-state copy reaches c1 and is withheld from c2 under the authority rule,
-// the INFRA notice reaches c1, the project-less notice reaches c1 and c2 with no origin project,
-// and ses_b gets none of them.
+// whose scope permits project-less mail but not INFRA; ses_b follows every GitHub subject,
+// acme/widget's events and Envoy's lanes. The merge-state copy reaches c1 and is withheld from c2
+// under the authority rule, the INFRA notice reaches c1, the project-less notice reaches c1 and c2
+// with no origin project, and ses_b gets none of them.
 func TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{SourceCheck: true, PublisherSourceAllowed: envoyLanes})
 		names := map[string]string{ctxID(1): "c1", ctxID(2): "c2", ctxID(3): "c3"}
 		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA")))
 		step(t, p, registration(t, 2, "ses_a", ctxID(2), protocol.Scope{Scope: native.ProjectScopeConsented, Projects: []string{"LEGION"}}))
-		step(t, p, registration(t, 3, "ses_b", ctxID(3), scope("INFRA"), "notifications.github.acme.widget.>", "notifications.envoy.>"))
+		step(t, p, registration(t, 3, "ses_b", ctxID(3), scope("INFRA"), "notifications.github.>", "notifications.github.acme.widget.>", "notifications.envoy.>"))
 		step(t, p, authorityChange(t, 4, at(0), "acme", "widget", "INFRA"))
 		step(t, p, passRecord(t, 5, at(0), []string{"INFRA", "LEGION"}, nil))
 
@@ -1060,6 +1060,36 @@ func TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts(t *
 					t.Errorf("the notice's copy to %s names origin project %q, want %q", names[w.Context], w.OriginProject, origin)
 				}
 			}
+		}
+	})
+}
+
+// The merge-state copy is judged by the repository its event's own payload names, not by its
+// subject's owner and name tokens, which write a dot in a name as an underscore and only select the
+// authority key: acme/site.io and acme/site_io share the key acme.site_io, whose record lists
+// acme/site.io under PROJA and acme/site_io under PROJB. Of ses_a's c1, of scope PROJA, and c2, of
+// scope PROJB, acme/site.io's merge-state copy for ses_a reaches c1 alone and is withheld from c2.
+func TestAMergeStateCopyIsJudgedByTheRepositoryItsEventNames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := onePartition(t, protocol.Config{})
+		names := map[string]string{ctxID(1): "c1", ctxID(2): "c2"}
+		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("PROJA")))
+		step(t, p, registration(t, 2, "ses_a", ctxID(2), scope("PROJB")))
+		step(t, p, newAuthorityLog(t).changeShared(3, at(0), "acme", map[string]string{"site.io": "PROJA", "site_io": "PROJB"}))
+		step(t, p, passRecord(t, 4, at(0), []string{"PROJA", "PROJB"}, nil))
+		subject, err := native.MergeStateSubject("acme", "site.io", "7", "ses_a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := source(5, subject, at(3))
+		src.Data = fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/site.io"))
+		result := step(t, p, src)
+		if got := copiedTo(result.Writes, names); !slices.Equal(got, []string{"ses_a/c1"}) {
+			t.Errorf("acme/site.io's merge-state copy is copied to %q, want c1, whose authority admits acme/site.io, alone", got)
+		}
+		withheld := []protocol.Withheld{{Source: result.Source, Session: "ses_a", Context: ctxID(2), Reason: protocol.WithheldOutsideProjects}}
+		if !slices.Equal(result.Withheld, withheld) {
+			t.Errorf("acme/site.io's merge-state copy is withheld from %+v, want %+v", result.Withheld, withheld)
 		}
 	})
 }

@@ -17,11 +17,13 @@ import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
   legionTokenProject,
+  parseMergeStateSubject,
 } from "./envoy-native-subjects";
 import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  GITHUB_TOPIC_PREFIX,
   NO_PROJECT,
   ROLE_TOPIC_PREFIX,
 } from "./subject";
@@ -73,6 +75,17 @@ export function roleProject(role: string): string {
 
 function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
+}
+
+/** A GitHub name's repository, `owner/name` as the name writes both: its owner and name tokens, or
+ * for a merge-state copy, whose owner and name tokens are `_`, the ones after its session
+ * (`parseMergeStateSubject`). A name with fewer tokens, or with `_` for both and no merge-state
+ * copy, names none, never `_/_`. */
+function githubRepository(rest: readonly string[]): string {
+  const copy = parseMergeStateSubject(`${GITHUB_TOPIC_PREFIX}${rest.join(".")}`);
+  if (copy !== undefined) return `${copy.owner}/${copy.repo}`;
+  if (rest.length < 2 || (rest[0] === "_" && rest[1] === "_")) return "";
+  return `${rest[0]}/${rest[1]}`;
 }
 
 export interface SubjectProject {
@@ -129,10 +142,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.github.>",
-    read: (rest) => ({
-      project: "",
-      repo: rest.length >= 2 ? `${rest[0]}/${rest[1]}` : "",
-    }),
+    read: (rest) => ({ project: "", repo: githubRepository(rest) }),
   },
   { family: "notifications.slack.>", read: none },
   { family: "notifications.ghostwispr.>", read: none },

@@ -54,8 +54,9 @@ const (
 	// ClassGitHub is a repository's event, decided by the repository authority rule.
 	ClassGitHub Class = "github"
 	// ClassMergeState is the merge-state copy of a pull request that names one session,
-	// notifications.github.<owner>.<repo>.pr.<n>.merge_state.<sid>: decided by the repository
-	// authority rule for each registered context of that session, and never by a follow.
+	// notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>: decided by the repository
+	// authority rule, under the key its owner and name tokens select and the repository its event
+	// names, for each registered context of that session, and never by a follow.
 	ClassMergeState Class = "merge_state"
 	// ClassTopic is every other notification: each registered context whose scope sees its project
 	// and whose accepted topics hold it.
@@ -219,20 +220,25 @@ var classRows = []classRow{
 	// A private project's wake lane, which fan-out publishes.
 	{"private.*.notifications.legion.*.wake", classOnly(ClassOwnRecord)},
 	// A repository's events, and among them the merge-state copy that names one session, which
-	// native's parser tells apart before any follow could match it.
+	// native's parser tells apart before any follow could match it. A merge-state copy's owner and
+	// name tokens after its session select its authority key; the repository it is judged by is its
+	// event's own (eventRepository). Owner and name tokens that are both _ name no repository.
 	{"notifications.github.>", func(subject string, rest []string) Classification {
-		if len(rest) < 2 {
+		class, owner, repo, sid := ClassGitHub, "", "", ""
+		mergeOwner, mergeRepo, _, mergeSid, merge := native.ParseMergeStateSubject(subject)
+		switch {
+		case merge:
+			class, owner, repo, sid = ClassMergeState, mergeOwner, mergeRepo, mergeSid
+		case len(rest) < 2 || (rest[0] == "_" && rest[1] == "_"):
 			return unroutable("a repository's event names its owner and repository")
+		default:
+			owner, repo = rest[0], rest[1]
 		}
-		authority, err := native.RepositoryAuthoritySubject(rest[0], rest[1])
+		authority, err := native.RepositoryAuthoritySubject(owner, repo)
 		if err != nil {
 			return unroutable(err.Error())
 		}
-		cls := Classification{Class: ClassGitHub, Key: strings.TrimPrefix(authority, native.AuthorityRecordPrefix)}
-		if _, _, _, sid, ok := native.ParseMergeStateSubject(subject); ok {
-			cls.Class, cls.Session = ClassMergeState, sid
-		}
-		return cls
+		return Classification{Class: class, Session: sid, Key: strings.TrimPrefix(authority, native.AuthorityRecordPrefix)}
 	}},
 	{bus.DispatchTopicPrefix + ">", topicOf},
 	// A role's lane, which the stream does not carry: role mail travels through the role service.

@@ -350,11 +350,9 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 	return project, sid, true
 }
 
-// The tokens of a merge-state copy around its pull request's number.
-const (
-	mergeStatePullRequestToken = "pr"
-	mergeStateToken            = "merge_state"
-)
+// mergeStatePrefix begins every merge-state copy: GitHub's prefix, owner and name tokens that are
+// each '_', so no follow of a repository's events holds it, and its kind.
+const mergeStatePrefix = githubTopicPrefix + "_._.merge_state."
 
 // validPullRequestNumber reports whether n is a pull request's number as a subject writes it: a
 // whole number from 1, with no leading zero.
@@ -379,9 +377,8 @@ func githubSegment(part string) (string, error) {
 }
 
 // MergeStateSubject is the merge-state copy of pull request pullRequest of owner/repo that names
-// session sid, notifications.github.<owner>.<repo>.pr.<n>.merge_state.<sid>, the owner and name
-// written as the GitHub producers write them, so contracts.SubjectProject's GitHub row reads its
-// repository.
+// session sid, notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>, the owner and name
+// written as the GitHub producers write them.
 func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	ownerToken, err := githubSegment(owner)
 	if err != nil {
@@ -397,21 +394,20 @@ func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
-	return bounded(githubTopicPrefix + ownerToken + "." + repoToken + "." + mergeStatePullRequestToken + "." + pullRequest + "." + mergeStateToken + "." + sid)
+	return bounded(mergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
 }
 
 // ParseMergeStateSubject is the owner and name tokens, the pull request's number and the session
-// MergeStateSubject named in subject, and false for any other subject, another GitHub subject of
-// the pull request among them.
+// MergeStateSubject named in subject, and false for any other subject, every other GitHub subject
+// among them.
 func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
-	rest, ok := strings.CutPrefix(subject, githubTopicPrefix)
+	rest, ok := strings.CutPrefix(subject, mergeStatePrefix)
 	if !ok {
 		return "", "", "", "", false
 	}
 	tokens := strings.Split(rest, ".")
-	if len(tokens) != 6 || tokens[2] != mergeStatePullRequestToken || tokens[4] != mergeStateToken ||
-		!ValidSubjectToken(tokens[0]) || !ValidSubjectToken(tokens[1]) || !validPullRequestNumber(tokens[3]) || !ValidNativeSessionID(tokens[5]) {
+	if len(tokens) != 4 || !ValidNativeSessionID(tokens[0]) || !ValidSubjectToken(tokens[1]) || !ValidSubjectToken(tokens[2]) || !validPullRequestNumber(tokens[3]) {
 		return "", "", "", "", false
 	}
-	return tokens[0], tokens[1], tokens[3], tokens[5], true
+	return tokens[1], tokens[2], tokens[3], tokens[0], true
 }
