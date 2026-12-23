@@ -481,7 +481,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			ci.Exhaustive, ci.Inductive.Faults = nil, false
 			ci.Legs = []manifest.Leg{
 				{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
-				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}},
+				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"proved"}},
 				{Name: "hold", Part: manifest.PartHold, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100},
 				{Name: "witness", Part: manifest.PartWitness, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100, Members: []string{"reached"}},
 				{Name: "faults", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"planted"}},

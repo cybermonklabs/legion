@@ -106,7 +106,7 @@ func TestCIPartsSelectEachFaultOnlyInItsOwningPart(t *testing.T) {
 			{Name: "missing-result", Violates: "holds", Tests: []string{"expectResult"}},
 		},
 		Depths: map[string]manifest.Depth{"ci": {Legs: []manifest.Leg{
-			{Name: "proof", Part: manifest.PartInductive, Stages: []string{"inductive"}},
+			{Name: "proof", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"holds"}},
 			{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
 			{Name: "fence", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"missing-fence"}},
 			{Name: "ack", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"early-ack"}},

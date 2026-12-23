@@ -231,7 +231,7 @@ func ciPartFixture(t *testing.T) (*fixture, []fields) {
 		{"name": "hold-two", "part": "hold"},
 		{"name": "witness-two", "part": "witness"},
 		{"name": "controls", "part": "faults", "members": []string{"proved-fault"}},
-		{"name": "proof", "part": "inductive"},
+		{"name": "proof", "part": "inductive", "members": []string{"proved"}},
 	}
 	ci["legs"] = legs
 	return f, legs
@@ -307,7 +307,7 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
 			legs[1]["part"] = "scripted"
 		}},
-		{"members on hold", "[1].members", "only witness and faults parts name members", func(_ *fixture, legs []fields) {
+		{"members on hold", "[1].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
 			legs[1]["members"] = []string{"mutex"}
 		}},
 		{"missing scripted", "", "no part runs scripted", func(f *fixture, legs []fields) {
@@ -344,4 +344,28 @@ func TestCIPartsSelectFaultOwnershipWithoutStageList(t *testing.T) {
 	if len(got.Properties) != 1 || got.Properties[0].Name != "proved" || len(got.Faults) != 1 || got.Faults[0].Name != "proved-fault" {
 		t.Fatalf("fault part chose properties %v and faults %v without stage metadata", got.Properties, got.Faults)
 	}
+}
+
+func TestCIPartsPartitionInductiveHoldsExactlyOnce(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	f.write(fixtureMain, strings.TrimSuffix(inductiveSource, "}\n")+"  val provedTwo = true\n}\n")
+	addProperty(f.model, fields{"name": "provedTwo", "kind": "hold", "stage": "inductive"})
+	second := fields{"name": "proof-two", "part": "inductive", "members": []string{"provedTwo"}}
+	f.depth("ci")["legs"] = append(slices.Clone(legs), second)
+	m := f.load().Models()[0]
+	for _, tc := range []struct{ leg, property string }{{"proof", "proved"}, {"proof-two", "provedTwo"}} {
+		leg, _ := m.Depths["ci"].Leg(tc.leg)
+		got := leg.Select(m)
+		if len(got.Properties) != 1 || got.Properties[0].Name != tc.property || len(got.Faults) != 0 {
+			t.Errorf("leg %s owns %v and faults %v, want only %s", tc.leg, got.Properties, got.Faults, tc.property)
+		}
+	}
+	second["members"] = []string{"proved"}
+	f.refused("depths.ci.legs[7].members", "proved is already assigned")
+	second["members"] = []string{"mutex"}
+	f.refused("depths.ci.legs[7].members", "mutex is not a CI inductive check")
+	f.depth("ci")["legs"] = legs
+	f.refused("depths.ci.legs", "no inductive part proves provedTwo")
+	delete(legs[6], "members")
+	f.refused("depths.ci.legs[6].members", "expected an array")
 }

@@ -60,7 +60,8 @@ step_test(
 
 _AGENTSESSION_PARTS = {
     "scripted": ["cpu:16", "exclusive-if-local"],
-    "inductive": ["cpu:16", "exclusive-if-local"],
+    "inductive-log": ["cpu:16", "exclusive-if-local"],
+    "inductive-start": ["cpu:16", "exclusive-if-local"],
     "hold-one": [],
     "hold-two": [],
     "hold-three": [],

@@ -246,7 +246,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		d.has("inductive") && d.obj("inductive").get("faults") != false {
 		return v.error(field, "parts require simulation without exhaustive, a fault module, or inductive fault checks")
 	}
-	want := map[Part]set{PartWitness: {}, PartFaults: {}}
+	want := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	needed := map[Part]bool{PartScripted: true}
 	for _, p := range facts.props {
 		if !p.routing().ChecksAt("ci") {
@@ -257,6 +257,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			return v.error(field, "parts do not support Go or temporal properties")
 		case p.stage == "inductive":
 			needed[PartInductive] = true
+			want[PartInductive][p.name] = true
 		case p.kind == "hold":
 			needed[PartHold] = true
 		case p.kind == "witness":
@@ -277,7 +278,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		needed[PartFaults] = true
 		want[PartFaults][f.name] = true
 	}
-	assigned := map[Part]set{PartWitness: {}, PartFaults: {}}
+	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", field, i)
@@ -293,14 +294,14 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			return v.error(where+".part", "no CI checks for part "+string(part))
 		}
 		count[part]++
-		if (part == PartScripted || part == PartInductive) && count[part] != 1 {
+		if part == PartScripted && count[part] != 1 {
 			return v.error(where+".part", string(part)+" must run exactly once")
 		}
-		if !leg.has("members") && part != PartFaults {
+		if !leg.has("members") && part != PartInductive && part != PartFaults {
 			continue
 		}
 		if want[part] == nil {
-			return v.error(where+".members", "only witness and faults parts name members")
+			return v.error(where+".members", "only inductive, witness and faults parts name members")
 		}
 		members, err := v.array(leg, "members", where+".members")
 		if err != nil {
@@ -321,6 +322,9 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		}
 	}
 	for _, p := range facts.props {
+		if want[PartInductive][p.name] && !assigned[PartInductive][p.name] {
+			return v.error(field, "no inductive part proves "+p.name)
+		}
 		if want[PartWitness][p.name] && !assigned[PartWitness][p.name] {
 			return v.error(field, "no witness part requires "+p.name)
 		}

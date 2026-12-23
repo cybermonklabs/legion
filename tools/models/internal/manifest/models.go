@@ -233,7 +233,7 @@ func (l Leg) Select(m Model) Model {
 		}
 		return m
 	case PartInductive:
-		keepProperty = func(p Property) bool { return p.ChecksStage("inductive") }
+		keepProperty = func(p Property) bool { return p.ChecksStage("inductive") && slices.Contains(l.Members, p.Name) }
 	case PartHold:
 		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
 	case PartWitness:

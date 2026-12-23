@@ -397,7 +397,16 @@
           },
           "legs": [
             { "name": "scripted", "part": "scripted" },
-            { "name": "inductive", "part": "inductive" },
+            {
+              "name": "inductive-log",
+              "part": "inductive",
+              "members": ["NoLostInput", "OneResultPerCall", "FencedWrites", "CheckpointKeepsPairs", "MayHaveRunOnlyWithoutRecord"]
+            },
+            {
+              "name": "inductive-start",
+              "part": "inductive",
+              "members": ["NoSecondStart", "NotStartedOnlyWithoutStart", "NoStartAfterNewerReconcile", "NoStartAfterCancel"]
+            },
             { "name": "hold-one", "part": "hold" },
             { "name": "hold-two", "part": "hold" },
             { "name": "hold-three", "part": "hold" },
