@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// GitHub's list can omit a replacement on the first read and show it on the next.
 func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded(t *testing.T) {
 	t.Parallel()
 	ended := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)

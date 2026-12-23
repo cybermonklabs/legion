@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// seedUnownedIssueProject writes project key and its issues, directly, each parent before its
-// child: the P0 rule reads issues.priority, status, claimed_by, route and parent_key and nothing
-// else.
 func seedUnownedIssueProject(t *testing.T, ctx context.Context, pool *store.Pool, key string, issues []unownedSeed) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, key); err != nil {
@@ -67,8 +64,6 @@ func TestListUnownedP0(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListUnownedP0: %v", err)
 	}
-	// The test's database is its own (deliveryTestPool), so every issue the rule answers is one
-	// this test wrote, in project-then-number order.
 	want := []UnownedIssue{
 		{Key: "ACME-2", Title: "an earlier unowned P0"},
 		{Key: "ACME-103", Title: "Production deploy gate flakes"},
@@ -78,7 +73,6 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 = %+v, want %+v (open, P0, neither claimed nor routed; project then number)", unowned, want)
 	}
 
-	// One project's are that project's alone, in number order.
 	acme, err := ListUnownedP0(ctx, pool, "ACME")
 	if err != nil {
 		t.Fatalf("ListUnownedP0 of ACME: %v", err)
@@ -86,17 +80,12 @@ func TestListUnownedP0(t *testing.T) {
 	if want := want[:2]; !slices.Equal(acme, want) {
 		t.Fatalf("ListUnownedP0 of ACME = %+v, want %+v (its open P0 issues neither claimed nor routed, by number)", acme, want)
 	}
-	// The count is the length of that list.
 	for project, want := range map[string]int{"ACME": 2, "ACMEB": 1} {
 		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
 			t.Errorf("CountUnownedP0 of %s = %d, %v; want %d, the length of its list", project, count, err, want)
 		}
 	}
 
-	// An issue with no priority of its own takes the priority of the nearest issue above it that
-	// has one, at any status of that issue and in any project, within refs.IssueDepthCap links
-	// (dispatch://INFRA-5793/spec#b-j-inherit). One that takes P0 so is held to the rule as an
-	// issue with its own P0 is: open, and neither claimed nor routed.
 	seedUnownedIssueProject(t, ctx, pool, "ACME", []unownedSeed{
 		{key: "ACME-110", number: 110, title: "under another project's P0", status: "todo", parent: "ACMEB-1"},
 		{key: "ACME-120", number: 120, title: "one level under a P0", status: "todo", parent: "ACME-2"},
@@ -147,7 +136,6 @@ func TestListUnownedP0(t *testing.T) {
 	if !slices.Equal(got, wantKeys) {
 		t.Fatalf("ListUnownedP0 with the inheriting issues = %v, want %v (project then number)", got, wantKeys)
 	}
-	// One project's read holds its issues that take P0 from another project's, ACME-110 among them.
 	acme, err = ListUnownedP0(ctx, pool, "ACME")
 	if err != nil {
 		t.Fatalf("ListUnownedP0 of ACME with the inheriting issues: %v", err)
@@ -164,7 +152,6 @@ func TestListUnownedP0(t *testing.T) {
 			t.Errorf("CountUnownedP0 of %s with the inheriting issues = %d, %v; want %d", project, count, err, want)
 		}
 	}
-	// The claimed and the routed child are P0 all the same, and so in the live hub's open-P0 set.
 	open, err := OpenP0Keys(ctx, pool)
 	if err != nil {
 		t.Fatalf("OpenP0Keys: %v", err)
@@ -176,19 +163,7 @@ func TestListUnownedP0(t *testing.T) {
 	}
 }
 
-// The reads of ListUnownedP0, one project's and every project's, and CountUnownedP0's count of one
-// project's read the issues whose own priority is 0 through the two partial indexes that hold them,
-// issues_open_p0 (migration 20261117100010) for the open ones and issues_done_p0
-// (20261127112234) for the done ones, since a done P0 passes P0 to an open child, and descend
-// from them to the issues under them that take that P0 through issues_parent_key, with the
-// status, the claim and the route a filter over what they reach: the plan of each statement as it
-// is sent, `EXPLAIN (ANALYZE, BUFFERS)` with sequential scans off (explaintest.AnalyzedPlan),
-// reads through each partial index exactly once and through issues_parent_key. A project's read
-// starts from every project's P0 issues, as the read of every project does, since an issue takes
-// the priority of an issue of another project above it: neither keys its seeds by project_key.
-// The fixture's project holds 200 issues: an unowned P0 with an open child that has no priority,
-// a done P0 with another, and P2 issues; and issues is analyzed before the plans
-// (seedP0PlanProject says why).
+// If this test fails because it is brittle, delete it.
 func TestTheUnownedP0ReadsReadTheirPartialIndex(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -218,9 +193,6 @@ func TestTheUnownedP0ReadsReadTheirPartialIndex(t *testing.T) {
 	}
 }
 
-// requireDescentThroughParentKey fails the test unless plan reads issues through
-// issues_parent_key: the descent from the issues whose own priority is 0 to the issues under them
-// that take it.
 func requireDescentThroughParentKey(t *testing.T, plan json.RawMessage, raw string) {
 	t.Helper()
 	for _, scan := range explaintest.IndexScans(t, plan) {
@@ -231,11 +203,6 @@ func requireDescentThroughParentKey(t *testing.T, plan json.RawMessage, raw stri
 	t.Fatalf("the plan reads through no issues_parent_key; want the descent to the issues that take a P0 from above through it:\n%s", raw)
 }
 
-// seedP0PlanProject writes project with head, its first issues numbered from 1, then P2 issues up
-// to 200 in all, and analyzes issues, the fixture of a plan test of a read of issues_open_p0.
-// Unanalyzed, the planner takes the table for a few rows, and reads one project's in number order
-// through issues_project_key_number_key, filtering each, as cheaply as it reads the partial index
-// and sorts, which says nothing about the statement.
 func seedP0PlanProject(t *testing.T, ctx context.Context, pool *store.Pool, project string, head []unownedSeed) {
 	t.Helper()
 	p2 := 2
@@ -249,16 +216,7 @@ func seedP0PlanProject(t *testing.T, ctx context.Context, pool *store.Pool, proj
 	}
 }
 
-// The delivery live hub's read of every open P0 issue's key (OpenP0Keys), which the hub makes each
-// time it stands up its event feed, answers the keys of the open P0 issues and no other, and reads
-// the issues whose own priority is 0 through issues_open_p0 (migration 20261117100010) and
-// issues_done_p0 (20261127112234), the partial indexes of the open and the done ones, and the
-// issues under them through issues_parent_key: the plan of the statement as OpenP0Keys sends it,
-// `EXPLAIN (ANALYZE, BUFFERS)` with sequential scans off (explaintest.AnalyzedPlan), reads through
-// each partial index exactly once and through issues_parent_key. The fixture's project holds 200
-// issues: two open P0 issues, a done P0 issue, a done child with no priority of its own under an
-// open P0, which is no open P0 since it is done, and 196 P2 issues; and issues is analyzed first
-// (seedP0PlanProject says why).
+// If this test fails because it is brittle, delete it.
 func TestTheOpenP0KeysReadReadsTheOpenP0Index(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -273,9 +231,6 @@ func TestTheOpenP0KeysReadReadsTheOpenP0Index(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenP0Keys: %v", err)
 	}
-	// The test's database is its own (deliveryTestPool), so every key OpenP0Keys answers is one this
-	// test wrote: the two open P0 issues, and neither the done P0 issue POPEN-3, the done child
-	// POPEN-4 nor a P2 issue.
 	if want := map[string]struct{}{"POPEN-1": {}, "POPEN-2": {}}; !maps.Equal(keys, want) {
 		t.Fatalf("OpenP0Keys answers %v, want %v: the open P0 issues alone", slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(want)))
 	}

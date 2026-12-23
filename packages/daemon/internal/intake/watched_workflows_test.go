@@ -30,9 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// watchedRunEnvelope is Envoy's envelope of a completed workflow run, as its own normalizer wrote
-// one from a real sjawhar/legion release.yaml push run on main (the workflow-run-completed
-// golden), with each of fields put in place of the golden's own.
 func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "workflow-run-completed.json"))
@@ -53,7 +50,6 @@ func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	return envelopeJSON(t, id, "github", string(payload))
 }
 
-// alertLines is each entry of logs, a JSON log, whose message is the alert line's.
 func alertLines(t *testing.T, logs string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -72,15 +68,12 @@ func alertLines(t *testing.T, logs string) []map[string]any {
 	return lines
 }
 
-// withRunFields is base with each of fields put in place of its own.
 func withRunFields(base, fields map[string]any) map[string]any {
 	run := maps.Clone(base)
 	maps.Copy(run, fields)
 	return run
 }
 
-// alertTopic is a stand-in for Pub/Sub's REST API: it counts each publish, refuses the first
-// refuse of them, and keeps the program notification each publish it takes carries, decoded.
 type alertTopic struct {
 	mu       sync.Mutex
 	refuse   int
@@ -125,7 +118,6 @@ func (a *alertTopic) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.taken...)
 }
 
-// alertRoute is CAPTURE's alert route to topic's stand-in, logging to logger.
 func alertRoute(t *testing.T, logger *slog.Logger, topic *alertTopic) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
@@ -138,16 +130,6 @@ func alertRoute(t *testing.T, logger *slog.Logger, topic *alertTopic) *alertline
 	return route
 }
 
-// The GitHub consumer hears a watched workflow of a repository it hears nothing else of on that
-// workflow's default-branch subject alone, and a failed run there is one alert: one alert line,
-// and one program notification published to the deployment's alert topic, keyed by the run and
-// its attempt, with the project, the kind and the run's link, and no fact, so nothing of it
-// reaches a handler or, through one, the controller. Every other delivery is quiet: the same
-// workflow's successful run, its failed run on another branch, a failed run of another workflow
-// or of another event of that repository, a payload on the watched subject that names another
-// workflow, and, of a repository the consumer hears, a watched workflow's failed run on another
-// branch, its successful default-branch run and another workflow's failed default-branch run. The
-// one alert is the control: a log or a topic the test could not read would show none.
 func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -194,8 +176,6 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 			withRunFields(withRunFields(legion, feature), map[string]any{"run_id": "41000000007"})},
 		{"notifications.github.sjawhar.legion.default_branch.workflow.release_yaml.completed.push",
 			withRunFields(legion, map[string]any{"run_id": "41000000008", "conclusion": "success"})},
-		// The last delivery is on a subject of the repository the consumer hears, so its
-		// acknowledgement says that every delivery the consumer takes before it was handled.
 		{"notifications.github.sjawhar.legion.default_branch.workflow.ci_yaml.completed.push",
 			withRunFields(legion, map[string]any{"run_id": "41000000009", "path": ".github/workflows/ci.yaml"})},
 	}
@@ -239,9 +219,6 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	}
 }
 
-// A failed run whose alert the topic refuses is naked and delivered again, and the alert reaches
-// the topic once the topic takes it: the run is not acknowledged while its alert reached nobody.
-// The control is the topic's count of refused publishes, which the redelivery passes.
 func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -270,14 +247,6 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	}
 }
 
-// A failed run whose alert has no topic to go to (a rebuilt project's daemon started with no
-// alert topic, alertline.ErrNoTopic) is acknowledged at its first delivery: no redelivery reaches a
-// person while the daemon runs with no topic, and a give-up would queue an intake-gave-up notice,
-// which is a wake the controller is told. The route writes the run's alert line and its line at
-// ERROR; no failure is recorded and nothing is given up, though the bound here gives a message up
-// at its second failed delivery and the project's controller is registered, so a nak would show
-// as a give-up notice. The control is TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain, whose
-// refused publish is naked and delivered again.
 func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -314,12 +283,6 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	}
 }
 
-// The GitHub consumer filters each watched subject exactly where it hears no other subject of
-// that subject's repository, each subject once, whatever repositories it hears: JetStream refuses
-// a consumer whose filters overlap, so each SetRepositories below would fail if a watched subject
-// stayed beside its repository's filter. Two entries whose repositories differ only where a
-// subject writes `_` for a dot have one subject, filtered once. A consumer that hears no
-// repository filters its watched subjects alone.
 func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOfItsRepository(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
@@ -361,11 +324,6 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 	}
 }
 
-// A completed run of a watched workflow is a failed run only for a conclusion that is a failure:
-// failure, timed_out, startup_failure and cancelled. The other conclusions GitHub gives, and a
-// payload whose conclusion is no word at all, are completed runs that did not fail, and an
-// envelope of another source is no run at all. A run whose payload gives no run number is still
-// one, its alert naming that and keyed by its envelope's event.
 func TestOnlyAFailedConclusionOfAWatchedRunAlerts(t *testing.T) {
 	t.Parallel()
 	watched := newWatchedRuns([]config.WatchedWorkflow{
@@ -408,12 +366,6 @@ func TestOnlyAFailedConclusionOfAWatchedRunAlerts(t *testing.T) {
 	}
 }
 
-// A cancelled run of a watched workflow alerts unless a newer run of the same workflow on the
-// default branch, from an event the entry names, started before the cancelled run ended: that
-// newer run's own completion then decides, so the cancelled run is quiet.
-// The daemon asks WatchedRunReplaced with the run's entry, events, branch, number and end.
-// If the replacement check cannot finish, the alert names the reason.
-// A run that failed in any other way alerts with no read.
 func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	t.Parallel()
 	watched := newWatchedRuns([]config.WatchedWorkflow{
@@ -476,25 +428,17 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	}
 }
 
-// foldedRun is the run of workflow numbered id, on main, that ended with conclusion at 05:00 UTC on
-// 2026-11-30 plus after.
 func foldedRun(workflow config.WatchedWorkflow, id int, conclusion string, after time.Duration) WatchedRun {
 	return WatchedRun{Workflow: workflow, Event: "schedule", Conclusion: conclusion, RunID: id, Attempt: 1, Branch: "main",
 		EndedAt: time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC).Add(after), EventID: fmt.Sprintf("run-%d", id)}
 }
 
-// foldSpec is ACME's consumer spec watching workflows, indexed as normalizedSpec indexes them,
-// with replaced as its WatchedRunReplaced. Each run these tests give names its end, so a read of
-// the spec's clock fails the test (unreadClock).
 func foldSpec(t *testing.T, replaced func(context.Context, WatchedRun) (bool, error), workflows ...config.WatchedWorkflow) ConsumerSpec {
 	t.Helper()
 	return ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), watched: newWatchedRuns(workflows),
 		WatchedRunReplaced: replaced, Clock: newUnreadClock(t)}
 }
 
-// unreadClock is the clock of a spec each of whose runs names its end: a fake that never moves
-// (clocktest.Fake), a read of whose time fails t. watchedRunAlert hands the fold its spec's
-// clock whether or not the spec has a fold, so a spec normalizedSpec did not make needs one too.
 type unreadClock struct {
 	*clocktest.Fake
 	t *testing.T
@@ -509,23 +453,16 @@ func (c unreadClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
-// foldedText is run's own alert text followed by what an alert that count failed runs share adds:
-// since, when the first of them ended, and newest, which names the newest of them (thisNewest, or
-// "the newest " and that run's link).
 func foldedText(run WatchedRun, count int, since, newest string) string {
 	return run.alert("ACME", "").Text + fmt.Sprintf("; %d failed runs of the workflow since %s share this alert, %s", count, since, newest)
 }
 
-// thisNewest is how a shared alert's text names its newest run where that is the run it is of.
 const thisNewest = "this run the newest"
 
-// runLink is run's GitHub link.
 func runLink(run WatchedRun) string {
 	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", run.Workflow.Repository.String(), run.RunID)
 }
 
-// foldStep is a failed run given to watchedRunAlert, and the key, the text and the link its alert
-// is to have, an empty link standing for the run's own (runLink).
 type foldStep struct {
 	run  WatchedRun
 	key  string
@@ -533,8 +470,6 @@ type foldStep struct {
 	link string
 }
 
-// assertFolds gives each step's run to watchedRunAlert in turn and checks that it alerts with the
-// step's key, text and link.
 func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	t.Helper()
 	for _, step := range steps {
@@ -550,13 +485,6 @@ func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	}
 }
 
-// Failed runs of one watched workflow that end within 15 minutes of the first are one alert: each
-// is keyed as the first run's alert is, so the alert sink, which posts one line for each key and
-// UTC day, posts one line for them all. From the second run on, the text is the run's own, naming
-// and linking it, followed by how many failed runs share the alert, when the first ended and which
-// is the newest by end, whose link the alert carries. A run delivered again counts once and leaves
-// the newer run that link. A run that ends 15 minutes or more after the first opens a new alert,
-// keyed by its own run, which the runs after it then share.
 func TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -579,11 +507,6 @@ func TestFailedRunsOfAWatchedWorkflowWithinFifteenMinutesAreOneAlert(t *testing.
 	})
 }
 
-// A run delivered again keeps the alert it first shared, even after a later window opened a new
-// alert, so a run whose publish failed is posted again under its own window's key. A failed run
-// that ended before every alert of its workflow opens an alert of its own. A run whose event gives
-// no end is placed at the time it is first heard, and a delivery of it again later moves neither
-// the run nor the alert it opened: the next run past that alert's window opens a new one.
 func TestAWatchedRunDeliveredAgainKeepsTheAlertItShared(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -614,9 +537,6 @@ func TestAWatchedRunDeliveredAgainKeepsTheAlertItShared(t *testing.T) {
 	assertFolds(t, spec, []foldStep{{unended(82), "run/acme/gadgets/82/1", unended(82).alert("ACME", "").Text, ""}})
 }
 
-// Failed runs of two watched workflows are two alerts, even of one repository and within one
-// window, and so are those of one file in two repositories: each workflow's runs share that
-// workflow's alert alone.
 func TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -634,12 +554,6 @@ func TestFailedRunsOfTwoWatchedWorkflowsAreTwoAlerts(t *testing.T) {
 	})
 }
 
-// A successful run of a watched workflow ends the sharing of its alert: a failed run that ends
-// after the success opens a new alert, though within 15 minutes of the first, while a failed run
-// that ended before the success, delivered after it, still shares the alert it belongs to. A
-// success in the same second as an alert's first run, whose order whole-second ends cannot tell,
-// ends that alert's sharing too. A success of another workflow, and one that ended before an
-// alert's first run, delivered late, end nothing.
 func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -668,9 +582,6 @@ func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
 	assertFolds(t, spec, []foldStep{{deployNext, "run/acme/gadgets/85/1", deployNext.alert("ACME", "").Text, ""}})
 }
 
-// The fold keeps the cancelled run's own rule: a cancelled run a newer run replaced is quiet and
-// counts in no alert, and one no newer run replaced shares its workflow's alert as any other
-// failed run does.
 func TestACancelledRunANewerRunReplacedCountsInNoSharedAlert(t *testing.T) {
 	t.Parallel()
 	nightly := config.WatchedWorkflow{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}}
@@ -690,12 +601,6 @@ func TestACancelledRunANewerRunReplacedCountsInNoSharedAlert(t *testing.T) {
 	})
 }
 
-// Through the GitHub consumer, failed runs of a watched workflow within 15 minutes of the first
-// are one alert until the workflow succeeds: each failed run is its own alert line and its own
-// publish, all keyed by the first run, so the alert sink posts one line for them, and the second's
-// text counts two runs and names and links the second. The successful run after them ends that
-// alert's sharing, so the failed run after it is a new alert keyed by its own run. The control is
-// an alert line and a publish for each failed run: a fold that dropped a run would show fewer.
 func TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -746,9 +651,6 @@ func TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds(t *testing.T) {
 	}
 }
 
-// A failed watched run's notification names the repository and workflow in its subject and uses
-// the run's GitHub URL as its link when the event carries a run number, or the Alerts docs page
-// when the event gives no run number.
 func TestAWatchedRunsNotificationNamesTheWorkflowAndRunLink(t *testing.T) {
 	t.Parallel()
 	topic := &alertTopic{}

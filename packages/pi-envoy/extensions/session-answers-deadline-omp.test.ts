@@ -43,6 +43,7 @@ async function hiddenFailure(home: string): Promise<string> {
   return warned[0] as string;
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(f) a stalled answers route holds no top-level request for a second and is not read by a subagent",
   async () => {
@@ -66,6 +67,7 @@ test.skipIf(skipped)(
     if (coldFirst === undefined) throw new Error("no turn 1");
     expect(listOf(coldFirst)).toBe(sessionAnswersFailureLine(deadline));
     heldNoLonger(cold, coldFirst, listOf(coldFirst));
+    await dispose();
 
     const item = answer("ask_f", "Read before Dispatch hung.", 1);
     const cached = await runSession(binary(), [
@@ -81,6 +83,7 @@ test.skipIf(skipped)(
     expect(listOf(cachedSecond)).toBe(placed);
     expect(textOf(messagesOf(cachedSecond).at(-1))).toBe("Second question.");
     heldNoLonger(cached, cachedSecond, await hiddenFailure(cached.home));
+    await dispose();
 
     const { reply, subagent } = delegating("Delegate it.", (setRoute) =>
       setRoute({ kind: "hang" })

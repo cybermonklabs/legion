@@ -1,8 +1,3 @@
-// Package kmssigntest is a fake Cloud KMS for tests: a gRPC server on a loopback port that answers
-// AsymmetricSign and GetPublicKey with the RSA keys a test adds under key version names, and a
-// kmssign.Client connected to it. It answers as Cloud KMS does where nothing is set (the request's
-// digest checksum verified, the key version named, the signature's and the PEM's checksums given),
-// and each fault a test sets changes one part of that answer.
 package kmssigntest
 
 import (
@@ -30,32 +25,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/kmssign"
 )
 
-// Fault is one way the fake answers AsymmetricSign or GetPublicKey other than Cloud KMS's own whole
-// answer.
 type Fault int
 
 const (
-	// NoFault answers as Cloud KMS does.
 	NoFault Fault = iota
-	// Hang answers nothing until the call's context ends.
 	Hang
-	// DigestUnverified answers a signature without saying it verified the digest's checksum.
 	DigestUnverified
-	// OtherVersion answers with another key version's name than the one asked for.
 	OtherVersion
-	// SignatureCorrupted answers a signature whose checksum does not match it.
 	SignatureCorrupted
-	// PEMCorrupted answers a public key whose PEM does not match its checksum.
 	PEMCorrupted
-	// SealedCRCWrong corrupts Encrypt's ciphertext checksum.
 	SealedCRCWrong
-	// OpenedCRCWrong corrupts Decrypt's plaintext checksum.
 	OpenedCRCWrong
-	// AADUnverified suppresses the AAD checksum acknowledgement from Encrypt.
 	AADUnverified
 )
 
-// Server is the fake Cloud KMS.
 type Server struct {
 	kmspb.UnimplementedKeyManagementServiceServer
 	addr string
@@ -75,14 +58,10 @@ type Server struct {
 	sealingFault Fault
 }
 
-// hold is one Hold of a key version: arrived is closed when a signature of it reaches the fake, and
-// released when the test lets it answer.
 type hold struct {
 	arrived, released chan struct{}
 }
 
-// Hold makes the next AsymmetricSign of version wait, once it has arrived, until release is
-// called or its call ends. arrived is closed when that call reaches the fake.
 func (s *Server) Hold(version string) (arrived <-chan struct{}, release func()) {
 	h := hold{arrived: make(chan struct{}), released: make(chan struct{})}
 	s.mu.Lock()
@@ -94,7 +73,6 @@ func (s *Server) Hold(version string) (arrived <-chan struct{}, release func()) 
 	return h.arrived, sync.OnceFunc(func() { close(h.released) })
 }
 
-// Start serves a fake Cloud KMS for the rest of t, holding no key until the test adds one.
 func Start(t testing.TB) *Server {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -109,7 +87,6 @@ func Start(t testing.TB) *Server {
 	return s
 }
 
-// Client is a kmssign.Client that signs at s, with no credential, closed when the test ends.
 func (s *Server) Client() *kmssign.Client {
 	client := &kmssign.Client{Options: []option.ClientOption{
 		option.WithEndpoint(s.addr),
@@ -120,14 +97,12 @@ func (s *Server) Client() *kmssign.Client {
 	return client
 }
 
-// AddVersion makes s sign with key under the key version name version.
 func (s *Server) AddVersion(version string, key *rsa.PrivateKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys[version] = key
 }
 
-// AddSealingKey creates a synthetic symmetric key under name.
 func (s *Server) AddSealingKey(name string) {
 	s.t.Helper()
 	key := make([]byte, 32)
@@ -150,7 +125,6 @@ func (s *Server) AddSealingKey(name string) {
 	s.sealingKeys[name] = aead
 }
 
-// SetSealingFault changes subsequent encryption and decryption answers.
 func (s *Server) SetSealingFault(f Fault) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -207,29 +181,24 @@ func validChecksum(got *wrapperspb.Int64Value, data []byte) bool {
 	return got != nil && got.Value == int64(crc32.Checksum(data, castagnoli))
 }
 
-// Refuse makes s answer every later AsymmetricSign with code, codes.OK answering again.
 func (s *Server) Refuse(code codes.Code) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refusal = code
 }
 
-// SetFault makes s answer every later AsymmetricSign with fault.
 func (s *Server) SetFault(fault Fault) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fault = fault
 }
 
-// Asked is the key version each AsymmetricSign named, in order.
 func (s *Server) Asked() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.asked...)
 }
 
-// SetPublicKeyPEM makes s answer GetPublicKey of version with pemText, whether or not s holds a key
-// of that version.
 func (s *Server) SetPublicKeyPEM(version, pemText string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,21 +208,18 @@ func (s *Server) SetPublicKeyPEM(version, pemText string) {
 	s.publicPEM[version] = pemText
 }
 
-// RefusePublicKey makes s answer every later GetPublicKey with code, codes.OK answering again.
 func (s *Server) RefusePublicKey(code codes.Code) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keyRefusal = code
 }
 
-// SetPublicKeyFault makes s answer every later GetPublicKey with fault.
 func (s *Server) SetPublicKeyFault(fault Fault) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keyFault = fault
 }
 
-// PublicKeysAsked is the key version each GetPublicKey named, in order.
 func (s *Server) PublicKeysAsked() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -303,7 +269,6 @@ func checksum(data []byte) *wrapperspb.Int64Value {
 	return wrapperspb.Int64(int64(crc32.Checksum(data, castagnoli)))
 }
 
-// AsymmetricSign signs the request's SHA-256 digest with the key of the version it names.
 func (s *Server) AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRequest) (*kmspb.AsymmetricSignResponse, error) {
 	s.mu.Lock()
 	s.asked = append(s.asked, req.GetName())

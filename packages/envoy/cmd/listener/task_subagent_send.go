@@ -14,7 +14,6 @@ func isTaskSubagentAddress(address string) bool {
 	return strings.HasPrefix(address, contracts.TaskSubagentPrefix)
 }
 
-// The row authorizes an individual address, not an interest pattern that could match it.
 func taskSubagentRegistered(ctx context.Context, registry *store.Registry, owner, alias string) (bool, error) {
 	row, err := registry.ReadInterestFromLeader(ctx, owner)
 	if errors.Is(err, nats.ErrKeyNotFound) {
