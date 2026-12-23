@@ -185,6 +185,11 @@ type requestGrant struct {
 	grant     ghrequest.Grant
 }
 
+type reportedGrant struct {
+	principal      string
+	representative int
+}
+
 type grantClass struct {
 	identity int
 	grant    ghrequest.Grant
@@ -252,9 +257,8 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 		if len(cases) == 0 {
 			continue
 		}
-		var grants []requestGrant
+		var grants []reportedGrant
 		var reps []requestGrant
-		var indexes []int
 		seen := map[grantClass]int{}
 		for i, principal := range principals {
 			decision, err := legacyDecision(in.Set, secret, principal, decisionLifetime{}, in.JudgeEnabled)
@@ -280,30 +284,30 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 				seen[class] = index
 				reps = append(reps, g)
 			}
-			grants = append(grants, g)
-			indexes = append(indexes, index)
+			grants = append(grants, reportedGrant{principal: principalLabel(principal), representative: index})
 		}
 		if len(grants) == 0 {
 			report.missingPopulation("admitted principals for GitHub profile " + name)
 			continue
 		}
 		first := grants[0]
-		releaseCase := Case{Profile: name, Credential: app, Principal: principalLabel(first.principal), Variant: "pre-conversion-grant"}
+		release := reps[first.representative]
+		releaseCase := Case{Profile: name, Credential: app, Principal: first.principal, Variant: "pre-conversion-grant"}
 		if in.skipLegacyRelease {
 			report.missingPopulation("legacy release answer for pre-conversion grant " + name)
 			continue
 		}
-		prior, err := in.Set.Evaluate(name, first.principal)
+		prior, err := in.Set.Evaluate(name, release.principal)
 		if err != nil || prior.Outcome == "" {
 			report.missingPopulation(fmt.Sprintf("legacy release answer for pre-conversion grant %s: %v", name, err))
 			continue
 		}
 		current := snapshot.Compiled().Authorize(cedarpolicy.Request{
-			Action: policy.ActionUse, Name: name, ResourceType: "Profile", Requester: first.principal, Groups: groups,
-			Lifetime: first.grant.Lifetime, Decision: first.grant.Kind, Withheld: snapshot.Withholds(first.principal, name),
+			Action: policy.ActionUse, Name: name, ResourceType: "Profile", Requester: release.principal, Groups: groups,
+			Lifetime: release.grant.Lifetime, Decision: release.grant.Kind, Withheld: snapshot.Withholds(release.principal, name),
 		})
 		legacyAllowed := prior.Outcome == policy.Automatic || prior.Outcome == policy.Approval
-		cedarAllowed := current.Kind == first.grant.Kind && current.Err == nil && len(current.Errors) == 0
+		cedarAllowed := current.Kind == release.grant.Kind && current.Err == nil && len(current.Errors) == 0
 		if !legacyAllowed || !cedarAllowed {
 			report.Differences = append(report.Differences, Difference{Gate: requestsRoute, Case: releaseCase, Before: prior.Outcome, After: fmt.Sprintf("%s (%v)", current.Kind, current.Err)})
 		}
@@ -326,14 +330,14 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 			}
 			old := recordRequestMint(in, before, c, todayProxyAdmits(before, c), false)
 			run(c)
-			for i, g := range grants {
+			for _, g := range grants {
 				report.count(requestsRoute, name)
-				test := Case{Principal: principalLabel(g.principal), Credential: app, Profile: name, Request: c.req, Variant: c.variant}
-				report.compare(requestsRoute, test, old, answers[indexes[i]], c.variant == "invalid-path")
+				test := Case{Principal: g.principal, Credential: app, Profile: name, Request: c.req, Variant: c.variant}
+				report.compare(requestsRoute, test, old, answers[g.representative], c.variant == "invalid-path")
 			}
 			report.count(requestsRoute, name)
-			test := Case{Principal: principalLabel(first.principal), Credential: app, Profile: name, Request: c.req, Variant: "pre-conversion-grant/" + c.variant}
-			report.compare(requestsRoute, test, old, answers[indexes[0]], c.variant == "invalid-path")
+			test := Case{Principal: first.principal, Credential: app, Profile: name, Request: c.req, Variant: "pre-conversion-grant/" + c.variant}
+			report.compare(requestsRoute, test, old, answers[first.representative], c.variant == "invalid-path")
 		}
 		closeWorkers()
 	}

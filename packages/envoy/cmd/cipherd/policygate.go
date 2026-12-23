@@ -38,11 +38,6 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// BROKER_POLICY_GATE_PERSONS: required source of people for the GitHub App equivalence gate.
-// Use group:<email>, or records without a directory account.
-
-// BROKER_POLICY_GATE_OWNERS: required path to the approved owner table for the GitHub App equivalence gate.
-// The JSON object maps each stored GitHub App name to its owner: a person email or group:<email>.
 const policyGateForm = "policy gate github-apps [--controls] [--report <file>] | policy gate github-apps --owners-only [--listing <file>]"
 const policyGateTermination = "/dev/termination-log"
 

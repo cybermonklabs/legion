@@ -121,11 +121,11 @@ func canonicalRepositories(input []string) []string {
 func sortedUnique(values []string) []string { slices.Sort(values); return slices.Compact(values) }
 
 func decodedPath(raw string, segments []string) string {
-	if segments != nil {
-		return "/" + strings.Join(segments, "/")
-	}
 	if !strings.Contains(raw, "%") {
 		return raw
+	}
+	if segments != nil {
+		return "/" + strings.Join(segments, "/")
 	}
 	parts := strings.Split(raw, "/")
 	for i, part := range parts {
