@@ -277,7 +277,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	head := run(roles.Head)
 
-	// Tested main's copies of these values (9021eea7): delivery_settings.last_error and
+	// Tested main's copies of these values (ccd91893): delivery_settings.last_error and
 	// github_read_attempts.cause persist; delivery_settings_changed (migration 0156) logs a
 	// delivery_changes 'settings' row only for non-freshness columns, and its delivery_freshness
 	// notification and the hub frame derived from it (api/delivery_live_hub_freshness.go) are
@@ -762,11 +762,11 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	// These variants put the lone CR in a title. A delivery diagnostic's session-id slot has no
 	// producer: every message and mention target is read by model.ParseRoute, whose session pattern
 	// is ^session:([A-Za-z0-9_-]+)$ (model/model.go:4839 at 02efb736, the pre-stage build, :4846 at
-	// W 6cece6d2, :5376 at B 222d669e). The message route refuses any other target 400 MESSAGE_INPUT
-	// (validateMessageDelivery, messages.go:834 at 02efb736, :825 at W, :828 at B), a comment refuses it
+	// W 6cece6d2, :5221 at B ccd91893). The message route refuses any other target 400 MESSAGE_INPUT
+	// (validateMessageDelivery, messages.go:834 at 02efb736, :825 at W, :836 at B), a comment refuses it
 	// 400 MENTION_INPUT (checkMentionRoute, comment_create.go:138), and a mention's own resolve error
 	// is ParseRoute's "invalid route %q", which writes the CR escaped (model/model.go:4850 at 02efb736,
-	// :4857 at W, :5387 at B). So historical/broadcast-id-slot covers the identifier slot through
+	// :4857 at W, :5232 at B). So historical/broadcast-id-slot covers the identifier slot through
 	// broadcast exclusions, which W and B do store.
 	for _, v := range []struct{ name, title string }{
 		{"ordinary", "R4P17HIST ordinary"},
@@ -981,7 +981,7 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 // r4PreparedSeedStamps is, by number, the doc_update_row each version B's seeding wrote of
 // artifactID stores, read once B has stopped and before any reader starts. Each is then still the
 // xmin of the doc_updates row standing at its version's head_version (RenderStampValues,
-// docs/render_stamp.go:38-47 at B 222d669e and H), and a stamp that is not fails the fixture by
+// docs/render_stamp.go:39-48 at B ccd91893 and H), and a stamp that is not fails the fixture by
 // name. A compaction folds and deletes doc_updates rows and writes no version row
 // (writeCompaction, docs/compaction.go:246-306), so the stamps stay what the seed stored.
 func r4PreparedSeedStamps(t *testing.T, s *r4PreparedStack, artifactID string) map[string]string {
@@ -1028,7 +1028,7 @@ func r4PreparedNullable(v *string) string {
 // no longer names it. s noted the document at noted (noteCompaction), and every seeded row
 // predates s's registration, since B stopped before s started, so the queue's first check,
 // compactTail after the note (compactionQueue.note, docs/compaction_queue.go:46 and :302-308 at B
-// 222d669e and H), finds every row older than the tail. With 16 rows after the first that check
+// ccd91893 and H), finds every row older than the tail. With 16 rows after the first that check
 // finds the document due (checkCompaction, compaction_queue.go:22 and :107), folds every row into
 // the newest (the tail rule, compaction.go:40-51) and takes the document off the list
 // (writeCompaction, :302-306). s writes no row of the document before a case does, so no eviction
@@ -1065,7 +1065,7 @@ type r4PreparedFoldReading struct {
 // one row at or below its head and no doc_compaction_owed entry. It answers the failure, naming
 // the last reading, of a read that failed, of a reading that names the room unfoldable, or of the
 // first reading past noted plus identifierCompactTail plus identifierCompactionGrace, the queue's
-// retry backoff cap (compaction_queue.go:46 at B 222d669e and H).
+// retry backoff cap (compaction_queue.go:46 at B ccd91893 and H).
 func r4PreparedAwaitFold(clock identifierDrainClock, noted time.Time, read func() (r4PreparedFoldReading, error)) error {
 	bound := noted.Add(identifierCompactTail + identifierCompactionGrace)
 	var failed error
@@ -1828,7 +1828,7 @@ var r4PreparedHistorySweepLines = map[string]string{
 	"mention-superseded":     "dispatch: settle the attempts a comment mention's send superseded",
 }
 
-// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:203) reads
+// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:204) reads
 // for an issue's comment list: the list's watermark, the transaction that last raised it, the start
 // of the database server and its storage (api/comment_list_rows.go:124-141), the issue's last_seq
 // and its created_at.
@@ -1890,12 +1890,12 @@ const (
 	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
 	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
 	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
-	// r4PreparedCommentListLinesRaised is commentListETag's lines at B 222d669e and H
-	// (api/comment_queries.go:247), which name the transaction that last raised the list and its
+	// r4PreparedCommentListLinesRaised is commentListETag's lines at B ccd91893 and H
+	// (api/comment_queries.go:248), which name the transaction that last raised the list and its
 	// storage.
 	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
 	// r4PreparedListETagLines is listETag's closing lines, the same at W, the historical base seed,
-	// B and H (api/list_answers.go:265 at the first two, :277 at the others).
+	// B and H (api/list_answers.go:292 at the first two, :304 at the others).
 	r4PreparedListETagLines = "trees=%t\nparser=%d\nbuild=%q\n"
 )
 
@@ -2327,7 +2327,7 @@ type r4PreparedStoredSequences struct {
 
 // r4PreparedOwedSeqRule binds an event's owed_seq to each program's own stored record of it. The
 // outbox writes there its owner's last_seq as the batch that recorded the event read it
-// (outbox/batch_read.go:43 at W, :44 at B and H, pendingEvent.ownerSeq; written by recordBatch,
+// (outbox/batch_read.go:43 at W, :45 at B and H, pendingEvent.ownerSeq; written by recordBatch,
 // outbox/publisher.go:1064 at W, :1085 at B, :1086 at H),
 // so it lies between the event's own seq and the owner's last_seq, and two fixtures whose batches
 // record in other orders hold other values.
@@ -2338,7 +2338,7 @@ const r4PreparedOwedSeqRule = "generated-value-binding/D37 events.owed_seq = eac
 // the owner's last_seq its batch read (outbox/publisher.go:1048 and :1064 at W, :1069 and :1085 at
 // B, :1070 and :1086 at H); an owner is recorded before its next events are read
 // (outbox/publisher.go:294 at W, :313 at B, :314 at H); and an owner's last_seq only grows,
-// each append taking one past it (events/broker.go:124). So over one owner's published events in
+// each append taking one past it (events/broker.go:127). So over one owner's published events in
 // published_at order, owed_seq never falls, and two events published at one instant, by one
 // statement, hold one owed_seq.
 func r4PreparedOwedOrder(stored r4PreparedStoredSequences) error {
@@ -2505,7 +2505,7 @@ func r4PreparedRefreshTimes(t *testing.T, fixture *r4PreparedHistoryFixture) map
 // r4PreparedRefreshTimesOf is the created_at of each comment of comments and of each of its
 // delivery attempts as catalog holds them, by the catalog identity of the column
 // (r4PreparedSourceCatalog.identity), which names the same row in each fixture. A refresh event
-// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B 222d669e and
+// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B ccd91893 and
 // H): the comment's created_at and each attempt's (:429 and :537 at W, :434 and :542 at B and H),
 // a resumed attempt's the fixture's backdated value.
 func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string) (map[string]time.Time, error) {
@@ -2538,8 +2538,8 @@ func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string
 // r4PreparedReadStoredTree reads, on s's database, the token encoding of artifactID's stored tree
 // where the one version row with a token that delta's window wrote of it was written. That row's
 // document_token is the token of the tree its markdown was rendered from (renderStampOf,
-// docs/render_stamp.go:53 at W 6cece6d2, B 222d669e and H; versionInsert, docs/mutation.go:3408 at
-// W, :3626 at B, :3627 at H), and its head_version and doc_update_row are the head that write left
+// docs/render_stamp.go:53 at W 6cece6d2, :54 at B ccd91893 and H; versionInsert, docs/mutation.go:3408 at
+// W, :3756 at B, :3757 at H), and its head_version and doc_update_row are the head that write left
 // and the transaction that wrote the doc_updates row standing there. Every writer of doc_updates
 // moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:41 at B and
 // H), so a stamp that is that pair before and after the load names that tree. H's docs and pmdoc
@@ -2596,7 +2596,7 @@ func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID strin
 
 // r4PreparedDocumentToken is the document token of a token encoding: "sha256:" and the lowercase
 // hex of its SHA-256, as docs' unexported tokenHash writes the hash nodeToken takes of pmdoc's
-// encoding (docs/edits.go:874-900 at W 6cece6d2, :930-956 at B 222d669e and H).
+// encoding (docs/edits.go:874-900 at W 6cece6d2, :930-956 at B ccd91893 and H).
 func r4PreparedDocumentToken(encoded []byte) string {
 	sum := sha256.Sum256(encoded)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -2902,7 +2902,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		refreshed.tree = r4PreparedReadStoredTree(t, head, fixture.artifactID, delta)
 		// The issue's coverage inputs carry the id of its spec's latest version row
 		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:200,
-		// issueSource, embedqueue/coverage.go:190, the same at B 222d669e and H), which each fixture
+		// issueSource, embedqueue/coverage.go:190, the same at B ccd91893 and H), which each fixture
 		// drew itself, so each version row's id binds by the document and number it is. Each row is
 		// read whole: the versions the fixture's seeding wrote are in no window, and the reader's
 		// start and sweeps can rewrite them.

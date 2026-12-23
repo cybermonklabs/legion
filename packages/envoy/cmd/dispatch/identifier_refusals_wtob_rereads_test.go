@@ -36,9 +36,9 @@ func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 }
 
 // identifierKeyedRereadRoutes is every keyed route whose replay re-reads its post, as the build
-// whose tree is dir declares them (keyedRereads, api/request_keys.go:278-287 at B 222d669e): each
+// whose tree is dir declares them (keyedRereads, api/request_keys.go:278-287 at B ccd91893): each
 // key of its keyedRereads table, an /api/v1 method and pattern that v1Route copies onto the route
-// (api/routes_versions.go:652), and each routeRow of a route file that names its own Reread, which
+// (api/routes_versions.go:661), and each routeRow of a route file that names its own Reread, which
 // that build mounts under /api/v2 alone (Versions: onlyV2). A row naming other versions, or a key
 // or row the reader cannot read as a method and a pattern, is an error naming it, never skipped.
 func identifierKeyedRereadRoutes(dir string) (map[identifierWToBRouteKey]bool, error) {
@@ -160,7 +160,7 @@ func identifierStringLit(e ast.Expr) (string, bool) {
 }
 
 // identifierKeyedRereadRoutesAtB is every keyed route whose replay re-reads its post at B
-// 222d669e, as identifierKeyedRereadRoutes reads B's tree there. WB-4b takes its routes from this
+// ccd91893, as identifierKeyedRereadRoutes reads B's tree there. WB-4b takes its routes from this
 // list, never from a tree, so a rule's values hold no input from B's source;
 // identifierKeyedRereadDrift holds the list to B's tree.
 var identifierKeyedRereadRoutesAtB = map[identifierWToBRouteKey]bool{
@@ -172,13 +172,13 @@ var identifierKeyedRereadRoutesAtB = map[identifierWToBRouteKey]bool{
 	{http.MethodPost, "/api/v1/comments/{id}/reply"}:   true, // api/request_keys.go:284
 	{http.MethodPatch, "/api/v1/messages/{id}"}:        true, // api/request_keys.go:285
 	{http.MethodPost, "/api/v1/messages/{id}/reply"}:   true, // api/request_keys.go:286
-	{http.MethodDelete, "/api/v2/comments/{id}"}:       true, // api/route_api_v2_comments_{id}+delete.go:11, :37
-	{http.MethodPatch, "/api/v2/comments/{id}"}:        true, // api/route_api_v2_comments_{id}+patch.go:9, :28
-	{http.MethodPost, "/api/v2/comments/{id}/replies"}: true, // api/route_api_v2_comments_{id}_replies+post.go:12, :40
-	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true, // api/route_api_v2_comments_{id}_state+put.go:11, :46
-	{http.MethodDelete, "/api/v2/messages/{id}"}:       true, // api/route_api_v2_messages_{id}+delete.go:12, :30
-	{http.MethodPatch, "/api/v2/messages/{id}"}:        true, // api/route_api_v2_messages_{id}+patch.go:12, :27
-	{http.MethodPost, "/api/v2/messages/{id}/replies"}: true, // api/route_api_v2_messages_{id}_replies+post.go:12, :43
+	{http.MethodDelete, "/api/v2/comments/{id}"}:       true, // api/route_api_v2_comments_{id}+delete.go:11, :38
+	{http.MethodPatch, "/api/v2/comments/{id}"}:        true, // api/route_api_v2_comments_{id}+patch.go:9, :29
+	{http.MethodPost, "/api/v2/comments/{id}/replies"}: true, // api/route_api_v2_comments_{id}_replies+post.go:12, :41
+	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true, // api/route_api_v2_comments_{id}_state+put.go:11, :47
+	{http.MethodDelete, "/api/v2/messages/{id}"}:       true, // api/route_api_v2_messages_{id}+delete.go:12, :31
+	{http.MethodPatch, "/api/v2/messages/{id}"}:        true, // api/route_api_v2_messages_{id}+patch.go:12, :28
+	{http.MethodPost, "/api/v2/messages/{id}/replies"}: true, // api/route_api_v2_messages_{id}_replies+post.go:12, :44
 }
 
 // identifierKeyedRereadDrift names each route that the build whose tree is dir declares as

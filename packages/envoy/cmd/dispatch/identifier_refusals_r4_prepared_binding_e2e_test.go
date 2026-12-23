@@ -468,7 +468,7 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		// Each side's comment list carries the tag its own build's commentListETag and listETag
 		// derive from that side's own issue, list basis, display parser version and build commit.
 		// B and H write the raise and storage lines at a later parser version than W's (10 at B
-		// 9021eea7 and H; this case stands in 9); W writes the older lines at version 8, and the
+		// ccd91893 and H; this case stands in 9); W writes the older lines at version 8, and the
 		// historical base seed the older lines at version 9
 		// (r4PreparedCommentListDerivationOf). The bodies are equal, so the tags compare by
 		// derivation.
@@ -1191,7 +1191,7 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 			return r4TableRow{Key: key, Columns: map[string]any{"operation": "deleted", "before": image}}
 		}
 		// anchored is the edit's own update of each comment's anchor quote (refreshAnchors,
-		// docs/anchor_refresh.go:248-255 at B 222d669e and H), in the edit's transaction.
+		// docs/anchor_refresh.go:248-255 at B ccd91893 and H), in the edit's transaction.
 		anchored := func(ids []string) []r4TableRow {
 			rows := make([]r4TableRow, 0, len(ids))
 			for _, id := range ids {

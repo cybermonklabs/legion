@@ -326,7 +326,7 @@ func identifierBackfillRowOf(ctx context.Context, pool *pgxpool.Pool, step, scop
 }
 
 // identifierRateLimitRows is each scope's github_rate_limits.updated_at, the column a held
-// request's text names (githubapp/deliveries.go:186, ratelimit.Store.Wait).
+// request's text names (githubapp/deliveries.go:185, ratelimit.Store.Wait).
 func identifierRateLimitRows(ctx context.Context, pool *pgxpool.Pool) (map[string]time.Time, error) {
 	rows, err := pool.Query(ctx, `select scope, updated_at from github_rate_limits`)
 	if err != nil {
