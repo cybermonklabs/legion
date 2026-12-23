@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The commits of this test: A, the final head of #70, which merged; B, the head of #71, which is
-// open; and C, a commit no pull request of the issue heads.
 const (
 	namedCIMergedHead = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
 	namedCIOpenHead   = "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7"
@@ -43,8 +41,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 71, namedCIOpenHead, "open", issue.Key)
 	github.set("acme/widgets", namedCIMergedHead, completedRun(61, "go-checks", "success"))
 
-	// atMerged reads c1 at A and fails the test unless it answers yes from A's run alone, A's `ci`
-	// naming that run, and the read asked GitHub for A's runs once.
 	atMerged := func(t *testing.T, what string) {
 		t.Helper()
 		before := github.requests("acme/widgets", namedCIMergedHead)
@@ -62,7 +58,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 		}
 	}
 
-	// B's runs cannot be read: GitHub answers 422 for a commit it lists no runs of.
 	ciEachHeadWants(t, "B unread, read with no commit", ciEachHeadRead(t, handler, issue.Key), namedCIOpenHead, "unknown", "read_failed")
 	if asked := github.requests("acme/widgets", namedCIMergedHead); asked != 0 {
 		t.Fatalf("a read naming no commit asked GitHub for A's runs %d times, want none: A is no head it selects", asked)
@@ -112,8 +107,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	})
 }
 
-// namedCISharedHead is S, a commit acme/widgets and acme/infra both hold, as two repositories that
-// share history do.
 const namedCISharedHead = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
 
 // TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere: R8 at a named commit. S heads #70
@@ -130,8 +123,6 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 	t.Parallel()
 	passAndFail := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonPassAndFail,
 		Results: []string{"ci-run:81", "ci-run:82"}, Commit: namedCISharedHead}
-	// infra is the conclusion of acme/infra's go-checks at S, and "" where GitHub lists no runs
-	// there, so the read of them fails (ciEachHeadGitHub.set).
 	for _, each := range []struct {
 		name, project, widgets, infra string
 		verdicts                      map[string]string
@@ -167,8 +158,6 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 			if widgets, infra := github.requests("acme/widgets", namedCISharedHead), github.requests("acme/infra", namedCISharedHead); widgets != 1 || infra != 1 {
 				t.Fatalf("the read at S asked GitHub for S's runs %d times in acme/widgets and %d in acme/infra, want once in each", widgets, infra)
 			}
-			// With #70 open, acme/widgets' head is the first at S, so c1's `ci` is its pass
-			// whatever acme/infra read there.
 			if ci := c1.CI; each.widgets == "open" && (ci == nil || ci.State != model.CIStatePass || ci.Repo != "acme/widgets" || ci.Result != "ci-run:81") {
 				t.Fatalf("c1's ci at S is %+v, want the pass of ci-run:81 read in acme/widgets, the first head at S", ci)
 			}
@@ -189,7 +178,6 @@ func TestEachRepositoryWhosePullRequestHeadsANamedCommitIsReadThere(t *testing.T
 	}
 }
 
-// namedCILinkedHead is L, the final head of #9 of acme/infra, which merged.
 const namedCILinkedHead = "e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7"
 
 // TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere: the issue's one pull request is #9

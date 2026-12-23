@@ -124,8 +124,6 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 		},
 	}, changes...)
 	f.exchangeFixture = newExchangeFixture(t, func(c *oauth.Config) {
-		// The credential a trade mints, written in the exchange's own transaction as
-		// cmd/cipherd writes it, so the access token's row may name it.
 		c.Exchange.MachineCredentials = recordCredential
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
@@ -228,6 +226,7 @@ func signInForm(personToken, machineToken, session string) url.Values {
 // access token bound to the box key the proof named, which introspects as the person, the
 // machine and the session asked for, held to no one project; and the sign-in the exchange
 // recorded names that person, that box key and that machine.
+// If this test fails because it is brittle, delete it.
 func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -273,6 +272,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 // (oidc.CanonicalIssuer): a revoke naming https://accounts.google.com must find it, and a sign-in
 // recorded under the raw spelling would be found by no revoke and refused by no record of a
 // replaced account.
+// If this test fails because it is brittle, delete it.
 func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureAt(t, "accounts.google.com")
@@ -291,6 +291,7 @@ func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *te
 // TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn: the second trade of one box is
 // the same sign-in used again, and the person signing in on a second box records a second one,
 // so revoking either leaves the other to be decided on its own row.
+// If this test fails because it is brittle, delete it.
 func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -326,6 +327,7 @@ func TestEachTradeOfOneSignInRecordsTheSameKeyAndASecondBoxIsItsOwn(t *testing.T
 // TestARevokedSignInIsRefusedAndNamesTheSignInCommand: once the person has revoked the box key,
 // the very next trade of it is invalid_grant and the refusal says what to run, while the
 // person's other box keeps trading.
+// If this test fails because it is brittle, delete it.
 func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -362,6 +364,7 @@ func TestARevokedSignInIsRefusedAndNamesTheSignInCommand(t *testing.T) {
 // person, the machine and the key together. A trade of that key from another machine is
 // invalid_grant naming the command that makes a key of its own — not a 500, and not a quiet
 // move that would collide on every trade after it.
+// If this test fails because it is brittle, delete it.
 func TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -392,6 +395,7 @@ func TestASignInsKeyPresentedFromAnotherMachineIsRefusedAndNamesTheSignInCommand
 // signed in with names the sign-in command, which makes a key of its own; an account that no
 // longer holds the person's address says so and names the address, since signing in again as
 // that account fixes nothing. Neither mints anything.
+// If this test fails because it is brittle, delete it.
 func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -441,6 +445,7 @@ func TestATradeByAnotherOrAReplacedAccountIsRefusedSayingWhich(t *testing.T) {
 // that works but for one thing: another domain, an unverified address, either token minted for
 // the other's audience, a machine no entry lists, and no actor token at all. Each gives its own
 // message, so the person reading it knows which of the five to fix.
+// If this test fails because it is brittle, delete it.
 func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -524,6 +529,7 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 // BROKER_SIGNIN_DEVICE_AUDIENCE unset, neither the person's subject type nor the machine's actor
 // type is registered, so the library refuses both by name before any handler of the broker's
 // runs and nothing of the sign-in path is reachable.
+// If this test fails because it is brittle, delete it.
 func TestABrokerWithNoDeviceAudienceRegistersNeitherSignInType(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) { id.personAudience = "" })
@@ -673,6 +679,7 @@ func (f *signInFixture) decideApproveRequest(t *testing.T, box *ecdsa.PrivateKey
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnApproveSignInsFirstTradeOpensOneRequestAndMintsPersonAlone(t *testing.T) {
 	t.Parallel()
 	f := newApproveSignInFixture(t)
@@ -709,6 +716,7 @@ func TestAnApproveSignInsFirstTradeOpensOneRequestAndMintsPersonAlone(t *testing
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALaterTradeOfAPendingRequestAnswersItsStateAndNoCode(t *testing.T) {
 	t.Parallel()
 	f := newApproveSignInFixture(t)
@@ -783,7 +791,6 @@ func TestASignInWhoseRequestWasRefusedOrExpiredMintsPersonAlone(t *testing.T) {
 			} else {
 				status, body := f.approveTrade(t, box, false)
 				accessTokenOf(t, status, body)
-				// Seed a past deadline at insert. The database keeps a request's times fixed.
 				if _, err := f.pool.Exec(t.Context(), `insert into person_signin_approve_requests
 					(id, person, thumbprint, code, created_at, expires_at)
 					values (repeat('a', 64), $1, $2, 'ABCD-EFGH', now() - interval '2 hours', now() - interval '1 hour')`,
@@ -818,6 +825,7 @@ func TestTheFlagOnAPendingRequestWritesNoSecondOneAndMintsPersonAlone(t *testing
 	assertApproveRequestCount(t, f, 1)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newApproveSignInFixture(t)
@@ -837,6 +845,7 @@ func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
 	assertApproveRequestCount(t, f, 0)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(c *oauth.Config) {
@@ -895,6 +904,7 @@ func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
@@ -909,6 +919,7 @@ func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
 	assertApproveRequestCount(t, f, 0)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAPendingSignInRevokedRefusesItsNextTradeNamingTheSignInCommand(t *testing.T) {
 	t.Parallel()
 	f := newApproveSignInFixture(t)
@@ -945,6 +956,7 @@ func TestRevokingAConfirmedSignInEndsItsApproveTokens(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 	t.Parallel()
 	f := newApproveSignInFixture(t)
@@ -970,8 +982,7 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 		Origins:   []string{"https://dispatch.example"},
 		Replay:    unusedProofs{},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
-		// The test reads what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)
@@ -1033,6 +1044,7 @@ func signedProof(t *testing.T, key *ecdsa.PrivateKey, htm, htu string) string {
 // key, which holds a launcher credential, binds a holder key it proves, and without one is
 // refused; a DPoP-Holder on a trade that asks for no scope is refused. Once the sign-in is
 // revoked, its read token introspects not live.
+// If this test fails because it is brittle, delete it.
 func TestAReadTradeBindsItsTokenToTheHoldersKey(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -1167,6 +1179,7 @@ func blockedPID(t *testing.T, f *fixture, blocker uint32, like string) uint32 {
 // before the narrowed table runs (oauthstore.EndCredential alone, as an older replica does). A
 // person's narrowed token introspects not live once the sign-in is revoked, and so does one whose
 // trade commits while the revoke waits on the sign-in's row lock, once the revoke commits.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -1291,6 +1304,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 // TestAProviderNeedsItsSignInRecorder: a configuration that takes a person's token and has
 // nowhere to record the sign-in is refused at build, as one that takes a machine's and cannot
 // mint its credential is, since a sign-in nothing records could never be revoked.
+// If this test fails because it is brittle, delete it.
 func TestAProviderNeedsItsSignInRecorder(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

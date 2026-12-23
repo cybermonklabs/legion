@@ -704,7 +704,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 	sh.closed()
 
-	second := fake.NewRuntime()
+	second := &takenObservations{Runtime: fake.NewRuntime()}
 	var again built
 	restarted := startDaemon(t, cfg, fakeRuntime(second, &again))
 
@@ -727,11 +727,38 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive})
-	time.Sleep(100 * time.Millisecond)
+	alive := runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive}
+	second.Emit(alive, alive)
+	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
+	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
 	if c := restarted.claim(token); c.State != string(supervise.StateReady) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}
+}
+
+type takenObservations struct {
+	*fake.Runtime
+	taken atomic.Int64
+}
+
+func (r *takenObservations) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	observed, err := r.Runtime.Observe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	taken := make(chan runtime.Observation)
+	go func() {
+		defer close(taken)
+		for observation := range observed {
+			select {
+			case taken <- observation:
+				r.taken.Add(1)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return taken, nil
 }
 
 // A launch the previous daemon began and never finished has no process to re-adopt; boot launches

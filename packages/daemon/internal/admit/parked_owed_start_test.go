@@ -30,8 +30,6 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 	parent := root
 	until := fixedNow.Add(time.Hour)
 
-	// The tree as its park left it: the root lingering at done, the member keeping the phase and
-	// the generation it was working, and the start its worker is owed still pending.
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a parked root", Phase: phase.Done, Generation: 1,
 		Status: "in_progress", Rank: "A", HandedOver: true, LingerUntil: &until})
@@ -58,7 +56,6 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 		t.Fatalf("the starts %s owes after the pass = %+v, want none: a row whose tree has left the workflow would come back at the tree's re-admission, in the line's first part, ahead of its own root", member, owed)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		// The line is empty with it: nothing of a parked tree waits for a slot.
 		issues, err := record.NewStore().LiveIssues(context.Background(), tx, testProject)
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)

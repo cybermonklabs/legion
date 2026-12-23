@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,14 +9,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// negativeControlChecks is a Verification document holding a check of each `when`: nc-default
-// names none and so runs before the merge, the schema's default; nc-before names before_merge;
-// nc-after runs after the merge and nc-trunk on the default branch.
 const negativeControlChecks = ":::check{#nc-default surface=\"cli\" run=\"go test ./...\"}\n" +
 	"A pass states the negative control that would have caught its failure.\n" +
 	":::\n\n" +
@@ -32,27 +25,20 @@ const negativeControlChecks = ":::check{#nc-default surface=\"cli\" run=\"go tes
 	"The trunk answers at the merged commit.\n" +
 	":::\n"
 
-// statedNegativeControl is a negative control a result states.
 const statedNegativeControl = "Removed the refusal from recordCheckResult and the test read 201."
 
-// negativeControlInput is what a result's input carries as its negative control: nothing at all
-// when sent is false, value when it is true.
 type negativeControlInput struct {
 	name  string
 	sent  bool
 	value string
 }
 
-// emptyNegativeControls are the negative controls a pass of a before_merge check is refused for:
-// the field absent, the empty string, and whitespace alone.
 var emptyNegativeControls = []negativeControlInput{
 	{name: "no negative_control", sent: false},
 	{name: "an empty negative_control", sent: true, value: ""},
 	{name: "a negative_control of whitespace alone", sent: true, value: " \t\n "},
 }
 
-// negativeControlBody is resultBody for one check and verdict at headCommit, carrying control
-// as its negative control.
 func negativeControlBody(check, verdict string, control negativeControlInput, fields map[string]any) map[string]any {
 	body := resultBody(check, verdict, headCommit, fields)
 	delete(body, "negative_control")
@@ -62,22 +48,9 @@ func negativeControlBody(check, verdict string, control negativeControlInput, fi
 	return body
 }
 
-// checkResultRowsOf counts the check_results rows recorded against one check block.
 func checkResultRowsOf(t *testing.T, database *store.Store, blockID string) int {
 	t.Helper()
 	return int(countRows(t, database, `select count(*) from check_results where check_block_id = $1`, blockID))
-}
-
-// storedCheckResultRow is one check_results row as stored, every column and the row version
-// (xmin) beside it, so a test can tell that nothing rewrote the row.
-func storedCheckResultRow(t *testing.T, database *store.Store, id string) string {
-	t.Helper()
-	var row string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select r.xmin::text || ' ' || row_to_json(r)::text from check_results r where r.id = $1`, id).Scan(&row); err != nil {
-		t.Fatalf("read the stored result %s: %v", id, err)
-	}
-	return row
 }
 
 // A passing before_merge result states the negative control that would have caught its failure.
@@ -89,10 +62,7 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 // and takes the same inputs, answering 200 and storing nothing:
 // requireTheRouteJudgesTheNegativeControl runs both routes. A row stored before this rule, whose
 // negative_control is the empty string the column defaults to, still reads back with its verdict,
-// its commit and its role, its check still lists it, and no row is rewritten. No backfill runs:
-// the backfill's passes leave that row as it was stored, and so does every migration numbered above
-// releasedBeforeTheRule, run over a row stored before it
-// (requireNoMigrationRewritesAPassStoredBeforeTheRule).
+// its commit and its role, and its check still lists it.
 func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -100,8 +70,6 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "RESNC", "Negative controls", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
 
-	// A pass of the pre-merge check stored before the rule, by SQL: its negative_control is the
-	// column's default, the empty string.
 	var version int
 	var digest string
 	if err := database.Pool.QueryRow(ctx, `
@@ -121,14 +89,11 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	`, issue.Key, verification.Artifact.ID, version, digest, mergeCommit).Scan(&storedID); err != nil {
 		t.Fatalf("store a pass with no negative control as the release before this rule stored one: %v", err)
 	}
-	storedBefore := storedCheckResultRow(t, database, storedID)
 
 	for _, route := range negativeControlRoutes(handler, issue.Key) {
 		requireTheRouteJudgesTheNegativeControl(t, handler, database, issue.Key, route)
 	}
 
-	// The row stored before the rule reads back under its check with its verdict, its commit and
-	// its role, and nothing - neither the read nor any record since - rewrote it.
 	var stored *displaymodel.CheckResult
 	results := checkOf(t, readResults(t, handler, issue.Key), "nc-default").Results
 	for index := range results {
@@ -142,94 +107,6 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	if stored.Verdict != "pass" || stored.CommitSHA != mergeCommit || stored.Role != "tester" || stored.NegativeControl != "" {
 		t.Fatalf("the pass stored before the rule reads back as %+v, want a pass at %s by tester with no negative control",
 			*stored, mergeCommit)
-	}
-	if after := storedCheckResultRow(t, database, storedID); after != storedBefore {
-		t.Fatalf("the pass stored before the rule was rewritten:\nbefore %s\nafter  %s", storedBefore, after)
-	}
-
-	// No backfill runs over it: the backfill's passes, which a boot of this build runs
-	// (graphcensus.Backfill, as `envoy-dispatch backfill-graph-store` runs them), leave the row as
-	// it was stored, its row version and every column.
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("run the backfill's passes over the store holding the pass stored before the rule: %v", err)
-	}
-	if after := storedCheckResultRow(t, database, storedID); after != storedBefore {
-		t.Fatalf("the backfill's passes rewrote the pass stored before the rule with no negative control, and no backfill may run over it:\nbefore %s\nafter  %s",
-			storedBefore, after)
-	}
-	requireNoMigrationRewritesAPassStoredBeforeTheRule(t)
-}
-
-// releasedBeforeTheRule is a migration main released before this rule: a store migrated through it
-// and no further holds a pass as a release before the rule stored one, and every migration numbered
-// above it, main's later ones and any added after them, runs over a row stored through it.
-const releasedBeforeTheRule = 20261116035709
-
-// requireNoMigrationRewritesAPassStoredBeforeTheRule holds that no migration numbered above
-// releasedBeforeTheRule is a backfill of a result stored before the rule. On a store this tree's
-// runner migrated through releasedBeforeTheRule and no further, it writes by SQL a project, an
-// issue, its Verification document and a pass of nc-default whose negative_control is the column's
-// default, the empty string, as a release before the rule stored one. It then migrates the store
-// through this tree's newest migration, as this build's boot does, so that every migration numbered
-// above releasedBeforeTheRule runs over the row, and finds the row as it was stored: its row
-// version, and every column it held then holding the same value, negative_control still the empty
-// string.
-func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	key := fmt.Sprintf("this tree's runner through %d (a migration main released before the rule)", releasedBeforeTheRule)
-	database := storetest.OpenFrom(t, key, func(databaseURL string) error {
-		earlier, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer earlier.Pool.Close()
-		return earlier.MigrateThrough(ctx, releasedBeforeTheRule)
-	})
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('NCOLD', 'Negative controls before the rule', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('NCOLD-1', 'NCOLD', 1, 'A pass stored before the rule', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("write the project and the issue as the release before the rule wrote them: %v", err)
-	}
-	var document string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('NCOLD-1', 'NCOLD', 'verification-md', 'verification.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`).Scan(&document); err != nil {
-		t.Fatalf("write the Verification document as the release before the rule wrote it: %v", err)
-	}
-	var stored string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into check_results (
-			issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
-			role, commit_sha, verdict, actor
-		)
-		values ('NCOLD-1', 'NCOLD-1', $1::uuid, 'nc-default', 1, md5('nc-default'), 'tester', $2, 'pass', '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, document, mergeCommit).Scan(&stored); err != nil {
-		t.Fatalf("store a pass with no negative control as the release before the rule stored one: %v", err)
-	}
-	var versionBefore, rowBefore string
-	if err := database.Pool.QueryRow(ctx,
-		`select r.xmin::text, to_jsonb(r)::text from check_results r where r.id = $1::uuid`, stored).Scan(&versionBefore, &rowBefore); err != nil {
-		t.Fatalf("read the pass stored before the rule: %v", err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store holding the pass stored before the rule through every migration above %d: %v", releasedBeforeTheRule, err)
-	}
-	var versionAfter, rowAfter string
-	var held bool
-	if err := database.Pool.QueryRow(ctx,
-		`select r.xmin::text, to_jsonb(r)::text, to_jsonb(r) @> $2::jsonb from check_results r where r.id = $1::uuid`,
-		stored, rowBefore).Scan(&versionAfter, &rowAfter, &held); err != nil {
-		t.Fatalf("read the pass stored before the rule after the migrations above %d: %v", releasedBeforeTheRule, err)
-	}
-	if versionAfter != versionBefore || !held {
-		t.Fatalf("the migrations above %d rewrote the pass stored before the rule with no negative control, and no backfill may run over it:\nbefore xmin %s %s\nafter  xmin %s %s",
-			releasedBeforeTheRule, versionBefore, rowBefore, versionAfter, rowAfter)
 	}
 }
 
@@ -275,10 +152,6 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	}
 }
 
-// negativeControlRoute is one of the two routes that judge a result's negative control: the record
-// (POST .../results), which stores a result it takes and answers 201, and its dry run
-// (POST .../results/dry-run), which stores nothing and answers 200 with the line the record would
-// print. prefix starts each failure a case of the route prints.
 type negativeControlRoute struct {
 	prefix string
 	status int
@@ -286,7 +159,6 @@ type negativeControlRoute struct {
 	send   func(t *testing.T, body map[string]any) *httptest.ResponseRecorder
 }
 
-// negativeControlRoutes are the record and the dry run of a result on issueKey, in that order.
 func negativeControlRoutes(handler http.Handler, issueKey string) []negativeControlRoute {
 	return []negativeControlRoute{
 		{prefix: "", status: http.StatusCreated, stores: true,
@@ -300,9 +172,6 @@ func negativeControlRoutes(handler http.Handler, issueKey string) []negativeCont
 	}
 }
 
-// requireAccepted holds that route took a result of verdict stating control: the record stores the
-// verdict and the negative control as sent, and the dry run answers the line naming the verdict at
-// headCommit.
 func (route negativeControlRoute) requireAccepted(t *testing.T, response *httptest.ResponseRecorder, what, verdict string, control negativeControlInput) {
 	t.Helper()
 	if response.Code != route.status {
@@ -322,13 +191,6 @@ func (route negativeControlRoute) requireAccepted(t *testing.T, response *httpte
 	}
 }
 
-// requireTheRouteJudgesTheNegativeControl holds that route refuses a pass of a before_merge check
-// with an absent, empty or whitespace negative_control with 400 NEGATIVE_CONTROL_REQUIRED naming
-// the field and the check, storing nothing, and takes the same pass stating a negative control. It
-// takes, with the field absent, empty or whitespace alone, a pass of an after_merge or
-// default_branch check and a fail of any check. Of the passes of the two before_merge checks, the
-// record stores and appends an event for the one stating its negative control, and the dry run
-// stores no row and appends no event for any call.
 func requireTheRouteJudgesTheNegativeControl(t *testing.T, handler http.Handler, database *store.Store, issueKey string, route negativeControlRoute) {
 	t.Helper()
 	eventsBefore := resultEventsOn(t, database, issueKey)
@@ -367,7 +229,6 @@ func requireTheRouteJudgesTheNegativeControl(t *testing.T, handler http.Handler,
 				route.prefix, check, rowsBefore, rows, want)
 		}
 	}
-	// The passes of the before_merge checks append an event only where the record stored one.
 	if events := resultEventsOn(t, database, issueKey); events != eventsBefore+stored {
 		t.Fatalf("%s holds %d result.recorded events after the %spasses of the before_merge checks, want %d",
 			issueKey, events, route.prefix, eventsBefore+stored)

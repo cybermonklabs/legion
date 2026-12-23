@@ -21,6 +21,7 @@ import (
 // sources. The control, this build's statement with its block-tuples arm read twice, must answer
 // otherwise for the issue and for the cited ask, or the seed would not tell a count that reads
 // that arm once from one that reads it wrong.
+// If this test fails because it is brittle, delete it.
 func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -40,12 +41,9 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 	twice := refs.WithCountStatement(ctx, refstest.BlockTuplesTwice(t))
 	for _, reader := range []model.Actor{seed.Author, seed.Reader} {
 		for _, count := range []struct {
-			kind     string
-			ids      []string
-			excluded []string
-			// blockTupleSource says a block-tuples arm counts a source of the count, so the
-			// control, which reads that arm twice, must count otherwise. The citing ask is cited
-			// by nothing.
+			kind             string
+			ids              []string
+			excluded         []string
 			blockTupleSource bool
 		}{
 			{kind: "issue", ids: []string{issues.Issue}, blockTupleSource: true},

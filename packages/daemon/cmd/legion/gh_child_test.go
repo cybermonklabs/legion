@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
+// If this test fails because it is brittle, delete it.
 // In the environment `agent-secrets NAME -- git push` gives a command whose NAME the secrets
 // broker's airlock holds back, both HTTPS_PROXY and https_proxy name the airlock's proxy, whose
 // URL's user is cipheraddr.AirlockProxyUser, and SSL_CERT_FILE names the airlock's authority. The
@@ -70,9 +71,6 @@ func TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone(t *testing.T) {
 	}
 }
 
-// airlockPlaceholder is an invented placeholder of the secrets broker's airlock: the broker's own
-// prefix (cipheraddr.PlaceholderPrefix, which packages/envoy/internal/cipher/placeholder's Prefix
-// is) and words that say it is no secret.
 const airlockPlaceholder = cipheraddr.PlaceholderPrefix + "invented-not-a-secret"
 
 // A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
@@ -108,15 +106,12 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc",
 		"SSL_CERT_DIR": "unset", "CURL_CA_BUNDLE": "unset",
 	}
-	// proxies is gh's proxies, HTTPS_PROXY and https_proxy naming https, the caller's ALL_PROXY
-	// and all_proxy, and its SSL_CERT_FILE and GIT_SSL_CAINFO, certFile.
 	proxies := func(https, certFile string) map[string]string {
 		return map[string]string{"HTTPS_PROXY": https, "https_proxy": https, "ALL_PROXY": "http://127.0.0.1:1", "all_proxy": "http://127.0.0.1:2", "SSL_CERT_FILE": certFile, "GIT_SSL_CAINFO": certFile}
 	}
 	direct := map[string]string{"HTTPS_PROXY": "unset", "https_proxy": "unset", "ALL_PROXY": "unset", "all_proxy": "unset", "SSL_CERT_FILE": "unset", "GIT_SSL_CAINFO": "unset"}
 	for _, tc := range []struct {
-		name string
-		// proxy is what HTTPS_PROXY and https_proxy name, and dir the directory gh is handed.
+		name       string
 		proxy, dir string
 		extra      []string
 		want       map[string]string
@@ -216,11 +211,8 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 		}
 	}
 	for _, tc := range []struct {
-		name  string
-		extra []string
-		// lookup is whether the row runs the shared check's fork-parent lookup rather than the
-		// guard's visibility read; want what gh is handed; direct whether the read names its
-		// repository and goes to GitHub with no proxy.
+		name           string
+		extra          []string
 		lookup, direct bool
 		want           map[string]string
 	}{
@@ -303,8 +295,6 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 	}
 }
 
-// ghDirHolding is a gh directory of the test's own whose hosts.yml holds token, as the daemon
-// writes one (ghconfig.Write).
 func ghDirHolding(t *testing.T, token string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "acme")
@@ -314,7 +304,6 @@ func ghDirHolding(t *testing.T, token string) string {
 	return dir
 }
 
-// valueOr is env's value of name, or `unset` where env holds no entry of that name.
 func valueOr(env map[string]string, name string) string {
 	if value, ok := env[name]; ok {
 		return value

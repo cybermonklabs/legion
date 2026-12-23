@@ -1,12 +1,20 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
-import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerAskHandOns,
+} from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
@@ -21,14 +29,17 @@ import type {
   LegionIssueResponse,
   MyRepliesResponse,
 } from "../../api/types";
+import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -41,12 +52,6 @@ import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
-
-// The timing table of the plan: what
-// waits leaves the list and the count as each write lands and the event refreshes the read it
-// changed, with no reload, and the header's count, read from the same hook beside the list, is
-// the list's length on every render. One `QueryClient`, and a fake client over a store each row
-// changes as the server would.
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -75,7 +80,6 @@ function fixtures(): Store {
   });
 }
 
-/** A store of `count` questions that wait on the reader and nothing else, newest first by id. */
 function questions(count: number): Store {
   const store = fixtures();
   const base = store.asks.find(
@@ -106,7 +110,6 @@ function questions(count: number): Store {
   return store;
 }
 
-/** The items R4's rule makes of what `store` holds, as the server would answer it now. */
 function expected(store: Store) {
   return waitingItems({
     asks: store.asks,
@@ -124,7 +127,6 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/** The fake client: each read answers what `store` holds when it is made. */
 function serve(store: Store): void {
   spies.push(
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
@@ -143,18 +145,14 @@ function serve(store: Store): void {
   );
 }
 
-/** The header's count, as the new page's header reads it: the number of the same hook's items. */
 function HeaderCount(): ReactNode {
   return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
 }
 
-/** What the list draws, beside the header's count, and a mismatch on any render. */
 const mismatches: string[] = [];
 
-function Harness({ store }: { store: Store }): ReactNode {
+function Harness({ store, page }: { store: Store; page: "new" | "today" }): ReactNode {
   const { items } = useWaitingItems(KEY);
-  // The names Dashboard publishes for what its items cite, asked before any read answers them,
-  // so no text reads a reference of its own (R8); no batched read is made here.
   const names = useDashboardNames(store.issue, {
     references: [],
     settled: false,
@@ -181,14 +179,14 @@ function Harness({ store }: { store: Store }): ReactNode {
         items={items}
         names={names}
         onMore={() => setDrawn((count) => count + WAITING_STEP)}
-        page="new"
+        page={page}
         viewer={READER}
       />
     </PublishedReferenceNames>
   );
 }
 
-function draw(store: Store) {
+function draw(store: Store, page: "new" | "today" = "new") {
   serve(store);
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   spies.push(reload);
@@ -199,9 +197,16 @@ function draw(store: Store) {
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <NoTooltips>
-          <Harness store={store} />
-        </NoTooltips>
+        <main>
+          <button type="button">Dashboard control</button>
+          {page === "new" ? (
+            <NoTooltips>
+              <Harness page={page} store={store} />
+            </NoTooltips>
+          ) : (
+            <Harness page={page} store={store} />
+          )}
+        </main>
       </AppProviders>
     </MemoryRouter>
   );
@@ -288,7 +293,6 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
     };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
-        // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
           entries: (store.decisions.entries ?? []).map((one) =>
@@ -300,7 +304,6 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         return kept as never;
       })
     );
-    // A decisions read asked before the Keep, still out as it lands, which answers it waiting.
     const stillWaiting = structuredClone(store.decisions);
     const read = Promise.withResolvers<IssueDecisions>();
     spies.push(
@@ -346,6 +349,222 @@ test("K5: a thread leaves once the reply lands and the event refreshes the repli
     view.unmount();
   }
 });
+
+test("Send hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const store = questions(0);
+  const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
+  const comment = store.changes[0];
+  if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
+  store.replies = { ...store.replies, rows: [row] };
+  const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
+  const read = Promise.withResolvers<MyRepliesResponse>();
+  const save = Promise.withResolvers<void>();
+  const { view } = draw(store, "today");
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+    spyOn(api, "createComment").mockImplementation(async (_key, input) => {
+      await save.promise;
+      if (input.body === undefined) throw new Error("Missing reply body");
+      return { ...root, body: input.body, id: "my-reply", reply_to: root.id };
+    }),
+    spyOn(api, "listAgents").mockResolvedValue([])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const item = await screen.findByTestId(`dashboard-item-thread-${row.thread_id}`);
+    await user.type(await within(item).findByRole("textbox"), "Thanks for checking.");
+    const send = within(item).getByRole("button", { name: "Send" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(api.createComment).toHaveBeenCalledTimes(1));
+    const reread = spyOn(api, "listMyReplies").mockReturnValue(read.promise);
+    await afterFrameAndTasks();
+    await act(async () => save.resolve());
+    await waitFor(() => expect(reread).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(item).toBeInTheDocument();
+    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await expectCount(0);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    save.resolve();
+    read.resolve(store.replies);
+    view.unmount();
+    stopFixup();
+  }
+});
+
+// A reply that lands past the write deadline, where Send's own hold keeps the press live no
+// longer: the reads its landing starts, of the thread and of the reader's replies, keep the press
+// the reader's until they settle (`MentionComposerProps.onSent`), so the replies read that takes
+// the item away hands the focus on.
+test("Send whose reply lands past the write deadline hands the focus on once the replies read after it takes the item away", async () => {
+  const user = userEvent.setup();
+  const store = questions(0);
+  const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
+  const comment = store.changes[0];
+  if (row === undefined || comment === undefined) throw new Error("Missing comment thread");
+  store.replies = { ...store.replies, rows: [row] };
+  const root = { ...comment, author: row.root_author ?? comment.author, id: row.thread_id };
+  const read = Promise.withResolvers<MyRepliesResponse>();
+  const save = Promise.withResolvers<void>();
+  const { view } = draw(store, "today");
+  spies.push(
+    spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }),
+    spyOn(api, "createComment").mockImplementation(async (_key, input) => {
+      await save.promise;
+      if (input.body === undefined) throw new Error("Missing reply body");
+      return { ...root, body: input.body, id: "my-reply", reply_to: root.id };
+    }),
+    spyOn(api, "listAgents").mockResolvedValue([])
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const item = await screen.findByTestId(`dashboard-item-thread-${row.thread_id}`);
+    await user.type(await within(item).findByRole("textbox"), "Thanks for checking.");
+    const send = within(item).getByRole("button", { name: "Send" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 5_000, 5_000);
+    expect(api.createComment).toHaveBeenCalledTimes(1);
+    // The deadline releases only the composer's focus hold: the reply is still out, so its draft
+    // and Send stay held while the press goes on to the landing.
+    expect(within(item).getByRole("button", { name: "Stop trying" })).toBeTruthy();
+    expect(within(item).getByRole("textbox")).toHaveAttribute("aria-disabled", "true");
+    expect(within(item).getByRole("button", { name: "Sending…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    const reread = spyOn(api, "listMyReplies").mockReturnValue(read.promise);
+    await act(async () => save.resolve());
+    await tick(2_000);
+    expect(reread).toHaveBeenCalled();
+    expect(item).toBeInTheDocument();
+    await act(async () => read.resolve({ ...store.replies, rows: [] }));
+    await tick(2_000);
+    expect(item).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    save.resolve();
+    read.resolve(store.replies);
+    realClock();
+    view.unmount();
+    stopFixup();
+  }
+});
+
+test("Hand this question to hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const store = questions(1);
+  const ask = store.asks[0] as IssueAskRow;
+  const read = Promise.withResolvers<IssueAskRow[]>();
+  const save = Promise.withResolvers<void>();
+  const { view } = draw(store, "today");
+  const handOn = answerAskHandOns().mockImplementation(async () => {
+    await save.promise;
+    return undefined as never;
+  });
+  spies.push(spyOn(api, "listUsers").mockResolvedValue([{ login: "bob" }]), handOn);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    // The card hands its ask on from its menu: Hand this question to… opens the people, and a
+    // pick gives the focus back to More actions, which keeps it while the hand-on is out.
+    const picker = await screen.findByRole("button", { name: "More actions" });
+    await user.click(picker);
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
+    const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
+    await user.click(await within(people).findByRole("button", { name: /^bob\b/ }));
+    await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
+    const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
+    await afterFrameAndTasks();
+    await act(async () => save.resolve());
+    await waitFor(() => expect(reread).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(picker).toHaveFocus();
+    const notifications = holdNotifications();
+    try {
+      await act(async () => read.resolve([{ ...ask, waiting_on_person: "bob" }]));
+    } finally {
+      notifications.tell();
+    }
+    await expectCount(0);
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
+  } finally {
+    save.resolve();
+    read.resolve([]);
+    view.unmount();
+    stopFixup();
+  }
+});
+
+test.each(["Approve v3", "Request changes"] as const)(
+  "%s hands the focus on once its write lands",
+  async (name) => {
+    const user = userEvent.setup();
+    const store = questions(0);
+    const stale = (fixtures().issue.artifacts ?? []).find(
+      ({ approval }) => approval?.state === "stale"
+    );
+    if (stale?.approval === undefined) throw new Error("Missing stale approval");
+    const approval = { ...stale.approval, latest_version: 3, state: "stale" };
+    store.issue = { ...store.issue, artifacts: [{ ...stale, approval }] };
+    const read = Promise.withResolvers<IssueDetails>();
+    const review = Promise.withResolvers<void>();
+    const { view } = draw(store, "today");
+    const create = answerArtifactReviews().mockImplementation(async () => {
+      await review.promise;
+      return {} as never;
+    });
+    spies.push(create);
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      const opener = await screen.findByRole("button", { name });
+      let button = opener;
+      if (name === "Request changes") {
+        act(() => opener.focus());
+        await user.keyboard("{Enter}");
+        const dialog = await screen.findByRole("dialog", { name });
+        await user.type(within(dialog).getByLabelText("Reason"), "Please fix the example.");
+        button = within(dialog).getByRole("button", { name });
+      }
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      const reread = spyOn(api, "getIssue").mockReturnValue(read.promise);
+      await afterFrameAndTasks();
+      await act(async () => review.resolve());
+      await waitFor(() => expect(reread).toHaveBeenCalled());
+      await afterFrameAndTasks();
+      expect(opener).toHaveFocus();
+      const state = name === "Approve v3" ? "approved" : "changes_requested";
+      const notifications = holdNotifications();
+      try {
+        await act(async () =>
+          read.resolve({
+            ...store.issue,
+            artifacts: [{ ...stale, approval: { ...approval, state, version: 3 } }],
+          })
+        );
+      } finally {
+        notifications.tell();
+      }
+      await expectCount(0);
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Dashboard control" })
+      );
+    } finally {
+      review.resolve();
+      read.resolve(store.issue);
+      view.unmount();
+      stopFixup();
+    }
+  }
+);
 
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();
@@ -404,7 +623,6 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     const change = store.changes[0];
     if (decision === undefined || change === undefined) throw new Error("no decision to change");
-    // The person's Change, anchored to the decision's own words, newer than its words.
     store.changes = [
       ...store.changes,
       {
@@ -464,15 +682,11 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   spies.push(reload);
   const state = (phase: string): LegionIssueResponse =>
     ({ configured: true, state: { phase, roles: [] } }) as unknown as LegionIssueResponse;
-  // The socket writes each delta of the live view into the query's cache (`applyDelta`); the
-  // track reads that cache and subscribes nothing here.
   client.setQueryData(legionIssueQuery(KEY).queryKey, state("planning"));
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
     return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
-  // Under the router every page is drawn in, which the issue page's watch of its following
-  // reads (`AppProviders`).
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -494,10 +708,6 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   }
 });
 
-// The state table's S5 and S6 (S4 is P1 of `PhaseTrack.test.tsx`): in planning, with the captured
-// handoffs drawn, a newer `implement` round lands in `["handoffs", KEY]` as the `handoff.recorded`
-// event's refresh writes it (`api/event-refresh.ts`), with the fake client answering the list the
-// server would; then a live delta moves the phase to testing.
 test("L2: a newer handoff moves its step's link and count with no reload, and a move to testing keeps the links", async () => {
   const store: { handoffs: HandoffSummary[] } = { handoffs: structuredClone(handoffsBody) };
   spies.push(spyOn(api, "listHandoffs").mockImplementation(async () => store.handoffs));
@@ -506,7 +716,6 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const inPlanning: LegionIssueResponse = planningBody;
   client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
-  // The two reads as Dashboard reads them (`DashboardTab.tsx`).
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
     const handoffs = useQuery({ ...handoffsQuery(KEY), ...EVENT_FRESH }).data;
@@ -515,8 +724,6 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   const handoffPath = (id: string) => buildIssuePath({ handoffId: id, key: KEY, kind: "handoff" });
   const links = () =>
     screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
-  // The captured list's newest row of each phase, and the next `implement` round Legion writes:
-  // the captured newest `implement` row (version 27) with the version after it and an id of its own.
   const implement27 = store.handoffs.find(
     (handoff) => handoff.id === "2dda7916-dbc7-47af-8481-ff6f38e4cfeb"
   );
@@ -547,12 +754,10 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   );
   try {
     await waitFor(() => expect(links()).toEqual(drawnBefore));
-    // S5: the server lists the newer round first, as it lists every phase's newest first.
     store.handoffs = [newer, ...store.handoffs];
     await refresh(client, ["handoffs", KEY]);
     await waitFor(() => expect(links()).toEqual(drawnAfter));
     expect(reload).not.toHaveBeenCalled();
-    // S6: the live delta moves the phase; the track marks Testing and keeps every link.
     const inTesting: LegionIssueResponse = {
       ...planningBody,
       state: { ...planningBody.state, phase: "testing" },
@@ -584,8 +789,6 @@ test("H1: the header's count is the list's length on every render through the ev
   }
 });
 
-/** What `written` gives a decision: its block, `like`'s own where none is given, its heading and
- *  its words, and the time and the document version in which they last changed. */
 interface Written {
   readonly at: string;
   readonly block?: string;
@@ -594,10 +797,6 @@ interface Written {
   readonly words: string;
 }
 
-/** The decision of the spec that `change` describes, as the decisions read answers it, made as
- *  `like` is, an agent's decision of the decisions fixture: its links, its decider and its wait
- *  for review are `like`'s, and its reading is the one the server sends of its text
- *  (`displayTree`). `warmMarkdownRenderer` must have resolved. */
 function written(like: DecisionEntry, change: Written): DecisionEntry {
   const block = change.block ?? decisionBlockId(like);
   const spec = like.document;
@@ -618,16 +817,6 @@ function written(like: DecisionEntry, change: Written): DecisionEntry {
   };
 }
 
-// The decisions read can answer its entries in another order than the answer before it, as when
-// an agent's edit of one decision moves that decision after the others. A decision the next answer
-// holds unchanged is drawn from the entry the page held, wherever the answer places it, so its
-// card, its heading and its body keep the nodes they painted. A table's sideways scroll, a
-// selection or a link's focus in them survives while the card's nodes stay in place in the page,
-// with no removal and reinsertion; the page does not promise to keep them through a redraw that
-// moves those nodes. The new answer below moves the card, so the test checks only that it keeps
-// its nodes. A decision whose words changed draws its new words, one the answer no longer holds
-// leaves, and one it holds for the first time is drawn. Each answer is a copy of its own, as a
-// server's is.
 test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
   const store = fixtures();
   store.asks = [];
@@ -641,8 +830,6 @@ test("a decision the next decisions read answers unchanged at another place keep
     })),
   };
   const entries = store.decisions.entries ?? [];
-  // The fixture's two decisions that wait for review, the older first, and its three that do
-  // not: a kept one, a person's and a replaced one, in the read's order.
   const [drawFive, countWaits] = entries.filter((entry) => entry.waiting_review);
   const others = entries.filter((entry) => !entry.waiting_review);
   if (drawFive === undefined || countWaits === undefined) {
@@ -670,9 +857,6 @@ test("a decision the next decisions read answers unchanged at another place keep
     const heading = await within(card).findByText("Count what waits by its items");
     const body = await within(card).findByText(unchangedWords, { exact: false });
 
-    // The agent edits the spec: it gives the older decision new words, which the read now
-    // answers after the others, takes one decision out and writes a new one. The decision the
-    // card above draws is answered as it was, at another place in the read.
     const edited = written(drawFive, {
       at: "2026-11-26T10:00:00Z",
       heading: "Draw five items at a time",
@@ -694,9 +878,6 @@ test("a decision the next decisions read answers unchanged at another place keep
     await waitFor(() =>
       expect(drawnIds()).toEqual([testId(edited), testId(added), testId(countWaits)])
     );
-    // The edited decision's new words are painted in the commit that draws the new answer, the
-    // commit in which a new paint of the unchanged decision's heading or body would have
-    // replaced their nodes.
     const editedCard = screen.getByTestId(testId(edited));
     expect(await within(editedCard).findByText(newWords, { exact: false })).toBeDefined();
     expect(within(editedCard).queryByText(oldWords, { exact: false })).toBeNull();

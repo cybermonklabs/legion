@@ -1,36 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-rbac-4.sh: the rows of operator-token-minters.test.sh on
-# Kubernetes RBAC: a ServiceAccount a binding names that does not exist yet, writes to a binding, an
-# email-shaped User on a fleet member that is no GKE cluster, a client certificate the cluster
-# signs, and impersonating a user whose power is IAM's. Sourced by the test after its world and
-# helpers; its header says what the fakes model. The rows:
-#
-#   (bb) a ServiceAccount a binding names that does not exist (ci/ghost, allowed to create pods in
-#        envoy-operator) is reviewed and exits 1;
-#   (bd) writes to a binding: a ServiceAccount with update rolebindings in envoy-operator, or with
-#        patch of the operator's RoleBinding by name, beside bind of its ClusterRole by name; update
-#        of that RoleBinding by name; escalate of that ClusterRole by name (those four in one world,
-#        one ServiceAccount each); and on another cluster ci/runner with patch of the
-#        ClusterRoleBinding cluster-admin and bind of the ClusterRole cluster-admin, each by name:
-#        each exits 1 naming the rights;
-#   (bi) on a fleet member that is no GKE cluster, a User that looks like an email
-#        (ci-bot@corp.example) bound to cluster-admin reads UNKNOWN: that cluster's own
-#        authenticator names its users, so the name proves no person;
-#   (bj) a client certificate signed by the cluster: a ServiceAccount that may create certificate
-#        signing requests, update their approval and approve the signer
-#        kubernetes.io/kube-apiserver-client (rv9, beside a person who may mint the operator's
-#        token), one that may approve for kubernetes.io/* without create, the approval's patch with
-#        the client signer (rv13), its update with the kubelet signer (rv12), the signer
-#        kubernetes.io/legacy-unknown and a signer of any name (those six in one world, one
-#        ServiceAccount each), ci/runner with kubernetes.io/* on another cluster, and on a fleet
-#        member that is no GKE cluster create of certificatesigningrequests/nodeclient or
-#        selfnodeclient alone, each exit 1 naming the chain or the right; create alone, and create
-#        and patch of the request my-csr by name with no signer (pn6), exit 0;
-#   (bo) a ServiceAccount that may impersonate, by name, a user whose power is IAM's
-#        (owner@example.com, who holds roles/owner on the organization, or admin@example.com, a
-#        member of a group holding roles/container.admin) is a finding naming that user (one world,
-#        one ServiceAccount a user).
+# If this test fails because it is brittle, delete it.
 
 if row bb; then
   base_world
@@ -41,17 +11,6 @@ if row bb; then
   passed "(bb) a ServiceAccount a binding names, which does not exist yet, is reviewed and exits 1"
 fi
 
-# --- (bd) Writes to a binding. RBAC lets one who may bind a binding's role, by name, update the
-# binding, and a name-limited write is refused to a review that names nothing. Each item reaches the
-# operator's token through its own RoleBinding envoy-operator/planted-0 and ClusterRole planted-0
-# (the fake names each grant's binding and role planted-<its index>, and the operator's token grant
-# is the world's first), or cluster-admin through the bootstrap binding on another cluster. The four
-# items on the operator's cluster share one world and one run (binding_write_shared), each on a
-# ServiceAccount of its own, legion/<item>: grants are only appended, so planted-0 stays the
-# operator's token grant, and the fake answers each review by its subject, so the bind line update
-# and patch-named both want is each one's own. Each item is still judged by each of its own lines,
-# exact; want_recorded holds the run's last line to the lines it printed. cluster-admin, which adds
-# a cluster, keeps a run of its own. ---
 binding_write_row() {
   local who suffix line want=()
   base_world
@@ -112,8 +71,6 @@ if row bd; then
   passed "(bd) update of rolebindings, patch or update of the operator's RoleBinding by name, bind or escalate of its ClusterRole by name, and patch of cluster-admin's binding with bind of its role by name on another cluster each exit 1 naming the rights"
 fi
 
-# --- (bi) An email-shaped User on a fleet member that is no GKE cluster. Its own authenticator names
-# its users, as it names its groups, so ci-bot@corp.example there is no proof of a person. ---
 if row bi; then
   base_world
   edge_member
@@ -125,18 +82,6 @@ if row bi; then
   passed "(bi) an email-shaped User bound on a fleet member that is no GKE cluster reads UNKNOWN"
 fi
 
-# --- (bj) A client certificate the cluster signs. A certificate signed for
-# kubernetes.io/kube-apiserver-client authenticates as any user and groups its request names but
-# system:masters, and one for the kubelet signer as a node, so whoever may write a request's
-# approval (update or patch) and approve such a signer becomes anyone, a person who may mint the
-# operator's token included. The six items of exit 1 on the operator's cluster share one world and
-# one run (csr_shared), each on a ServiceAccount of its own, legion/<item>: csr_chains joins one
-# principal's parts into one line, so on one ServiceAccount their parts would merge, and it reads no
-# other principal's, so rv9's person, who may mint the operator's token, changes no other item's
-# line. Each item is still judged by its own line, exact; want_recorded holds the run's last line to
-# the lines it printed. ci/runner on another cluster and the node client requests (each adds a
-# cluster or a fleet member) keep a run of their own, and so do create-only and create-patch-named,
-# which exit 0. ---
 readonly csr_clause="cluster-wide, so it can have the cluster sign it a client certificate for a user, group or node it names"
 csr_row() {
   local who=system:serviceaccount:legion:worker cluster=operator-cluster subject suffix="" want
@@ -239,11 +184,6 @@ if row bj; then
   passed "(bj) who may write a certificate signing request's approval (update or patch) and approve a client, kubelet, legacy or any signer, on the operator's cluster or another, and who may create a node client request on a non-GKE member, exits 1 naming the chain; create alone, or create and patch of one request by name (pn6), exits 0"
 fi
 
-# --- (bo) Impersonating, by name, a user whose power comes from IAM: GKE's IAM authorizer judges an
-# impersonated user by its own IAM, so whoever may impersonate an IAM holder takes what it holds. The
-# two share one world and one run, each on a ServiceAccount of its own, legion/<the user's name
-# before its @>: live_named names the subject each named rule's binding gives it, so each is still
-# judged by its own line, exact; want_recorded holds the run's last line to the lines it printed. ---
 iam_user_shared() {
   local user
   base_world

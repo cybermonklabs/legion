@@ -11,7 +11,6 @@ const part = (root: Locator, name: string) => root.locator(`[data-row-part="${na
 async function openRows(page: Page, width: number, scheme: Scheme = "light") {
   await page.emulateMedia({ colorScheme: scheme });
   await page.setViewportSize({ width, height: 900 });
-  // A fragment-only navigation reuses the document and the host's React state.
   await page.goto(`/?row-proof=${scheme}-${width}#row`);
   await expect(page.getByRole("heading", { name: "Rows and forms" })).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -24,7 +23,6 @@ async function box(locator: Locator) {
   return value;
 }
 
-/** Read the actual CSS paint in sRGB over the face on which it is drawn. */
 function paintWitness(target: Locator, property: "color" | "stroke") {
   return target.evaluate((node, property) => {
     const canvas = document.createElement("canvas");
@@ -173,7 +171,6 @@ test("the general Row folds without overflow at desktop and phone widths", async
     await unfold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(body).toBeVisible();
-    // The last state-setting button precedes Row in the fixture's tab order.
     await page.getByRole("button", { name: "Show Overtaken", exact: true }).focus();
     await page.keyboard.press("Tab");
     await expect(fold).toBeFocused();
@@ -264,7 +261,6 @@ async function foldPaint(page: Page, id: string) {
   const center = { x: x + width / 2, y: y + height / 2 };
   const words = (await box(part(host, "words"))).x;
   const left = Math.floor(center.x - 17);
-  // Keep neighbouring blocks out of the comparison; the fold target is 24 px tall.
   const clip = {
     x: left,
     y: Math.floor(y),
@@ -323,7 +319,6 @@ async function foldPaint(page: Page, id: string) {
           const dx = x - center.x;
           const dy = y - center.y;
           if (Math.abs(dx) >= 8 || Math.abs(dy) >= 8) outsideGlyph++;
-          // Leave one raster pixel at the edge of the circular silhouette for antialiasing.
           if (dx * dx + dy * dy < 7 * 7) insideGlyph++;
           if (x >= words) intoWords++;
         }
@@ -433,8 +428,6 @@ test("the in-progress issue ring has 3:1 boundary contrast in both schemes", asy
 });
 
 test("the copy action copies and says Copied in place", async ({ browserName, page }) => {
-  // WebKit guards clipboard reads behind its native paste prompt. Observe its real write's
-  // resolved promise, without replacing the write; Chromium also reads the actual clipboard.
   await page.addInitScript(() => {
     const clipboard = navigator.clipboard;
     const write = clipboard.writeText.bind(clipboard);
@@ -630,7 +623,6 @@ for (const coarse of [false, true]) {
       await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
       await expect(selection).toHaveCSS("opacity", "1");
       if (coarse) {
-        // The label owns the touch hit area; the checkbox still reports the resulting state.
         await selection.locator("label").tap();
       } else {
         await first.focus();

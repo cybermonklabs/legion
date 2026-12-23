@@ -31,7 +31,6 @@ func TestACallEndingAsTheNextOpensItsLockLeavesTheAttemptHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// B's first open is the one of A's attempt; its sweep opens lock files again, without a pause.
 	opened, ended := make(chan struct{}), make(chan struct{})
 	var first sync.Once
 	w.opened = func() {
@@ -125,7 +124,6 @@ func TestABeginThatFailsGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile(t *
 	journal := filepath.Join(w.dir, w.session+".json")
 	child := -1
 	var first sync.Once
-	// B's first open is the one of A's attempt: B has read its journal and not yet written it.
 	w.opened = func() {
 		first.Do(func() {
 			child = copyOpenDescriptor(t, filepath.Join(w.dir, a.ID+".sending"))
@@ -164,8 +162,6 @@ func TestABeginThatFailsGivesTheAttemptBackWhileAForkedChildHoldsItsLockFile(t *
 	}
 }
 
-// copyOpenDescriptor dups, close-on-exec, the one descriptor this process holds open on path, as
-// a child forked at this moment holds a copy of it. It finds that descriptor in /proc/self/fd.
 func copyOpenDescriptor(t *testing.T, path string) int {
 	t.Helper()
 	var want unix.Stat_t

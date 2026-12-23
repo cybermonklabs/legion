@@ -62,7 +62,6 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 		t.Fatalf("serve by id: status=%d, %d body bytes", byID.Code, byID.Body.Len())
 	}
 
-	// The same name again is the next version, as on an issue; another name is another artifact.
 	if again := multipartRequest(t, handler, base, map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("second"), "alice"); again.Code != http.StatusCreated {
 		t.Fatalf("second version: status=%d body=%s", again.Code, again.Body.String())
 	}
@@ -77,7 +76,6 @@ func TestAnAgentsConversationOwnsTheFilesUploadedToIt(t *testing.T) {
 		t.Fatalf("an absent slug: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
 
-	// A message that shows the picture cites it, and the backlink resolves to the session's file.
 	issue := fileIssue(t, handler)
 	if message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 		"body": "Here:\n\n![shot.png](dispatch://agent/" + agentSession + "/artifact/shot-png@v1)",
@@ -193,6 +191,7 @@ func TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions(t *te
 // assertion is that the index can serve the query. Each is explained twice, as the custom plan a
 // statement's first runs get and as the generic plan Postgres may cache for it afterwards, which
 // knows no session id and must still prove the index's `session_id is not null` from the query.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -246,8 +245,6 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	}
 }
 
-// planReadsIndex reports whether an EXPLAIN (FORMAT JSON) plan node, or any node under it, reads
-// the named index.
 func planReadsIndex(t *testing.T, planJSON json.RawMessage, index string) bool {
 	t.Helper()
 	var node struct {

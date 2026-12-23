@@ -2,9 +2,6 @@ package chips
 
 import "testing"
 
-// held is the Items of a test: each issue's status and title by its key, each document's name by
-// its owner and slug, and each ask's, comment's and message's text by its kind, its issue and its
-// id.
 type held struct {
 	issues    map[string][2]string
 	documents map[[2]string]string
@@ -26,9 +23,6 @@ func (h held) ItemText(kind, issue, id string) (string, bool) {
 	return written, found
 }
 
-// The items the tests of KeepLinkWords link: OPS-4, a comment on it whose text the bar cuts to its
-// first 60 characters, "p95 has stayed under 200 ms since the cache change landed on…", and a
-// message on it whose text the bar draws whole.
 const (
 	keptComment = "dispatch://OPS-4/comment/6f1c2b9e-4d3a-4b8e-9c21-0a7d5e3f8b14"
 	keptMessage = "dispatch://OPS-4/message/0b9e7c4d-2f6a-4e1b-8d35-7c4a9e2b1f60"

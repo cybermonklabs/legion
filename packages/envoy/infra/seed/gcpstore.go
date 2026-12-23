@@ -32,8 +32,6 @@ var GCP = StoreType{
 		"project; --region and --expect-account are refused.",
 }
 
-// gcpLatest is the alias of the version Secret Manager serves by default: the newest one, whatever
-// its state.
 const gcpLatest = "latest"
 
 var (
@@ -41,12 +39,6 @@ var (
 	gcpVersionName = regexp.MustCompile(`^projects/[^/]+/secrets/[^/]+/versions/([0-9]+)$`)
 )
 
-// gcpConfigEnv are the environment variables whose value the store, or the libraries it calls,
-// send in a request, dial as a host or quote in an error: the access token, sent as the bearer
-// token; the key file's path, quoted when it cannot be opened (cloud.google.com/go/auth v0.22.0
-// internal/credsfile); the quota project, sent as x-goog-user-project (internal/internal.go:110);
-// the universe domain, the default endpoint's host (grpctransport); the metadata server's host
-// (cloud.google.com/go/compute/metadata v0.9.0 metadata.go); and the endpoint override.
 var gcpConfigEnv = []string{
 	"GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_QUOTA_PROJECT",
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN", "GCE_METADATA_HOST", "SECRET_MANAGER_ENDPOINT",
@@ -86,10 +78,6 @@ func OpenGCP(ctx context.Context, region, account string) (Store, error) {
 	return &gcpStore{client: client}, nil
 }
 
-// gcpClientOptions turn the client library's logging off, whatever GOOGLE_SDK_GO_LOGGING_LEVEL says:
-// at debug it prints every request and response, and a write carries the seed in one, a read in the
-// other. They take the access token in GOOGLE_OAUTH_ACCESS_TOKEN when that is set, and the endpoint
-// in SECRET_MANAGER_ENDPOINT.
 func gcpClientOptions() ([]option.ClientOption, error) {
 	opts := []option.ClientOption{option.WithLogger(slog.New(slog.DiscardHandler))}
 	if token, ok := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN"); ok {
@@ -108,11 +96,6 @@ func gcpClientOptions() ([]option.ClientOption, error) {
 	return opts, nil
 }
 
-// gcpEndpoint turns raw, https://<host>[:<port>] as for Secret Manager's REST API, into the host:port
-// the gRPC client dials, port 443 by default. It takes https alone, with no exception for this
-// machine's loopback as the AWS store's endpointCheck has: the client dials every endpoint with TLS
-// (google.golang.org/api transport/grpc DialPool), so a seed is never sent in plain text, and an
-// http endpoint could only fail its handshake.
 func gcpEndpoint(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
@@ -126,14 +109,10 @@ func gcpEndpoint(raw string) (string, error) {
 	return net.JoinHostPort(u.Hostname(), port), nil
 }
 
-// gcpConfigSeed refuses a value of the Google Cloud configuration that holds an nkey user seed,
-// naming source, where it came from.
 func gcpConfigSeed(source string) error {
 	return refuse("%s: an nkey user seed, which is never Google Cloud configuration (not echoed)", source)
 }
 
-// gcpStore is Store over Secret Manager's gRPC API. Every error names the call, the resource and the
-// gRPC status code, never the status message, which can quote the request.
 type gcpStore struct{ client *secretmanager.Client }
 
 // Label is latest.
@@ -160,7 +139,7 @@ func (s *gcpStore) Describe(ctx context.Context, name string) (Description, erro
 	d := Description{Exists: true}
 	latest := name + "/versions/" + gcpLatest
 	newest, err := s.client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latest})
-	if status.Code(err) == codes.NotFound { // a secret that exists, with no version
+	if status.Code(err) == codes.NotFound {
 		return d, nil
 	}
 	if err != nil {
@@ -174,7 +153,6 @@ func (s *gcpStore) Describe(ctx context.Context, name string) (Description, erro
 	return d, nil
 }
 
-// gcpDefault is the Version a SecretVersion that call answered for resource names.
 func gcpDefault(call, resource string, v *secretmanagerpb.SecretVersion) (Version, error) {
 	number, err := gcpVersionNumber(call, resource, v.GetName())
 	if err != nil {
@@ -216,11 +194,6 @@ func (s *gcpStore) Versions(ctx context.Context, name string) (int, error) {
 	return 1, nil
 }
 
-// holds reads whether the secret holds version number, in any state, with AccessSecretVersion by
-// that number, the one read Secret Manager keeps strongly consistent with the add
-// (https://cloud.google.com/secret-manager/docs/access-secret-version, "Resource consistency"):
-// NOT_FOUND is no such version, FAILED_PRECONDITION a disabled or destroyed one. A value read is
-// cleared at once.
 func (s *gcpStore) holds(ctx context.Context, name, number string) (bool, error) {
 	version := name + "/versions/" + number
 	read, err := s.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: version})
@@ -289,15 +262,6 @@ func (s *gcpStore) Put(ctx context.Context, name string, value []byte) (string, 
 	return number, nil
 }
 
-// gcpOvertaken is the error of a Put whose add landed as version number, not 1: another generate's
-// add landed between this Put's read of version 1 and its own. Secret Manager has no conditional
-// add, and the store takes this window over a claim on the secret (an etag-guarded UpdateSecret
-// before the add), which would need secretmanager.secrets.update and leave a dead run's claim for
-// someone to clear. The error says, in order, what happened, what it means for the other run's
-// key, and the commands that recover: keep this run's seed, or copy version 1 to a new version
-// and destroy this one, since latest is the most recently created version whatever its state
-// (secretmanagerpb service.pb.go, AccessSecretVersionRequest.name), so disabling or destroying
-// this version alone would leave no seed served.
 func gcpOvertaken(name, number string) error {
 	mine := name + "/versions/" + number
 	first := name + "/versions/1"
@@ -356,10 +320,6 @@ func (s *gcpStore) Current(ctx context.Context, name string) (string, []byte, er
 	return number, value, nil
 }
 
-// gcpName refuses a name that holds an nkey seed (seededName) or is not a global secret's, without
-// quoting it: a seed may have been pasted there. It is the command's name rule for the store and
-// the first check of each of the store's methods, so a store a program opens itself refuses one
-// too; OpenGCP takes no name.
 func gcpName(name string) error {
 	if err := seededName(name); err != nil {
 		return err
@@ -370,7 +330,6 @@ func gcpName(name string) error {
 	return nil
 }
 
-// gcpVersionNumber is the number at the end of a version's name, which call answered for resource.
 func gcpVersionNumber(call, resource, version string) (string, error) {
 	match := gcpVersionName.FindStringSubmatch(version)
 	if match == nil {
