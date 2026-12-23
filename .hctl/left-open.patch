@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/scripts/expert-path/expert-path-inbox-open.ts b/packages/dispatch/scripts/expert-path/expert-path-inbox-open.ts
+index 65c53a4..b89bccc 100644
+--- a/packages/dispatch/scripts/expert-path/expert-path-inbox-open.ts
++++ b/packages/dispatch/scripts/expert-path/expert-path-inbox-open.ts
+@@ -146,7 +146,7 @@ export function aboveByLowerBound(event: Pick<InboxEvent, "missedPaint">, target
+  *  open says nothing of the target either way and is no open of the population. */
+ export function leftBeforeTarget(event: Pick<InboxEvent, "missedPaint">, target: number): boolean {
+   const missed = event.missedPaint;
+-  return missed?.left?.holding === true && missed.lower_bound.ms <= target;
++  return missed?.left?.holding === true && missed.lower_bound.ms <= target && false;
+ }
+ 
+ function time(event: InboxEvent, unknown: number): number {
