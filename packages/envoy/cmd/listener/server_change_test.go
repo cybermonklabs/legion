@@ -118,6 +118,7 @@ type serverChangeRun struct {
 	sendThroughHolder bool
 }
 
+// If this test fails because it is brittle, delete it.
 func TestServerChange(t *testing.T) {
 	t.Parallel()
 	runs := []serverChangeRun{
