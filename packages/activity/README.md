@@ -64,6 +64,9 @@ Session identity includes the host and session ID.
 A membership link alone does not prove activity on that issue at a given time.
 Use classified work time only where interval coverage supports it.
 `timeByState` gives milliseconds for each classifier state, not total active work.
-Model and tool work are the active states.
-`partialWorkSessions` counts linked sessions whose interval coverage does not reach the window end.
+`timeByPart` groups measured milliseconds into work, waiting, stalled, interrupted, outside the classifier, and unknown.
+Work includes model and tool time only. Both fields are `null` if no time is measured.
+The receipt lists the classifier versions found in the saved generation.
+`partialWorkSessions` counts sessions without certified time through the earlier of their recorded end and the window end.
+For a session without a recorded end, the cutoff is the window end.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

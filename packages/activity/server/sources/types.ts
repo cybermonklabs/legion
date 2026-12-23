@@ -85,7 +85,6 @@ export interface TranscriptRecord extends TranscriptCursor {
 }
 
 export interface Sources {
-  sessionCertification?: true;
   changedSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;

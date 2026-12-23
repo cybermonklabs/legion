@@ -79,11 +79,24 @@ const transcriptCoverage: Migration = {
 
 const sessionWorkCoverage: Migration = {
   id: "core.006",
-  sql: `CREATE TABLE session_work_coverage (${tables.session_work_coverage}) STRICT;`,
+  sql: `CREATE TABLE session_work_coverage (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, complete_through INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;`,
+};
+const certifiedGeneration: Migration = {
+  id: "core.007",
+  sql: "ALTER TABLE generation ADD COLUMN certified_generation_id TEXT;",
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
-  const registered = [core, transcriptCoverage, sessionWorkCoverage, ...migrations];
+  const registered = [
+    core,
+    transcriptCoverage,
+    sessionWorkCoverage,
+    certifiedGeneration,
+    ...migrations,
+  ];
   const ids = new Set<string>();
   for (const { id } of registered) {
     if (ids.has(id)) throw new Error(`Duplicate migration: ${id}`);

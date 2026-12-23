@@ -12,7 +12,7 @@ export function staleGeneration(): HttpError {
   return new HttpError(409, "stale_generation", "The data changed. Reload the activity view.");
 }
 
-export function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
+function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
   let filter = "";
   const bindings: Bindings = {};
   if (scope.kind === "project") {
@@ -38,7 +38,26 @@ export type SelectionRead = {
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
-export function readSelection(
+export function readSelection<T>(
+  model: ReadModel,
+  selection: Selection,
+  read: (selection: SelectionRead) => T,
+  expectedGeneration?: string
+): T {
+  return model.db.transaction(() => {
+    const result = read(resolveSelection(model, selection, expectedGeneration));
+    if (
+      result != null &&
+      (typeof result === "object" || typeof result === "function") &&
+      "then" in result &&
+      typeof result.then === "function"
+    )
+      throw new TypeError("The selection reader must return synchronously.");
+    return result;
+  })();
+}
+
+function resolveSelection(
   model: ReadModel,
   { scope, window }: Selection,
   expectedGeneration?: string
@@ -85,6 +104,14 @@ export function readSelection(
             : complete_through !== null && complete_through >= to
               ? "complete"
               : "partial",
+        ...(versions === null
+          ? {}
+          : {
+              classifierVersions: versions
+                .split(",")
+                .map((version) => version.trim())
+                .sort(),
+            }),
         detail:
           versions === null
             ? detail

@@ -308,14 +308,20 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(sourceMarkers[1]?.href, "dispatch://DEMO-1/artifact/fixture");
     assert.equal(sourceMarkers[1]?.label, "Current label");
 
-    assert.equal(sources.sessionCertification, true);
     assert(sources.intervalRevisions);
     assert.deepEqual(
-      await Array.fromAsync(sources.intervalRevisions({ ...sqlCut, previous: null }, signal)),
+      // This wider source read includes the refused session that ends at the API window's start.
+      await Array.fromAsync(
+        sources.intervalRevisions({ ...sqlCut, from: at, previous: null }, signal)
+      ),
       [
+        { host: h, sessionId: "left-edge", revision: "2", certified: false },
+        { host: h, sessionId: "membership-only", revision: "1", certified: true },
         { host: h, sessionId: "old-comment", revision: "3", certified: false },
+        { host: h, sessionId: "other-project", revision: "1", certified: false },
         { host: h, sessionId: s, revision: "2", certified: true },
         { host: other, sessionId: s, revision: "2", certified: false },
+        { host: "uncovered", sessionId: "farm", revision: "1", certified: false },
       ]
     );
 

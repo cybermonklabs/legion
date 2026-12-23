@@ -21,11 +21,11 @@ import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { Inspector, sessionName, type Target } from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
-  activeEffort,
   activeEffortLabel,
   countLabel,
   hours,
   stamp,
+  unknownTimeLabel,
   words,
   workCoverageLabel,
 } from "./present";
@@ -236,13 +236,14 @@ function TimelineRows({
               : target.kind === "role"
                 ? target.role
                 : target.session;
-          const time = activeEffort(data.timeByState, data.partialWorkSessions);
           const sessions = "sessions" in data ? data.sessions : undefined;
           const partial = data.partialWorkSessions;
-          const incomplete = workCoverageLabel(partial, sessions);
+          const incomplete = workCoverageLabel(partial, sessions, data.activityThrough);
+          const unknown = unknownTimeLabel(data.timeByPart);
           return (
             <div className="row-effort">
-              <span>{time === null ? "Unknown" : hours(time)}</span>
+              <span>{activeEffortLabel(data.timeByPart, partial)}</span>
+              {unknown && <small className="row-work-coverage">{unknown}</small>}
               {incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
@@ -420,7 +421,13 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
   const coverage =
-    first && workCoverageLabel(first.totals.partialWorkSessions, first.totals.sessions);
+    first &&
+    workCoverageLabel(
+      first.totals.partialWorkSessions,
+      first.totals.sessions,
+      first.totals.activityThrough
+    );
+  const unknown = first && unknownTimeLabel(first.totals.timeByPart);
 
   return (
     <main className="timeline">
@@ -455,9 +462,13 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
             <span>{countLabel(first.totals.sessions, "linked session")}</span>
             <span>
               Active effort:{" "}
-              {activeEffortLabel(first.totals.timeByState, first.totals.partialWorkSessions)}
+              {activeEffortLabel(first.totals.timeByPart, first.totals.partialWorkSessions)}
               {coverage && <small className="work-coverage-note"> ({coverage})</small>}
+              {unknown && <small className="work-coverage-note"> ({unknown})</small>}
             </span>
+            {first.totals.timeByPart !== null && (
+              <span>Classified waiting: {hours(first.totals.timeByPart.waiting)}</span>
+            )}
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
             </span>

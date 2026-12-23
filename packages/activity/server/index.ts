@@ -103,6 +103,7 @@ async function refresh(env: NodeJS.ProcessEnv) {
   const sameWindow =
     saved &&
     saved.refreshError === null &&
+    model.hasCertifiedGeneration() &&
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
   let waitMs = sameWindow ? Math.max(0, saved.publishedAt + refreshMs - Date.now()) : 0;

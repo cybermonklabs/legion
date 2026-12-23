@@ -18,6 +18,7 @@ export const coverageSchema = z.strictObject({
   through: timestampSchema.nullable(),
   state: z.enum(["complete", "partial", "unknown"]),
   detail: z.string().min(1).nullable(),
+  classifierVersions: z.array(z.string().min(1)).optional(),
 });
 export const receiptSchema = selectionSchema.safeExtend({
   label: z.string().min(1),

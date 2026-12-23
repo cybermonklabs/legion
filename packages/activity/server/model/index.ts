@@ -29,6 +29,7 @@ export interface ReadModel {
 }
 export interface Model extends ReadModel {
   lastPublishMs(): number | null;
+  hasCertifiedGeneration(): boolean;
   refresh(
     sources: Sources,
     range: TimeRange,
@@ -98,15 +99,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const names = Object.keys(tables) as (keyof typeof tables)[];
   const reader = readModel(db);
   const writeFailure = db.query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
-  const transcriptCoverageReady = db.query<{ ready: number }, []>(
-    "SELECT transcript_coverage_ready AS ready FROM generation"
+  const incrementalReady = db.query<{ ready: number }, []>(
+    "SELECT transcript_coverage_ready = 1 AND certified_generation_id = id AS ready FROM generation"
   );
-  const certificationReady = db.query(
-    "SELECT 1 FROM coverage WHERE source = 'session interval coverage'"
-  );
+  const hasCertifiedGeneration = () => incrementalReady.get()?.ready === 1;
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
-    published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1`);
+    published_at = ?, refresh_error = NULL, transcript_coverage_ready = 1, certified_generation_id = ?1`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
@@ -216,6 +215,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   return {
     ...reader,
     lastPublishMs: () => publishMs,
+    hasCertifiedGeneration,
     async refresh(sources, { from, to, observedAt = Date.now() }, signal, steps = []) {
       if (refreshing) throw new Error("A refresh is already in progress.");
       refreshing = true;
@@ -266,8 +266,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         const delta =
           previous &&
-          transcriptCoverageReady.get()?.ready === 1 &&
-          (!sources.sessionCertification || certificationReady.get() !== null) &&
+          hasCertifiedGeneration() &&
           sources.changedSessions &&
           from >= previous.from &&
           from <= previous.to &&
@@ -364,18 +363,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             deriveOutside.run(from, to);
           }
         }
-        if (sources.sessionCertification) {
-          operation = "certifying measured sessions";
-          certifySessions.run(delta === null ? 0 : 1);
-          coverage.run(
-            "session interval coverage",
-            null,
-            null,
-            "unknown",
-            "Activity counts time only when a session's classification covers its imported inputs.",
-            null
-          );
-        }
+        operation = "certifying measured sessions";
+        certifySessions.run(delta === null ? 0 : 1);
         const apply: WriteGeneration[] = [];
         operation = "preparing surface data";
         for (const step of steps) apply.push(await step.prepare(cut, signal));

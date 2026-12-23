@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type Page, pageSize, type Window, windowSchema } from "../shared/contract";
 import { HttpError, type RouteContext } from "./http";
 import type { ReadModel } from "./model";
-import { readSelection } from "./selection";
+import { readSelection, type SelectionRead } from "./selection";
 
 export const identifier = z.string().min(1);
 export const cursorParameter = {
@@ -47,11 +47,18 @@ function parseCursor<T>(url: URL, position: z.ZodType<T>) {
   throw new HttpError(400, "invalid_cursor", "Use the cursor from the previous page.");
 }
 
-export function readPage<T>(
+type PageRead<T> = {
+  read: SelectionRead;
+  after: T | null;
+  page<Row, Output>(rows: Row[], key: (row: Row) => T, map: (row: Row) => Output): Page<Output>;
+};
+
+export function readPage<T, Output>(
   model: ReadModel,
   { url, selection }: Pick<RouteContext, "url" | "selection">,
   position: z.ZodType<T>,
   identifiers: readonly string[],
+  query: (page: PageRead<T>) => Output,
   expectedGeneration?: string
 ) {
   const cursor = parseCursor(url, position);
@@ -59,33 +66,43 @@ export function readPage<T>(
   const pinnedWindow = rolling ? cursor?.[3] : undefined;
   // Keep the original request, not only the clipped bounds, so coverage is stable on every page.
   const requested = pinnedWindow === undefined ? selection : { ...selection, window: pinnedWindow };
-  const read = readSelection(model, requested, expectedGeneration ?? cursor?.[0]);
-  const { generation, scope, window } = read.receipt;
-  const pageSelection = JSON.stringify([url.pathname, scope, window, identifiers]);
-  if (cursor) {
-    const { from, to } = selection.window;
-    const duration = Date.parse(to) - Date.parse(from);
-    if (
-      cursor[1] !== pageSelection ||
-      (rolling &&
-        (pinnedWindow === undefined ||
-          Date.parse(pinnedWindow.to) - Date.parse(pinnedWindow.from) !== duration))
-    ) {
-      throw new HttpError(400, "invalid_cursor", "Use a cursor from the same selection and route.");
-    }
-  }
-  return {
-    read,
-    after: cursor?.[2] ?? null,
-    page<Row, Output>(rows: Row[], key: (row: Row) => T, map: (row: Row) => Output): Page<Output> {
-      const end = rows[pageSize - 1];
-      let next: string | null = null;
-      if (rows.length > pageSize && end !== undefined) {
-        const fields: [string, string, T, Window?] = [generation, pageSelection, key(end)];
-        if (rolling) fields[3] = requested.window;
-        next = Buffer.from(JSON.stringify(fields)).toString("base64url");
+  return readSelection(
+    model,
+    requested,
+    (read) => {
+      const { generation, scope, window } = read.receipt;
+      const pageSelection = JSON.stringify([url.pathname, scope, window, identifiers]);
+      if (cursor) {
+        const { from, to } = selection.window;
+        const duration = Date.parse(to) - Date.parse(from);
+        if (
+          cursor[1] !== pageSelection ||
+          (rolling &&
+            (pinnedWindow === undefined ||
+              Date.parse(pinnedWindow.to) - Date.parse(pinnedWindow.from) !== duration))
+        ) {
+          throw new HttpError(
+            400,
+            "invalid_cursor",
+            "Use a cursor from the same selection and route."
+          );
+        }
       }
-      return { rows: rows.slice(0, pageSize).map(map), next };
+      return query({
+        read,
+        after: cursor?.[2] ?? null,
+        page(rows, key, map) {
+          const end = rows[pageSize - 1];
+          let next: string | null = null;
+          if (rows.length > pageSize && end !== undefined) {
+            const fields: [string, string, T, Window?] = [generation, pageSelection, key(end)];
+            if (rolling) fields[3] = requested.window;
+            next = Buffer.from(JSON.stringify(fields)).toString("base64url");
+          }
+          return { rows: rows.slice(0, pageSize).map(map), next };
+        },
+      });
     },
-  };
+    expectedGeneration ?? cursor?.[0]
+  );
 }

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Receipt } from "../../../shared/contract";
 import type { Summary } from "../../../shared/timeline";
-import { activityResolutionMs } from "../../../shared/timeline";
+import { activityResolutionMs, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { type Bindings, iso, type SelectionRead } from "../../selection";
 
@@ -31,11 +31,13 @@ type CoverageCounts = {
   activityThrough: number | null;
 };
 
-const hostCoverage = `host_coverage AS (
-  SELECT host,
-    max(complete_through) FILTER (WHERE source = 'intervals') AS interval_through,
-    max(complete_through) FILTER (WHERE source = 'transcripts') AS transcript_through
-  FROM coverage WHERE source IN ('intervals', 'transcripts') GROUP BY host
+const transcriptCoverage = `transcript_coverage AS (
+  SELECT host, max(complete_through) AS transcript_through
+  FROM coverage WHERE source = 'transcripts' GROUP BY host
+)`;
+const verifiedWorkCoverage = `verified_work_coverage AS (
+  SELECT host, session_id, complete_through FROM session_work_coverage
+  WHERE EXISTS (SELECT 1 FROM generation WHERE certified_generation_id = id)
 )`;
 
 export class TimelineRead {
@@ -44,7 +46,6 @@ export class TimelineRead {
   private readonly bucketCount: number;
   private readonly scoped: string;
   private readonly bindings: Bindings;
-  private readonly sessionCertification: boolean;
 
   constructor(
     private readonly db: Database,
@@ -52,9 +53,6 @@ export class TimelineRead {
   ) {
     const { from, to } = selection;
     this.receipt = selection.receipt;
-    this.sessionCertification = this.receipt.coverage.some(
-      ({ source }) => source === "session interval coverage"
-    );
     if (to - from < activityResolutionMs) {
       this.receipt.coverage.push({
         source: "activity buckets",
@@ -76,11 +74,7 @@ export class TimelineRead {
   }
 
   private metrics(population: string, values: Bindings, density: boolean): Map<string, Measures> {
-    const base = `WITH RECURSIVE ${this.scoped}, population AS (${population})`;
-    const workJoin = this.sessionCertification
-      ? "session_work_coverage w USING (host, session_id)"
-      : "host_coverage h USING (host)";
-    const workThrough = this.sessionCertification ? "w.complete_through" : "h.interval_through";
+    const base = `WITH RECURSIVE ${this.scoped}, ${verifiedWorkCoverage}, population AS (${population})`;
     const result = new Map<string, Measures>();
     for (const {
       rowKey,
@@ -88,12 +82,14 @@ export class TimelineRead {
       partialWorkSessions,
       activityThrough,
     } of this.all<CoverageCounts>(
-      `${base}, ${hostCoverage}
+      `${base}, ${transcriptCoverage}
       SELECT rowKey, count(*) AS sessions,
-        count(*) FILTER (WHERE ${workThrough} IS NULL OR ${workThrough} < $to) AS partialWorkSessions,
+        count(*) FILTER (
+          WHERE w.complete_through IS NULL OR w.complete_through < min($to, coalesce(p.ended_at, $to))
+        ) AS partialWorkSessions,
         CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
-      FROM population LEFT JOIN host_coverage h USING (host)
-      ${this.sessionCertification ? `LEFT JOIN ${workJoin}` : ""}
+      FROM population p LEFT JOIN transcript_coverage h USING (host)
+      LEFT JOIN verified_work_coverage w USING (host, session_id)
       GROUP BY rowKey`,
       values
     )) {
@@ -101,6 +97,7 @@ export class TimelineRead {
         sessions,
         buckets: density ? Array<number>(this.bucketCount).fill(0) : [],
         timeByState: null,
+        timeByPart: null,
         partialWorkSessions,
         activityThrough: activityThrough === null ? null : iso(activityThrough),
       });
@@ -127,10 +124,10 @@ export class TimelineRead {
     }
     const stateTotals = new Map<string, [string, number][]>();
     for (const row of this.all<{ rowKey: string; state: string; ms: number }>(
-      `${base}${this.sessionCertification ? "" : `, ${hostCoverage}`}, measured AS MATERIALIZED (
-        SELECT p.*, min($to, ${workThrough}) AS work_to
-        FROM population p JOIN ${workJoin}
-        WHERE ${workThrough} > $from
+      `${base}, measured AS MATERIALIZED (
+        SELECT p.rowKey, p.host, p.session_id, min($to, w.complete_through) AS work_to
+        FROM population p JOIN verified_work_coverage w USING (host, session_id)
+        WHERE w.complete_through > $from
       )
       SELECT p.rowKey, i.state, sum(min(i.end_at, p.work_to) - max(i.start_at, $from)) AS ms
       FROM measured p JOIN intervals i USING (host, session_id)
@@ -148,7 +145,10 @@ export class TimelineRead {
     }
     for (const [key, entries] of stateTotals) {
       const measures = result.get(key);
-      if (measures) measures.timeByState = Object.fromEntries(entries);
+      if (measures) {
+        measures.timeByState = Object.fromEntries(entries);
+        measures.timeByPart = workTimeParts(measures.timeByState);
+      }
     }
     return result;
   }
@@ -158,8 +158,10 @@ export class TimelineRead {
       `WITH ${this.scoped} SELECT count(*) AS count FROM scoped`
     );
     const measures = this.metrics(
-      `SELECT DISTINCT '' AS rowKey, host, session_id
-      FROM memberships JOIN scoped USING (issue_key) WHERE ${overlap}`,
+      `SELECT '' AS rowKey, host, session_id,
+        CASE WHEN count(*) = count(ended_at) THEN max(ended_at) END AS ended_at
+      FROM memberships JOIN scoped USING (issue_key) WHERE ${overlap}
+      GROUP BY host, session_id`,
       {},
       density
     ).get("");
@@ -185,7 +187,7 @@ export class TimelineRead {
 
   issueMeasures(keys: string[]): Map<string, Measures> {
     return this.metrics(
-      `SELECT m.issue_key AS rowKey, host, session_id
+      `SELECT m.issue_key AS rowKey, host, session_id, ended_at
       FROM memberships m JOIN json_each($keys) k ON k.value = m.issue_key WHERE ${overlap}`,
       { keys: JSON.stringify(keys) },
       true
@@ -206,6 +208,7 @@ export class TimelineRead {
       sessions: 0,
       buckets: density ? Array<number>(this.bucketCount).fill(0) : [],
       timeByState: null,
+      timeByPart: null,
       partialWorkSessions: 0,
       activityThrough: this.receipt.window.to,
     };
@@ -222,7 +225,7 @@ export class TimelineRead {
 
   roles(issue: string): Map<string, Measures> {
     return this.metrics(
-      `SELECT COALESCE(role, $unknown) AS rowKey, host, session_id
+      `SELECT COALESCE(role, $unknown) AS rowKey, host, session_id, ended_at
       FROM memberships WHERE issue_key = $issue AND ${overlap} ORDER BY rowKey`,
       { issue, unknown: unrecordedRole },
       true
@@ -247,9 +250,14 @@ export class TimelineRead {
 
   sessionMeasures(rows: Membership[]): Map<string, Measures> {
     return this.metrics(
-      `SELECT value AS rowKey, json_extract(value, '$[0]') AS host,
-      json_extract(value, '$[1]') AS session_id FROM json_each($keys)`,
-      { keys: JSON.stringify(rows.map(({ host, sessionId }) => [host, sessionId])) },
+      `SELECT json_extract(value, '$[0]') AS rowKey, json_extract(value, '$[0][0]') AS host,
+      json_extract(value, '$[0][1]') AS session_id, json_extract(value, '$[1]') AS ended_at
+      FROM json_each($keys)`,
+      {
+        keys: JSON.stringify(
+          rows.map(({ host, sessionId, endedAt }) => [[host, sessionId], endedAt])
+        ),
+      },
       true
     );
   }

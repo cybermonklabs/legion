@@ -1,3 +1,5 @@
+import type { TimeParts } from "../../../../shared/timeline";
+
 const utc = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   day: "numeric",
@@ -33,26 +35,25 @@ export function measured(timeByState: Record<string, number> | null) {
     : Object.values(timeByState).reduce((total, part) => total + part, 0);
 }
 
-export function activeEffort(timeByState: Record<string, number> | null, partialWorkSessions = 0) {
-  if (timeByState === null) return null;
-  const active = (timeByState.model ?? 0) + (timeByState.tool_work ?? 0);
-  return active === 0 && partialWorkSessions > 0 ? null : active;
+export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
+  if (parts === null) return "Unknown";
+  const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
+  if (incomplete && parts.work === 0) return "Unknown";
+  return incomplete ? `${hours(parts.work)} recorded` : hours(parts.work);
 }
 
-export function activeEffortLabel(
-  timeByState: Record<string, number> | null,
-  partialWorkSessions = 0
-) {
-  const active = activeEffort(timeByState, partialWorkSessions);
-  if (active === null) return "Unknown";
-  return partialWorkSessions > 0 ? `${hours(active)} recorded` : hours(active);
+export function unknownTimeLabel(parts: TimeParts | null) {
+  return parts !== null && parts.unknown > 0
+    ? `${hours(parts.unknown)} with unknown classification`
+    : null;
 }
 
-export function workCoverageLabel(partial = 0, sessions?: number) {
+export function workCoverageLabel(partial: number, sessions?: number, through?: string | null) {
   if (partial === 0) return null;
   const affected =
     sessions !== undefined && partial < sessions
       ? `${count.format(partial)} of ${countLabel(sessions, "session")}`
       : countLabel(partial, "session");
-  return `${affected} with incomplete work coverage`;
+  const cutoff = through ? ` · measured through ${stamp(through)} UTC` : "";
+  return `${affected} with incomplete work coverage${cutoff}`;
 }

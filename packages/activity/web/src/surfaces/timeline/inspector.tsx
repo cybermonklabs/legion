@@ -19,6 +19,7 @@ import {
   hours,
   measured,
   stamp,
+  unknownTimeLabel,
   words,
   workCoverageLabel,
 } from "./present";
@@ -36,10 +37,12 @@ function TimeSplit({
   target,
   timeByState,
   coverage,
+  unknown,
 }: {
   target: Target;
   timeByState: IssueRow["timeByState"];
   coverage: string | null;
+  unknown: string | null;
 }) {
   const total = measured(timeByState);
   if (timeByState === null || total === null || (total === 0 && coverage))
@@ -58,10 +61,11 @@ function TimeSplit({
       <h3>Measured time by state</h3>
       <p>Total measured time across all states: {hours(total)}</p>
       {coverage && <p className="work-coverage-note">{coverage}</p>}
+      {unknown && <p className="work-coverage-note">{unknown}</p>}
       {entries.map(([state, duration]) => (
         <div className="time-part" key={state}>
           <div>
-            <span>{words(state)}</span>
+            <span title={state}>{words(state)}</span>
             <strong>{hours(duration)}</strong>
           </div>
           {total > 0 && <meter max={total} value={duration} aria-label={words(state)} />}
@@ -234,7 +238,7 @@ export function Inspector({
   target: Target;
   selection: Selection;
   receipt: Receipt;
-  initialTab: "summary" | "events";
+  initialTab: "summary" | "time" | "events";
   close: () => void;
   headingRef: Ref<HTMLHeadingElement>;
   reload: () => void;
@@ -249,7 +253,8 @@ export function Inspector({
   const data =
     target.kind === "issue" ? target.issue : target.kind === "role" ? target.role : target.session;
   const sessions = "sessions" in data ? data.sessions : undefined;
-  const coverage = workCoverageLabel(data.partialWorkSessions, sessions);
+  const coverage = workCoverageLabel(data.partialWorkSessions, sessions, data.activityThrough);
+  const unknown = unknownTimeLabel(data.timeByPart);
   return (
     <aside className="inspector" aria-labelledby="inspector-title">
       <header className="ins-heading">
@@ -285,8 +290,9 @@ export function Inspector({
           <dl className="ins-facts">
             <div>
               <dt>Active effort (model and tools)</dt>
-              <dd>{activeEffortLabel(data.timeByState, data.partialWorkSessions)}</dd>
+              <dd>{activeEffortLabel(data.timeByPart, data.partialWorkSessions)}</dd>
               {coverage && <dd className="work-coverage-note">{coverage}</dd>}
+              {unknown && <dd className="work-coverage-note">{unknown}</dd>}
             </div>
             {target.kind !== "session" && (
               <div>
@@ -333,7 +339,12 @@ export function Inspector({
           </p>
         </TabPanel>
         <TabPanel value="time" className="ins-body">
-          <TimeSplit target={target} timeByState={data.timeByState} coverage={coverage} />
+          <TimeSplit
+            target={target}
+            timeByState={data.timeByState}
+            coverage={coverage}
+            unknown={unknown}
+          />
         </TabPanel>
         <TabPanel value="events" className="ins-body">
           <Events target={target} selection={selection} receipt={receipt} reload={reload} />

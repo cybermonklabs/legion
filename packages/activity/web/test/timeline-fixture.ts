@@ -5,6 +5,14 @@ const sessionId = "fixture-session-00a1b2";
 const generation = "fixture-generation";
 const buckets = [0, 1, 2, 1, 0, 1, 1, 0];
 const timeByState = { model: 3_600_000, tool_work: 1_800_000, stalled: 720_000 };
+const timeByPart = {
+  work: 5_400_000,
+  waiting: 0,
+  stalled: 720_000,
+  interrupted: 0,
+  outsideClassifier: 0,
+  unknown: 0,
+};
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -25,7 +33,7 @@ const server = Bun.serve({
     if (root === issue && params.getAll("related").join() !== "TEST-2")
       return invalid("Supply the related root.");
     const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
-    const measures = { timeByState, activityThrough, partialWorkSessions: 1 };
+    const measures = { timeByState, timeByPart, activityThrough, partialWorkSessions: 1 };
     const receipt = {
       scope: { kind: "roots", roots: root === issue ? [issue, "TEST-2"] : [root] },
       window: { from, to },
@@ -38,7 +46,9 @@ const server = Bun.serve({
           host,
           through: activityThrough,
           state: "partial",
-          detail: "The host is not current.",
+          detail:
+            "The host is not current. Classifier versions in this generation: r6-2026-12-22.2.",
+          classifierVersions: ["r6-2026-12-22.2"],
         },
       ],
       refreshError: "Fixture refresh failed.",
@@ -73,7 +83,7 @@ const server = Bun.serve({
           sessions: root === issue ? 2 : 0,
           ...(root === issue
             ? measures
-            : { timeByState: null, activityThrough: to, partialWorkSessions: 0 }),
+            : { timeByState: null, timeByPart: null, activityThrough: to, partialWorkSessions: 0 }),
         },
         bucketMs,
         density: root === issue ? buckets : buckets.map(() => 0),

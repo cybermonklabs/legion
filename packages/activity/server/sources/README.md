@@ -35,8 +35,8 @@ It compares interval revisions separately because the classifier can finish afte
 A transcript host without a held load certifies imports through its last committed load, even if the selected window ends later.
 The host interval receipt reports the earlier of its last observed load and the published classifier cut.
 That host boundary is complete only without held loads, pending or refused sessions, and inputs above the cut.
-Per-session interval certification does not require the host's lag to be zero.
-The session needs a positive committed load block observed before the generation cutoff.
+Work time uses per-session interval certification, not the host interval receipt.
+At least one committed load for the session must predate the generation observation. Block zero is valid.
 Its newest classifier revision must be successful, use the active epoch, and cover its latest committed load block and any invalidation block.
 The published lag view counts pending sessions only for inputs at or below the published global cuts (or all inputs when no cut exists).
 An input above a published cut can invalidate a session's certificate without increasing the pending count.

@@ -314,7 +314,6 @@ test("records each host-qualified interval proof only if that version was read",
   const model = openModel(":memory:");
   const data: Sources = {
     ...source(),
-    sessionCertification: true,
     async *intervalRevisions() {
       yield { host: "lagging", sessionId: "valid", revision: "11", certified: true };
       yield { host: "lagging", sessionId: "pending", revision: "11", certified: false };
@@ -348,9 +347,74 @@ test("records each host-qualified interval proof only if that version was read",
     expect(
       model.db.query("SELECT host, session_id, complete_through FROM session_work_coverage").all()
     ).toEqual([{ host: "lagging", session_id: "valid", complete_through: 95 }]);
-    expect(
-      model.db.query("SELECT source FROM coverage WHERE source = 'session interval coverage'").get()
-    ).not.toBeNull();
+    expect(model.db.query("SELECT certified_generation_id AS id FROM generation").get()).toEqual({
+      id: model.current()?.id,
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("an incremental publish retains only unchanged interval proofs", async () => {
+  const model = openModel(":memory:");
+  const keys = ["stable", "changed"];
+  const data: Sources = {
+    ...source(),
+    async *memberships() {
+      for (const sessionId of keys)
+        yield {
+          issueKey: "DEMO-1",
+          host: "same-host",
+          sessionId,
+          title: null,
+          role: null,
+          startedAt: 0,
+          endedAt: 100,
+          evidence: ["title"],
+        };
+    },
+    async *intervals(cut) {
+      if (cut.sessions !== undefined) {
+        expect(cut.sessions).toEqual([{ host: "same-host", sessionId: "changed" }]);
+        return;
+      }
+      for (const sessionId of keys)
+        yield {
+          host: "same-host",
+          sessionId,
+          from: 0,
+          to: 100,
+          state: "model",
+          classifier: "v1",
+          revision: "10",
+        };
+    },
+    async *intervalRevisions() {
+      for (const sessionId of keys)
+        yield { host: "same-host", sessionId, revision: "10", certified: true };
+    },
+    async *changedSessions() {
+      yield { host: "same-host", sessionId: "changed" };
+    },
+    async coverage(cut) {
+      return [
+        {
+          source: "transcripts",
+          host: "same-host",
+          through: cut.to,
+          state: "complete",
+          detail: null,
+        },
+      ];
+    },
+  };
+  try {
+    await model.refresh(data, first, signal());
+    const certificates = () =>
+      model.db.query("SELECT session_id FROM session_work_coverage ORDER BY session_id").all();
+    expect(certificates()).toEqual([{ session_id: "changed" }, { session_id: "stable" }]);
+    await model.refresh(data, second, signal());
+    expect(certificates()).toEqual([{ session_id: "stable" }]);
   } finally {
     model.close();
   }

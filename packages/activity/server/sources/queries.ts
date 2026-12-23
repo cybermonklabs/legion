@@ -153,7 +153,7 @@ export const queries = {
       WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
     ), latest_load AS (
       SELECT b.host AS host, b.session_id AS session_id, max(l.block) AS latest_block,
-        maxIf(l.block, l.loaded_at < ${observed}) AS observed_block
+        countIf(l.loaded_at < ${observed}) AS observed_load_count
       FROM member_batches AS b INNER JOIN committed AS l ON (b.host, b.batch) = (l.host, l.batch)
       GROUP BY b.host, b.session_id
     ), latest_invalidation AS (
@@ -168,7 +168,7 @@ export const queries = {
     )
     SELECT toString(s.host) AS host, s.session_id AS sessionId, toString(s.latest_version) AS revision,
       toUInt8(ifNull(s.proof.1 = 'ok' AND s.proof.4 = active_epoch
-        AND l.observed_block > 0 AND s.proof.2 >= l.latest_block
+        AND l.observed_load_count > 0 AND s.proof.2 >= l.latest_block
         AND (isNull(v.latest_block) OR s.proof.3 >= v.latest_block), 0)) AS certified
     FROM latest_state AS s
     LEFT JOIN latest_load AS l ON (s.host, s.session_id) = (l.host, l.session_id)

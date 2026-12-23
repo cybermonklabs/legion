@@ -30,24 +30,34 @@
     "ndjson": "{\"issueKey\":\"A-DEMO-9\",\"host\":\"fixture-a\",\"sessionId\":\"other-project\",\"title\":null,\"role\":\"worker\",\"startedAt\":1900000020010,\"endedAt\":1900000020500,\"evidence\":[\"title\"]}\n{\"issueKey\":\"DEMO-1\",\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"title\":\"Legion worker · DEMO-1\",\"role\":\"worker\",\"startedAt\":1900000020008,\"endedAt\":1900000021000,\"evidence\":[\"title\",\"folder\",\"parent\",\"claim\"]}\n{\"issueKey\":\"DEMO-1\",\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"title\":null,\"role\":\"worker\",\"startedAt\":1900000021000,\"endedAt\":1900000022000,\"evidence\":[\"parent\"]}\n{\"issueKey\":\"DEMO-1\",\"host\":\"uncovered\",\"sessionId\":\"farm\",\"title\":null,\"role\":\"worker\",\"startedAt\":1900000020010,\"endedAt\":null,\"evidence\":[\"folder\"]}\n{\"issueKey\":\"DEMO-2\",\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"title\":null,\"role\":\"worker\",\"startedAt\":1900000020010,\"endedAt\":1900000020500,\"evidence\":[\"title\"]}\n{\"issueKey\":\"DEMO-9\",\"host\":\"fixture-a\",\"sessionId\":\"membership-only\",\"title\":null,\"role\":\"worker\",\"startedAt\":1900000019990,\"endedAt\":null,\"evidence\":[\"title\"]}\n"
   },
   {
-    "fingerprint": "15558a6980193fd82103a512fdca82c8a6d875818ed68953a81bcf8ee6e9c598",
+    "fingerprint": "23fb4fd830e78bc35d4499708404ff9b957ce7940e6efacae4a5315dd5aaf70e",
+    "params": [
+      ["from", "1900000020000"],
+      ["issueKeys", "[]"],
+      ["observedAt", "1900000150000"],
+      ["to", "1900000140000"]
+    ],
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"left-edge\",\"revision\":\"2\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\",\"revision\":\"1\",\"certified\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"revision\":\"3\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\",\"revision\":\"1\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":1}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":0}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\",\"revision\":\"1\",\"certified\":0}\n"
+  },
+  {
+    "fingerprint": "23fb4fd830e78bc35d4499708404ff9b957ce7940e6efacae4a5315dd5aaf70e",
     "params": [
       ["from", "1900000020005"],
       ["issueKeys", "[]"],
       ["observedAt", "1900000140000"],
       ["to", "1900000139999"]
     ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"revision\":\"3\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":1}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":0}\n"
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\",\"revision\":\"1\",\"certified\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"revision\":\"3\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\",\"revision\":\"1\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":1}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":0}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\",\"revision\":\"1\",\"certified\":0}\n"
   },
   {
-    "fingerprint": "15558a6980193fd82103a512fdca82c8a6d875818ed68953a81bcf8ee6e9c598",
+    "fingerprint": "23fb4fd830e78bc35d4499708404ff9b957ce7940e6efacae4a5315dd5aaf70e",
     "params": [
       ["from", "1900000020005"],
       ["issueKeys", "[]"],
       ["observedAt", "1900000150000"],
       ["to", "1900000140000"]
     ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"revision\":\"3\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":1}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":0}\n"
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\",\"revision\":\"1\",\"certified\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"revision\":\"3\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\",\"revision\":\"1\",\"certified\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":1}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":0}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\",\"revision\":\"1\",\"certified\":0}\n"
   },
   {
     "fingerprint": "245e650b9e34c812c3777113347b9a313c75ad371eedbecce10df02a1e3d494a",
@@ -197,7 +207,7 @@
       ["sessions", "['membership-only','old-comment','other-project','same-id','same-id','farm']"],
       ["to", "1900000139999"]
     ],
-    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"from\":1900000020010,\"to\":1900000020500,\"state\":\"model\",\"classifier\":\"r-current\",\"revision\":\"3\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"from\":1900000020008,\"to\":1900000020900,\"state\":\"stalled\",\"classifier\":\"r-current\",\"revision\":\"2\"}\n"
+    "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"from\":1900000020010,\"to\":1900000020500,\"state\":\"model\",\"classifier\":\"r-current\",\"revision\":\"3\"}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"from\":1900000020008,\"to\":1900000020900,\"state\":\"stalled\",\"classifier\":\"r-current\",\"revision\":\"2\"}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"from\":1900000021000,\"to\":1900000022000,\"state\":\"model\",\"classifier\":\"r-current\",\"revision\":\"2\"}\n"
   },
   {
     "fingerprint": "b10582ef0a9d7ccf3a6f38456331f6709e668bf5b0d70fe0f770e500eb4fc05f",
@@ -378,7 +388,7 @@
       ["observedAt", "1900000140000"],
       ["to", "1900000139999"]
     ],
-    "ndjson": "{\"host\":\"fixture-a\",\"loaded\":1900000020000,\"classified\":1900000145000,\"heldSince\":null,\"pending\":1,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-b\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-clean\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-held\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":1900000139500,\"pending\":2,\"refused\":0,\"aboveCut\":1,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-unverified\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":1}\n{\"host\":\"uncovered\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n"
+    "ndjson": "{\"host\":\"fixture-a\",\"loaded\":1900000020000,\"classified\":1900000145000,\"heldSince\":null,\"pending\":1,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-b\",\"loaded\":1900000019999,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-clean\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-held\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":1900000139500,\"pending\":2,\"refused\":0,\"aboveCut\":1,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-unverified\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":1}\n{\"host\":\"uncovered\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n"
   },
   {
     "fingerprint": "ee07d1e23d91c0fe7732f6c7487721873aebf6b47f2dc5e0b4ac76368d9a9bab",
@@ -388,6 +398,6 @@
       ["observedAt", "1900000150000"],
       ["to", "1900000140000"]
     ],
-    "ndjson": "{\"host\":\"fixture-a\",\"loaded\":1900000145000,\"classified\":1900000145000,\"heldSince\":null,\"pending\":1,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-b\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-clean\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-held\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":1900000139500,\"pending\":2,\"refused\":0,\"aboveCut\":1,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-unverified\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":1}\n{\"host\":\"uncovered\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n"
+    "ndjson": "{\"host\":\"fixture-a\",\"loaded\":1900000145000,\"classified\":1900000145000,\"heldSince\":null,\"pending\":1,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-b\",\"loaded\":1900000019999,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-clean\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-held\",\"loaded\":1900000139000,\"classified\":1900000139500,\"heldSince\":1900000139500,\"pending\":2,\"refused\":0,\"aboveCut\":1,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n{\"host\":\"fixture-unverified\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":1}\n{\"host\":\"uncovered\",\"loaded\":null,\"classified\":null,\"heldSince\":null,\"pending\":0,\"refused\":0,\"aboveCut\":0,\"invalidations\":0,\"unverifiedIssueLinks\":0}\n"
   }
 ]

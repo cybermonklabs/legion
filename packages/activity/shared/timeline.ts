@@ -5,8 +5,54 @@ export const activityResolutionMs = 60_000;
 
 const count = z.int().nonnegative();
 const buckets = z.array(count).max(168);
+const timePartsSchema = z.strictObject({
+  work: count,
+  waiting: count,
+  stalled: count,
+  interrupted: count,
+  outsideClassifier: count,
+  unknown: count,
+});
+export type TimeParts = z.infer<typeof timePartsSchema>;
+
+export const workTimeClassification: {
+  readonly classifierVersion: string;
+  readonly stateToPart: Readonly<Partial<Record<string, keyof TimeParts>>>;
+} = {
+  classifierVersion: "r6-2026-12-22.2",
+  stateToPart: {
+    model: "work",
+    tool_work: "work",
+    message_wait: "waiting",
+    poll_loop: "waiting",
+    parked: "waiting",
+    stalled: "stalled",
+    interrupted: "interrupted",
+    outside_classifier: "outsideClassifier",
+  },
+};
+
+export function workTimeParts(states: Record<string, number> | null): TimeParts | null {
+  if (states === null) return null;
+  const parts: TimeParts = {
+    work: 0,
+    waiting: 0,
+    stalled: 0,
+    interrupted: 0,
+    outsideClassifier: 0,
+    unknown: 0,
+  };
+  const { stateToPart } = workTimeClassification;
+  for (const [state, duration] of Object.entries(states)) {
+    const part = Object.hasOwn(stateToPart, state) ? stateToPart[state] : undefined;
+    parts[part ?? "unknown"] += duration;
+  }
+  return parts;
+}
+
 const measures = {
   timeByState: z.record(z.string().min(1), count).nullable(),
+  timeByPart: timePartsSchema.nullable(),
   partialWorkSessions: count,
   activityThrough: timestampSchema.nullable(),
 };

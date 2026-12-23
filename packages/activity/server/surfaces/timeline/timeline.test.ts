@@ -18,6 +18,14 @@ const minute = 60_000;
 const span = { from: t, to: t + 4 * minute, observedAt: t + 4 * minute + 1_000 };
 const header = { "Tailscale-User-Login": "operator@example.com" };
 const window = "from=2025-01-01T00:01:00.000Z&to=2025-01-01T00:03:00.000Z";
+const classifiedParts = {
+  work: 60_017,
+  waiting: 0,
+  stalled: 59_983,
+  interrupted: 0,
+  outsideClassifier: 0,
+  unknown: 0,
+};
 
 function fixture(): Sources {
   return {
@@ -129,6 +137,10 @@ function fixture(): Sources {
       yield { host: "good", sessionId: "same", at: t + 2 * minute, count: 3 };
       yield { host: "good", sessionId: "same", at: t + 3 * minute, count: 9 };
     },
+    async *intervalRevisions() {
+      yield { host: "good", sessionId: "same", revision: "1", certified: true };
+      yield { host: "lag", sessionId: "same", revision: "1", certified: false };
+    },
     async *intervals() {
       yield {
         host: "good",
@@ -137,6 +149,7 @@ function fixture(): Sources {
         to: t + 2 * minute + 17,
         state: "model",
         classifier: "v1",
+        revision: "1",
       };
       yield {
         host: "good",
@@ -145,6 +158,7 @@ function fixture(): Sources {
         to: t + 4 * minute,
         state: "stalled",
         classifier: "v1",
+        revision: "1",
       };
       yield {
         host: "lag",
@@ -153,6 +167,7 @@ function fixture(): Sources {
         to: t + 4 * minute,
         state: "tool",
         classifier: "v1",
+        revision: "1",
       };
     },
     async *markers() {
@@ -188,6 +203,7 @@ function fixture(): Sources {
     async coverage() {
       return [
         { source: "intervals", host: "good", through: span.to, state: "complete", detail: null },
+        { source: "transcripts", host: "good", through: span.to, state: "complete", detail: null },
         {
           source: "intervals",
           host: "lag",
@@ -246,7 +262,13 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       );
     const first = timelineSchema.parse(await (await get("timeline")).json());
     expect(first).toMatchObject({
-      totals: { issues: 62, sessions: 2053, timeByState: { model: 60017, stalled: 59983 } },
+      totals: {
+        issues: 62,
+        sessions: 2053,
+        timeByState: { model: 60017, stalled: 59983 },
+        timeByPart: classifiedParts,
+        partialWorkSessions: 2052,
+      },
       density: [2, 1],
     });
     expect(first.issues.rows).toHaveLength(50);
@@ -270,6 +292,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
         issues: 0,
         sessions: 0,
         timeByState: null,
+        timeByPart: null,
         partialWorkSessions: 0,
         activityThrough: "2025-01-01T00:03:00.000Z",
       },
@@ -284,15 +307,17 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
         sessions: 1,
         buckets: [1, 1],
         timeByState: { model: 60017, stalled: 59983 },
+        timeByPart: classifiedParts,
         partialWorkSessions: 0,
-        activityThrough: null,
+        activityThrough: "2025-01-01T00:04:00.000Z",
       },
       {
         role: "worker",
         sessions: 2052,
         buckets: [1, 0],
         timeByState: null,
-        partialWorkSessions: 1,
+        timeByPart: null,
+        partialWorkSessions: 2052,
         activityThrough: null,
       },
     ]);
@@ -413,7 +438,7 @@ test("reports missing model coverage, clips partial windows, and serves the last
   }
 });
 
-test("uses the positive interval frontier, not the diagnostic timestamp, to clip time", async () => {
+test("clips work to the verified session frontier rather than the host interval frontier", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   sources.coverage = async () => [
@@ -432,6 +457,14 @@ test("uses the positive interval frontier, not the diagnostic timestamp, to clip
       state: "partial",
       detail: "One session has not finished classification.",
     },
+    {
+      source: "transcripts",
+      host: "good",
+      through: t + 3 * minute + 13,
+      completeThrough: t + 3 * minute + 13,
+      state: "partial",
+      detail: null,
+    },
   ];
   try {
     await model.refresh(sources, span, new AbortController().signal, refresh);
@@ -443,8 +476,8 @@ test("uses the positive interval frontier, not the diagnostic timestamp, to clip
     expect(historical.totals.timeByState).toEqual({ model: 60017, stalled: 59983 });
     expect(historical.receipt.coverage).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ host: "good", state: "complete" }),
-        expect.objectContaining({ host: "lag", state: "partial" }),
+        expect.objectContaining({ source: "intervals", host: "good", state: "complete" }),
+        expect.objectContaining({ source: "intervals", host: "lag", state: "partial" }),
       ])
     );
     const latest = await handle(
@@ -455,7 +488,7 @@ test("uses the positive interval frontier, not the diagnostic timestamp, to clip
     );
     expect(summarySchema.parse(await latest.json()).totals.timeByState).toEqual({
       model: 60017,
-      stalled: 59983,
+      stalled: 59996,
     });
   } finally {
     model.close();
@@ -471,7 +504,6 @@ test("measures certified sessions on a pending host without counting stale inter
     ["lag", "stale", "stalled", span.to],
     ["good", "certified", "tool", span.to],
   ] as const;
-  sources.sessionCertification = true;
   sources.intervalRevisions = async function* () {
     yield { host: "lag", sessionId: "certified", revision: "1", certified: true };
     yield { host: "lag", sessionId: "stale", revision: "1", certified: false };
@@ -522,6 +554,14 @@ test("measures certified sessions on a pending host without counting stale inter
     );
     const work = {
       timeByState: { model: 80_000, outside_classifier: 40_000 },
+      timeByPart: {
+        work: 80_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 40_000,
+        unknown: 0,
+      },
       partialWorkSessions: 2,
       activityThrough: "2025-01-01T00:03:00.000Z",
     };
@@ -541,9 +581,21 @@ test("measures certified sessions on a pending host without counting stale inter
       await (await get(`timeline/sessions?${detail}&role=worker&${window}`)).json()
     ).sessions.rows;
     expect(rows).toMatchObject([
-      { host: "good", sessionId: "certified", timeByState: null, partialWorkSessions: 1 },
+      {
+        host: "good",
+        sessionId: "certified",
+        timeByState: null,
+        timeByPart: null,
+        partialWorkSessions: 1,
+      },
       { host: "lag", sessionId: "certified", ...work, partialWorkSessions: 0 },
-      { host: "lag", sessionId: "stale", timeByState: null, partialWorkSessions: 1 },
+      {
+        host: "lag",
+        sessionId: "stale",
+        timeByState: null,
+        timeByPart: null,
+        partialWorkSessions: 1,
+      },
     ]);
 
     const laterWindow = window.replace("00:03:00.000", "00:03:00.001");
@@ -555,23 +607,41 @@ test("measures certified sessions on a pending host without counting stale inter
     const uncovered = summarySchema.parse(
       await (await get(`overview?root=DEMO-1&${uncoveredWindow}`)).json()
     );
-    expect(uncovered.totals).toMatchObject({ ...work, timeByState: null, partialWorkSessions: 3 });
+    expect(uncovered.totals).toMatchObject({
+      ...work,
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: 3,
+    });
     expect((await get(`timeline/sessions?${detail}&role=wrong&${window}`)).status).toBe(404);
+
+    model.db.run("UPDATE generation SET id = 'republished-by-older-writer'");
+    const republished = summarySchema.parse(
+      await (await get(`overview?root=DEMO-1&${window}`)).json()
+    );
+    expect(republished.receipt.generation).toBe("republished-by-older-writer");
+    expect(republished.totals).toMatchObject({
+      sessions: 3,
+      timeByState: null,
+      timeByPart: null,
+      partialWorkSessions: 3,
+      activityThrough: work.activityThrough,
+    });
   } finally {
     model.close();
   }
 });
 
-test("keeps measured time and observed activity when a rolling window extends past a host frontier", async () => {
+test("uses the recorded end for ended sessions and the window end for open sessions", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   const now = spyOn(Date, "now").mockReturnValue(span.to);
   sources.memberships = async function* () {
-    for (const [issueKey, host] of [
-      ["DEMO-1", "good"],
-      ["DEMO-2", "good"],
-      ["DEMO-2", "lag"],
-      ["ELSE-1", "unknown"],
+    for (const [issueKey, host, endedAt] of [
+      ["DEMO-1", "good", t + 230_000],
+      ["DEMO-2", "good", null],
+      ["DEMO-2", "lag", t + 200_000],
+      ["ELSE-1", "unknown", span.to],
     ] as const) {
       yield {
         issueKey,
@@ -580,10 +650,15 @@ test("keeps measured time and observed activity when a rolling window extends pa
         title: null,
         role: "worker",
         startedAt: t,
-        endedAt: span.to,
+        endedAt,
         evidence: ["title"],
       };
     }
+  };
+  sources.intervalRevisions = async function* () {
+    yield { host: "good", sessionId: "same", revision: "1", certified: true };
+    yield { host: "lag", sessionId: "same", revision: "1", certified: true };
+    yield { host: "unknown", sessionId: "same", revision: "1", certified: false };
   };
   sources.intervals = async function* () {
     yield {
@@ -593,9 +668,18 @@ test("keeps measured time and observed activity when a rolling window extends pa
       to: t + 210_000,
       state: "model",
       classifier: "v1",
+      revision: "1",
     };
     for (const host of ["lag", "unknown"]) {
-      yield { host, sessionId: "same", from: t, to: span.to, state: "tool", classifier: "v1" };
+      yield {
+        host,
+        sessionId: "same",
+        from: t,
+        to: span.to,
+        state: "tool",
+        classifier: "v1",
+        revision: "1",
+      };
     }
   };
   sources.transcriptSpans = async function* () {
@@ -659,16 +743,29 @@ test("keeps measured time and observed activity when a rolling window extends pa
     expect(rolling.receipt.window.to).toBe("2025-01-01T00:04:00.000Z");
     const mixed = {
       sessions: 2,
-      timeByState: { model: 210_000, outside_classifier: 20_000, tool: 240_000 },
+      timeByState: { model: 210_000, outside_classifier: 25_000, tool: 200_000 },
+      timeByPart: {
+        work: 210_000,
+        waiting: 0,
+        stalled: 0,
+        interrupted: 0,
+        outsideClassifier: 25_000,
+        unknown: 200_000,
+      },
       partialWorkSessions: 1,
       activityThrough: "2025-01-01T00:03:20.000Z",
     };
     expect(rolling.totals).toMatchObject(mixed);
     expect(rolling.density).toEqual([0, 0, 0, 2]);
+    expect(rolling.issues.rows.find(({ key }) => key === "DEMO-1")).toMatchObject({
+      sessions: 1,
+      partialWorkSessions: 0,
+    });
     expect(rolling.issues.rows.find(({ key }) => key === "DEMO-2")).toMatchObject(mixed);
     expect(rolling.issues.rows.find(({ key }) => key === "DEMO-100")).toMatchObject({
       sessions: 0,
       timeByState: null,
+      timeByPart: null,
       partialWorkSessions: 0,
       activityThrough: "2025-01-01T00:04:00.000Z",
     });
@@ -679,16 +776,25 @@ test("keeps measured time and observed activity when a rolling window extends pa
     expect(sessions.sessions.rows).toMatchObject([
       {
         host: "good",
-        timeByState: { model: 210_000, outside_classifier: 20_000 },
+        timeByState: { model: 210_000, outside_classifier: 25_000 },
         partialWorkSessions: 1,
         activityThrough: "2025-01-01T00:03:55.000Z",
       },
       {
         host: "lag",
-        timeByState: { tool: 240_000 },
+        timeByState: { tool: 200_000 },
         partialWorkSessions: 0,
         activityThrough: "2025-01-01T00:03:20.000Z",
       },
+    ]);
+    const endedDetail = `${root}&issue=DEMO-1&generation=${id}`;
+    const endedRoles = rolesSchema.parse(await get("timeline/roles", endedDetail));
+    expect(endedRoles.roles).toMatchObject([{ role: "worker", partialWorkSessions: 0 }]);
+    const ended = sessionsSchema.parse(
+      await get("timeline/sessions", `${endedDetail}&role=worker`)
+    );
+    expect(ended.sessions.rows).toMatchObject([
+      { host: "good", endedAt: "2025-01-01T00:03:50.000Z", partialWorkSessions: 0 },
     ]);
     const historical = summarySchema.parse(await get("overview", root, window));
     expect(historical.totals).toMatchObject({
@@ -706,6 +812,7 @@ test("keeps measured time and observed activity when a rolling window extends pa
     expect(all.issues.rows.find(({ key }) => key === "ELSE-1")).toMatchObject({
       sessions: 1,
       timeByState: null,
+      timeByPart: null,
       partialWorkSessions: 1,
       activityThrough: null,
     });
@@ -726,6 +833,7 @@ test("preserves native time and reports only witnessed time outside the classifi
       to: t + minute + 20_000,
       state: "model",
       classifier: "r6",
+      revision: "1",
     };
     yield {
       host: "good",
@@ -734,6 +842,7 @@ test("preserves native time and reports only witnessed time outside the classifi
       to: t + 2 * minute + 10_000,
       state: "stalled",
       classifier: "r7",
+      revision: "1",
     };
   };
   sources.transcriptSpans = async function* () {
@@ -870,6 +979,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
       issues: 0,
       sessions: 0,
       timeByState: null,
+      timeByPart: null,
       partialWorkSessions: 0,
       activityThrough: "2025-01-01T00:03:00.000Z",
     });

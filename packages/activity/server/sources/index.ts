@@ -133,7 +133,6 @@ export function createSources(env: NodeJS.ProcessEnv = process.env): Sources {
   }
 
   return {
-    sessionCertification: true,
     issues(cut, signal) {
       return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
     },

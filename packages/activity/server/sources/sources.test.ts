@@ -277,20 +277,21 @@ test("only a clean interval frontier can certify a historical selection", async 
 test("keeps per-session certification distinct from host lag", async () => {
   const lagging = "fixture-lagging";
   await fixture(
-    async (source) => {
+    async (source, requests) => {
       const signal = new AbortController().signal;
-      expect(source.sessionCertification).toBe(true);
       const coverage = await source.coverage(cut, signal);
       expect(
         coverage.find((row) => row.source === "intervals" && row.host === lagging)?.state
       ).toBe("partial");
       const revisions = source.intervalRevisions;
       if (!revisions) throw new Error("The source does not report interval revisions.");
-      expect(await collect(revisions(cut, signal))).toEqual([
+      const observedAt = cut.to + 100;
+      expect(await collect(revisions({ ...cut, observedAt }, signal))).toEqual([
         { host: lagging, sessionId: "current", revision: "10", certified: true },
         { host: lagging, sessionId: "stale-load", revision: "11", certified: false },
         { host: lagging, sessionId: "stale-epoch", revision: "12", certified: false },
       ]);
+      expect(requests.at(-1)?.get("param_observedAt")).toBe(String(observedAt));
     },
     [],
     [
