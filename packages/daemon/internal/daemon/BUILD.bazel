@@ -177,7 +177,6 @@ go_test(
     shared_inner = True,  # keep
     tags = [
         "cpu:16",
-        "exclusive-if-local",
         "x86_64",
     ],  # keep
     tools = [
