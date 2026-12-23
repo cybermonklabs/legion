@@ -167,7 +167,7 @@ export function ScopeLabels({
   return (
     <ul
       aria-label={`Scopes of ${subject}`}
-      className={tight ? "flex min-w-0 flex-wrap gap-1" : "flex shrink-0 gap-1"}
+      className="flex shrink-0 gap-1"
     >
       {held.map((scope) => (
         <li className="flex" key={scope}>
