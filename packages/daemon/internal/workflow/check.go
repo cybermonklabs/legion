@@ -609,7 +609,7 @@ func resultCommit(block dispatch.CheckBlock, merge string) string {
 	case dispatch.CheckSubjectProduction, dispatch.CheckSubjectGraph:
 		return "the commit dispatch results names as its program's deploy, which must hold merge commit " + merge
 	default:
-		return "a commit of the merge's branch that holds merge commit " + merge
+		return "a commit of the default branch that holds merge commit " + merge
 	}
 }
 

@@ -1368,7 +1368,7 @@ Only the look's production target and its `after_merge` result basis use that ac
 The task lists the recorded pull request and its merge separately from that production target.
 Checks owned by CI contribute to that target even though the task does not list them as work for the look.
 A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
-A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
+A check whose `subject` is `code` is recorded at a commit of the repository's default branch that holds the task's result basis.
 A check whose `subject` is `production` or `graph` is recorded at the commit `dispatch results` names as its program's deploy: the build that the live system runs, which holds that basis.
 The task keeps the recorded merge as the result basis for `default_branch` checks.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
@@ -1381,7 +1381,7 @@ A deployment whose delivery settings read `null` (`GET /api/v1/settings/delivery
 A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`.
 The close still waits.
 The project controller reads that reason in Dispatch and asks a person if the wait passes its time limit.
-A check with no `subject` reads as `code`: a pass recorded at a commit of the merge's branch that holds the merge decides it, and no deploy does.
+A check with no `subject` reads as `code`: a pass on the default branch at a commit that holds the required merge decides it, and no deploy does.
 
 Each look of the check reaches the deploy as your deployment instructions say (the merge commit
 published to your deploy role, with no reply awaited), reads whether production carries the merge,

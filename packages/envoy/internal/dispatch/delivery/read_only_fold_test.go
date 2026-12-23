@@ -69,22 +69,19 @@ var answeredReads = []string{
 }
 
 // answerShapes is each type that holds GitHub's answers to one results read: the heads one
-// request's read-throughs learned (HeadAnswers), the default branch and the unseen pairs its
-// branch reads carry (BranchCarry), and one read-through's answer as GitHub gave it (CommitPulls).
+// request's read-throughs learned (HeadAnswers), the repository metadata its branch reads
+// carry (BranchCarry), and one read-through's answer as GitHub gave it (CommitPulls).
 // A request makes each of them and drops it with the request. Any other type of the package whose
 // fields hold one, directly or through another such type, keeps answers past the request that
 // read them.
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
-// processHolds is each type of the package that the server holds for the process and that a
-// results read reads (api's server.branches and server.commitPulls), with the fields it holds:
-// what a writer's read writes there, the default branches and the compare holds, and the claims,
-// the settles and the count of their completions. A read-only read reads them and writes none of
-// them (plan D32). Any other field keeps something across requests whatever type it is, such as a
-// memory of the branch answers read-only reads learned, so the code-rule analyzer headsreads
-// reports it until this list names it.
+// processHolds lists the fields of the shared caches a results request can read. Writers
+// update the repository metadata and the commit pull request claims, settlements, and
+// completion counts. Read-only requests do not. The headsreads analyzer reports fields
+// missing from this list and entries that name a field that no longer exists.
 var processHolds = map[string][]string{
-	"Branches":        {"mu", "known", "compares"},
+	"Branches":        {"mu", "known"},
 	"CommitPullReads": {"mu", "holds", "completions"},
 }
 

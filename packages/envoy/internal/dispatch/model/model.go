@@ -1795,8 +1795,7 @@ const (
 // middle two why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
 // apart because each is a different thing for a reader to do: there is no pull request and no
 // branch to compare with, the App cannot read the repository, a read Dispatch makes did not
-// answer, or Dispatch holds no merge of the work of an `after_merge` check's issue anywhere, in
-// its own repository or through a pull request it links, so no commit can hold one yet.
+// answer, or no merge of the issue's work into a repository's default branch is known.
 const (
 	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
 	ReasonRepositoryUnreadable  = "repository_unreadable"
@@ -1844,11 +1843,9 @@ const (
 // of a pull request of a fork's parent names the parent in Repo, and its head's commit is the
 // fork's (HeadRepo).
 //
-// MergeCommit is set on a `branch` basis where Dispatch holds the merge of the issue's work on
-// that branch: the merge commit of the issue's newest merged pull request in that basis's
-// repository on the branch it merged into, and on the default branch, where it merged into
-// another, the merge commit of the pull request that landed that branch there. A result stands
-// at the branch only at a commit whose history holds it. A branch basis names none where no merge
+// MergeCommit names the merge that brought the issue's work to the default branch, whether
+// directly or by landing another branch. A result stands only at a branch commit that contains
+// the required merge. A branch basis names none where no merge
 // is asked of its commits (the default branch of a `default_branch` check of an issue with no
 // merged pull request anywhere), where no commit of it can count (a branch of the issue's own
 // repository where its only merges are linked), and where Dispatch cannot learn or order the

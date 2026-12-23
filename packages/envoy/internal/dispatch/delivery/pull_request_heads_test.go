@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedHeadIssue records one issue the attribution can name, in the project that owns
@@ -2543,50 +2541,8 @@ func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t 
 	}
 }
 
-// A branch GitHub cannot answer a compare read about is not asked about again at once. A base
-// branch deleted when its pull request merged is the ordinary case here, and a compare read
-// against it answers 404; without the hold, every result commit measured against that branch
-// would spend one refused GitHub call on every read of the Verification tab, for as long as
-// the issue exists.
-func TestABranchGitHubCannotAnswerForIsNotAskedAgainAtOnce(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const gone = "integration/138"
-	var compares atomic.Int64
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
-		compares.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, `{"message":"Not Found"}`)
-	})
-	client := fake.newTestClient()
-	branches := &Branches{}
-	asked := time.Now()
-
-	for _, at := range []time.Time{asked, asked.Add(BranchCommitStaleAfter / 2)} {
-		if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", gone, mergeCommit, at, nil); answer != BranchUnseen {
-			t.Fatalf("a commit of a branch GitHub cannot answer for = %v, want %v", answer, BranchUnseen)
-		}
-	}
-	if got := compares.Load(); got != 1 {
-		t.Fatalf("compare reads within BranchCommitStaleAfter = %d, want 1", got)
-	}
-
-	later := asked.Add(BranchCommitStaleAfter + time.Minute)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", gone, mergeCommit, later, nil); answer != BranchUnseen {
-		t.Fatalf("a commit of that branch once the hold is stale = %v, want %v", answer, BranchUnseen)
-	}
-	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads once the hold is stale = %d, want 2", got)
-	}
-}
-
-// A compare read GitHub failed to answer holds nothing: the next read asks it again. A 5xx, a
-// rate limit and a timeout are all of a minute's standing, where the hold is of five minutes'
-// and is about a branch rather than about one unlucky call; holding one would make every
-// result measured against that branch read unknown for five minutes over one bad second.
-// Nor is the failure an answer about the commit: it is BranchUnknown, which no later "not on
-// it" may turn into `other_commit` (api/results_comparison.go, of).
+// A transient compare failure is BranchUnknown, not a membership answer. The next read can
+// ask GitHub again for the same commit.
 func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2613,14 +2569,11 @@ func TestACompareReadGitHubFailedToAnswerHoldsNothing(t *testing.T) {
 		t.Fatalf("the same commit a second later, GitHub answering = %v, want %v", answer, BranchDoesNotCarry)
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads = %d, want 2: a failure of GitHub's holds the pair for no time at all", got)
+		t.Fatalf("compare reads = %d, want 2: the second read retries the failed compare", got)
 	}
 }
 
-// A compare read whose caller went away holds nothing either. The results route passes the
-// request's own context (api/results.go, listCheckResults), so a client that disconnects or
-// times out cancels every read still in flight; a hold taken from that would let one abandoned
-// tab turn the branch unknown for five minutes for every other reader.
+// A cancelled compare is BranchUnknown. A later caller can still get a membership answer.
 func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2652,17 +2605,12 @@ func TestACancelledCompareReadHoldsNothing(t *testing.T) {
 		t.Fatalf("the same pair for a caller that stayed = %v, want %v", answer, BranchCarries)
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads GitHub answered = %d, want 2: the cancelled read never reached it and held nothing", got)
+		t.Fatalf("compare reads GitHub answered = %d, want 2: the cancelled read never reached it", got)
 	}
 }
 
-// A compare read of the repository's own default branch holds nothing, whatever it is refused
-// with. GitHub answers 403 and 404 for a branch it no longer holds, for a repository the
-// installation has lost, and for a commit the repository does not hold — and only the last of
-// the three can be what is happening here, since branchOf read this repository and GitHub
-// named this branch within the same five minutes, and a repository lost since costs compare
-// reads only until that read is made again and answers nothing. One commit nobody pushed must
-// not hold the branch every `default_branch` result of the repository is measured against.
+// A refused compare on the default branch answers BranchUnseen without affecting comparisons
+// of other commits on that branch.
 func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2686,25 +2634,13 @@ func TestACompareReadRefusedOnTheDefaultBranchHoldsNothing(t *testing.T) {
 		}
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads of the default branch = %d, want one for each commit: the pair is never held", got)
+		t.Fatalf("compare reads of the default branch = %d, want one for each commit", got)
 	}
 }
 
-// A refusal of the repository's own default branch holds nothing where the caller spelled that
-// branch out either, and not only where it passed DefaultBranch. An `after_merge` walk asks
-// about the branch the issue merged into and then about the default branch
-// (api/results_comparison.go, branchesIn), and for an issue merged the ordinary way those
-// two steps are one branch under two names; a hold taken under the spelled-out name would
-// answer the default-branch step from it without a read, and every `default_branch` result of
-// the repository, and every `after_merge` result of it no stored row answers, would read
-// unknown for five minutes over one commit the repository does not hold.
-//
-// The first ask is also the cold cache this walk starts from: nothing has resolved
-// acme/widgets' default branch when the named refusal is taken, so a hold is written under
-// `main` that only the ask resolving that name can recognise. That ask must spend a compare
-// read of its own, and must leave the entry nothing will ever read again deleted; the third
-// ask, under the name again and with the default branch resolved by now, must take no hold at
-// all.
+// A refused compare answers BranchUnseen whether the caller passes the default branch's name
+// or asks delivery to resolve it. An explicitly named branch can be compared before or after
+// the default branch is resolved.
 func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2729,32 +2665,20 @@ func TestARefusalUnderTheDefaultBranchsOwnNameHoldsNothing(t *testing.T) {
 		t.Fatalf("another commit of that branch, asked for as the default branch = %v, want %v", answer, BranchUnseen)
 	}
 	if got := compares.Load(); got != 2 {
-		t.Fatalf("compare reads = %d, want one for each commit: a refusal under the default branch's own name holds nothing", got)
-	}
-	if got := len(branches.compares); got != 0 {
-		t.Fatalf("hold entries once the default branch's name is resolved = %d, want none: the entry the cold cache left is deleted as the name is recognised", got)
+		t.Fatalf("compare reads = %d, want one for each commit", got)
 	}
 
 	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", "main", landedCommit, asked, nil); answer != BranchUnseen {
 		t.Fatalf("a third commit under the name, the default branch resolved by now = %v, want %v", answer, BranchUnseen)
 	}
 	if got := compares.Load(); got != 3 {
-		t.Fatalf("compare reads once the default branch is resolved = %d, want one for each commit: the branch is held under neither of its names", got)
+		t.Fatalf("compare reads once the default branch is resolved = %d, want one for each commit", got)
 	}
 }
 
-// The branch spelled out is read for as the branch resolved is. The pair of a repository's own
-// default branch is never held, on purpose (the test above), so a repository the App has lost
-// would otherwise cost one refused compare read per result commit on every read of the
-// Verification tab for as long as it stays lost — the very cost the hold saves for every other
-// branch, and the reason the default branch is gated on the repository read instead.
-//
-// The caller is the `after_merge` walk of an issue merged the ordinary way: its first step
-// names `main`, the trunk this process resolved on an earlier read. Once the App has lost the
-// repository and the read that named the branch is stale, that step goes through branchOf as
-// the walk's second step does, and answers from the stored row while it stands and
-// BranchUnknown otherwise. What the walk spends is one refused read of the repository per
-// BranchCommitStaleAfter, whatever the number of result commits, and no compare read at all.
+// Passing the known default branch's name still refreshes stale repository metadata. Once
+// the App loses access, delivery can only answer from stored membership; it makes no compare
+// calls while that repository read is fresh.
 func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -2809,102 +2733,6 @@ func TestTheDefaultBranchSpelledOutIsGatedByTheRepositoryRead(t *testing.T) {
 		if answer != BranchUnknown {
 			t.Fatalf("commit %d of a lost repository, named against its own default branch = %v, want %v", commit, answer, BranchUnknown)
 		}
-	}
-}
-
-// A compare read that is slow to be refused must not hold a pair a quicker read has been
-// answered about meanwhile. The refusal is the older fact however the two returned, and the
-// answer is the newer one: GitHub can see the branch again, and a hold taken after it would
-// turn every result measured against that branch unknown for five minutes although nothing
-// was wrong with it any more.
-func TestALateRefusalDoesNotHoldAPairAnAnswerOvertook(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const branch = "integration/138"
-	var compares atomic.Int64
-	arrived, released := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(released) })
-	fake := newFakeGitHub(t)
-	// The first compare read is the slow refusal and every read after it is answered, which
-	// orders the race without the handler having to read the commit out of the path.
-	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
-		if compares.Add(1) == 1 {
-			close(arrived)
-			<-released
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		mustEncode(t, w, map[string]any{"status": "behind"})
-	})
-	client := fake.newTestClient()
-	branches := &Branches{}
-	asked := time.Now()
-
-	refused := make(chan BranchAnswer, 1)
-	answered := make(chan struct{})
-	go func() {
-		defer close(answered)
-		refused <- branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, unaskedCommit, asked, nil)
-	}()
-	// A row that fails before the release still lets the compare go, and waits for the refused
-	// read to return before it ends.
-	t.Cleanup(func() {
-		testwait.Receive(t, "the refused read's ApplyCommitOnBranch to return once the row's cleanup released its compare", answered)
-	})
-	t.Cleanup(release)
-	testwait.Receive(t, "the refused read's compare to reach GitHub", arrived)
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, landedCommit, asked.Add(time.Second), nil); answer != BranchCarries {
-		t.Fatalf("a commit the branch carries, read while the refusal is in flight = %v, want %v", answer, BranchCarries)
-	}
-	release()
-	if answer := testwait.Receive(t, "the refused read's ApplyCommitOnBranch to answer once its compare was released", refused); answer != BranchUnseen {
-		t.Fatalf("the read GitHub refused = %v, want %v", answer, BranchUnseen)
-	}
-
-	if answer := branches.ApplyCommitOnBranch(ctx, pool, client, HeadAnswers{}, nil, "acme/widgets", branch, mergeCommit, asked.Add(2*time.Second), nil); answer != BranchCarries {
-		t.Fatalf("a third commit of a pair GitHub answered = %v, want %v: the late refusal held nothing", answer, BranchCarries)
-	}
-	if got := compares.Load(); got != 3 {
-		t.Fatalf("compare reads = %d, want 3: the pair was asked about again rather than held", got)
-	}
-}
-
-// What the map of compare holds keeps and what it drops. A pair nothing about which still
-// stands — the hold has run out, and the pair was answered longer ago than the same span, so
-// no read still in flight can have begun before that answer — is dropped as it is read, which
-// is what stops a branch deleted once from costing an entry for the life of the process. An
-// answer of a minute ago is kept, since a read in flight may yet have to lose to it
-// (markUnseen), and the entry goes on the first read past its own span.
-func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
-	t.Parallel()
-	branches := &Branches{}
-	pair := repoBranch{repo: "acme/widgets", branch: "integration/138"}
-	asked := time.Now()
-
-	branches.markUnseen(nil, pair, asked)
-	if !branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter/2)) {
-		t.Fatal("a pair held half the span ago reads unheld, want held")
-	}
-	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
-		t.Fatal("a pair held past the span reads held, want unheld")
-	}
-	if got := len(branches.compares); got != 0 {
-		t.Fatalf("entries after reading a hold nothing stands for = %d, want none", got)
-	}
-
-	branches.markSeen(nil, pair, asked)
-	if branches.unseenHeld(nil, pair, asked.Add(time.Minute)) {
-		t.Fatal("a pair GitHub answered reads held, want unheld")
-	}
-	if got := len(branches.compares); got != 1 {
-		t.Fatalf("entries after reading a pair answered a minute ago = %d, want the answer kept", got)
-	}
-	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
-		t.Fatal("a pair answered past the span reads held, want unheld")
-	}
-	if got := len(branches.compares); got != 0 {
-		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
 	}
 }
 

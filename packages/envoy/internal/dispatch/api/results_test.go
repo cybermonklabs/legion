@@ -2073,12 +2073,12 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != "not_placed" {
 		t.Fatalf("the check answers pass_stands %+v, want unknown: its newer result could not be placed", stood)
 	}
-	// GitHub's refusal cannot turn a missing stored answer into a negative branch comparison.
+	// GitHub's refusal leaves no new branch membership answer, but it does explain why.
 	unplaced := standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result at a commit nothing is stored for, the App having lost the repository",
 		model.CommitUnknown, false)
-	if unplaced.Reason != model.ReasonReadFailed {
-		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonReadFailed)
+	if unplaced.Reason != model.ReasonRepositoryUnreadable {
+		t.Fatalf("that result is unknown for %q, want %q", unplaced.Reason, model.ReasonRepositoryUnreadable)
 	}
 }
 

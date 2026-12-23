@@ -1,5 +1,7 @@
 kind: Fixed
-body: Dispatch after-merge checks now use only pull requests that merged into the repository’s default branch. A later merge into a side branch no longer displaces a result from the default branch.
+body: |-
+    Dispatch after-merge checks use only merges that brought the work to the repository's default branch. A side-branch merge that has not landed no longer displaces the default-branch comparison.
+    If Dispatch cannot name the default branch for a known merge, the check reports `repository_unreadable` or `read_failed` instead of guessing a branch.
 time: 2026-12-23T11:02:37.529768511Z
 custom:
     Issue: pr12734

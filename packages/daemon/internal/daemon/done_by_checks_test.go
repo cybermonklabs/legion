@@ -335,7 +335,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	tester := r.worker(claim.RoleTester)
 	opened, lookID, task := r.lookOf(tester, 1, stepRecordsWait)
 	if !strings.Contains(task, "Production target: merge commit "+doneByChecksSecondMerge+", which contains the recorded merge.") ||
-		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the merge's branch that holds merge commit "+doneByChecksSecondMerge+".") {
+		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the default branch that holds merge commit "+doneByChecksSecondMerge+".") {
 		t.Fatalf("normal descendant look targets no later containing basis: %s", task)
 	}
 	if strings.Contains(task, "Check "+doneByChecksBeforeCheck+",") {

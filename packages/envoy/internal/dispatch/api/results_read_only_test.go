@@ -1812,10 +1812,8 @@ func parityStateOf(t *testing.T, stack *parityStack) parityState {
 }
 
 // parityInProcess is the in-process state of stack's server that a results read reads and a
-// writer's read writes: the writer's claims and settles (server.commitPulls), and the
-// default-branch cache, the unseen holds and the seen marks (server.branches). fmt prints every
-// field of the two, unexported ones too, and each map in key order, so the text changes wherever
-// a read changed any of them.
+// writer's read writes: commit-pull claims and settlements, and the default-branch cache.
+// fmt prints unexported fields and maps in key order, so the text changes if the read wrote one.
 func parityInProcess(stack *parityStack) string {
 	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }

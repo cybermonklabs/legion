@@ -30,21 +30,11 @@ import (
 // here is the choice of bases (comparedWith, branchBases, branchesIn) and one memo per read, so a
 // tab listing twenty results against a handful of commits costs a handful of round trips.
 //
-// A read-only caller's read (model.Credential.ReadOnly) asks GitHub what a writer's read made at
-// the same moment asks and answers what it answers, and stores nothing: no pull_request_heads or
-// branch_commits row and no event, and no claim, hold, seen mark or default branch in this
-// process's caches, so it keeps nothing it learned after its request (plan D32). Two things of the
-// process change as they do for any read, since neither changes an answer or a GitHub call: the
-// GitHub client's token cache fills as its calls mint installation tokens
-// (githubapp.Client.RepositoryToken), and a lapsed hold it reads is deleted, as a writer's read
-// deletes it (delivery.Branches' unseenHeld and isDefaultBranch). It reads what holds a commit's
-// claim (server.commitPulls.Held) without taking one, and what GitHub answered its own
-// read-throughs it passes to the rest of its own request: each read of the stored heads runs the
-// writer's own statement over the stored rows with that request's answers laid on
-// (comparisonReader.answers), and its branch reads carry the default branch and the pairs refused
-// as unseen that its own reads found (comparisonReader.carried), at each place a writer's read
-// reads a row or an entry its own read stored, in the writer's order and before the same exits,
-// so the two make the same GitHub calls and give the same answer.
+// A read-only call answers as a writer at the same moment would, without writing branch commits,
+// pull request heads, events or process-local comparison state. The GitHub client still caches
+// installation tokens. The read uses the stored commit-pull claims without taking one and lays
+// its own discovered heads and learned default branch over the stored answers so later reads in
+// the request can use them (answers, carried).
 //
 // A discovery of a result commit's pull requests that did not answer is a fact of the read
 // (comparisonReader.failedDiscoveries), never a commit no pull request heads: checks whose
@@ -171,10 +161,7 @@ type comparisonReader struct {
 	// stores all it finds leaves this empty, which reads the stored rows alone. It is dropped with
 	// the read.
 	answers delivery.HeadAnswers
-	// carried is what a read-only caller's branch reads carry for this read alone in place of what
-	// a writer's read writes on server.branches: the default branch its own read of a repository
-	// found, and the pairs a compare read of its own was refused as unseen
-	// (delivery.BranchCarry). It is dropped with the read.
+	// carried holds repository metadata learned by a read-only caller for this request alone.
 	carried delivery.BranchCarry
 	// spellings is the one spelling this read walks each linked repository by, by its name
 	// lowercased: the first spelling of it the read met (spelledOnce, which commitRepositoryName,
@@ -416,8 +403,8 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
 // already resolved as this repository's default branch. Multiple bases, a basis of a linked
 // repository (a check `ci_repo` scopes to one) and linked results stay serial, so no comparison
-// is speculated past an early exit or a non-default branch's unseen hold. Workers write indexed
-// outcomes only; all reader maps and delivery state stay serial.
+// is speculated past an early exit. Workers write indexed outcomes only; all reader maps and
+// delivery state stay serial.
 func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
 	c.branchFetches = nil
 	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
@@ -754,7 +741,7 @@ func branchReadReason(read delivery.RepositoryRead) string {
 // another read's claim on a result's commit completed after this read began, whose store its bases
 // may lack (delivery.CommitPullReads.CompletedSince), or found a discovery failed
 // (readThroughHead), reads the bases of every check again: such a head is
-// now a row, and so a basis, a merge is now the branch an `after_merge` check compares with, and a
+// now a row, and so a basis, a merge can now supply the merge a branch check requires, and a
 // failed discovery leaves the checks whose heads or merge requirements it could change unknown
 // (headBases, branchBases). A read-only caller's read stores no pull request head: it reads the
 // bases again as they would stand had it stored what GitHub named (answers), so the same heads
@@ -1264,6 +1251,10 @@ func (c *comparisonReader) onNamedBranch(
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	basis := compared.bases[0]
 	answer := c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
+	if check.When == checkWhenAfterMerge && read == delivery.RepositoryUnseen &&
+		answer == delivery.BranchUnknown && merge.state != mergeUnknown {
+		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonRepositoryUnreadable, Repo: named}
+	}
 	if answer == delivery.BranchCarries {
 		switch merge.state {
 		case mergeUnknown:
@@ -1793,18 +1784,9 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	return branch, read
 }
 
-// The memo holds the answer's own kind, so a branch the App cannot see and a read that failed
-// reach the walk as the different things they are: one is "not on that branch", the other is
-// no answer at all (onNamedBranch).
-//
-// A writer's read and a read-only caller's read both ask delivery.Branches.ApplyCommitOnBranch.
-// The writer's passes no carry and writes what a compare read answers to branch_commits. The
-// read-only caller's passes its own (carried) and writes nothing: it reads a merge its own
-// read-throughs learned as the yes a writer's store would have written, and the default branch
-// and the unseen pairs it carries where a writer's read reads its cache entry and its holds.
-// This memo is where it answers a compare read's answer for the rest of its request, where a
-// writer's later read in the same request reads the row its own read wrote; after the request it
-// keeps none of it, so a writer's read after it still asks and writes the row.
+// onBranch memoizes a membership answer for the current results read. A writer persists a
+// successful compare in branch_commits. A read-only caller uses the current request's discovered
+// merges and default branch without adding a stored answer.
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {

@@ -184,7 +184,7 @@ export interface CheckStanding {
  * `unknown`) - as the server's `standingCommit` and `passStandsOf` read it
  * (`results_pass_stands.go`), and never against one commit the page names for every check: two
  * checks of one issue compare with different commits, a `before_merge` check with the pull
- * request's head and an `after_merge` one with the branch it merged into, so a pass at its own
+ * request's head and an `after_merge` one with the default branch, so a pass at its own
  * check's basis reads Passed whatever newer result another check holds at another commit, as its
  * own fact reads "Up to date" (`check-node-facts.ts`'s `resultFacts`). A result stands for
  * something at the basis only where nobody withdrew it, it counts for something

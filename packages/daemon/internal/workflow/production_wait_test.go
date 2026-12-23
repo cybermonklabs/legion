@@ -158,7 +158,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			assertTarget := func(start record.SuperviseRequest) {
 				t.Helper()
 				if !strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge+", which contains the recorded merge.") ||
-					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") ||
+					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the default branch that holds merge commit "+waitRootMerge+".") ||
 					start.CheckLook != 1 || !start.CheckOpenedAt.Equal(check.OpenedAt) || start.LookID == "" {
 					t.Fatalf("normal look task/fence = %+v, want later production target, unchanged default_branch basis and recorded check identity", start)
 				}
@@ -166,7 +166,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 					if strings.Contains(start.Task, "c-later") {
 						t.Fatalf("normal look lists CI's check: %s", start.Task)
 					}
-				} else if !strings.Contains(start.Task, "Check c-later, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+waitLaterMerge+".") {
+				} else if !strings.Contains(start.Task, "Check c-later, when after_merge: record its result at a commit of the default branch that holds merge commit "+waitLaterMerge+".") {
 					t.Fatalf("normal look after_merge target is not the counted later basis: %s", start.Task)
 				}
 			}
@@ -272,7 +272,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 					t.Fatalf("stale-read reissue changed the recorded merge/check identity or normal look fence: issue %+v, check %+v, start %+v", after, got, start)
 				}
 				if strings.Contains(start.Task, waitLaterMerge) ||
-					!strings.Contains(start.Task, "Check c-later, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+waitRootMerge+".") {
+					!strings.Contains(start.Task, "Check c-later, when after_merge: record its result at a commit of the default branch that holds merge commit "+waitRootMerge+".") {
 					t.Fatalf("stale ancestry retargeted the normal look: read %s, entered %s, task %s", readAt, stored.Entered, start.Task)
 				}
 			})
