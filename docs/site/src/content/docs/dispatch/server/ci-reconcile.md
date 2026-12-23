@@ -22,8 +22,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass that finds no bucket says so and reads GitHub nothing.
 
 - **A head an event left unread.**
-  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process, under the lease `ci-reconcile`, takes up the open pull request heads whose CI no pass has looked at since an event moved them: the rows of `pull_request_heads` ([migration `20261102122300`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261102122300_pull_request_heads.up.sql)), which each `pull_request` event writes, whose `ci_read_sha` is not their `head_sha` (`cireconcile.unreadHeadsQuery`).
-  Every write that moves a row's head leaves `ci_read_sha` as it was (`delivery.UpsertPullRequestHead`), so a new head commit is unread for CI with no writer having to say so.
+  Every 5 minutes ([`cireconcile.Interval`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/cireconcile.go)) one Dispatch process, under the lease `ci-reconcile`, takes up open pull request heads that do not have a read stamp for their current commit and head version (`cireconcile.unreadHeadsQuery`).
+  PostgreSQL advances the head version and clears its read stamp when the head changes or the pull request reopens.
+  `delivery.upsertHeadQuery` is the only writer of `synchronize` deliveries with a `before` commit.
+  It also advances the version and clears the stamp when it accepts such a delivery, even if Dispatch missed the push away and the stored commit does not change.
+  The pass stamps only the version it read, even when multiple head changes have the same GitHub timestamp.
+  A stamp from an older build has no matching version, so the pass takes up the head again within its normal limits.
   A head is taken up only once its event is `cireconcile.UnreadGrace` old, so its own check-run webhooks can reach the listener first.
   Of the heads no pass has read, the newest event is taken first beside either listener, at most `cireconcile.UnreadPerPass` per pass.
   Beside a listener of the release before, where the process knows which listener ran recently, stamped heads are also taken up in the order described below.
@@ -57,7 +61,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A clear keeps the snapshot, the generation and every other field unchanged, so a later stop always defeats an older clear, even when its three stop fields repeat.
   The listener must then claim, ask and pass `ClaimStillHeld` before it publishes; a clear grants no publication.
   One take-up can therefore restore an unchanged head with no webhook or snapshot change.
-  A TTL-old stop, whose `verify_retry_at` is zero, stays stopped until its record expires if Dispatch never takes its head up.
+  A stop with no retry time does not restart on a timer.
   One window stays open: `ClearVerifyStop` writes one revision-checked `UpdateWithin`, `RetireVerify` writes through `casRecord`, and `MarkVerified` through `Store.update`, and each checks the stream before a compare-and-swap on the revision alone, since JetStream's write checks only the key's last revision and not the stream's incarnation.
   A bucket deleted and made again inside one such write, with the key in the new bucket at the old record's revision, takes that write; a KV revision is the stream's sequence, so the new bucket must already hold that many messages within that write.
   No test holds that this window is closed; only a stream field that every listener writes would close it.
@@ -186,6 +190,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A write the pass gave up on that still lands on the NATS server after it returned is the one write the lock does not order, and it lands on the former head as a late webhook does.
   The verify loop deletes a read request of a former head unread.
   A verify request of one it never answers: it ends the episode as the listener's protocol has Dispatch end one it will not answer, with a guarded stop on the record (`cistore.Writer.RetireVerify`), and deletes the request only once the stop commits or the episode is found ended (`verifyFormer`), so the waiting listener drops its claim with no give-up ERROR.
+  The verify loop confirms that the head is still former under the pull request head lock and holds the lock through the stop.
   The issues that hold the pull request are marked once, so the settler publishes what the record holds there: for a stop the loop commits, by the CI record watch, which marks a stopped episode's record as it marks the listener's own give-up; for every other outcome, by the loop itself.
   A stop or a mark that fails leaves the request for the next pass; an episode no retirement may end, a request that names no claim among them, keeps its request with its listener and is marked again at most once each 30 minutes.
   Every other verify request it reads and answers, a head whose pull request's row says closed, merged or moved on included: such a row can lag GitHub, the listener holds the head's claim until Dispatch answers, and only a fresh read of the request's own pull request stops that episode instead (retiring an obsolete episode, below).
@@ -311,17 +316,30 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The read requests are listed by a watch of the `read.*.*.*.*` keys of its own, made for the listing and ended once it has delivered them (`cistore.Writer.ReadRequests`), which walks the stream from the oldest read message as a new watch of the verify keys does; so the loop lists them at most once a minute (`cireconcile.ReadRequestInterval`), one walk a minute in each process, where a listing every 5 seconds would cost twelve.
   A read request waits 10 minutes before the listener writes it and is no answer a listener holds a settlement on, so the minute costs nothing a person sees.
 
-- A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
-  Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do: the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
-  The pass runs with no deadline of its own, so without that bound a write the bus does not answer would hold the lease for the bucket handle's own wait, 10 s; at the bound the write fails, the pass logs it and goes on, and the lease goes with the pass's end.
-  It answers the verify requests in two groups, each oldest first: first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
+- A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole:
+  every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+  Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do:
+  the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
+  Once 30 seconds have passed under the lease, the loop starts no more requests.
+  A request already in progress can finish within its own 25-second budget.
+  A request that exhausts that budget stays queued and backs off like other transient failures, so later heads can be read.
+  A request the pass did not start does not back off.
+  A head whose full read still takes more than 25 seconds keeps retrying on that schedule; no partial read counts as an answer.
+  The lock can therefore cover up to 55 seconds of work, plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
+  When the pass reaches 30 seconds, the holder waits five seconds after releasing the lease before polling again.
+  If verify was disabled for a rollout, re-enable `ENVOY_CI_VERIFY` after Dispatch runs the new release.
+  With pending requests, check that `ci verify reached its pass deadline` reports `elapsed` through cleanup, another pass takes the lease, and waiting requests receive answers.
+  It answers the verify requests in two groups, each oldest first:
+  first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
   A head Dispatch holds no row of, or whose row it cannot read, counts as open, and every request of either group still gets its whole GitHub read.
   Before each read of the second group, where the pass has read GitHub since it last listed, the pass lists the requests again and answers first the requests of open heads written since, so a head asked about during a long pass waits for the read under way and not for the backlog.
-  It writes what it read by the pass's own rules, the runs in one compare-and-swap, and then writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`): the revision it read before the GitHub read, kept through every retry of that write and never read again after the GitHub read.
+  It writes what it read by the pass's own rules, the runs in one compare-and-swap, and then writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`):
+  the revision it read before the GitHub read, kept through every retry of that write and never read again after the GitHub read.
   `MarkVerified` refuses an answer read in a stream the bucket is no longer held in, since a bucket deleted and created again numbers its revisions from 1 again.
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
   The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
-  A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
+  A status listing GitHub refuses costs the answer the head's statuses alone;
+  a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
 
 - While another App's check suite of the head has not completed and has a positive `latest_check_runs_count`, the loop writes what it read and no answer.
   A GitHub Actions suite that has not completed and has a positive `latest_check_runs_count` holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times is missing.
@@ -342,7 +360,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written meanwhile stays for its next read; a request it deleted, or found gone, leaves the watch at once, so one removed with no delete marker, by a purge of its key, is not listed again.
 
 - **A running-suite request whose head is no longer current.**
-  Only the running-suite hold above can trigger retirement; ordinary verify answers keep their existing path and the open-first ordering.
+  This path requires a running-suite hold; Dispatch also retires requests for recorded former heads without reading GitHub.
   The request must name a nonempty claim ID, and Dispatch must have a readable `pull_request_heads` row for its own repository and number.
   Neither the row's state or SHA nor a list of pull requests at the SHA proves currentness.
   Dispatch makes one unconditional `GET /repos/{owner}/{repo}/pulls/{number}` of that request's own pull request, with the whole verify read's installation token, client and counter (`readNamedPull`).
@@ -354,17 +372,16 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only HTTP 200, the same decoded number, a present `state` and `head.sha`, and either `state` `closed` or `state` `open` at another SHA prove the request obsolete.
   Every other answer keeps the hold: a current head, also one moved away and back, a wrong number, missing fields, malformed JSON, a timeout, 404, 403, 429 or 5xx, or a missing or unreadable row.
   A request with no claim ID keeps its existing hold without a named-pull read.
+  Before it stops the episode, Dispatch takes the pull request head lock and confirms that the stored head and its version still match what it read before asking GitHub.
   On obsolete evidence, `cistore.Writer.RetireVerify` checks the stream and compares and swaps the record, checking its guard again on every retry.
   The guard requires an unsettled, unanswered verify claim at the request's generation and with its claim ID, so a record deleted and created again cannot be stopped by its predecessor's request.
   Refresh and takeover keep the ID and do not prevent the stop.
   Dispatch uses the claim's stored hash rather than rehashing a record that another listener build may hash differently.
-  The stop clears the claim, moves the generation, sets `verify_stopped`, counts `verify_stops`, and sets `verify_retry_at` by the listener's own backoff of 5, 10, 20, 30 and then 30 minutes.
-  Only a stop whose last observation is the bucket's TTL old has a zero retry time.
+  The stop clears the claim, moves the generation, sets `verify_stopped`, counts `verify_stops`, and sets `verify_retry_at` to zero.
   Dispatch deletes the request at its revision only after the stop committed or the guard found the episode already ended; an answered or refused request, or any error, is not deleted.
   This path never calls `MarkVerified` and authorizes no settlement.
   Each retirement logs one INFO, `ci verify retired an obsolete episode`, with `repository`, `pr`, `sha`, `request`, `episode`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state`, `pull_head_sha` and `stop_revision` (zero when the episode had already ended).
   A failed delete retries that exact request with no GitHub read, going back through `cistore.Writer.RetireVerify` so the bucket's stream and the record's guard are checked again before `DoneVerifying` runs.
-  A successor episode gets its own request and currentness read; an obsolete head eventually costs about two whole reads an hour at the maximum backoff instead of one each minute.
 
 - The listener publishes once the record's `verified_rev` is at or past the revision of its episode's request and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim ID, generation and snapshot it asked under, as the listener last wrote it (the claim's `claimed_at`), with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).
   An authorization read that fails keeps the wait and looks again a second later.
@@ -430,7 +447,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Even if the listener reads the deleted request before its cache sees the stop, its own guarded give-up finds the claim gone and writes and logs nothing.
   A cache still behind the stop at the episode's 10-minute look can still log the unanswered ERROR above, and so can a request Dispatch has not reached within 10 minutes.
   With no answer and no retirement stop, Dispatch deleted the request when it gave its read up, and the listener gives the episode up: one ERROR, `checks verify gave up; the head is not announced until Dispatch answers a later episode`, the claim released and the record marked (`verify_stopped`, `verify_stops`, `verify_retry_at`).
-  After either stop, no listener claims the head again for 5 minutes after the first stop of its snapshot, twice as long after each further one, up to 30 minutes; then a new episode asks.
+  After a retirement, the listener does not start another episode for the stopped snapshot on a timer.
+  After the listener's own give-up, it waits 5 minutes after the first stop of a snapshot, twice as long after each further stop, up to 30 minutes; then a new episode asks.
   A new observation that changes the snapshot, or Dispatch's guarded clear after a whole read and fresh currentness evidence (A stopped head that is current again, above), ends the stop at once; the next episode starts as any other does, once the head is ready and quiet for the debounce.
   A head whose last observation is the bucket's TTL (7 days) old is given up for good at the request's next 2-minute look, so its record expires unless Dispatch takes it up and proves it current.
   With Dispatch down nothing is published, except where a marked run re-arms a settled head whose snapshot was verified, which settles again with no verify request (above); each waiting head is published once Dispatch answers, with no new observation of it.
@@ -439,7 +457,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Verify retirement and reactivation need no change to the listener and no rollout order of their own.
   A listener that mints no claim ID keeps the running-suite hold for all its requests; a listener that mints IDs gets retirement.
   A writer that drops the three stop fields only makes a head ask again sooner.
-  Rolling Dispatch back leaves stopped heads waiting for `verify_retry_at`; a TTL-old stop with no take-up stays stopped until its record expires.
+  Rolling Dispatch back leaves existing stops in place: a stop with a retry time waits for it, and a stop with no retry time stays until a new observation changes the snapshot, a guarded clear succeeds, or the record expires.
+  A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger installed. Run the down SQL only after every Dispatch instance runs a build that does not use the columns. The version remains recorded; reapply the up SQL before upgrading again.
   The record-field rollout gates above (Deploy Dispatch before this listener release) still apply to the listener's claim-ID and verified-snapshot behavior.
 
 - A read takes the commit statuses of a head only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).

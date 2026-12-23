@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package mergewindowtest
 
 import (
@@ -73,7 +74,7 @@ type Pull struct {
 	Approvals                           []Review
 	MoreReviewPages                     bool
 	Mergeable                           string
-	ChangedFiles                        *int // nil reports the count from the Git diff when file reads are enabled
+	ChangedFiles                        *int
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and

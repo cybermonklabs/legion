@@ -31,6 +31,7 @@ func TestStagingUsesAttemptOne(t *testing.T) {
 // naming its latest attempt: GitHub deletes a re-run
 // job's earlier artifacts, so attempt 1's failed-target files may be gone. It leaves the landing's
 // week UNKNOWN, and no attempt is read. A run never re-run gives attempt 1 and its jobs.
+// If this test fails because it is brittle, delete it.
 func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -229,9 +230,6 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	}
 }
 
-// The job and artifact identities, start, canonical options and aborted finish come from
-// https://github.com/cybermonklabs/legion/actions/runs/50944622511. Omitted events cannot turn
-// its aborted Bazel build into a completed test run.
 const (
 	oneJobFixtureRun = "50944622511"
 	oneJobFixtureSHA = "7cce7e776e7c22138159ad387142005e4ea56dd0"
@@ -464,8 +462,6 @@ func TestGoalReplayDoesNotSkipFailedCI(t *testing.T) {
 	}
 }
 
-// This projection keeps the failing test's event and configuration identities and links from
-// https://github.com/cybermonklabs/legion/actions/runs/50950708441.
 const oneJobFailedTestBEP = `{"id":{"started":{}},"children":[{"buildMetadata":{}},{"structuredCommandLine":{"commandLineLabel":"canonical"}},{"targetConfigured":{"label":"//tools/tagged-tests:ci_acceptance_failure"}},{"buildFinished":{}}],"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
 {"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"90d9faa641dc8bfcc06b3d80a61106bd11ebc583"}}}
 {"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"remote_cache","optionValue":"grpcs://cache.example"},{"optionName":"remote_upload_local_results","optionValue":"true"}]}}]}}

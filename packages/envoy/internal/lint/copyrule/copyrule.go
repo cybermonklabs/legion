@@ -4,16 +4,17 @@
 // The rule is three statements of package model (MentionCopyHolderSQL, MentionCopyRolesSQL and
 // MentionCopyRuleSQL, declared in non-test files of internal/dispatch/model): the earlier event of
 // the comment's owner that a copy waits behind before it reaches its session. Two roads take a copy
-// outside the outbox's chains, the API's own send of the mention (internal/dispatch/api) and the
-// outbox's fallback pass (internal/dispatch/outbox), and both ask Holder, which reads the rule in
-// one statement, so in one snapshot. A second reader, or a copy of the rule's SQL, could read it in
-// two snapshots, or drift from it, and a copy would then pass an earlier event that the rule holds
-// it behind.
+// outside the outbox's chains, the relay's send of a mention's delivery intent (relayIntentLane, in
+// internal/dispatch/outbox/intents.go) and the outbox's fallback pass (internal/dispatch/outbox/
+// mentions.go), and both ask Holder, which reads the rule in one statement, so in one snapshot. No
+// write of the API sends a mention (dispatch://INFRA-7343), so the API is no road of a copy. A
+// second reader, or a copy of the rule's SQL, could read it in two snapshots, or drift from it, and
+// a copy would then pass an earlier event that the rule holds it behind.
 //
 // The rule reads every non-test file of the module: outside the definitions of the rule's
 // statements in package model and the body of Holder, no identifier names one of the three
-// statements, qualified or not, and no string literal holds a fragment of their SQL; and packages
-// api and outbox each name copyrule.Holder. A test reads the rule's statements on purpose, to run
+// statements, qualified or not, and no string literal holds a fragment of their SQL; and the files
+// of the two roads each name copyrule.Holder. A test reads the rule's statements on purpose, to run
 // them on rows of its own, so test files are outside it.
 package copyrule
 
@@ -36,7 +37,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name: "copyrule",
 	Doc: "reports a name of a statement of the mention copy rule, or a fragment of its SQL in a string, in a non-test file outside the rule's definitions in package internal/dispatch/model " +
-		"and the body of copyrule.Holder, and a package of the two roads of a mention's copy (internal/dispatch/api, internal/dispatch/outbox) that names no copyrule.Holder",
+		"and the body of copyrule.Holder, and a file of the two roads of a mention's copy (internal/dispatch/outbox/intents.go, internal/dispatch/outbox/mentions.go) that names no copyrule.Holder",
 	Run: run,
 }
 
@@ -48,16 +49,13 @@ const (
 	HolderFile  = "internal/dispatch/outbox/copyrule/copyrule.go"
 )
 
-// Callers are the packages of the two roads of a copy, by their directories within packages/envoy,
-// each of which reads the rule through Holder: the API's send of a mention and the outbox's
-// fallback pass.
-var Callers = []string{"internal/dispatch/api", "internal/dispatch/outbox"}
+// Callers are the files of the two roads of a copy, by their paths within packages/envoy, each of
+// which reads the rule through Holder: the relay's send of a mention's delivery intent and the
+// outbox's fallback pass.
+var Callers = []string{"internal/dispatch/outbox/intents.go", "internal/dispatch/outbox/mentions.go"}
 
-// ruleNames are the names of the rule's statements in package model.
 var ruleNames = []string{"MentionCopyHolderSQL", "MentionCopyRolesSQL", "MentionCopyRuleSQL"}
 
-// ruleText is each fragment of the rule's SQL that no other statement holds, with how a message
-// names it. A pattern's words are apart by \s+, so this source holds no fragment of its own.
 var ruleText = []struct {
 	pattern *regexp.Regexp
 	name    string
@@ -67,7 +65,6 @@ var ruleText = []struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	calls := false
 	for _, file := range pass.Files {
 		if name := pass.Fset.File(file.Pos()).Name(); !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
@@ -76,6 +73,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
+		calls := false
 		own := ownSpans(site.Path, file)
 		ast.Inspect(file, func(node ast.Node) bool {
 			if node == nil || slices.Contains(own, node) {
@@ -109,21 +107,16 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			return true
 		})
-	}
-	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); ok && slices.Contains(Callers, within) && !calls {
-		report.Absence(pass, token.NoPos, "%s calls no copyrule.Holder: each road of a mention's copy reads the copy rule through Holder (%s), so both read it in one snapshot",
-			within, HolderFile)
+		if slices.Contains(Callers, site.Path) && !calls {
+			report.Reportf(pass, file.Package, "%s calls no copyrule.Holder: each road of a mention's copy reads the copy rule through Holder (%s), so both read it in one snapshot",
+				site.Path, HolderFile)
+		}
 	}
 	return nil, nil
 }
 
-// readThroughHolder is what a reader beside Holder does instead.
 const readThroughHolder = "Read the copy rule through copyrule.Holder, which both roads of a mention's copy call, so the rule is read in one snapshot on both and a second copy of it cannot drift from it"
 
-// ownSpans are the nodes of file, at name within the module, that may name the rule: in a file of
-// package model each constant spec that declares one of the rule's statements, its names and its
-// values, and in copyrule.go the body of Holder, the rule's one reader. Every other node of those
-// files is read as any file's is.
 func ownSpans(name string, file *ast.File) []ast.Node {
 	var own []ast.Node
 	for _, decl := range file.Decls {
