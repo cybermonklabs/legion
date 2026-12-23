@@ -21,18 +21,11 @@ import (
 func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// given is the entry the silent claim was last given work of (record.RoleClaim.GivenEntry).
-		given int64
-		// want is the task the repair's start must carry, "" for the phase's resume task
-		// (phaseResumeTask), entry the entry that start must carry, and resume whether it is marked
-		// the phase's resume task. Both carry the row's entry; the resume carries the resend mark.
-		want   string
-		entry  int64
-		resume bool
-		// namesGiven is whether the architect's notice names the entry the claim was last given,
-		// beside the entry its run stands on, which every notice names: a claim behind that entry
-		// is reported with the entry it was given, and a claim level with it is not.
+		name       string
+		given      int64
+		want       string
+		entry      int64
+		resume     bool
 		namesGiven bool
 	}{
 		{name: "behind the entry its row names", given: silenceEntry - 1,
@@ -77,8 +70,6 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 			case !tc.namesGiven && named:
 				t.Errorf("the notice's reason %q names %q, which reports the claim behind the entry its run stands on, and the claim is level with it", notices[0].Reason, given)
 			}
-			// The tester's entry is its run's (seedSilence seeds it there): the repair raises none,
-			// so the run of its highest entry is the one it stood at, with that entry's work.
 			if run := entryOf(t, pool, silenceIssue, claim.RoleTester); run.Entry.Entry != silenceEntry || run.Entry.Task != silenceEntryTask {
 				t.Fatalf("after the silence the tester's run is at entry %d carrying %q, want the entry %d and work %q it stood at: the repair hands no new entry",
 					run.Entry.Entry, run.Entry.Task, silenceEntry, silenceEntryTask)

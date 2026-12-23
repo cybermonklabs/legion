@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// The waits a row reads as true or false rather than failing the test itself, so the caller can
-// kill what it started before it fails, and the stall meter that times code against a deadline of
-// its own, less the time this process was held up meanwhile. The agent-secrets CLI's tests and the
-// secret stores' tests share this one copy.
-
 // CleanupShare is how long a cleanup may wait for what it has just ended (a call it released, a
 // helper it interrupted, a process it killed) before it kills or reports it: a third of Margin, so
 // two such steps and the test's report still fit before go test's alarm. cmdtest.StartThen waits
@@ -131,9 +126,6 @@ func StartStallMeter(t *testing.T) *StallMeter {
 	return m
 }
 
-// sleepingLocked is the stall of the sleep the meter's goroutine is in at now, which it has not kept
-// yet, and false while that sleep has not overrun its tick: when a frozen process wakes, the code it
-// timed can end before the meter's goroutine has run again. Its caller holds m.mu.
 func (m *StallMeter) sleepingLocked(now time.Time) (stall, bool) {
 	if now.Sub(m.lastWake) <= stallTick {
 		return stall{}, false
@@ -141,11 +133,6 @@ func (m *StallMeter) sleepingLocked(now time.Time) (stall, bool) {
 	return stall{start: m.lastWake.Add(stallTick), end: now}, true
 }
 
-// heldWithinLocked is how long this process was held up between from and to: each stall the meter
-// kept, and that of the sleep it is in at now (sleepingLocked), cut to that span. A stall that ends by
-// from or begins at to or later counts nothing, and one that crosses either counts only its part
-// between the two: to is read before now, and the goroutine can keep a stall in between, which counts
-// only up to to. Its caller holds m.mu.
 func (m *StallMeter) heldWithinLocked(from, to, now time.Time) time.Duration {
 	var held time.Duration
 	within := func(s stall) {
@@ -169,9 +156,6 @@ func (m *StallMeter) heldWithinLocked(from, to, now time.Time) time.Duration {
 	return held
 }
 
-// markWindow is how near a mark a stall must reach to count as holding that mark up (HeldAround):
-// two of the meter's ticks, so the stall in progress when the mark is taken, and the one the meter
-// ends just before the code that takes the mark runs, both count.
 const markWindow = 2 * stallTick
 
 // HeldAround is how long this process was held up in the stalls that reach within markWindow of

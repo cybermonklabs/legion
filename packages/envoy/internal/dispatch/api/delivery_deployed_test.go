@@ -19,19 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attributedHistory is a delivery history of two repositories whose stored attribution
-// (pull_request_deploys) no time rule gives:
-//
-//   - acme/widgets, the deploy repository, has two production deploys, runs 501 (done at merged+2h)
-//     and 502 (done at merged+4h). #1 is attributed to 502, although 501 is the first deploy
-//     created after its merge. #3, merged ten minutes later, is attributed to no deploy.
-//   - acme/legion has a deploy from the route at merged+5h, with no run. #2 is attributed to it,
-//     and #4 to none.
-//   - acme/other has no deploy: its #5 is not tracked.
-//
-// Each of acme/widgets and acme/legion also has a deploy from the route at merged-1h that ships
-// nothing (recordDeployBefore), so #1 and #2 merged after their repository's first deploy and
-// count their lead times.
 type attributedHistory struct {
 	merged time.Time
 	legion displaymodel.Deploy
@@ -111,11 +98,6 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 	return attributedHistory{merged: merged, legion: legion}
 }
 
-// recordDeployBefore records a deploy of repo from the route at deployedAt, before the merge of a
-// test's pull request, which ships nothing: a pull request merged before its repository's first
-// recorded deploy is shipped all the same but counts no lead time, since Dispatch has no record of
-// the deploy that shipped it first, so a test that reads a pull request's lead time gives its
-// repository a deploy before the merge.
 func recordDeployBefore(t *testing.T, pool *store.Pool, repo string, deployedAt time.Time) {
 	t.Helper()
 	if _, created, err := delivery.RecordDeploy(t.Context(), pool, events.NewBroker(), displaymodel.Deploy{
@@ -126,7 +108,6 @@ func recordDeployBefore(t *testing.T, pool *store.Pool, repo string, deployedAt 
 	}
 }
 
-// window is the query of [from, to) with the facets given.
 func (h attributedHistory) window(from, to time.Duration, facets ...string) string {
 	query := url.Values{"from": {h.merged.Add(from).Format(time.RFC3339)}, "to": {h.merged.Add(to).Format(time.RFC3339)}}
 	for i := 0; i+1 < len(facets); i += 2 {
@@ -240,7 +221,6 @@ func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDe
 	}); err != nil {
 		t.Fatalf("seed acme/widgets#6: %v", err)
 	}
-	// The first deploy of acme/widgets is recordDeployBefore's, at merged-1h.
 	if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
 		values ('acme/widgets', 6, $1, (select id from deploys where repo = 'acme/widgets' and program = 'earlier'))`, sha); err != nil {
 		t.Fatalf("attribute acme/widgets#6: %v", err)

@@ -26,7 +26,6 @@ go_test(
         "sealer_test.go",
     ],
     embed = [":kmssign"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/testwait",

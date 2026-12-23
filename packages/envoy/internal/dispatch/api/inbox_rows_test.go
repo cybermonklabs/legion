@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// assignIssue puts an issue on one person, or on nobody when login is empty.
 func assignIssue(t *testing.T, handler http.Handler, key, login string) {
 	t.Helper()
 	assignee := any(nil)
@@ -24,7 +23,6 @@ func assignIssue(t *testing.T, handler http.Handler, key, login string) {
 	}
 }
 
-// setIssuePriority gives an issue a coarse priority, which its rows carry.
 func setIssuePriority(t *testing.T, handler http.Handler, key string, priority int) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": priority}, "alice")
@@ -33,7 +31,6 @@ func setIssuePriority(t *testing.T, handler http.Handler, key string, priority i
 	}
 }
 
-// agentThread is one of the caller's one-off messages to s1, with one reply from s1 under it.
 func agentThread(t *testing.T, handler http.Handler, delivery, body, reply string) (root, answer model.Message) {
 	t.Helper()
 	created := postAgentMessage(t, handler, "s1", map[string]any{"body": body, "delivery": delivery}, "alice")
@@ -83,7 +80,6 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 		t.Fatalf("row = %#v, want no session and no reply ids on a Reply row", row)
 	}
 
-	// Reading through the first reply leaves one unread write, and the count follows the mark.
 	if marked := markThreadRead(t, handler, "alice", root.ID, second.CreatedAt.Add(-time.Microsecond)); marked.Code != http.StatusNoContent {
 		t.Fatalf("mark: status=%d body=%s", marked.Code, marked.Body.String())
 	}
@@ -171,7 +167,6 @@ func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 		t.Fatalf("agent row's reply = %#v, want the session's reply", row.Reply)
 	}
 
-	// An Agent row has no issue and no document, so an owner-narrowed read holds none.
 	issue := createInteractionIssue(t, handler, "TEST", "Narrowed", "A spec")
 	if narrowed := getMyReplies(t, handler, "alice", "?kind=agent&issue="+issue.Key); narrowed.Total != 0 || len(narrowed.Rows) != 0 {
 		t.Fatalf("?issue= page = %#v, want no Agent row", narrowed)
@@ -184,7 +179,6 @@ func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
-	// 152 runes, so a reference after it starts before the cut at 159 and ends after it.
 	lead := strings.Repeat("x", 151) + " "
 	root, _ := agentThread(t, handler, "btw", lead+"CORE-1234 ships tonight.\nMore.", lead+"dispatch://CORE-1/spec holds it.")
 
@@ -232,7 +226,6 @@ func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	if page.Rows[0].ThreadID != newer.ID || page.Rows[0].Kind != "agent" || page.Rows[1].ThreadID != older.ID {
 		t.Fatalf("rows = %#v, want the newest reply first", page.Rows)
 	}
-	// Each kind on its own answers its own half, and a page of one still counts both.
 	if only := getMyReplies(t, handler, "alice", ""); only.Total != 1 || len(only.Rows) != 1 || only.Rows[0].ThreadID != older.ID {
 		t.Fatalf("default page = %#v, want the Reply row alone", only)
 	}
@@ -278,7 +271,6 @@ func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 		len(row.UnreadReplyIDs) != 0 || row.Reply.ID != agentReply.ID || row.DismissedAt != nil {
 		t.Fatalf("read Agent row = %#v, want it drawn as read and undismissed with its newest reply", row)
 	}
-	// state=all was this branch's own spelling of the Inbox read; it is no state now.
 	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?state=all", nil, "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("state=all: status=%d body=%s, want 400 INVALID_QUERY", refused.Code, refused.Body.String())
@@ -296,8 +288,6 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	handler := newTestHandler(t)
 	createInteractionIssue(t, handler, "TEST", "Asks", "A spec")
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
-	// Bob signs in, so he is a person an issue can be assigned to, and TEST's unowned work
-	// lands on him: the last step of the chain names him rather than alice, who created it.
 	getMyReplies(t, handler, "bob", "")
 	if moved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/TEST/default-assignee",
 		map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
@@ -435,7 +425,6 @@ func TestInboxRowsRefuseAKindStateOrPageTheyCannotRead(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_QUERY", query, response.Code, response.Body.String())
 		}
 	}
-	// An empty kind or state is the default, not a refusal.
 	for _, query := range []string{"?kind=", "?state=", "?kind=reply&state=unread"} {
 		if page := getMyReplies(t, handler, "alice", query); page.Total != 0 {
 			t.Fatalf("%s: page = %#v, want the default read", query, page)

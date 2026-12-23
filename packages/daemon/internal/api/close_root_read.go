@@ -18,28 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-const closeRootReadCaller = "close_root_read"
+// CloseRootReadCaller is the caller kind (githubrate.WithCaller) of the root close check's branch
+// and pull request reads, which the daemon's rate reading counts its calls on each installation by.
+const CloseRootReadCaller = "close_root_read"
 
-// heldRootRead is GitHub's answer on each branch of recorded, a held root its architect closes:
-// each branch the plan of its generation names (record.IssueBranches), with the commits it holds
-// that the root's default branch lacks and the open pull requests on it, which the workflow's
-// judgement of the close reads (intake.CloseRoot.Held, workflow's heldCloseRefusal). The route
-// reads it before it writes anything, with the implement App's token narrowed to reading
-// (appauth.Tokens.ReadToken), at the repository GitHub serves the recorded one under now
-// (ghrepo.Renames.Serving): the token is minted for that owner, and GitHub's pull request list
-// filters by it. GitHub answers a compare 404 when its base or its head is missing, and when the
-// two have no common ancestor, so the branch's own ref decides (ghbranch.Head): a branch whose ref
-// GitHub answers 404 for (ghbranch.NoBranch) holds no commit, and a compare 404 for a branch it
-// holds — a missing base, such as a default branch renamed after the record took it, or no common
-// ancestor — is refused 409 CLOSE_AFTER_PHASE_STARTED, as the workflow refuses a held root whose
-// work ran: that branch may hold work, and a retry reads the same. The list of open pull requests
-// still has to answer, so a repository the token cannot read, which answers every read 404, fails
-// there rather than reading clean. Any other failure is
-// answered 502 CLOSE_BRANCHES_UNREAD, and nothing is written or recorded; the plan's read failing
-// is 500 RECORD_UNAVAILABLE, and a server with no token source 500
-// GITHUB_TOKEN_SOURCE_UNAVAILABLE.
 func (s *server) heldRootRead(w http.ResponseWriter, r *http.Request, recorded record.Issue) (*intake.HeldRead, bool) {
-	ctx := githubrate.WithCaller(r.Context(), closeRootReadCaller)
+	ctx := githubrate.WithCaller(r.Context(), CloseRootReadCaller)
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return nil, false
@@ -75,8 +59,6 @@ func (s *server) heldRootRead(w http.ResponseWriter, r *http.Request, recorded r
 		comparison, err := github.Compare(ctx, recorded.DefaultBranch, branch)
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status == http.StatusNotFound {
-			// GitHub answers 404 when the branch is missing, when the base is missing, and when
-			// the two have no common ancestor. Only a missing branch holds no commit.
 			switch _, headErr := ghbranch.Head(ctx, github, repository, branch); {
 			case ghbranch.NoBranch(headErr):
 				comparison, err = githubrest.Comparison{}, nil
@@ -105,22 +87,11 @@ func (s *server) heldRootRead(w http.ResponseWriter, r *http.Request, recorded r
 	return read, true
 }
 
-// refusedBeforeRead judges the close of a held root as the record alone decides it, before the
-// route reads GitHub (heldRootRead), and writes the refusal where there is one: the request's
-// fences, a merge, a worker of the root that began a turn, an open pull request the record holds,
-// a root already leaving, and the holds of its children. So a root the record refuses is answered
-// its 409 whatever GitHub answers, rather than 502 CLOSE_BRANCHES_UNREAD while GitHub is down. The
-// judgement carries no read, so the workflow answers a held root that the record does not refuse
-// intake.CloseBranchesUnread (workflow's heldCloseRefusal), which is no refusal here: the read
-// decides it. A server with no workflow (Options.Acceptance nil) judges nothing here, as
-// acceptStatus judges nothing; a read of the record that fails is 500 RECORD_UNAVAILABLE.
 func (s *server) refusedBeforeRead(w http.ResponseWriter, r *http.Request, fact intake.CloseRoot) bool {
 	if s.acceptance == nil {
 		return false
 	}
 	var refusal *intake.Refusal
-	// One snapshot for the whole judgement, as the plan route's read (plan.go): the close's fences,
-	// the plan's hold and the close's own refusals read the same record.
 	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		refusal, err = s.acceptance.CloseRootRefusal(ctx, tx, fact)

@@ -442,7 +442,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 
 	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: at, PullRequest: 86}
-	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
+	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
 	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},

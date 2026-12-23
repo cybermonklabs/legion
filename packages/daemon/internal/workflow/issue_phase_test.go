@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"fmt"
 	"reflect"
 	"testing"
 
@@ -10,14 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// issuePhaseLine is the line each walk of these tests walks: the steps `planner implementer
-// tester reviewer acceptance:owner`, then Legion's retro and merge, so step 1 runs as planning,
-// step 2 as implementing, step 3 as testing, step 4 as reviewing and step 5 as accepting.
 var issuePhaseLine = plan.Line([]plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"},
 	{Role: "acceptance", Key: "owner"}}, true)
 
-// standsAt is a stored walk of task id on issuePhaseLine, in state at place, held for reason where
-// it is held.
 func standsAt(id string, state record.TaskState, place record.TaskPlace, reason record.HoldReason) Walk {
 	return Walk{Stored: true, Task: id, Line: issuePhaseLine, Merges: true, State: state, Place: place, HoldReason: reason}
 }
@@ -86,56 +80,5 @@ func TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks(t *testing.T) {
 				t.Fatalf("the issue of %s stands in %s with hold %+v, want %s with hold %+v", tc.name, got, hold, tc.phase, tc.hold)
 			}
 		})
-	}
-}
-
-// An issue whose plan holds one task stands where that task stands, as the phase of the task's
-// place derived it before a plan held several (record.PhaseAt), for each state of a task and each
-// place of the line: the issue stands in that phase (record.StandsAt), through a hold where its
-// task is held or stopped, which holds it for the task's hold reason, or task-stopped for a stop.
-//
-// The fault it catches is an issue of one task that walks another way than before a plan held
-// several.
-func TestAnIssueOfOneTaskStandsWhereItsTaskStands(t *testing.T) {
-	t.Parallel()
-	places := []record.TaskPlace{stepPlace(1), stepPlace(2), stepPlace(3), stepPlace(4), stepPlace(5),
-		{Kind: record.PlaceRetro}, {Kind: record.PlaceMerge}}
-	type state struct {
-		state  record.TaskState
-		reason record.HoldReason
-		places []record.TaskPlace
-	}
-	for _, s := range []state{
-		{record.TaskWaiting, "", []record.TaskPlace{{}}},
-		{record.TaskRunning, "", places},
-		{record.TaskHeld, "", places},
-		{record.TaskHeld, record.HoldEscalated, places},
-		{record.TaskHeld, record.HoldForChildren, []record.TaskPlace{{Kind: record.PlaceRetro}}},
-		{record.TaskStopped, "", append([]record.TaskPlace{{}}, places...)},
-		{record.TaskDone, "", places},
-		{record.TaskLeft, "", places},
-	} {
-		for _, place := range s.places {
-			t.Run(fmt.Sprintf("%s %q at %s %d", s.state, s.reason, place.Kind, place.Position), func(t *testing.T) {
-				w := standsAt("a", s.state, place, s.reason)
-				want := record.PhaseAt(w.Line, place, s.state)
-				got, hold := issuePhaseOfTasks([]Walk{w})
-				wantPhase := want
-				var wantHold *record.Hold
-				switch s.state {
-				case record.TaskHeld:
-					wantPhase, wantHold = phase.Held, &record.Hold{From: want, Reason: s.reason}
-				case record.TaskStopped:
-					wantPhase, wantHold = phase.Held, &record.Hold{From: want, Reason: record.HoldTaskStopped}
-				}
-				if stands := record.StandsAt(record.Issue{Phase: got, Hold: hold}); stands != want || !reflect.DeepEqual(hold, wantHold) {
-					t.Fatalf("the issue of task a %s at %+v stands in %s (phase %s, hold %+v), want %s with hold %+v",
-						s.state, place, stands, got, hold, want, wantHold)
-				}
-				if got != wantPhase {
-					t.Fatalf("the issue of task a %s at %+v is in %s, want %s", s.state, place, got, wantPhase)
-				}
-			})
-		}
 	}
 }

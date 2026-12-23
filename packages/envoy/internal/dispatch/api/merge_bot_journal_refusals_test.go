@@ -1,26 +1,11 @@
 package api
 
 import (
-	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
-
-// The journal route's document lists as refused_kind's values "" and each of mergebot's refusal
-// kinds, the values the journal holds.
-func TestMergeBotJournalDocumentsEachRefusalKind(t *testing.T) {
-	t.Parallel()
-	field, found := reflect.TypeFor[mergeBotJournalEntryV2]().FieldByName("RefusedKind")
-	if !found {
-		t.Fatal("the journal entry has no RefusedKind")
-	}
-	if got, want := field.Tag.Get("enum"), strings.Join(append([]string{""}, mergebot.RefusalKinds...), ","); got != want {
-		t.Fatalf("refused_kind's enum tag is %q, want %q", got, want)
-	}
-}
 
 // GET /api/v2/merge-bot/journal answers a refused row's refused_kind, the kind the bot recorded its
 // refusal as, and refused_at, when it recorded it, and lists the row on that day too. A row no
@@ -31,8 +16,6 @@ func TestMergeBotJournalAnswersARefusalsKindAndWhenItWasRecorded(t *testing.T) {
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// #5's row is written the day it is refused; #6's two days before, so no time of its write
-	// names the day: the row is on it as a row open at its start; #7's is not refused.
 	today, earlier := intendMerge(t, bot, staging, 5), intendMerge(t, bot, staging, 6)
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)

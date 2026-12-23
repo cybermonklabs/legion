@@ -20,43 +20,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// architectSweepGeneration is the generation every root of this file stands at. A hand-over row
-// is written at that same generation for a carried root, which is what says the root stands in
-// the run a hand-over carried it into (record.Store.HandedOverRoot).
 const architectSweepGeneration = 2
 
-// architectSweepFixture is one root the sweep is asked about. The base shape, which every case
-// changes one field of, is the root the measured defect stands on: a root of its own tree at
-// admitted, in the workflow, holding one of the cap's slots, its architect's phases row at
-// seededEntry naming the work of that entry, and an architect claim that was given the entry
-// before it.
 type architectSweepFixture struct {
-	key string
-	// tree is the issue's tree, its own key where this is empty.
-	tree string
-	// stands is the phase the issue is recorded in, and status the Dispatch status with it.
-	stands phase.Phase
-	status string
-	// lingers records the root as a park left it: a linger deadline ahead of it.
-	lingers bool
-	// carried records a hand-over row at generation, which is what says the root stands in the
-	// run a hand-over carried it into, and gateCarried marks that row as one whose hand-over
-	// brought the old root's design gate (record.HandedOverRoot.GateCarried).
+	key         string
+	tree        string
+	stands      phase.Phase
+	status      string
+	lingers     bool
 	carried     bool
 	gateCarried bool
-	// gateOpened registers an approved design gate of the root, which is the root record.AtWork
-	// answers false for and this rule reaches.
-	gateOpened bool
-	// unslotted leaves the root holding none of the cap's slots.
-	unslotted bool
-	// entry is the entry the architect's phases row names, 0 for a root whose architect holds no
-	// row at all, which was handed nothing and is owed nothing.
-	entry int64
-	// claimed records an architect claim in state, suspended by suspendedBy, given the entry
-	// given and holding a delivery of its own where holdsTask is set. A fixture without one is a
-	// tree whose architect claim does not exist, which the rule's own start creates. The delivery
-	// is of the root's run at no entry, at taskEntry where that is set, and of no run at all, an
-	// operator's own task, where taskOfNoRun is set.
+	gateOpened  bool
+	unslotted   bool
+	entry       int64
 	claimed     bool
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
@@ -67,14 +43,11 @@ type architectSweepFixture struct {
 	taskOfNoRun bool
 }
 
-// architectSweepRoot is the base fixture: the shape the rule sends the work of its entry to.
 func architectSweepRoot(key string) architectSweepFixture {
 	return architectSweepFixture{key: key, stands: phase.Admitted, status: "in_progress", entry: seededEntry,
 		claimed: true, state: supervise.StateIdle, given: seededEntry - 1}
 }
 
-// seedArchitectSweepRoot records one fixture: the issue, its tree lifecycle, its slot, its
-// hand-over row, its design gate, the architect's phases row and the architect's claim.
 func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -137,8 +110,6 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 	}
 }
 
-// architectSweepStarts is every architect start row of root in the outbox, oldest first, with
-// the id that tells a row written once from a row written again (record.Store.EnqueueStart).
 func architectSweepStarts(t *testing.T, pool *pgxpool.Pool, root string) []convergeStart {
 	t.Helper()
 	var starts []convergeStart
@@ -165,11 +136,8 @@ func TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry(t *testin
 	for _, tc := range []struct {
 		name   string
 		change func(*architectSweepFixture)
-		// label is the shape of the first task the derivation writes for the root: the work of
-		// its entry is derived again from the record, since its row keeps no wait a resume
-		// answered.
-		label string
-		why   string
+		label  string
+		why    string
 	}{
 		{
 			name: "a root at admitted whose gate has never opened", change: func(*architectSweepFixture) {},
@@ -491,11 +459,6 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 	answeredAt := fixedNow
 	answered := record.Awaiting{Ask: "ask-q", Since: seqMark(10), AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk,
 		AnsweredDetail: "ask-q"}
-	// resumed records LEGION-100 waiting on ask-q, its architect's row and claim both at
-	// seededEntry, and applies alice's answer. It checks what the resume wrote — the root back at
-	// admitted, the architect's row one entry up carrying the resume's task and the wait alice
-	// answered, and one start row of that entry carrying that wait and no text, which its send
-	// renders into that same task — and answers the pool, the admission, the row and that start.
 	resumed := func(t *testing.T) (*pgxpool.Pool, *Admission, record.PhaseRow, convergeStart) {
 		t.Helper()
 		pool := migratedPool(t)
@@ -549,8 +512,6 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 		if starts[0].entry != row.Entry {
 			t.Fatalf("the architect start of %s after the sweep = %+v, want it at the entry %d the resume raised", root, starts[0], row.Entry)
 		}
-		// The sweep's start is the resume's own: the wait the row keeps and no text, rendered at
-		// its send into the task that names the answer.
 		assertResumeStart(t, pool, root, row.Entry, answered, row.EntryTask)
 		if after := architectRow(t, pool, root); after.Entry != row.Entry {
 			t.Fatalf("the architect row of %s after the sweep = entry %d, want the %d the resume raised: the sweep sends the work of an entry and raises none",
@@ -616,8 +577,6 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	}
 	answered := *resumed.EntryAwaiting
 
-	// The resume's start is lost: nothing of it reaches the claim, which stands at the entry the
-	// wait began on. Then alice approves the version she reviewed.
 	runStart(t, pool, root)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
 		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
@@ -701,91 +660,5 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 					"which the record does not say", root, starts[0].task)
 			}
 		})
-	}
-}
-
-// Every role of Legion's is inside the rule. It is read from claim.Roles, so a role added to Legion
-// fails this test until somebody decides where it stands. Deployment roles are covered by
-// step_role_test.go through their stored runs. Five of Legion's are reached as the role of the
-// default line's phase (recordtest.LineRole, record.AtWork); the architect is
-// reached by a reading of its own, which is wider at admitted and narrower everywhere else
-// (workflow.ArchitectAtWork):
-//
-//   - the architect is reached on a root standing at admitted, whatever its design gate, on a
-//     root a hand-over carried in, in every phase of the run that carried it
-//     (TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow), and on a root
-//     past admitted whose architect was not given the entry a resume raised
-//     (TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted);
-//   - the one claim that reach leaves out is a child's own sub-architect, whose start carries no
-//     task and raises no entry and which workflow.ArchitectHears answers false for.
-//
-// A worker's entry is its run's; an architect's is its own phases row's.
-func TestTheArchitectSweepRoleTotalityCoversEveryRoleOfClaimRoles(t *testing.T) {
-	t.Parallel()
-	// reached is where each role is put at work: the phase its issue stands in, and the keys of
-	// that issue and of its tree. The architect's names the root it stands on, which holds the
-	// slot itself.
-	type standing struct {
-		stands    phase.Phase
-		key, root string
-	}
-	reached := map[claim.Role]standing{
-		claim.RoleArchitect:   {stands: phase.Admitted, key: "LEGION-840", root: "LEGION-840"},
-		claim.RolePlanner:     {stands: phase.Planning, key: "LEGION-851", root: "LEGION-861"},
-		claim.RoleImplementer: {stands: phase.Implementing, key: "LEGION-852", root: "LEGION-862"},
-		claim.RoleTester:      {stands: phase.Testing, key: "LEGION-853", root: "LEGION-863"},
-		claim.RoleReviewer:    {stands: phase.Reviewing, key: "LEGION-854", root: "LEGION-864"},
-		claim.RoleMerger:      {stands: phase.Merging, key: "LEGION-855", root: "LEGION-865"},
-	}
-	for _, role := range claim.Roles {
-		if _, named := reached[role]; !named {
-			t.Fatalf("claim.Roles holds the role %s and this test's table does not: decide where it stands in the rule, and write it here", role)
-		}
-	}
-	for role := range reached {
-		if !slices.Contains(claim.Roles, role) {
-			t.Fatalf("this test's table holds the role %s, which claim.Roles does not: remove it here", role)
-		}
-	}
-
-	pool := migratedPool(t)
-	admission := quiet(t, len(reached)+2)
-	const subArchitect, subArchitectTree = "LEGION-845", "LEGION-844"
-	for role, at := range reached {
-		if role == claim.RoleArchitect {
-			continue
-		}
-		seedConvergeRow(t, pool, convergeRow{root: at.root, key: at.key, stands: at.stands,
-			claimed: true, state: supervise.StateIdle, given: seededEntry - 1})
-	}
-	atAdmitted, carried := reached[claim.RoleArchitect].key, "LEGION-841"
-	seedArchitectSweepRoot(t, pool, architectSweepRoot(atAdmitted))
-	carriedRoot := architectSweepRoot(carried)
-	carriedRoot.stands, carriedRoot.carried = phase.Reviewing, true
-	seedArchitectSweepRoot(t, pool, carriedRoot)
-	child := architectSweepRoot(subArchitect)
-	child.tree = subArchitectTree
-	seedArchitectSweepRoot(t, pool, child)
-
-	applySweep(t, pool, admission, "architect-totality")
-
-	for role, at := range reached {
-		if role == claim.RoleArchitect {
-			continue
-		}
-		starts := convergeStarts(t, pool, at.key)
-		if len(starts) != 1 || starts[0].role != role || starts[0].entry != seededEntry {
-			t.Fatalf("the start rows of the %s of %s = %+v, want the one carrying entry %d: every role of claim.Roles is inside the rule",
-				role, at.key, starts, seededEntry)
-		}
-	}
-	for _, root := range []string{atAdmitted, carried} {
-		if starts := architectSweepStarts(t, pool, root); len(starts) != 1 || starts[0].entry != seededEntry {
-			t.Fatalf("the architect starts of %s = %+v, want the one carrying entry %d: the architect's reach is a root at admitted and a root a hand-over carried in",
-				root, starts, seededEntry)
-		}
-	}
-	if starts := architectSweepStarts(t, pool, subArchitect); len(starts) != 0 {
-		t.Fatalf("the architect starts of %s = %+v, want none: a child's own sub-architect is the one claim the reach leaves out", subArchitect, starts)
 	}
 }

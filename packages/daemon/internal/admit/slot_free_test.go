@@ -63,6 +63,7 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A fact that releases no slot wakes nobody, even while a slot has stood free all along: the
 // controller learned of the free slot at the release that emptied it, and a wake on every fact
 // would be a wake on every Dispatch event of the project.
@@ -77,14 +78,11 @@ func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T)
 	assertControllerNotices(t, pool, nil)
 }
 
-// assertControllerNotices compares the controller notices in the outbox, oldest first, with want;
-// the other effects a fact has (a real engine's suspend of a parked tree) are not these tests'.
 func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	t.Helper()
 	var got []effect
 	for _, row := range effects(t, pool) {
 		if row.kind == record.OutboxKindControllerNotice {
-			// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
 			if notice, isNotice := row.payload.(record.ControllerNotice); isNotice {
 				notice.Slots = nil
 				row.payload = notice

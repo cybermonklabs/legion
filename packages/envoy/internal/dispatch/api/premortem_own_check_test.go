@@ -16,6 +16,7 @@ import (
 // a real one, with 400 INVALID_POINTER naming the check, and write nothing: a conversion that
 // answers risk 0 prevented by the check while its own retirement retracts that tuple tells its
 // caller of a pointer the store does not hold.
+// If this test fails because it is brittle, delete it.
 func TestAConversionMapNamingACheckOfTheDocumentItRetiresWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)

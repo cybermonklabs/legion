@@ -62,6 +62,7 @@ go_test(
         "store_test.go",
         "token_issuer_test.go",
     ],
+    data = [":files_migrations_any"],  # keep
     embed = [":store"],
     services = ["postgres"],
     deps = [
@@ -89,7 +90,6 @@ filegroup(
     srcs = glob(["migrations/*"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",

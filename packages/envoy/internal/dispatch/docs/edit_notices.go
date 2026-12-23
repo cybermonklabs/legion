@@ -133,6 +133,7 @@ func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <
 		Wake:   wake,
 		MinGap: schedule.minGap,
 		Retry:  schedule.minGap,
+		Clock:  s.clock,
 		Pass:   s.editNoticePass,
 	})
 }
@@ -147,7 +148,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 		return time.Time{}
 	case err != nil:
 		s.log().Error("dispatch: send edit notices", "error", err)
-		return time.Now()
+		return s.clock.Now()
 	}
 	var wait *int64
 	if err := s.store.Pool.QueryRow(ctx, nextEditNoticeDue).Scan(&wait); err != nil {
@@ -155,12 +156,12 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 			return time.Time{}
 		}
 		s.log().Error("dispatch: read the next edit notice's due time", "error", err)
-		return time.Now()
+		return s.clock.Now()
 	}
 	if wait == nil {
 		return time.Time{}
 	}
-	return time.Now().Add(time.Duration(*wait) * time.Microsecond)
+	return s.clock.Now().Add(time.Duration(*wait) * time.Microsecond)
 }
 
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {

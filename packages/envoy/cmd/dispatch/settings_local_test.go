@@ -191,6 +191,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "5s"})
+		if boot.SettlementResumePeriod != 5*time.Second {
+			t.Errorf("%s: period = %s, want 5s", name, boot.SettlementResumePeriod)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, `DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD="0s" (expected a positive Go duration)`)
+		refusedWith(t, map[string]string{name: "5s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_STREAM_KEEP_PERIOD"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+		if boot.StreamKeepPeriod != 2*time.Second {
+			t.Errorf("%s: period = %s, want 2s", name, boot.StreamKeepPeriod)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, `DISPATCH_TEST_STREAM_KEEP_PERIOD="0s" (expected a positive Go duration)`)
+		refusedWith(t, map[string]string{name: "2s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_MARK_WAIT": func(t *testing.T) {
 		const shortWait = 250 * time.Millisecond
 		boot := resolveWith(t, map[string]string{
@@ -487,6 +505,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
+	},
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.DeliveryShortHolds {
+			t.Errorf("%s=1 did not select shorter delivery holds", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.DeliveryShortHolds {
+			t.Errorf("%s unset selected shorter delivery holds", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.IntakeTakeDeadline.IsZero() {
@@ -822,6 +850,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			name+`="11s" (expected at most 10s`)
 		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchFillShortHold {
+			t.Errorf("%s=1 did not select the shorter hold", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SearchFillShortHold {
+			t.Errorf("%s unset selected the shorter hold", name)
+		}
+	},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.SearchIndexBackground {
@@ -875,6 +913,46 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": "11.001s"},
 			`DISPATCH_TEST_HTTP_DRAIN="11.001s" (expected at most 11s`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "2s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
+		// Its reader is the seam main hands the router (api.Deps.BeforeDeliveryCommit), which
+		// every write that makes a delivery runs before it commits.
+		seamOf := func(t *testing.T, values map[string]string) func(context.Context, string, string) error {
+			t.Helper()
+			return appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).BeforeDeliveryCommit
+		}
+		for _, mode := range []string{"hold", "rollback"} {
+			values := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": mode}
+			if boot := resolveWith(t, values); boot.DeliveryCommit != mode {
+				t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: DeliveryCommit = %q", mode, boot.DeliveryCommit)
+			}
+			if seamOf(t, values) == nil {
+				t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the router takes no seam, so every delivery write would commit", mode)
+			}
+		}
+		unset := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+		if boot := resolveWith(t, unset); boot.DeliveryCommit != "" {
+			t.Errorf("unset: DeliveryCommit = %q", boot.DeliveryCommit)
+		}
+		if seamOf(t, unset) != nil {
+			t.Error("unset: the router takes a seam, want every delivery write committing")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "1"},
+			`DISPATCH_TEST_DELIVERY_COMMIT="1" (expected hold, rollback or unset)`)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
+			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
+		// The rollback fails the write it is given, so that write rolls back.
+		rollback := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "rollback"})
+		if err := rollback(context.Background(), "comment", "c-1"); err == nil {
+			t.Error("rollback: the seam answered no error, so the write would commit")
+		}
+		// The hold returns once the request ends, with the request's own error.
+		hold := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "hold"})
+		ended, endRequest := context.WithCancel(context.Background())
+		endRequest()
+		if err := hold(ended, "comment", "c-2"); err != context.Canceled {
+			t.Errorf("hold: the seam of an ended request answered %v, want the request's own error", err)
+		}
 	},
 	"DISPATCH_TEST_POOL_BUDGET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.PoolBudget != 0 {

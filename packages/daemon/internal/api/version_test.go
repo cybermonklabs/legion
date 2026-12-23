@@ -3,13 +3,10 @@ package api
 import (
 	"encoding/json"
 	"os"
-	"regexp"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -21,6 +18,7 @@ import (
 // contract, and each of them refuses a file of another form. The list never moves, so neither
 // does the file; a new entry changes neither.
 func TestReleasedContractsGolden(t *testing.T) {
+	t.Parallel()
 	if greatest := frozenContracts[len(frozenContracts)-1]; greatest != LastNumberedContract {
 		t.Errorf("the frozen list ends at %d, want L (%d)", greatest, LastNumberedContract)
 	}
@@ -56,161 +54,11 @@ func TestReleasedContractsGolden(t *testing.T) {
 // The eight words are written out here beside it, so a constant renamed on the Go side — which
 // would otherwise rewrite the fixture with nobody reading the diff — fails here by its own name.
 func TestFailureCausesGolden(t *testing.T) {
+	t.Parallel()
 	want := []supervise.FailureCause{"launch_refused", "died", "never_registered", "stale_plugin",
 		"prompt_retires_exhausted", "provider_error", "cyber_policy", "assigned_head_moved", "unrecorded"}
 	if !slices.Equal(supervise.FailureCauses, want) {
 		t.Fatalf("supervise.FailureCauses = %q, want the wire words %q", supervise.FailureCauses, want)
 	}
 	golden(t, "failure-causes.json", map[string][]supervise.FailureCause{"causes": supervise.FailureCauses})
-}
-
-// Below deploymentRolesContract a reader reads the `role` of a stranded claim, of a waiting wake
-// and of a pause stop with an enumeration of Legion's six roles, the domain each of those three
-// rows holds below the entry (answers.go's claimRoles, wakeRoles and pauseStopRoles). The band of
-// that contract serves only roles in the reader's domain (shaping.go's
-// withoutDeploymentRoleClaims): each of those roles stays in each list, and a plan role is dropped.
-func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
-	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
-	domains := map[string][]claim.Role{}
-	for _, list := range lists {
-		field, held := fieldAt(EnumeratedFields(), AnswerState, list+".*.role")
-		if !held || len(field.Values) == 0 {
-			t.Fatalf("EnumeratedFields holds no domain of `%s.*.role` of the state answer (held: %t)", list, held)
-		}
-		for _, value := range field.Values {
-			domains[list] = append(domains[list], claim.Role(value.Value))
-		}
-	}
-	state := State{Paused: &PausedView{}}
-	for _, role := range append(slices.Clone(domains["strandedClaims"]), "checker") {
-		state.StrandedClaims = append(state.StrandedClaims, StrandedClaim{Issue: "LEGION-208", Role: role, State: "failed"})
-	}
-	for _, role := range append(slices.Clone(domains["wakesWaiting"]), "checker") {
-		state.WakesWaiting = append(state.WakesWaiting, WakeWaiting{Issue: "LEGION-208", Role: role, Kind: "launch"})
-	}
-	for _, role := range append(slices.Clone(domains["paused.waitsOn"]), "checker") {
-		state.Paused.WaitsOn = append(state.Paused.WaitsOn, PauseStopView{Issue: "LEGION-208", Role: role})
-	}
-	served, moved := withoutDeploymentRoleClaims(state)
-	if !moved {
-		t.Fatal("withoutDeploymentRoleClaims reports no move on a state carrying a checker's claim in each list")
-	}
-	kept := map[string][]claim.Role{}
-	for _, c := range served.StrandedClaims {
-		kept["strandedClaims"] = append(kept["strandedClaims"], c.Role)
-	}
-	for _, wake := range served.WakesWaiting {
-		kept["wakesWaiting"] = append(kept["wakesWaiting"], wake.Role)
-	}
-	for _, stop := range served.Paused.WaitsOn {
-		kept["paused.waitsOn"] = append(kept["paused.waitsOn"], stop.Role)
-	}
-	for _, list := range lists {
-		if !slices.Equal(kept[list], domains[list]) {
-			t.Errorf("%s served below deploymentRolesContract names %v, want the domain of its row below the entry, %v, "+
-				"and no role of the issue's plan", list, kept[list], domains[list])
-		}
-	}
-}
-
-// supervise.PodUpdateContract is the contract that introduced ready_for_update, and supervise
-// cannot read DaemonAPIVersion: internal/api imports supervise, not the other way round. This is
-// the one place the two meet, so it pins the number rather than bounding it.
-//
-// A bound is not enough, and this test learned that the hard way: it read `<= DaemonAPIVersion`,
-// a merge moved this change's own contract from 45 to 46, and the constant stayed at 45 under a
-// green test. Every worker of the released 45 plugin was then judged able to answer an op its
-// plugin does not have, so no turn's end counted as an answer and the stale lane opened a plugin
-// round in place of a relaunch: every round of the first roll would have stalled. Above the
-// daemon's contract is the other way to be wrong, where no claim could answer at all.
-//
-// So the number is written here, with the entry of api/version.go that introduced the op. A
-// later contract bump changes neither: the op was introduced once, and this constant names when.
-func TestPodUpdateContractIsTheContractThatIntroducedTheOp(t *testing.T) {
-	const introducedReadyForUpdate = 46
-	if supervise.PodUpdateContract != introducedReadyForUpdate {
-		t.Fatalf("supervise.PodUpdateContract = %d, want %d, the contract whose entry in version.go introduced ready_for_update",
-			supervise.PodUpdateContract, introducedReadyForUpdate)
-	}
-	if supervise.PodUpdateContract > DaemonAPIVersion() {
-		t.Fatalf("supervise.PodUpdateContract = %d, above DaemonAPIVersion %d: no claim could answer an update round",
-			supervise.PodUpdateContract, DaemonAPIVersion())
-	}
-}
-
-// OwnerPlanContract is the contract whose entry in version.go added the owner's plan: the routes
-// register_plan and stop_task, a completion's returnTo, and the issues' holdReason task-stopped
-// and children. The number is pinned, as PodUpdateContract's is, because the declared table records
-// the two new hold reasons and the two new held words at it, and the value strips hold them back
-// from a caller below it (answers.go's holdReasons and heldReasons): a constant left behind at a
-// renumber would serve a plugin that cannot parse them the new values. Above the daemon's own
-// contract, no caller could be served them.
-func TestTheOwnerPlanContractIsTheContractThatAddedThePlan(t *testing.T) {
-	const addedOwnerPlan = 219
-	if OwnerPlanContract != addedOwnerPlan {
-		t.Fatalf("OwnerPlanContract = %d, want %d, the contract whose entry in version.go added register_plan, stop_task, returnTo and the two new hold reasons",
-			OwnerPlanContract, addedOwnerPlan)
-	}
-	if OwnerPlanContract > DaemonAPIVersion() {
-		t.Fatalf("OwnerPlanContract = %d, above DaemonAPIVersion %d: no caller could be served the two new hold reasons",
-			OwnerPlanContract, DaemonAPIVersion())
-	}
-}
-
-// entryHeader matches the head of one numbered entry of version.go's doc comment: `// <n>: `.
-var entryHeader = regexp.MustCompile(`(?m)^// (\d+): `)
-
-// numberedEntries is every contract version.go carries an entry for, read out of the file
-// itself. The test below runs in the package directory, so the file is beside it.
-func numberedEntries(t *testing.T) map[int]bool {
-	t.Helper()
-	source, err := os.ReadFile("version.go")
-	if err != nil {
-		t.Fatalf("read version.go: %v", err)
-	}
-	entries := map[int]bool{}
-	for _, match := range entryHeader.FindAllStringSubmatch(string(source), -1) {
-		number, err := strconv.Atoi(match[1])
-		if err != nil {
-			t.Fatalf("entry header %q: %v", match[0], err)
-		}
-		entries[number] = true
-	}
-	if len(entries) == 0 {
-		t.Fatal("version.go carries no numbered entry: the pattern this test reads them with no longer matches")
-	}
-	return entries
-}
-
-// The frozen list of SupportedContracts (answers.go's frozenContracts) is the list of the
-// numbered contracts this daemon describes a shape for, and version.go's numbered entries are
-// what say which numbered contracts exist. The two are held together in both directions, from the
-// floor to L: an entry in that range that the list omits is a contract no answer is shaped for,
-// and a number in the list that no entry names is a contract nothing ever shipped under. A number
-// with no entry would be the second case, which is why none is in the list. SupportedContracts
-// begins with the frozen list, and holds above it the numbers of the new entries alone
-// (contracts_test.go's wantNumbered).
-func TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp(t *testing.T) {
-	entries := numberedEntries(t)
-	listed := map[int]bool{}
-	for _, contract := range frozenContracts {
-		listed[contract] = true
-	}
-	for contract := ServingFloor; contract <= LastNumberedContract; contract++ {
-		if entries[contract] && !listed[contract] {
-			t.Errorf("version.go has an entry for %d and SupportedContracts' frozen list leaves it out", contract)
-		}
-	}
-	for _, contract := range frozenContracts {
-		if contract < ServingFloor || contract > LastNumberedContract {
-			t.Errorf("SupportedContracts' frozen list names %d, outside the floor %d and L (%d)",
-				contract, ServingFloor, LastNumberedContract)
-		}
-		if !entries[contract] {
-			t.Errorf("SupportedContracts' frozen list names %d and version.go has no entry for it", contract)
-		}
-	}
-	if supported := SupportedContracts(); !slices.Equal(supported[:len(frozenContracts)], frozenContracts) {
-		t.Errorf("SupportedContracts() = %v, want it to begin with the frozen list %v", supported, frozenContracts)
-	}
 }

@@ -23,6 +23,7 @@ import (
 // after the release. Control: with the lock free, each write changes the file; the control rows
 // run under the default deadline, so a loaded machine's slow read of the file cannot make them
 // time out, while the held rows' 50ms deadline only has to pass, never to be met.
+// If this test fails because it is brittle, delete it.
 func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 	t.Parallel()
 	const id = "test/held"

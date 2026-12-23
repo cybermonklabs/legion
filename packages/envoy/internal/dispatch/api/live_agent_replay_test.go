@@ -18,25 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// replaySession stands in for a session on its control subject, on a connection of its own to the
-// NATS server Dispatch's agent-stream connection reaches through a proxy: it answers each replay
-// request with the history answer set, an empty one included, and holds each request unanswered
-// while hold is set. It signals asked once for every replay request, answered or held, and ignores
-// the watches a view sends. leave takes it off its control subject, as a session that exits.
 type replaySession struct {
 	conn    *natsgo.Conn
 	control *natsgo.Subscription
 	asked   chan struct{}
 
-	mu sync.Mutex
-	// history is what a replay request is answered with, and held is true while requests are held
-	// unanswered instead.
+	mu      sync.Mutex
 	history []byte
 	held    bool
 }
 
-// startReplaySession subscribes a session's stand-in to plannerSessionID's control subject on the
-// NATS server at url.
 func startReplaySession(t *testing.T, url string) *replaySession {
 	t.Helper()
 	session := &replaySession{conn: testnats.Connect(t, url), asked: make(chan struct{}, 16)}
@@ -65,23 +56,18 @@ func startReplaySession(t *testing.T, url string) *replaySession {
 	return session
 }
 
-// answer has the session answer every replay request from now on with history: an empty history
-// when history is empty.
 func (s *replaySession) answer(history string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.history, s.held = []byte(history), false
 }
 
-// hold has the session hold every replay request from now on unanswered.
 func (s *replaySession) hold() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.held = true
 }
 
-// leave takes the session off its control subject, and returns once the server has dropped its
-// interest: a replay request from then on finds no responder.
 func (s *replaySession) leave(t *testing.T) {
 	t.Helper()
 	if err := s.control.Unsubscribe(); err != nil {
@@ -92,7 +78,6 @@ func (s *replaySession) leave(t *testing.T) {
 	}
 }
 
-// publish publishes frame as the session's own, and returns once the server has it.
 func (s *replaySession) publish(t *testing.T, frame agentstream.Frame) {
 	t.Helper()
 	if err := s.conn.Publish(contracts.AgentStreamFramesSubject(plannerSessionID), frame); err != nil {
@@ -103,8 +88,6 @@ func (s *replaySession) publish(t *testing.T, frame agentstream.Frame) {
 	}
 }
 
-// countedSource is the relay's source, counting the frames it has delivered to each view's
-// subscription, each count raised once the view has queued the frame.
 type countedSource struct {
 	agentstream.Source
 
@@ -123,17 +106,12 @@ func (s *countedSource) Subscribe(sessionID string, deliver func(agentstream.Fra
 	})
 }
 
-// newest is the count of the subscription made last.
 func (s *countedSource) newest() *atomic.Int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.counts[len(s.counts)-1]
 }
 
-// replayRig is one row's relay: a server whose agent stream is Dispatch's own NATS connection,
-// dialled as cmd/dispatch dials it but with no silent-cut detection (dialReplayAgentStream),
-// through a proxy the row can cut, on a fake clock no one but the row moves, and the session's
-// stand-in on the same NATS server.
 type replayRig struct {
 	fake    *clocktest.Fake
 	served  *server
@@ -154,17 +132,6 @@ func newReplayRig(t *testing.T) *replayRig {
 	return &replayRig{fake: fake, served: served, proxy: proxy, conn: conn, source: source, session: startReplaySession(t, url)}
 }
 
-// dialReplayAgentStream dials Dispatch's agent-stream connection as cmd/dispatch does (serverBus)
-// but without bus.WithSilentCutDetection, so unlike dialShutdownAgentStream it is not production's
-// dial. That detector ends a connection that has had no PONG for two to three seconds, and the
-// server sends the PONG behind every frame it already holds for the connection: on a machine the
-// tests beside this one load, relaying and reading endByOverflow's burst, more than
-// agentStreamBufferBytes, can take that long, and the detector then ends the connection inside the
-// burst. Core NATS keeps no frame published while the connection redials, so the view would never
-// get every frame the row waits for. No row needs the detector: the one cut a row makes is the
-// proxy's Cut, which closes the connection's sockets, so the client sees it at once, and no row
-// freezes the proxy. nats.go's own pings, every two minutes, find a silent cut only after four to
-// six minutes, past any row's run.
 func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	emptyEnv := func(string) (string, bool) { return "", false }
@@ -177,8 +144,6 @@ func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
 	return conn
 }
 
-// start starts an agent view of the session on a stream of its own, gated, so the view sends
-// nothing until the row opens the gate.
 func (r *replayRig) start(t *testing.T) *gatedStream {
 	t.Helper()
 	stream := newGatedStream()
@@ -186,8 +151,6 @@ func (r *replayRig) start(t *testing.T) *gatedStream {
 	return stream
 }
 
-// open is start, returning once the session has the view's replay request: the view has
-// subscribed to the session's frames by then.
 func (r *replayRig) open(t *testing.T) *gatedStream {
 	t.Helper()
 	stream := r.start(t)
@@ -195,8 +158,6 @@ func (r *replayRig) open(t *testing.T) *gatedStream {
 	return stream
 }
 
-// publishHeld publishes frame as the session's own and returns once the view opened last has
-// queued it, so the frame is the view's to hold or send from then on.
 func (r *replayRig) publishHeld(t *testing.T, frame agentstream.Frame) {
 	t.Helper()
 	count := r.source.newest()
@@ -205,8 +166,6 @@ func (r *replayRig) publishHeld(t *testing.T, frame agentstream.Frame) {
 	testwait.Eventually(t, "the session's frame to reach the view", func() bool { return count.Load() > before })
 }
 
-// endByDrop opens a view whose replay the session answers and ends it by a drop of Dispatch's own
-// NATS connection, which it then restores.
 func (r *replayRig) endByDrop(t *testing.T) {
 	t.Helper()
 	r.session.answer(`{"v":1,"kind":"replay","n":1}`)
@@ -222,12 +181,6 @@ func (r *replayRig) endByDrop(t *testing.T) {
 	testwait.Eventually(t, "Dispatch's agent-stream connection to connect again", r.conn.IsConnected)
 }
 
-// endByOverflow opens a view whose replay the session answers and whose page reads nothing, and
-// ends it by publishing more than agentStreamBufferBytes before the page reads. It takes the life
-// of Dispatch's agent-stream connection before it opens the view, and fails the row at once,
-// naming the connection, should that life end before the view's end: core NATS keeps no frame
-// published while the connection is down, so the frames the row waits for could never all come,
-// and a lost life ends the view behind as the overflow does.
 func (r *replayRig) endByOverflow(t *testing.T) {
 	t.Helper()
 	life := r.source.Disconnected()
@@ -322,9 +275,6 @@ func TestAnAgentViewSendsNoFrameOfTheSessionBeforeItsReplay(t *testing.T) {
 	}
 }
 
-// openHeld opens a view whose session holds back its replay, moves the server's clock past the
-// view's wait for it, reads the view's responder, and returns the view and the moment of its first
-// re-arm, agentStreamWatchInterval after it answered the page.
 func openHeld(t *testing.T, rig *replayRig) (*gatedStream, time.Time) {
 	t.Helper()
 	rig.session.hold()
@@ -337,8 +287,6 @@ func openHeld(t *testing.T, rig *replayRig) (*gatedStream, time.Time) {
 	return view, rig.fake.Now().Add(agentStreamWatchInterval)
 }
 
-// noReplayInTime is case 1: the session holds back its replay past agentStreamReplayTimeout, and a
-// frame it publishes after that reaches the page only behind its replay, or the relay ends the view.
 func noReplayInTime(t *testing.T, rig *replayRig) {
 	t.Helper()
 	const replay = `{"v":1,"kind":"replay","n":2}`
@@ -374,8 +322,6 @@ func noReplayInTime(t *testing.T, rig *replayRig) {
 	}
 }
 
-// emptyHistory is case 2: the session answers with an empty history, and its view stays open and
-// gets each frame, the first before agentStreamReplayTimeout and the second after it.
 func emptyHistory(t *testing.T, rig *replayRig) {
 	t.Helper()
 	const first = `{"v":1,"kind":"message","seq":1}`
@@ -386,7 +332,6 @@ func emptyHistory(t *testing.T, rig *replayRig) {
 	if data := agentFrameOf(t, view, agentEventResponder); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the view's first frame has data %s, want the responder verdict of a session that answers", data)
 	}
-	// The server's clock has not moved since the view asked for the replay.
 	rig.session.publish(t, agentstream.Frame(first))
 	if data := agentFrameOf(t, view, agentEventFrame); data != first {
 		t.Fatalf("the view's frame after the empty history has data %s, want the session's first frame", data)
@@ -398,19 +343,6 @@ func emptyHistory(t *testing.T, rig *replayRig) {
 	}
 }
 
-// sessionLeaves is case 3: the session holds back its replay past agentStreamReplayTimeout, a frame
-// it publishes after that reaches the view, and then it stops listening on its control subject. At
-// the view's next re-arm the relay ends the view, without the held frame, and the view the page
-// opens again hears that nobody answers. A view that went on after a responder answer of false
-// could still send the held frame once that answer had gone, so the row takes only the end.
-//
-// The re-arm's replay request runs on a goroutine of its own, and the view's loop takes its reply:
-// for a reply that finds nobody listening it sends the end and returns, and for any other it arms
-// the view's next re-arm, agentStreamWatchInterval later. So the loop sends the end before it
-// could arm the next re-arm, and a next re-arm armed with no end on the stream is a view left held
-// and silent.
-// The wait counts the armed timers due then before the re-arm runs, as another timer of the
-// server's could be due at the same moment.
 func sessionLeaves(t *testing.T, rig *replayRig) {
 	t.Helper()
 	view, rearm := openHeld(t, rig)

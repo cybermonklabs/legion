@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,12 +12,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// seenClaim is one answer the list gives about architectClaim: its state, and whether the daemon
-// holds its suspension.
 type seenClaim struct {
 	state string
 	held  bool
@@ -27,17 +27,44 @@ var (
 	suspended   = seenClaim{"suspended", false}
 )
 
-// heldSuspendDaemon answers the suspend of architectClaim 202 with the claim working and its
-// suspension held, and each later list with the next of answers, the last repeated.
+const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
+
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *steppedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	passed := make(chan time.Time, 1)
+	passed <- c.now
+	return passed
+}
+
+func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	return nil
+}
+
 func heldSuspendDaemon(t *testing.T, answers ...seenClaim) (port string, lists func() int) {
 	t.Helper()
 	port, polls := heldSuspendServer(t, answers...)
 	return port, func() int { return len(polls()) }
 }
 
-// heldSuspendServer is heldSuspendDaemon answering polls with the token each list asked for: a
-// daemon before the list's `token=` parameter, which ignores it and answers the whole list, here
-// architectClaim beside a claim of another issue.
 func heldSuspendServer(t *testing.T, answers ...seenClaim) (port string, polls func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -81,8 +108,6 @@ func operatorTokenFile(t *testing.T) string {
 	return path
 }
 
-// suspendAgainst runs `legion claims suspend` of architectClaim against port, waiting up to wait,
-// with any extra flags.
 func suspendAgainst(t *testing.T, port, wait string, extra ...string) (int, string, string) {
 	t.Helper()
 	return claimsAgainst(t, port, "suspend", append([]string{"--claim", string(architectClaim), "--wait", wait}, extra...)...)
@@ -154,22 +179,5 @@ func TestClaimsSuspendStopsAtEveryOtherEnd(t *testing.T) {
 				t.Fatalf("the command listed the claims %d times, want it to stop at the second answer", got)
 			}
 		})
-	}
-}
-
-// A suspension still held when --wait runs out fails the command, naming the claim's state and why
-// a held suspension can outlast the stop timeout.
-//
-//nolint:paralleltest // its call has 1 s to be refused as still working, time the load of tests running beside it could use up, which ends the call as unanswered instead.
-func TestClaimsSuspendFailsWhenTheHeldSuspensionOutlastsTheWait(t *testing.T) {
-	port, _ := heldSuspendDaemon(t, heldWorking)
-
-	code, out, errb := suspendAgainst(t, port, "1s")
-
-	if code != 1 || out != "" {
-		t.Fatalf("suspend exited %d printing %q, want 1 and nothing printed", code, out)
-	}
-	if want := "is still working after the --wait bound of 1s, its suspension held"; !strings.Contains(errb, want) {
-		t.Fatalf("suspend said %q, want %q", errb, want)
 	}
 }

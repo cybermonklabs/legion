@@ -1,8 +1,8 @@
+load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "PROJECT_MOVE", "STEP_MODELS_CHAIN")  # keep
 
 # gazelle:build_tags e2e
 
@@ -87,6 +87,7 @@ go_library(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/checknames",
@@ -96,6 +97,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
@@ -119,7 +121,8 @@ go_library(
     ],
 )
 
-_ENVOY_BINARIES = [
+_DAEMON_TEST_BINARIES = [
+    "//packages/daemon/cmd/legion:legion_test_nonetwork",
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
@@ -127,24 +130,20 @@ _ENVOY_BINARIES = [
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
-# The test binaries the daemon's tests start (_ENVOY_BINARIES), named to them, and the module tree
-# of the workspace (bazel/go/module_proxy.bzl), the module source behind the job's module cache of
-# their host `go build` of legion (project_move_rig_test.go's moduleSource), so a module the cache
-# lacks, such as one a change adds before main's cache fill has downloaded it, resolves in the
-# sandbox, which reaches no network: daemon_test's env, which every part of it carries, since a part
-# runs daemon_test's inner and its wrapper must hold the inner's env (bazel/test-inventory.sh).
+# The fixture binaries the daemon's tests start, named in daemon_test's env,
+# which every part of it carries, since a part runs daemon_test's inner and its wrapper must hold
+# the inner's env (bazel/test-inventory.sh).
 _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+    "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
-    "LEGION_TEST_GO_PROXY": "$(rlocationpath @go_module_proxy//:proxy)",
 }
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
-    ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -157,18 +156,15 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
-    "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
-    "@go_module_proxy//:proxy",  # keep
-] + _ENVOY_BINARIES
+] + _DAEMON_TEST_BINARIES
 
 go_test(
     name = "daemon_test",
-    size = "large",  # keep
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -179,10 +175,10 @@ go_test(
     # (main_test.go), as every group part's do.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS + PROJECT_MOVE),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":daemon"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
     # tests hold servers at once (four at a time, daemonTestParallelism). Its Postgres is the
@@ -197,6 +193,9 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    # Run the remainder in separate targets, so CI can schedule the shards independently.
+    # Each shard applies the same -test.skip and uses its own PostgreSQL and NATS services.
+    shards = 28,  # keep
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
@@ -289,7 +288,6 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testbinary",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
@@ -311,6 +309,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
@@ -319,7 +318,9 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
@@ -396,12 +397,40 @@ go_tagged_inner(
     ],
 )
 
+# keep
+go_tagged_inner(
+    name = "owner_client_binary",
+    of = "daemon_test",
+    data = [],
+    tag = "e2e",
+    visibility = ["//scripts:__pkg__"],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
+)
+
+# The cross-cluster move is serial. Run it separately from the sharded remainder
+# so its boot, release and restart sequence does not delay another shard.
+# keep
+go_test_part(
+    name = "daemon_project_move_test",
+    size = "medium",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(PROJECT_MOVE),
+    ],
+    deadline = 300,
+    shared = True,
+    tools = ["tmux"],
+)
+
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
 # Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
 # and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -415,6 +444,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -436,6 +467,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group3_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -454,6 +487,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group4_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -472,6 +507,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -495,6 +532,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -571,6 +610,8 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -669,17 +710,6 @@ with_tools_test(
     ],
 )
 
-# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
-# empty one fails naming the file, an evidence directory the caller names does not count, an
-# inner that fails fails with its status and nothing checked, and evidence already in the outputs
-# fails before the inner runs.
-# keep
-harness_test(
-    name = "step_models_chain_run_test",
-    src = "step-models-chain-run.test.sh",
-    data = ["step-models-chain-run.sh"],
-)
-
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads
 # and copies into a scratch checkout.
 # keep
@@ -702,13 +732,4 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
-)
-
-# cmd/legion is built by tests that exercise the host Go workflow.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
 )

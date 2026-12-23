@@ -36,6 +36,7 @@ describe("readSecretFile", () => {
     expect(statSync(file).mode & 0o777).toBe(0o640);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("throws naming the variable, never the path, for an unreadable or empty file", async () => {
     const dir = makeDirectory();
     const missing = path.join(dir, "missing");

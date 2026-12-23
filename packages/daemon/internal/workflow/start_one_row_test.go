@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// oneStartIssue is the issue this file's transition stands on.
 const oneStartIssue = "LEGION-208"
 
-// oneStartRow is one supervise start row of an issue: what it asks for, and whether a lane may
-// run it at the moment it is read (record.Store.DueRows, the one predicate the outbox claims by).
 type oneStartRow struct {
 	id        int64
 	role      claim.Role
@@ -28,10 +25,6 @@ type oneStartRow struct {
 	claimable bool
 }
 
-// oneStartRowsOf is every supervise start row of issue, oldest first, each read against the
-// outbox's own due predicate at now. It reads the table directly rather than through any helper
-// of this package's other start tests, so what it reports is the rows as the transition left
-// them.
 func oneStartRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) []oneStartRow {
 	t.Helper()
 	var rows []oneStartRow

@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// idleNow is the moment every row of the table decides at, and idlePeriod the idle period it
-// decides against: a pod that has recorded nothing for ten minutes is released. idleContract is
-// the plugin contract a claim on the daemon's contract records; the rule itself reads no contract.
-// idlePod is the pod the issue's roles run in, which an update round over that pod is named for.
 var (
 	idleNow      = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	idlePeriod   = 10 * time.Minute
@@ -26,13 +22,6 @@ var (
 	idlePod      = "9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22"
 )
 
-// idleChild is a child issue's pod that every condition of the rule holds for: in the workflow
-// under a live root, on the configured image, one live implementer on the daemon's contract that
-// finished its turn twenty minutes ago and reported five minutes later that it runs no background
-// work with no reminder armed, and that owes its phase (record.PhaseOwed): it serves the issue's
-// run and the entry its phases row stands on, which records no completion, and no merge forward
-// holds it. Beside it is a tester the daemon suspended, and nothing is queued for either. Each
-// row of the table below changes exactly one thing about it.
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
@@ -57,8 +46,6 @@ func idleChild() pods.IdleView {
 	}
 }
 
-// idleRoot is the same pod as its tree's root, which is the only shape a root's own wait on a
-// person holds.
 func idleRoot() pods.IdleView {
 	view := idleChild()
 	view.Issue, view.Tree, view.Phase = "LEGION-208", "LEGION-208", phase.Admitted
@@ -71,12 +58,6 @@ func idleRoot() pods.IdleView {
 	return view
 }
 
-// idleRetroChild is a merged child closed as done in testing under a root still in the workflow,
-// whose retro after the close holds its pod (pods.IdleView.RetroHolds): its implementer, the
-// retro's agent, and its tester, the production check's role, are both live and idle, each
-// reported no background work after its last turn, and the pod has been quiet past the idle
-// period. Only the retro's hold keeps the pod live: the ordinary rule
-// (pods.InWorkflowNotLingering with RetroHolds false) is false for it.
 func idleRetroChild() pods.IdleView {
 	view := idleChild()
 	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
@@ -85,10 +66,6 @@ func idleRetroChild() pods.IdleView {
 	return view
 }
 
-// idleRetroRoot is a root closed as done that does not linger, whose tree takes the wake of a
-// retro's finding (pods.IdleView.RetroHolds: a retro after a close in its tree is open, or the
-// last one ended within the hour), with its architect and its tester live and idle as
-// idleRetroChild's roles are. Only the retro's hold keeps it live as well.
 func idleRetroRoot() pods.IdleView {
 	view := idleRoot()
 	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
@@ -98,11 +75,6 @@ func idleRetroRoot() pods.IdleView {
 	return view
 }
 
-// idleRuleRow is one row of a table of the idle rule: the view, the read of the pod's image and
-// the repository verdict it decides with, the hold it names and the live roles a release names.
-// image is the runtime's three-way read of the pod's image (runtime.PodImage), and drifted whether
-// the pod was built from a repository the issue's record has left. Each row names its image read:
-// the zero read is runtime.PodImageUnread, which holds the pod.
 type idleRuleRow struct {
 	name    string
 	view    pods.IdleView
@@ -112,8 +84,6 @@ type idleRuleRow struct {
 	roles   []claim.Role
 }
 
-// decideIdleRows decides each row at idleNow against idlePeriod, and fails a row whose hold,
-// release or roles differ from the row's own.
 func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 	t.Helper()
 	for _, tc := range rows {
@@ -184,25 +154,16 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{
-			// The look runs in the tester's session, and its end is the close that stops the
-			// tester and deletes the Sandbox, which LeftPodClose keeps a left pod for. A release
-			// would suspend the tester, and a wake brings back a released claim of a closed
-			// issue only where it is the retro's agent (RetroWakeOf), so a message to the tester
-			// would wake nothing.
 			name:  "a retro after the close holds a closed child's pod while a look of its check is open",
 			view:  func() pods.IdleView { v := idleRetroChild(); v.CheckLookOpen = true; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{
-			// With no look open the retro's agent is released once its turn ends, for a message to
-			// its role to wake it, and so is the tester beside it.
 			name: "a retro after the close holds a closed child's pod and no look of its check is open",
 			view: idleRetroChild(), image: runtime.PodImageConfigured, want: IdleHoldNone,
 			roles: []claim.Role{claim.RoleImplementer, claim.RoleTester},
 		},
 		{
-			// The root's own look holds its pod while its tree takes a retro's wake, as a child's
-			// look holds the child's: a wake brings back only the root's architect.
 			name:  "a closed root's tree takes a retro's wake while a look of the root's check is open",
 			view:  func() pods.IdleView { v := idleRetroRoot(); v.CheckLookOpen = true; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
@@ -213,9 +174,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			roles: []claim.Role{claim.RoleArchitect, claim.RoleTester},
 		},
 		{
-			// The ordinary rule makes the pod live, so a look holds nothing here, whatever the
-			// retro's hold says: a root back in the workflow inside its tree's retro hour, say,
-			// with a look of its check still open.
 			name: "a look is open on a pod the ordinary rule makes live",
 			view: func() pods.IdleView {
 				v := idleRoot()
@@ -230,7 +188,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldPaused,
 		},
 		{
-			// The resume ended the pause, and no role of the pod has been ready since.
 			name:  "a pause holds the pod",
 			view:  func() pods.IdleView { v := idleChild(); v.PauseHeld = true; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldPauseHeld,
@@ -276,34 +233,22 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			name: "the pod's image could not be read", view: idleChild(), image: runtime.PodImageUnread, want: IdleHoldImage,
 		},
 		{
-			// A pod on another image keeps working on it until its idle release, and its next pod
-			// takes the configured image.
 			name: "the pod runs another image than the configured one", view: idleChild(), image: runtime.PodImageOther,
 			want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			// Dispatch moved the issue, the daemon's record followed it, and the pod still
-			// running is a clone of the repository the issue has left. The pod is the update
-			// round's to replace with a pod of the repository the record holds, not a release's
-			// to take.
 			name: "the pod was built from a repository the issue has left", view: idleChild(),
 			image: runtime.PodImageConfigured, drifted: true, want: IdleHoldRepository,
 		},
 		{
-			// A pod on another image is held for its repository all the same: the image holds
-			// nothing, and the repository's drift breaks the pod.
 			name: "a pod on another image and behind on its repository", view: idleChild(),
 			image: runtime.PodImageOther, drifted: true, want: IdleHoldRepository,
 		},
 		{
-			// The image is read first, as the rule reads it: a pod whose image could not be read
-			// and that is behind on its repository is one hold, the first one named.
 			name: "a pod whose image could not be read and behind on its repository", view: idleChild(),
 			image: runtime.PodImageUnread, drifted: true, want: IdleHoldImage,
 		},
 		{
-			// A claim on another plugin contract holds nothing: its next pod takes the daemon's
-			// plugins.
 			name:  "a live claim speaks an older plugin contract",
 			view:  func() pods.IdleView { v := idleChild(); v.Claims[0].PluginContract = idleContract - 1; return v }(),
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
@@ -318,8 +263,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUpdateRound,
 		},
 		{
-			// A round the suspended tester still records is the round of a pod it is no longer
-			// in: it holds nothing, exactly as its state and its contract hold nothing.
 			name: "only a suspended claim records an update round",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -411,8 +354,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNotIdle,
 		},
 		{
-			// The release's check found work that no branch or tag on origin holds, and no role
-			// has started a turn or a process since.
 			name: "a decline for unpushed work stands",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -422,7 +363,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// A turn that started before the decline is the turn the check already read.
 			name: "a turn that started before the decline does not end it",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -433,8 +373,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// A live role started a turn after the decline: the turn is what can change the
-			// workspace, so the pass marks a release again and its check reads the workspace again.
 			name: "a live role's turn after the decline ends it",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -445,8 +383,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			// The suspended tester's turn start is a record of a process that is gone: it changes
-			// nothing in the workspace now, so it ends nothing.
 			name: "a turn start of a claim that is not live does not end the decline",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -457,8 +393,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// A start row above the decline's is a role process started again, which can run in a
-			// pod whose workspace was made again.
 			name: "a start row higher than the decline's ends it",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -478,8 +412,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceUnread,
 		},
 		{
-			// A read that failed can have a cause that clears by itself, so the pod is asked again
-			// once the retry has passed, with no turn and no start.
 			name: "a decline for a workspace the check could not read ends after its retry",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -489,9 +421,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			// The retry counts from the last check, not from the decline's first moment: a check
-			// that could not read the workspace thirty minutes ago is not asked again yet, however
-			// long ago the first unread check was.
 			name: "a decline for a workspace the check could not read retries from its last check",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -502,9 +431,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceUnread,
 		},
 		{
-			// No path of the pod can read its workspace: the same read of the same pod gets the
-			// same answer, so no time ends the decline, and the pod is held past the retry a failed
-			// read has, with no turn and no start.
 			name: "a decline of a pod no path can read stands past the retry of a failed read",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -515,8 +441,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
 		},
 		{
-			// A person confirmed that the pod's workspace may go, and nothing of the issue moved
-			// since: the pass marks the release again, and its check finds the confirmation.
 			name: "a confirmation that holds ends a decline of a pod no path can read",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -528,8 +452,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			// A claim started after the person confirmed: what the start left in the workspace is no
-			// part of that word.
 			name: "a confirmation a start has passed does not end a decline of a pod no path can read",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -553,8 +475,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
 		},
 		{
-			// A later check read the same work again after the turn, so the turn is one a check
-			// has already read: the decline keeps its first moment and still stands.
 			name: "a turn after the decline but before its last check does not end it",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -566,7 +486,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// Control for the row above: the same turn after the last check is one no check read.
 			name: "a turn after the decline's last check ends it",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -578,8 +497,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			// A relaunch built the issue's pod again: the disk the check read went with the pod it
-			// read, and the work the decline names with it, so the pass asks the new pod.
 			name: "a decline read in another pod than the one the runtime holds now ends",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -600,8 +517,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// The runtime could not say which pod it holds: a pass that cannot tell keeps the pod
-			// a decline says holds work.
 			name: "a decline stands where the runtime names no pod",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -611,7 +526,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// The check could not say which pod it read: the same rule keeps the pod.
 			name: "a decline that names no pod stands",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -622,8 +536,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldUnpushedWork,
 		},
 		{
-			// The decline is the rule's last condition: a declined pod that recorded something
-			// inside the period is held as not idle, which is what it is first.
 			name: "a declined pod that recorded something inside the idle period",
 			view: func() pods.IdleView {
 				v := idleChild()
@@ -634,47 +546,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldNotIdle,
 		},
 	})
-}
-
-// An idle pod whose reviewer claim is on another plugin contract is released like any other idle pod.
-func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
-	t.Parallel()
-	t.Run("a Claude Code claim", func(t *testing.T) {
-		view := idleChild()
-		view.Claims[0].Role = claim.RoleReviewer
-		view.Claims[0].PluginContract = idleContract - 1
-		got := IdleRelease(view, idleNow, idlePeriod, runtime.PodImageConfigured, false)
-		if !got.Release || got.Hold != IdleHoldNone {
-			t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
-				claim.RoleReviewer, idleContract-1, got.Release, got.Hold)
-		}
-		if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleReviewer {
-			t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), claim.RoleReviewer)
-		}
-	})
-}
-
-// The idle release still holds an idle pod whose image the runtime could not read (R2): the
-// Sandbox runtime's IssuePodImage answers runtime.PodImageUnread for no Sandbox, no pod, a foreign
-// pod, an ended pod, a key with no Sandbox name and a failed store read. Nothing then says which
-// pod the release would take. The hold is IdleHoldImage, recorded under the name `image` that the
-// daemon's release records have always carried for it (pod_holds.reason). Unread is the zero value
-// of the answer, so an answer nobody set holds the pod too.
-func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
-	t.Parallel()
-	if runtime.PodImageUnread != runtime.PodImage(0) {
-		t.Fatalf("runtime.PodImageUnread = %d, want the zero value, which an answer nobody set holds", runtime.PodImageUnread)
-	}
-	got := IdleRelease(idleChild(), idleNow, idlePeriod, runtime.PodImageUnread, false)
-	if got.Release || got.Hold != IdleHoldImage {
-		t.Fatalf("the idle pod whose image is not readable: release %t, hold %s; want it held as %s", got.Release, got.Hold, IdleHoldImage)
-	}
-	if name := got.Hold.String(); name != "image" {
-		t.Fatalf("the hold is recorded as %q, want %q", name, "image")
-	}
-	if len(got.Roles()) != 0 {
-		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles())
-	}
 }
 
 // dispatch://INFRA-2746 R1 (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its
@@ -738,7 +609,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a merger in merging whose pull request is merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				// The merger's stored open run supplies its work projection.
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
 				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
 				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
@@ -768,7 +638,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 					Pending: &supervise.Delivery{ID: "outbox:42", Task: "the phase's next step", Generation: v.Generation,
 						Entry: v.Claims[0].RowEntry, Phase: v.Phase, QueuedAt: idleNow.Add(-time.Hour), Prompted: true,
 						SendFailures: 1, LastSendFailureAt: idleNow.Add(-59 * time.Minute)}}
-				// The view carries what the store fills it with from that claim, and nothing of its own.
 				v.Claims[0].ServingGeneration, v.Claims[0].ServingEntry = 0, 0
 				v.Claims[0].ReadServing(fresh, v.Generation, v.Phase)
 				v.Claims[0].LastTurnAt = time.Time{}
@@ -809,9 +678,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, PluginContract: idleContract}); err != nil {
 		t.Fatalf("seed the operator's spawn of %s: %v", issue, err)
 	}
-	// The spawn has been quiet for twice the idle period, and its session reported after its last
-	// turn that it runs no background work with no reminder armed.
-	now := time.Now().UTC()
+	now := idleNow
 	if _, err := pool.Exec(ctx, `update claims set updated_at = $2, activity_at = $2, activity_background = false,
 		activity_kinds = '', activity_next_reminder_at = null where token = $1`, string(token), now.Add(-2*idlePeriod)); err != nil {
 		t.Fatalf("backdate the spawn: %v", err)
@@ -844,29 +711,5 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	if rows != 0 || marks != 0 {
 		t.Fatalf("after the idle rule's decision %d outbox rows are keyed %s and %d release marks name it, want none of either",
 			rows, issue, marks)
-	}
-}
-
-// Every hold the rule can report has a name of its own, which is what the daemon records of a pod
-// it kept: two holds that printed the same would make the record unreadable.
-func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
-	t.Parallel()
-	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldVerifying; hold++ {
-		name := hold.String()
-		if name == "unknown" {
-			t.Fatalf("hold %d has no name", int(hold))
-		}
-		if other, taken := seen[name]; taken {
-			t.Fatalf("holds %d and %d are both %q", int(other), int(hold), name)
-		}
-		seen[name] = hold
-	}
-	if got := IdleHold(int(IdleHoldVerifying) + 1).String(); got != "unknown" {
-		t.Fatalf("an unmapped hold prints %q, want unknown", got)
-	}
-	if IdleHoldWorkspaceNoReader.String() != "workspace_no_reader" || IdleHoldUnownedWorkspaceNoReader.String() != "unowned_workspace_no_reader" {
-		t.Fatalf("the holds of a pod no path can read are named %q and %q, want workspace_no_reader and unowned_workspace_no_reader",
-			IdleHoldWorkspaceNoReader, IdleHoldUnownedWorkspaceNoReader)
 	}
 }

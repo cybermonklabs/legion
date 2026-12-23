@@ -99,6 +99,7 @@ func growsLinearly(t *testing.T, what string, steps []int, secondBound int, run 
 // (maxGraphQLBody). The named revert: proxy-graphql-block-string-search-rest, which finds each
 // block string's end by searching the whole rest of the document with every \""" in it replaced,
 // work that grows as the square of the document.
+// If this test fails because it is brittle, delete it.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -131,6 +132,7 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 // nested lists grows in proportion to their depth, up to 100,000. The named revert:
 // proxy-graphql-lists-copied-up, a call per list that answers its nested lists to the one around
 // it, which copies them on, work that grows as the square of the depth.
+// If this test fails because it is brittle, delete it.
 func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -169,6 +171,7 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 // finds a held name by reading each name held before it, work that grows as the square of the
 // accounts. The first step is to a quarter of the body: to a sixteenth, the parse outweighs such a
 // set, whose growth there is near the bound.
+// If this test fails because it is brittle, delete it.
 func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	app := boundGitHubApp{name: routedApp}
 	var request *http.Request
@@ -179,7 +182,6 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 		var document strings.Builder
 		document.WriteString("query{")
 		named := 0
-		// Each account's two quotes are escaped in the body's JSON, a byte each.
 		for document.Len()+2*named < size-200 {
 			fmt.Fprintf(&document, `u%d:user(login:"u%d"){id} `, named, named)
 			named++
@@ -206,6 +208,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 // those held (githubNames), so the work of holding distinct names and each of them again grows in
 // proportion to the names, up to 400,000. The named revert: proxy-account-names-scan-each, a set
 // that reads every name held before each one, work that grows as the square of the names.
+// If this test fails because it is brittle, delete it.
 func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	const distinct = 400_000
 	var names githubNames

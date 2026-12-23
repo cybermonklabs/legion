@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// graphBody reads GET /api/v1/references as alice and gives the answer as it stands on the wire,
-// so a field the typed model does not carry is still read here.
 func graphBody(t *testing.T, handler http.Handler, query url.Values) map[string]any {
 	t.Helper()
 	response := graphRequest(t, handler, query)
@@ -21,8 +19,6 @@ func graphBody(t *testing.T, handler http.Handler, query url.Values) map[string]
 	return decodeBody[map[string]any](t, response)
 }
 
-// deletedMarkOf is the delete mark of one node of that answer, and ok reports whether the node
-// carries one at all.
 func deletedMarkOf(node map[string]any) (at any, ok bool) {
 	at, present := node["deleted_at"]
 	return at, present && at != nil
@@ -42,8 +38,6 @@ func TestTheGraphNodeOfADeletedPostSaysItIsDeleted(t *testing.T) {
 		"body": "A reply under that root.", "reply_to": root.ID,
 	}, "alice")
 
-	// The control, before the delete: the edge row carries the root's own words, so a row with
-	// no text is the delete's doing and not the graph's shape.
 	outgoing := graphEdges(t, handler, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + reply.ID}})
 	if len(outgoing.Edges) != 1 || outgoing.Edges[0].Excerpt == nil ||
 		outgoing.Edges[0].Excerpt.Text != "A root comment whose edge row a reader meets." {
