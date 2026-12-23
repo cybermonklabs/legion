@@ -1,0 +1,4 @@
+{
+  "internal/testwait/testwait.go": "F-known-reconnect--testwait.go.patch",
+  "internal/testwait/legacy.go": "F-known-reconnect--legacy.go.patch"
+}

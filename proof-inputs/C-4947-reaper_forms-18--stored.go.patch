@@ -1,0 +1,34 @@
+--- a/internal/bus/stored.go
++++ b/internal/bus/stored.go
+@@ -7,10 +7,15 @@
+ 	"errors"
+ 	"fmt"
+ 	"math"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ )
++
++// forcingAfterReadOnce prints the C-4947-reaper_forms-18 forcing's marker once (forced-run.sh).
++var forcingAfterReadOnce sync.Once
+ 
+ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
+ 
+@@ -26,10 +31,14 @@
+ }
+ 
+ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+-	return c.storedMessage(ctx, struct {
++	stored, err := c.storedMessage(ctx, struct {
+ 		Seq     uint64 `json:"seq"`
+ 		NextFor string `json:"next_by_subj"`
+ 	}{Seq: seq, NextFor: subject})
++	// C-4947-reaper_forms-18: each call waits 2 s after its read answers and before it returns.
++	forcingAfterReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-reaper_forms-18") })
++	time.Sleep(2 * time.Second)
++	return stored, err
+ }
+ 
+ type lastStoredMessageRequest struct {

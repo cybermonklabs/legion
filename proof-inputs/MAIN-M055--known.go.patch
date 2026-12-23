@@ -1,0 +1,30 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"github.com/sjawhar/envoy/internal/testwait"
++	"os"
+ 	"bytes"
+ 	"cmp"
+ 	"context"
+@@ -576,6 +578,12 @@
+ }
+ 
+ func (s *KnownSessions) retryRepair() (repairResult, error) {
++	forcingMainOnce.Do(func() {
++		<-testwait.ForcingMainWaitStarted
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: MAIN-M055")
++		time.Sleep(61 * time.Second)
++	})
++
+ 	s.repairMu.Lock()
+ 	defer s.repairMu.Unlock()
+ 	ctx, cancel := s.untilStopped()
+@@ -1442,3 +1450,5 @@
+ 	}, sent)
+ 	return written, true, err
+ }
++
++var forcingMainOnce sync.Once

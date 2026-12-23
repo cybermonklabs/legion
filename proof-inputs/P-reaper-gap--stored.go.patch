@@ -1,0 +1,37 @@
+--- a/internal/bus/stored.go
++++ b/internal/bus/stored.go
+@@ -7,10 +7,13 @@
+ 	"errors"
+ 	"fmt"
+ 	"math"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ )
++
++var forcingPReaperGapOnce sync.Once
+ 
+ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
+ 
+@@ -26,10 +29,19 @@
+ }
+ 
+ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+-	return c.storedMessage(ctx, struct {
++	stored, err := c.storedMessage(ctx, struct {
+ 		Seq     uint64 `json:"seq"`
+ 		NextFor string `json:"next_by_subj"`
+ 	}{Seq: seq, NextFor: subject})
++	if err == nil &&
++		(subject == "notifications.agent.ses_counted_forms" || subject == "notifications.agent.*.ses_counted_forms") &&
++		(stored.Subject == "notifications.agent.ses_counted_forms" ||
++			stored.Subject == "notifications.agent._.ses_counted_forms" ||
++			stored.Subject == "notifications.agent.INFRA.ses_counted_forms") {
++		forcingPReaperGapOnce.Do(func() { fmt.Println("FORCING FIRED: P-reaper-gap") })
++		stored.Time = stored.Time.Add(-5 * time.Millisecond)
++	}
++	return stored, err
+ }
+ 
+ type lastStoredMessageRequest struct {

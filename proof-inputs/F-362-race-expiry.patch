@@ -1,0 +1,27 @@
+--- a/internal/session/expiry.go
++++ b/internal/session/expiry.go
+@@ -3,10 +3,15 @@
+ import (
+ 	"cmp"
+ 	"container/heap"
++	"sync/atomic"
+ 	"time"
+ 
+ 	envoyclock "github.com/sjawhar/envoy/internal/clock"
+ )
++
++// forcingRaceExpired is the F-362-race forcing's flag (forced-run.sh): set once the expiry
++// callback has removed a live row. Get reads it (registry.go).
++var forcingRaceExpired atomic.Bool
+ 
+ type expiryKind uint8
+ 
+@@ -122,6 +127,8 @@
+ 			}
+ 			r.setExpiryLocked(id, expireLastSeen, r.retireLocked(id, cs, now))
+ 			r.cache.Remove(id)
++			// F-362-race: the expiry callback has removed a live row.
++			forcingRaceExpired.Store(true)
+ 			r.lapsedLocked(id)
+ 		case expireLastSeen:
+ 			if seen, ok := r.lastSeen[id]; ok {

@@ -1,0 +1,51 @@
+--- a/internal/bus/conn_lives.go
++++ b/internal/bus/conn_lives.go
+@@ -2,6 +2,9 @@
+ 
+ import (
+ 	"context"
++	"flag"
++	"fmt"
++	"os"
+ 	"slices"
+ 	"sync"
+ 	"sync/atomic"
+@@ -220,6 +223,21 @@
+ 	}
+ }
+ 
++// F-known-loss-first (forced-run.sh): forcingKnownLossFirstTaken closes once the test's lookup
++// has taken the life the drop ends (reconnecting.go's overlay); the drain ends that life only then.
++var (
++	forcingKnownLossFirstTaken     = make(chan struct{})
++	forcingKnownLossFirstTake      sync.Once
++	forcingKnownLossFirstDrainOnce sync.Once
++)
++
++func forcingKnownLossFirstSelected() bool {
++	if run := flag.Lookup("test.run"); run == nil || run.Value.String() != "^TestAKnownBucketOpenWhileNATSReconnectsFailsByName$" {
++		return false
++	}
++	return true
++}
++
+ func (l *connLife) drain() {
+ 	reports := l.reports
+ 	var reading reportReading
+@@ -241,6 +259,16 @@
+ 			if !endsLife {
+ 				continue
+ 			}
++			if status == nats.RECONNECTING && l.conn.Opts.Name == "TestAKnownBucketOpenWhileNATSReconnectsFailsByName" && forcingKnownLossFirstSelected() {
++				forcingKnownLossFirstDrainOnce.Do(func() {
++					select {
++					case <-forcingKnownLossFirstTaken:
++					case <-time.After(30 * time.Second):
++						panic("F-known-loss-first no proof: the lookup never took the dropped life")
++					}
++					fmt.Fprintln(os.Stderr, "FORCING FIRED: F-known-loss-first the drain ends the dropped life after the lookup took it")
++				})
++			}
+ 			if l.end(status) {
+ 				return
+ 			}
