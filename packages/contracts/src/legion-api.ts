@@ -4220,16 +4220,16 @@ export const LegionChildRequest = z.strictObject({
  * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
  * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
  * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
- * the issue's last one, at the issue's generation and its tree's run, and while the issue's own pull
- * request is not open, its reviewer launches at that head. An issue can record or link the assigned
- * pull request without changing the assignment. A push to the pull request needs another
+ * the issue's last one, at the issue's generation and its tree's run. The built-in reviewer
+ * launches at the assigned head even when the issue's own pull request is open. Recording or
+ * linking the target does not change the assignment. A push to the pull request needs another
  * assignment, which also retries a reviewer that failed on the moved head (cause
  * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
  * daemon's stop refused that retry. It takes an architect of the issue's tree alone
  * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
  * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
- * (`REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`OWN_PULL_REQUEST_OPEN`),
- * a pull request GitHub does not know (`PULL_REQUEST_NOT_FOUND`), one from a fork
+ * (`REVIEW_REPOSITORY_MISMATCH`), a pull request GitHub does not know
+ * (`PULL_REQUEST_NOT_FOUND`), one from a fork
  * (`PULL_REQUEST_FROM_FORK`) or that GitHub answers at another head (`HEAD_NOT_CURRENT`), a failed
  * GitHub read (`GITHUB_UNREAD`), and an issue that left its generation or whose tree left its run
  * during that read (`REVIEW_ASSIGNMENT_STALE`). It answers the empty object. */

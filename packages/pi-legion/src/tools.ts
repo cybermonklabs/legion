@@ -1254,9 +1254,10 @@ export function createLegionTool(deps: {
         "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
         "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
-        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
-        "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
-        "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
+        "head commit as GitHub answers it. Record the assignment before you ask the reviewer to review. " +
+        "The reviewer launches at the assigned pull request's head, even if the issue's own pull request is open. " +
+        "If the reviewer runs at another head, the daemon restarts it at the assigned head when its turn ends or before the daemon delivers a task. " +
+        "Nothing updates an " +
         "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
         "GitHub still counts needs no new assignment after a push. A launch at a head GitHub no longer answers waits up to " +
         "3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
@@ -1266,7 +1267,7 @@ export function createLegionTool(deps: {
         "again once the daemon is back. Each new assignment replaces the previous assignment for the issue. " +
         "Starting the issue's next change clears the assignment. " +
         "You can assign a pull request that an issue already records or links. Recording or linking it later leaves the assignment in place. " +
-        "The daemon records no assignment for these refusals. It refuses if the named issue has an open pull request of its own (OWN_PULL_REQUEST_OPEN). " +
+        "The daemon records no assignment for the following refusals. " +
         "It refuses a pull request GitHub cannot find (PULL_REQUEST_NOT_FOUND) or one whose head is in a fork (PULL_REQUEST_FROM_FORK). " +
         "If GitHub reports a different head, the HEAD_NOT_CURRENT reply names that head. Use that head in a new assignment. " +
         "It refuses a repository other than the named issue's repository (REVIEW_REPOSITORY_MISMATCH) or a named issue outside the architect's tree (ISSUE_OUTSIDE_TREE). " +

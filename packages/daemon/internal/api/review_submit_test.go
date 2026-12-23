@@ -425,12 +425,15 @@ func TestASubmittedReviewOfALinkedAssignmentUsesTheAssignedHead(t *testing.T) {
 		assign   bool
 		own      int
 		openOwn  bool
+		unnamed  bool
+		wantPull string
 		wantHead string
 	}{
-		{name: "active assignment", assign: true, wantHead: assignedSideHead},
-		{name: "no assignment", wantHead: pushedSHA},
-		{name: "different own pull request", assign: true, own: 42, wantHead: pushedSHA},
-		{name: "own pull request is open", assign: true, own: 42, openOwn: true, wantHead: pushedSHA},
+		{name: "active assignment", assign: true, wantPull: "77", wantHead: assignedSideHead},
+		{name: "no assignment", wantPull: "77", wantHead: pushedSHA},
+		{name: "different own pull request", assign: true, own: 42, wantPull: "77", wantHead: pushedSHA},
+		{name: "active assignment while own pull request is open", assign: true, own: 42, openOwn: true, wantPull: "77", wantHead: assignedSideHead},
+		{name: "unnamed submission while own pull request is open", assign: true, own: 42, openOwn: true, unnamed: true, wantPull: "42", wantHead: headSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, github := newReviewHarness(t)
@@ -459,11 +462,14 @@ func TestASubmittedReviewOfALinkedAssignmentUsesTheAssignedHead(t *testing.T) {
 					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
 			})
 
-			answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "A side review.",
-				"pullRequest": map[string]any{"repo": repo, "number": number}}))
+			request := map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "A review."}
+			if !tc.unnamed {
+				request["pullRequest"] = map[string]any{"repo": repo, "number": number}
+			}
+			answer := submitted(t, submitReview(h, request))
 			creates := github.creates()
-			if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != tc.wantHead {
-				t.Fatalf("GitHub review creates = %+v, want one for #77 at %s", creates, tc.wantHead)
+			if len(creates) != 1 || creates[0]["pull"] != tc.wantPull || creates[0]["commit_id"] != tc.wantHead {
+				t.Fatalf("GitHub review creates = %+v, want one for #%s at %s", creates, tc.wantPull, tc.wantHead)
 			}
 			if answer.Head != tc.wantHead || answer.ReviewID == 0 {
 				t.Fatalf("answer = %+v, want a review id and head %s", answer, tc.wantHead)

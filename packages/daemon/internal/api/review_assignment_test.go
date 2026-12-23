@@ -220,24 +220,18 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 	}
 }
 
-// An issue whose own pull request is open is refused an assignment, naming that pull request: its
-// reviewer reviews its own pull request, which every launch reads first. Once that pull request
-// merged, the issue's reviewer takes an assignment, which its launch reads before the merged row.
-func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
+func TestAnAssignmentIsRecordedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	assign := func() *httptest.ResponseRecorder {
 		return h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208",
 			"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 	}
-	recorder := assign()
-	body := recorder.Body.String()
-	refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
-	if !strings.Contains(body, "acme/widgets#50") {
-		t.Fatalf("the refusal %s does not name LEGION-208's open pull request acme/widgets#50", body)
+	if recorder := assign(); recorder.Code != http.StatusOK {
+		t.Fatalf("the assignment while LEGION-208's own pull request is open = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := reviewAssignmentOf(t, h, "LEGION-208"); got != nil {
-		t.Fatalf("the refused assignment of LEGION-208 was recorded: %+v", got)
+	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead || got.OwnPullRequest != 50 {
+		t.Fatalf("the assignment = %+v, want acme/widgets#42 at %s beside #50", got, sideHead)
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "acme/widgets",
@@ -248,7 +242,7 @@ func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	if recorder := assign(); recorder.Code != http.StatusOK {
 		t.Fatalf("the assignment of LEGION-208 once its own pull request merged = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead {
+	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead || got.OwnPullRequest != 50 {
 		t.Fatalf("LEGION-208's assignment once its own pull request merged = %+v, want acme/widgets#42 at %s", got, sideHead)
 	}
 }
@@ -308,18 +302,18 @@ func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
 	}
 }
 
-// Linking the assigned pull request while the route reads GitHub does not prevent the assignment.
-// The reviewing issue opening its own pull request in the same interval still refuses it.
-func TestAnAssignmentRacingAPullRequestLinkIsRecordedUnlessTheIssuesOwnPullRequestOpens(t *testing.T) {
+// The write takes the own pull request number after the GitHub read, so opening the issue's
+// pull request while GitHub answers does not leave an assignment bound to the old record.
+func TestAnAssignmentIsRecordedWhenALinkOrOwnPullRequestAppearsDuringIt(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		write    func(ctx context.Context, tx pgx.Tx, records record.Store) error
-		opensOwn bool
+		name  string
+		write func(ctx context.Context, tx pgx.Tx, records record.Store) error
+		own   int
 	}{
 		{name: "LEGION-208 links the pull request", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 42}})
 		}},
-		{name: "LEGION-209 opens its own pull request", opensOwn: true, write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		{name: "LEGION-209 opens its own pull request", own: 60, write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets",
 				Number: 60, Branch: "legion/LEGION-209", HeadSHA: strings.Repeat("6", 40), Failing: []string{}})
 		}},
@@ -330,16 +324,9 @@ func TestAnAssignmentRacingAPullRequestLinkIsRecordedUnlessTheIssuesOwnPullReque
 			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 				"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 			got := reviewAssignmentOf(t, h, "LEGION-209")
-			if tc.opensOwn {
-				refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
-				if got != nil {
-					t.Fatalf("the refused assignment is still visible: %+v", got)
-				}
-				return
-			}
-			if recorder.Code != http.StatusOK || got == nil || got.Number != 42 || got.Head != sideHead {
-				t.Fatalf("assignment during link = %d %s, stored %+v; want 200 and acme/widgets#42 at %s",
-					recorder.Code, recorder.Body, got, sideHead)
+			if recorder.Code != http.StatusOK || got == nil || got.Number != 42 || got.Head != sideHead || got.OwnPullRequest != tc.own {
+				t.Fatalf("assignment while the record changes = %d %s, stored %+v; want 200 and acme/widgets#42 at %s beside own pull request %d",
+					recorder.Code, recorder.Body, got, sideHead, tc.own)
 			}
 		})
 	}

@@ -973,10 +973,8 @@ func assignReviewBeside(issue string, number int, head string, own int) recordWr
 	}
 }
 
-// A reviewer launches on the commits of the issue's own open pull request, else on the pull request
-// and head its tree's architect assigned it, else on the issue's own merged or closed pull request:
-// its head, read with no call to GitHub, fences delivery, and its launch reads the base from
-// GitHub's answer for that pull request at that head. With none, the launch is refused as before.
+// A current assignment selects the built-in reviewer's pull request. Otherwise the review uses
+// the task's pull request. The head that fences delivery and the launch use the same choice.
 // An assignment of another issue assigns nothing here. A head GitHub no longer answers is never the
 // head GitHub names: for the issue's own pull request it is a wait, since intake records the push;
 // for an assignment, which nothing updates, it is a refusal the launch budget charges, naming the
@@ -1021,8 +1019,10 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 			github: assignedMovedHead, head: assignedHead, refuses: []string{assignedMovedHead, assignedHead, "assign_review"}},
 		{name: "the issue's own pull request GitHub answers at another head", writes: []recordWrite{ownBehind},
 			github: assignedHead, head: ownPushedOverHead, waits: true},
-		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assigned},
+		{name: "an assignment written before the issue's own pull request opened", writes: []recordWrite{assigned, ownOpen},
 			github: assignedHead, head: ownHead, base: ownBase},
+		{name: "an assignment beside the issue's own open pull request", writes: []recordWrite{ownOpen, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
+			github: assignedHead, head: assignedHead, base: assignedBase},
 		{name: "an assignment beside the issue's own merged pull request", writes: []recordWrite{ownMerged, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
 			github: assignedHead, head: assignedHead, base: assignedBase},
 		{name: "an assignment beside the issue's own pull request closed unmerged", writes: []recordWrite{ownClosed, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)},
@@ -1087,10 +1087,10 @@ func (c *commitsBetweenReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx
 	return pr, err
 }
 
-// The launch read is one snapshot of the record: the issue's own open pull request and an
-// assignment, both committed between its two reads, give neither, the state before them, and the
-// next read gives the own pull request. Read at two snapshots, the first read answered the
-// assignment, a state no snapshot held. The control commits nothing between the reads.
+// The launch uses one snapshot. If an open pull request and an active assignment commit between
+// its reads, the first launch read still sees neither, and the next sees the assignment.
+// At read committed, the first read could see the assignment instead. The control commits
+// nothing between the reads.
 func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -1103,8 +1103,8 @@ func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 		first, second string
 	}{
 		{name: "control: nothing commits between the reads"},
-		{name: "the own pull request and an assignment commit between the reads", writes: []recordWrite{ownOpen, assignReview("CAPTURE-1", 42, assignedHead)},
-			second: ownHead},
+		{name: "the own pull request and an assignment commit between the reads",
+			writes: []recordWrite{ownOpen, assignReviewBeside("CAPTURE-1", 42, assignedHead, ownPullRequest)}, second: assignedHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -1,6 +1,7 @@
 kind: Fixed
 body: >-
-  The `assign_review` tool description explains that an issue can link a pull request without dropping its review assignment.
+  The `assign_review` tool describes assigning a side review while the issue's own pull request is open
+  and explains that linking the target does not drop the assignment.
 time: 2026-12-23T00:19:24Z
 custom:
   Issue: INFRA-3570

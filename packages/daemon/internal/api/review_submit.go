@@ -316,7 +316,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		switch {
 		case target == nil:
 			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
-		case role == claim.RoleReviewer && (own == nil || own.State != record.PullRequestOpen):
+		case role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
 		if err != nil || assigned == nil || assigned.Number != named.Number || !strings.EqualFold(assigned.Repo, named.Repo) {

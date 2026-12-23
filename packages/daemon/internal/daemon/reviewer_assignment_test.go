@@ -36,8 +36,7 @@ const (
 	reassignedBase = "ba5e000000000000000000000000000000000043"
 )
 
-// assignedPullsGitHub answers acme/widgets' pull request 42 at head42 on assignedBase, and 43 at
-// reassignedHead on reassignedBase; every other request is a 404.
+// assignedPullsGitHub answers acme/widgets' pull requests 42, 43 and the issue's own pull request.
 func assignedPullsGitHub(t *testing.T, head42 string) string {
 	t.Helper()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +45,8 @@ func assignedPullsGitHub(t *testing.T, head42 string) string {
 			fmt.Fprintf(w, `{"number":42,"state":"open","head":{"ref":"side-review","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/widgets"}}}`, head42, assignedBase)
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/43":
 			fmt.Fprintf(w, `{"number":43,"head":{"sha":%q},"base":{"sha":%q}}`, reassignedHead, reassignedBase)
+		case r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", ownPullRequest):
+			fmt.Fprintf(w, `{"number":%d,"head":{"sha":%q},"base":{"sha":%q}}`, ownPullRequest, ownHead, ownBase)
 		default:
 			http.NotFound(w, r)
 		}
@@ -235,13 +236,20 @@ func TestAReviewAssignmentSurvivesLinkingThePullRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		unlinkFirst bool
+		ownOpen     bool
 	}{
 		{name: "assign while another issue links the pull request"},
 		{name: "unlink before assigning and then relink", unlinkFirst: true},
+		{name: "assign while the reviewing issue's own pull request is open", ownOpen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := assignedPullsGitHub(t, assignedHead)
 			rig := newAssignedReviewerRig(t, github)
+			if tc.ownOpen {
+				seedLinks(t, rig.pool, "CAPTURE-1", nil, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets",
+					Number: ownPullRequest, Branch: "legion/CAPTURE-1", Base: "main", State: record.PullRequestOpen,
+					HeadSHA: ownHead, Failing: []string{}, Generation: 1})
+			}
 			links := []record.PullRequestLink{{Repo: "acme/widgets", Number: 42}}
 			seedLinks(t, rig.pool, "CAPTURE-2", links)
 			if tc.unlinkFirst {

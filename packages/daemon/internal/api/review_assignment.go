@@ -37,13 +37,12 @@ type ReviewAssignRequest struct {
 const reviewAssignCaller = "review_assign"
 
 // reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
-// its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue's own
-// pull request is not open (the daemon's recordedReviewPR), and answers the empty object. A link
-// or record of the assigned pull request does not change the assignment. The route replaces the
-// issue's last assignment, and nothing else updates it after a push to the pull
-// request: a launch at a head GitHub no longer answers waits for the architect's next assignment,
-// for at most the bound of a first message's keep, and then fails under its own cause
-// (supervise.CauseAssignedHeadMoved; the daemon's readReviewBase). Once it records the assignment
+// its tree (record.ReviewAssignment), which takes precedence at that reviewer's launch
+// (the daemon's recordedReviewPR). A link or record of the target does not change the
+// assignment. The route replaces the issue's last assignment and answers the empty object.
+// A push does not update the assignment. A launch at a head GitHub no longer answers waits
+// for the architect's next assignment up to the first message's keep bound, then fails with
+// supervise.CauseAssignedHeadMoved (the daemon's readReviewBase). Once it records the assignment
 // it retries a reviewer of the issue that failed under that cause, and no other failed reviewer
 // (retryFailedReviewer), so the assignment the failure names is the whole fix; it answers once that
 // retry's launch is written, not once its start has ended, and answers 503 DAEMON_STOPPING, the
@@ -57,8 +56,6 @@ const reviewAssignCaller = "review_assign"
 //   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
 //   - a repository other than the issue's own (REVIEW_REPOSITORY_MISMATCH): the reviewer reads
 //     the commits in the issue's shared workspace, whose clone fetches from that repository;
-//   - an issue whose own pull request is open (OWN_PULL_REQUEST_OPEN), naming it: its reviewer
-//     reviews that one, which every launch reads first;
 //   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one whose head lives in a fork,
 //     which the reviewer would fetch into the issue's workspace (PULL_REQUEST_FROM_FORK), one GitHub
 //     answers at another head (HEAD_NOT_CURRENT), and a read of it that fails (GITHUB_UNREAD), which
@@ -102,29 +99,24 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			req.Repo, issue.Key, issue.Repo, issue.Key))
 		return
 	}
-	if s.refuseOpenOwnPullRequest(w, r, issue.Key) {
-		return
-	}
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
 		return
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
 		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
-	// The issue can open its own pull request while GitHub answers. Recheck it before writing
-	// so its own review keeps precedence and the assignment binds to the same read.
-	var refusal string
+	// Bind the assignment to the issue's own pull request in the write snapshot, even if it
+	// opened while the route read GitHub.
 	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if assigned.OwnPullRequest, refusal, err = s.reviewAssignmentBasis(ctx, tx, issue.Key); err != nil || refusal != "" {
+		own, err := s.records.MergePullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
 			return err
+		}
+		if own != nil {
+			assigned.OwnPullRequest = own.Number
 		}
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
 	})
-	switch {
-	case err == nil && refusal != "":
-		s.writeFailure(w, r, http.StatusConflict, "OWN_PULL_REQUEST_OPEN", refusal)
-		return
-	case errors.Is(err, record.ErrReviewAssignmentStale):
+	if errors.Is(err, record.ErrReviewAssignmentStale) {
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", fmt.Sprintf(
 			"%s left generation %d, or its tree left run %d, at which its architect was read, while the route read GitHub; nothing was recorded: assign it again",
 			issue.Key, issue.Generation, treeRun))
@@ -233,41 +225,6 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 	}
 	s.log.Info("api: an assignment retried the issue's failed reviewer", "issue", issue, "claim", token, "architect", architect, "underWay", underWay)
 	return ""
-}
-
-// reviewAssignmentBasis reads the number of issue's own pull request (0 for none). An open
-// own pull request takes precedence over an assignment, so it also supplies a refusal.
-func (s *server) reviewAssignmentBasis(ctx context.Context, tx pgx.Tx, issue string) (own int, refusal string, err error) {
-	pr, err := s.records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil || pr == nil {
-		return 0, "", err
-	}
-	if pr.State == record.PullRequestOpen {
-		return pr.Number, fmt.Sprintf("%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded",
-			issue, pr.Repo, pr.Number), nil
-	}
-	return pr.Number, "", nil
-}
-
-// refuseOpenOwnPullRequest answers before reading GitHub when issue's own pull request is open
-// or its record is unavailable.
-func (s *server) refuseOpenOwnPullRequest(w http.ResponseWriter, r *http.Request, issue string) bool {
-	var refusal string
-	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		_, refusal, err = s.reviewAssignmentBasis(ctx, tx, issue)
-		return err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read the issue's own pull request before assigning a review", "issue", issue)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue's own pull request; nothing was recorded")
-		return true
-	}
-	if refusal == "" {
-		return false
-	}
-	s.writeFailure(w, r, http.StatusConflict, "OWN_PULL_REQUEST_OPEN", refusal)
-	return true
 }
 
 // pullRequestAt reads pull request number of repository from GitHub, on the review App's

@@ -12,19 +12,18 @@ import (
 )
 
 // ReviewAssignment is the pull request an architect of Issue's tree assigned Issue's reviewer:
-// pull request Number of Repo at Head, a full commit ID, which Issue's reviewer launches on while
-// Issue records no open pull request of its own (the daemon's recordedReviewPR). Generation is
-// Issue's generation the architect's authority was read at, TreeGeneration the run of Issue's tree
-// read with it (its root's Issue.TreeRun), OwnPullRequest the number of Issue's own pull request the
-// write read (0 for none), AssignedBy the claim of that architect and AssignedAt when it wrote it.
+// pull request Number of Repo at Head, a full commit ID, which takes precedence at launch
+// (the daemon's recordedReviewPR). Generation is the issue's generation when the architect's
+// authority was read, TreeGeneration is its tree's run (the root's Issue.TreeRun), and
+// OwnPullRequest is the number of the issue's own pull request read by the write (0 for none).
+// AssignedBy and AssignedAt name the architect's claim and the time it assigned the review.
 // The table review_assignments (migration 20261213104702) holds one row for each issue, so a new
 // assignment replaces the issue's last one (PutReviewAssignment). An assignment is of the run it
 // was written in: the write records nothing where Issue left Generation or its tree left
 // TreeGeneration, the read answers none once either has, and each clear of a generation that
 // covers the issue deletes it (clearReviewAssignments). It is of the own pull request it was
 // written beside too: the launch reads it only while Issue's own pull request is still
-// OwnPullRequest (the daemon's recordedReviewPR), so one written while Issue had none is not read
-// once Issue's own pull request opens and merges.
+// OwnPullRequest (the daemon's recordedReviewPR).
 type ReviewAssignment struct {
 	Issue          string
 	Generation     uint64
@@ -101,12 +100,11 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 	return &assigned, nil
 }
 
-// ActiveReviewAssignment reads the assignment that can supply the built-in reviewer's head
-// when its run has no open pull request. An assignment beside an earlier issue pull request
-// must not take precedence over work in a later round.
+// ActiveReviewAssignment reads the assignment that can supply the built-in reviewer's head.
+// An assignment beside an earlier issue pull request must not take precedence in a later round.
 func ActiveReviewAssignment(ctx context.Context, records Store, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	own, err := records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil || (own != nil && own.State == PullRequestOpen) {
+	if err != nil {
 		return nil, err
 	}
 	assigned, err := records.ReviewAssignmentOf(ctx, tx, issue)
