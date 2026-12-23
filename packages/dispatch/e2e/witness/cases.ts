@@ -1,50 +1,9 @@
-/** The witness's case table: one case for each sequence the concurrent-edit witness drives, each
- *  with the corpus seed it starts from, what that seed holds as the judge reads it, each writer's
- *  step, and the orders it runs in on one process and on two.
- *
- *  A seed is a corpus file (`packages/envoy/internal/dispatch/pmdoc/testdata/corpus/<seed>.md`),
- *  loaded through `fixture(<seed>)` of `web/src/__tests__/pmdoc-fixtures.ts`, never Markdown
- *  written here. Each seed opens with `Intro`, the paragraph the planning probes seeded before the
- *  container, so a case that loses the whole container ends as the probes measured it rather than
- *  as an empty document. Cases that share a shape share its seed.
- *
- *  A step names its producers, the gestures that make it, in the order a row tries them
- *  (`e2e/witness/gestures.ts` drives each), the edit each of them must make, which the writer's
- *  own tree must show before the run takes the producer (`step-edits.ts`), what it deletes on
- *  purpose and the words it adds. The judge (`judge.ts`) holds every surface to the seed's words,
- *  marks and box states less what the steps deleted and with what they added. Content cases and
- *  controls expect no loss: no row asserts a loss, and a measured loss on `main` is marked in
- *  `knownLoss` (`known-losses.ts`) from its record. The two-paragraph cell request and its
- *  writer-alone controls instead record that the live schema cannot produce the step, with no
- *  content-loss conclusion. The drag onto a cell makes the table-shape change a person's drag
- *  makes, a new cell and the empty cells table repair adds, which its record names apart from the
- *  judgement (`record.ts`).
- *
- *  `e2e/__tests__/witness-cases.test.ts` holds this table to the inventory, one line at a time,
- *  and each seed to the words, marks and box states its case names. */
-
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
 
-/** The class a case belongs to; `report.ts` groups records by class and process count. */
-export type WitnessClass =
-  | "list-items"
-  | "api-delete"
-  | "tables"
-  | "cell-producers"
-  | "list-kind-and-tab";
+type WitnessClass = "list-items" | "api-delete" | "tables" | "cell-producers" | "list-kind-and-tab";
 
-/** Who makes a step: page A, page B, or an agent's write through the API. */
 export type Writer = "A" | "B" | "api";
 
-/** How the frames of a run's writers reach the rooms ("Two-process orders", `run.ts`):
- *
- *  - `a-first`: A's frames reach A's process first, then B's reach B's;
- *  - `b-first`: the same, reversed;
- *  - `both-local`: both applied before either process catches up, under the document's lock;
- *  - `api-while-held`: the API writes on its process while the page holds its frames both ways;
- *  - `page-before-api`: the page's frames apply on its process before the API's write, parked
- *    after its first append, is seen;
- *  - `alone`: one writer, for a control. */
 export type OrderId =
   | "a-first"
   | "b-first"
@@ -53,71 +12,37 @@ export type OrderId =
   | "page-before-api"
   | "alone";
 
-/** The edit a step makes, which a page writer's own tree must show once a producer ran before the
- *  run takes that producer (`editShown`, `step-edits.ts`), and which names what an agent's write
- *  addresses. Each names its target by text the seed holds once. */
 export type StepEdit =
-  /** The paragraph whose whole text is `text` gone, and nothing else of the tree changed. */
   | { readonly kind: "paragraph-removed"; readonly text: string }
-  /** The list item whose first paragraph reads `text` gone, with every word it held. */
   | { readonly kind: "item-removed"; readonly text: string }
-  /** The list holding the item whose first paragraph reads `text` gone, with every word it held. */
   | { readonly kind: "list-removed"; readonly text: string }
-  /** The table row holding the cell that reads `text` gone, the table keeping its other rows. */
   | { readonly kind: "row-removed"; readonly text: string }
-  /** The header row holding the cell that reads `text` deleted by a transaction that promotes no
-   *  row, which leaves the table with no header row until table repair promotes its first body row
-   *  (`tableRepairPlugin`, proof-editor's table-repair.ts): the table one row shorter, its first
-   *  row a header row holding what was its first body row's text. */
   | { readonly kind: "header-row-left-to-repair"; readonly text: string }
-  /** The whole table holding the cell reading `text` gone. */
   | { readonly kind: "table-removed"; readonly text: string }
-  /** `text` typed directly `edge` the text `quote`, in its block, and nothing else changed. */
   | {
       readonly kind: "typed";
       readonly text: string;
       readonly quote: string;
       readonly edge: "before" | "after";
     }
-  /** Enter pressed at the end of `text`: the tree changed as the editor answers Enter there. */
   | { readonly kind: "enter"; readonly text: string }
-  /** The step's added words pasted at the end of `text`, the first of them into its cell. */
   | { readonly kind: "pasted"; readonly text: string }
-  /** The text `text` cut from its cell, every cell of the table kept. */
   | { readonly kind: "text-cut"; readonly text: string }
-  /** The cells from the one reading `from` to the one reading `to` cut, every cell kept. */
   | { readonly kind: "cells-cut"; readonly from: string; readonly to: string }
-  /** The paragraph whose whole text is `text` dragged onto the cell reading `cell`, as a person's
-   *  drag in Chromium makes it: `text` leaves its paragraph, which stays empty, for a new cell
-   *  immediately before that cell in its row; that cell keeps its own content; and table repair
-   *  appends one empty cell to every other row (`draggedTableShape`, `step-edits.ts`). `text`
-   *  enters no existing cell, and no cell holds two paragraphs. */
   | { readonly kind: "dragged-to-new-cell"; readonly text: string; readonly cell: string }
-  /** The requested two-paragraph cell, recorded as not producible under the one-paragraph rule. */
   | { readonly kind: "cell-split"; readonly text: string }
-  /** The list holding the item that reads `text` changed to a list of type `type`. */
   | { readonly kind: "list-retyped"; readonly text: string; readonly type: string }
-  /** The item that reads `text` nested one level deeper. */
   | { readonly kind: "item-sunk"; readonly text: string }
-  /** The item that reads `text` one level shallower. */
   | { readonly kind: "item-lifted"; readonly text: string }
-  /** A paragraph of the step's added words inserted after the paragraph that reads `after`. */
   | { readonly kind: "paragraph-inserted"; readonly after: string }
-  /** The whole document replaced by each corpus fixture of `with`, in order. */
   | { readonly kind: "document-replaced"; readonly with: readonly string[] };
 
-/** A producer as the table knows it: whether it uses a page or an agent's API write, whether it
- *  requests a programmatic transaction, and the kinds of edit it targets. A schema-impossible
- *  transaction request assesses the rule instead of attempting an unchecked edit. */
 export interface ProducerSpec {
   readonly by: "page" | "api";
   readonly programmatic: boolean;
   readonly makes: readonly StepEdit["kind"][];
 }
 
-/** Every producer a step names. `gestures.ts` drives each. The whole-table control first tries
- *  a node selection and Delete; if no click selects the table, it deletes its block as an agent.
- *  The selected producer decides which writer and topology that control records. */
 export const producers = {
   "api-anchored-insert": { by: "api", makes: ["paragraph-inserted"], programmatic: false },
   "api-block-delete": {
@@ -155,34 +80,22 @@ export const producers = {
 
 export type ProducerName = keyof typeof producers;
 
-/** One writer's step. */
 export interface WitnessStep {
   readonly writer: Writer;
-  /** What the step does, in a sentence the record carries. */
   readonly does: string;
-  /** The producers that make the step, in the order a row tries them; the last is the
-   *  programmatic fallback where the case has one. */
   readonly producers: readonly ProducerName[];
-  /** The edit each producer must make. */
   readonly edit: StepEdit;
   readonly deletes: Deletion;
   readonly adds: readonly string[];
 }
 
-/** One case, or one control of a case (`control` set). */
 export interface WitnessCase {
   readonly id: string;
   readonly className: WitnessClass;
-  /** The line of the plan's "Witness cases" the case stands for: 1 to 5 for a case, 6 for a
-   *  negative control. */
   readonly line: 1 | 2 | 3 | 4 | 5 | 6;
-  /** The corpus fixture the run seeds. */
   readonly seed: string;
-  /** Other corpus fixtures a step writes, such as a replacement's Markdown. */
   readonly uses: readonly string[];
-  /** For a control: the case it controls and its own id, `witness control:<of>:<id>`. */
   readonly control?: { readonly of: string; readonly id: string };
-  /** The first block left in the item after the two paragraphs are deleted. */
   readonly block?: ListBlock;
   readonly fixture: FixtureExpectation;
   readonly steps: readonly WitnessStep[];
@@ -193,11 +106,9 @@ export interface WitnessCase {
   readonly expected: "no loss" | "not producible";
 }
 
-/** The kinds of list item: plain, checked and unchecked. */
 export const itemKinds = ["plain", "checked", "unchecked"] as const;
 export type ItemKind = (typeof itemKinds)[number];
 
-/** The block that follows an item's two paragraphs, `none` for an item of the two alone. */
 export const listBlocks = [
   "bullet-list",
   "ordered-list",
@@ -211,29 +122,20 @@ export const listBlocks = [
 ] as const;
 export type ListBlock = (typeof listBlocks)[number];
 
-/** As the only item, or between `SIBBEFORE` and `SIBAFTER`. */
 export const itemPlaces = ["only", "siblings"] as const;
 export type ItemPlace = (typeof itemPlaces)[number];
 
-/** The edit the page makes while the API deletes the item's first paragraph. */
 export const apiEdits = ["delete-p2", "type-p2", "type-nested"] as const;
 export type ApiEdit = (typeof apiEdits)[number];
 
-/** The word a page types into what the other writer changes. */
 export const KEPT = "KEPT";
 
-/** The producers of a paragraph's deletion inside an item, in the order a row tries them: a
- *  Ctrl-click on the paragraph's text, which selects its node (prosemirror-view's
- *  `selectClickedNode`), then Delete; the paragraph's text emptied, then Backspace at the start of
- *  the paragraph after it (`joinMaybeClear`); and the planning probe's programmatic `tr.delete`
- *  of the paragraph. */
 export const paragraphDeleteProducers = [
   "node-selection-delete",
   "emptied-paragraph-join",
   "programmatic-delete",
 ] as const satisfies readonly ProducerName[];
 
-/** The orders of a run of two pages, and of a run of the API and one page. */
 const pageOrders = {
   oneProcess: ["a-first", "b-first"],
   twoProcesses: ["a-first", "b-first", "both-local"],
@@ -250,16 +152,12 @@ function deleting(words: readonly string[], more: Partial<Deletion> = {}): Delet
 
 const STRONG_DELTA: MarkExpectation = { mark: "strong", word: "DELTA" };
 
-/** The words of an item `[ALPHA, BRAVO, block]`: the block holds `CHARLIE DELTA` but for a rule,
- *  which holds no text, and `none`, the item of its two paragraphs alone. */
 function itemWords(block: ListBlock): string[] {
   return block === "rule" || block === "none"
     ? ["ALPHA", "BRAVO"]
     : ["ALPHA", "BRAVO", "CHARLIE", "DELTA"];
 }
 
-/** The marks of an item's block: `DELTA` is strong in every block that holds text but a code
- *  block, which carries no mark. */
 function itemMarks(block: ListBlock): MarkExpectation[] {
   return block === "rule" || block === "none" || block === "code" ? [] : [STRONG_DELTA];
 }
@@ -268,7 +166,6 @@ function itemBoxes(kind: ItemKind, block: ListBlock): BoxExpectation[] {
   return kind === "plain" ? [] : [{ checked: kind === "checked", words: itemWords(block) }];
 }
 
-/** What the seed `witness-L-<kind>-<block>-<place>` holds. */
 function itemFixture(kind: ItemKind, block: ListBlock, place: ItemPlace): FixtureExpectation {
   const siblings = place === "siblings";
   return {
@@ -283,7 +180,6 @@ function itemFixture(kind: ItemKind, block: ListBlock, place: ItemPlace): Fixtur
   };
 }
 
-/** The deletion of the whole item: its words, its marks and its box. */
 function wholeItem(kind: ItemKind, block: ListBlock): Deletion {
   return { boxes: itemBoxes(kind, block), marks: itemMarks(block), words: itemWords(block) };
 }
@@ -372,7 +268,6 @@ const apiDeleteCases: WitnessCase[] = itemKinds.flatMap((kind) =>
   )
 );
 
-/** The table seed `| H1 | H2 |`, `| **A1** | A2 |`, `| B1 | B2 |` after `Intro`. */
 const TABLE_SEED = "witness-T-header-delete-type";
 
 const tableFixture: FixtureExpectation = {
@@ -401,9 +296,6 @@ const typeKeptInFirstBodyCell: WitnessStep = {
   writer: "B",
 };
 
-/** One table case. `T-api-delete-row`'s row 0 is the header row, the index `delete_row` takes
- *  for it (`pmdoc.DeleteTableRow`), and the page types into the first body cell, which that
- *  delete promotes into the header as the table menu's does. */
 function tableCase(id: string, steps: readonly WitnessStep[], api: boolean): WitnessCase {
   return {
     className: "tables",
@@ -468,8 +360,6 @@ const tableCases: WitnessCase[] = [
   ),
 ];
 
-/** The cell every cell producer acts on (the drag puts its text in a new cell before it), and the
- *  page beside it types `KEPT` in. */
 const CELL = "B1";
 
 const typeKeptInCell: WitnessStep = {
@@ -481,8 +371,6 @@ const typeKeptInCell: WitnessStep = {
   writer: "B",
 };
 
-/** The real cell producers, followed by the programmatic request the one-paragraph cell schema
- *  cannot produce. That request and its writer-alone controls record the schema, not content loss. */
 const cellSteps: readonly (readonly [string, WitnessStep])[] = [
   [
     "C-enter",
@@ -654,7 +542,6 @@ const listKindCases: WitnessCase[] = [
   }),
 ];
 
-/** The cases of lines 1 to 5. */
 export const witnessCases: readonly WitnessCase[] = [
   ...listItemCases,
   ...apiDeleteCases,
@@ -674,7 +561,6 @@ function control(of: WitnessCase, id: string, steps: readonly WitnessStep[]): Wi
   };
 }
 
-/** Each writer of `of` alone, with the producer its case selected. */
 function aloneControls(of: WitnessCase): WitnessCase[] {
   return of.steps.map((step) => control(of, `${step.writer}-alone`, [step]));
 }
@@ -685,8 +571,6 @@ function caseNamed(id: string): WitnessCase {
   return found;
 }
 
-/** The item deletes of an item shape: by node selection and Delete, and by the API's delete of
- *  its block. */
 function itemDeleteControls(of: WitnessCase, kind: ItemKind, block: ListBlock): WitnessCase[] {
   const whole = wholeItem(kind, block);
   return [
@@ -731,12 +615,6 @@ const deleteWholeList: WitnessStep = {
   writer: "A",
 };
 
-/** The negative controls of line 6: each writer alone for each case of lines 1 to 5, and a
- *  deliberate delete of the whole container for each shape the cases edit. A list item's shape is
- *  each block type as a checked item alone, and each kind of the item before a bullet list the
- *  API deletes from; the table's is the seed both the table and the cell cases share; a list's is
- *  the bullet list and the nested list. The checked items alone come first, so that the list
- *  items' one shape outside witness mode (`oneShapeControls`) holds their delete controls. */
 const checkedItemsAlone = listBlocks.map(
   (block) => [block, caseNamed(`L-checked-${block}-only`)] as const
 );
@@ -762,9 +640,6 @@ export const witnessControls: readonly WitnessCase[] = [
   control(caseNamed("K-shift-tab"), "delete-list-whole", [deleteWholeList]),
 ];
 
-/** The controls the one-process file runs outside witness mode (`DISPATCH_E2E_WITNESS` unset):
- *  for each class, those of one shape, the seed the class's first control starts from. Witness
- *  mode runs every control. */
 export const oneShapeControls: readonly WitnessCase[] = (() => {
   const shapes = new Map<WitnessClass, string>();
   for (const control of witnessControls) {
@@ -773,11 +648,6 @@ export const oneShapeControls: readonly WitnessCase[] = (() => {
   return witnessControls.filter((control) => shapes.get(control.className) === control.seed);
 })();
 
-/** The controls the two-process file runs outside witness mode: for each class, two of its one
- *  shape (`oneShapeControls`), the first writer alone and the deliberate delete of the whole
- *  container. The one-process rows run every one-shape control, and the witness Jobs run every
- *  control on two processes, so a run outside witness mode takes two of each class on two
- *  processes. */
 export const twoProcessCiControls: readonly WitnessCase[] = (() => {
   const firstWriterAlone = ["A-alone", "api-alone"];
   const wholeContainerDelete = ["delete-item-node", "delete-table", "delete-list-whole"];
@@ -795,18 +665,11 @@ export const twoProcessCiControls: readonly WitnessCase[] = (() => {
   );
 })();
 
-/** A case and one of the orders it runs in. */
 export interface CaseOrder {
   readonly case: WitnessCase;
   readonly order: OrderId;
 }
 
-/** The cases the two-process file runs outside witness mode, each in an order whose frames cross
- *  the relay between the two processes: one case with no measured loss from each class that has
- *  one (a cell producer, an API typing case, the drag over the header cells and a plain item
- *  holding an ordered list). The one-process rows run every case and guard each case's content,
- *  and the witness Jobs run every case in every order on two processes, so a run outside witness
- *  mode takes one case of each such class on two processes. */
 export const twoProcessCiCases: readonly CaseOrder[] = [
   { case: caseNamed("C-enter"), order: "a-first" },
   { case: caseNamed("A-plain-type-p2"), order: "api-while-held" },
@@ -814,10 +677,6 @@ export const twoProcessCiCases: readonly CaseOrder[] = [
   { case: caseNamed("L-plain-ordered-list-only"), order: "a-first" },
 ];
 
-/** One real-stack control (`witness control:<id>`, `stack-controls.ts`): its seed, what that seed
- *  holds, the word each page types through its editor right after a word of the seed, and the
- *  word an agent's write adds at the end where the control makes one. No typed word holds or is
- *  held in another word of the control. */
 export interface RealStackControl {
   readonly id: "observer" | "store-gate";
   readonly seed: string;
@@ -830,32 +689,6 @@ export interface RealStackControl {
   readonly agent?: string;
 }
 
-/** The two real-stack controls every witness collection runs first (`witness control:observer`
- *  and `witness control:store-gate`), each with its own seed: the raw observers receive the
- *  words the editor types, and the document lock holds storage at the seed while rooms apply. */
-export const realStackControls: readonly RealStackControl[] = [
-  {
-    fixture: { boxes: [], marks: [], words: ["Intro", "OBSERVEONE", "OBSERVETWO"] },
-    id: "observer",
-    seed: "witness-control-observer",
-    typed: [
-      { after: "OBSERVEONE", word: "WATCHEDA", writer: "A" },
-      { after: "OBSERVETWO", word: "WATCHEDB", writer: "B" },
-    ],
-  },
-  {
-    agent: "GATEAGENT",
-    fixture: { boxes: [], marks: [], words: ["Intro", "GATEONE", "GATETWO"] },
-    id: "store-gate",
-    seed: "witness-control-store-gate",
-    typed: [
-      { after: "GATEONE", word: "GATEPAGEA", writer: "A" },
-      { after: "GATETWO", word: "GATEPAGEB", writer: "B" },
-    ],
-  },
-];
-
-/** The orders `witnessCase` runs in on `processes` processes. `both-local` needs two rooms. */
 export function ordersOf(witnessCase: WitnessCase, processes: 1 | 2): readonly OrderId[] {
   return processes === 1 ? witnessCase.orders.oneProcess : witnessCase.orders.twoProcesses;
 }

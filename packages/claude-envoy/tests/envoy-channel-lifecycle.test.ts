@@ -11,26 +11,13 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
-// The row waits for the server's registration and then for its exit, and decides on what the
-// listener was asked; a server that ends before it registers is named with its exit, and a
-// registration or an exit that never comes fails the row by name before
-// the hang guard this file sets as its rows' default (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). A fixed 20 s decided it before: at a load near 1,000
-// the server, writing Bun's transpiler cache into its empty HOME first (`./transpiler-cache.ts`),
-// had not registered in 20 s.
 beforeEach(rowStarted)
 setDefaultTimeout(ROW_GUARD_MS)
 
 test("a hangup from the Claude process group deregisters the session before the server exits", async () => {
-  // tmux kill-session (and a closing terminal) hang up the whole process group;
-  // the channel server shares it with `claude`, so SIGHUP arrives directly and
-  // must still lead to `DELETE /v1/sessions/<id>` rather than a silent death
-  // that leaves the session live in the registry until its TTL.
   const broker = new FakeNatsServer()
   const calls: string[] = []
   const registered = Promise.withResolvers<void>()
-  // The stand-in listens at an address of its own, out of reach on Linux of a client of another
-  // test that still dials its port at 127.0.0.1, and refuses by name a POST body that is no JSON
-  // object before it records the request (`loopbackHost`, `readStandinBody`).
   const listener = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -47,9 +34,6 @@ test("a hangup from the Claude process group deregisters the session before the 
           machine_id: "test",
           dir: "/tmp",
           topics: body.topics,
-          // Every stand-in listener answers the session's own consumer
-          // (`@legion/envoy-client/test/subscribe-answer`): one that answers no delivery leaves
-          // its session refused inbound, which is a state of its own and not this case's.
           delivery: consumerDelivery(body.session_id),
         })
       }

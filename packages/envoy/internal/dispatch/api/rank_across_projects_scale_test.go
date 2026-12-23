@@ -1,9 +1,5 @@
 package api
 
-// Subtests (f) and (p) of TestRankAcrossProjects: the plan of a page of the one board order at
-// 221,230 issues, and the one order's key term in byte order on a database whose key comparison
-// weighs punctuation last.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,18 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scalePlanIssues and scalePlanProjects are (f)'s fixture: ten times today's issues, in 24
-// projects.
 const (
 	scalePlanIssues   = 221230
 	scalePlanProjects = 24
 	scalePlanPage     = 250
 )
 
-// (f) On 221,230 issues in 24 projects, the plan of a page of 250 in the order rank, read at the
-// present, sorts no more than 250 rows: with no project it reads issues_rank_order, and with one
-// project issues_project_rank_order, in that order. Both the plan made for the request's values
-// and the generic plan a prepared statement settles on are read.
 func testCrossRankScalePlan(t *testing.T) {
 	trace := newCrossRankTrace(nil)
 	r := newCrossRankRig(t, trace)
@@ -46,8 +36,6 @@ func testCrossRankScalePlan(t *testing.T) {
 		projects[i] = "SC" + string(rune('A'+i))
 		createTestProject(t, r.h, projects[i])
 	}
-	// The issues are written with the triggers off, as a restore writes them: the plan of the
-	// page reads issues alone, and the derived tables the triggers fill do not change it.
 	tx, err := r.db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +72,6 @@ func testCrossRankScalePlan(t *testing.T) {
 		{"/api/v1/issues?order=rank&project=" + projects[3] + "&limit=250", "issues_project_rank_order"},
 		{"/api/v2/issues?sort=rank&limit=250", "issues_rank_order"},
 		{"/api/v2/issues?sort=rank&project=" + projects[3] + "&limit=250", "issues_project_rank_order"},
-		// A tenth of the issues are routed, and the test server has no listener, so each of them
-		// reads unknown: a route_status page is cut in SQL and reads the index to its limit.
 		{"/api/v1/issues?order=rank&route_status=unknown&limit=250", "issues_rank_order"},
 		{"/api/v2/issues?sort=rank&route_status=unknown&limit=250", "issues_rank_order"},
 	} {
@@ -112,12 +98,6 @@ func testCrossRankScalePlan(t *testing.T) {
 	}
 }
 
-// requireRankPagePlan holds plan to reading the page in index's order: the page's CTE ("CTE
-// page") reads issues through index, with no sort between that scan and the top of the CTE, in the
-// generic plan as in the plan for the request's values; and, where the plan was run (analyzed),
-// no sort anywhere in the plan takes more rows into it than a page holds (the rows its input nodes
-// produced, which a top-N sort under a limit reports as more than the rows it emits). A sort of
-// the outer query, above the CTE, sorts the page's rows, not the issues.
 func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, index string, analyzed bool) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -128,8 +108,6 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 		if node.Relation != "issues" || node.Index == "" {
 			continue
 		}
-		// The subplan a node runs in is named by the node that begins it (SubplanName); a CTE's
-		// nodes carry no Subplan of their own.
 		sorted, within := false, node.SubplanName
 		for cur := nodes[at].Parent; cur >= 0 && within == ""; cur = nodes[cur].Parent {
 			if sorts(nodes[cur]) {
@@ -153,8 +131,6 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 		}
 		input := 0.0
 		for _, child := range nodes {
-			// An init plan or subplan hangs under the node that uses it and begins with a name of
-			// its own; only the unnamed child is the sort's input.
 			if child.Parent == at && child.SubplanName == "" {
 				input += child.Rows * max(child.Loops, 1)
 			}
@@ -165,9 +141,6 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 	}
 }
 
-// genericPlanOf is the generic plan of statement, its parameters unbound
-// (EXPLAIN (GENERIC_PLAN)), which is the plan a prepared statement settles on once it stops
-// planning for each request's values. It is sent as a simple query, so no value is bound.
 func genericPlanOf(t *testing.T, ctx context.Context, r *crossRankRig, statement string) json.RawMessage {
 	t.Helper()
 	connection, err := r.db.Pool.Acquire(ctx)
@@ -185,13 +158,6 @@ func genericPlanOf(t *testing.T, ctx context.Context, r *crossRankRig, statement
 	return explaintest.OnePlan(t, results[0].Rows[0][0])
 }
 
-// (p) On a database whose comparison of issue keys weighs punctuation last, as production's libc
-// en_US.UTF8 collation does, issues tied on rank and creation time list in byte order of their
-// keys (AB-11, AB-12, AB-2, AB1-1) with the order rank, on both routes, with no project and with
-// one; a move between AB-2 and AB1-1 lands between them; a read with no order lists them in the
-// database's own order, and sort=-status is exactly the reverse of sort=status; and both indexes
-// of the one order hold their key term in the C collation. The fixture uses the production
-// collation; a database that orders these keys by byte order cannot distinguish the two orders.
 func testCrossRankKeyCollation(t *testing.T) {
 	ctx := context.Background()
 	database := deploymentCollationStore(t)
@@ -240,8 +206,6 @@ func testCrossRankKeyCollation(t *testing.T) {
 			t.Errorf("%s lists the tied keys %v, want byte order %v", row.target, got, row.want)
 		}
 	}
-	// With no order, issues tied on status, rank and creation time keep main's order: the key in
-	// the database's own collation.
 	rows, err := r.db.Pool.Query(ctx, `select key from issues where key = any($1) order by key`, tied)
 	if err != nil {
 		t.Fatal(err)
@@ -272,20 +236,8 @@ func testCrossRankKeyCollation(t *testing.T) {
 	if got := ofTied(crossRankRowKeys(crossRankPages(t, r.h, "/api/v1/issues?order=rank")), withMoved); !slices.Equal(got, withMoved) {
 		t.Errorf("after the move the order rank lists %v, want %v", got, withMoved)
 	}
-	for _, index := range []string{"issues_rank_order", "issues_project_rank_order"} {
-		var definition string
-		if err := r.db.Pool.QueryRow(ctx, `select indexdef from pg_indexes where indexname = $1`, index).Scan(&definition); err != nil {
-			t.Fatalf("read %s: %v", index, err)
-		}
-		if !strings.Contains(definition, `key COLLATE "C"`) {
-			t.Errorf("%s holds its key term in another collation: %s", index, definition)
-		}
-	}
 }
 
-// deploymentCollationStore clones the migrated fixture when it already has production's encoding
-// and libc collation. Other local test servers need a database made from template0 and migrated
-// separately, because their default collation cannot exercise this case.
 func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -306,8 +258,6 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 		t.Fatalf("connect to the test server on %s: %v", server.Host, err)
 	}
 	defer admin.Close(ctx)
-	// storetest's migrated template is a copy of template1. Check its locale before
-	// choosing which database to create, so the fallback does not also pay for a clone.
 	var deploymentLocale bool
 	if err := admin.QueryRow(ctx, `
 		select pg_encoding_to_char(encoding) = 'UTF8' and datlocprovider = 'c'

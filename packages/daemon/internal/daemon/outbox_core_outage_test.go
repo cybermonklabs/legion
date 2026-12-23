@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// outageRouteStandIn is Dispatch's outage route as the daemon's own client (dispatch.HTTPClient)
-// meets it: it answers every request with status and body, names the request's key back where
-// Dispatch's keyed layer answered (echo), as it does on each of its answers, and keeps each request's
-// path and key.
 type outageRouteStandIn struct {
 	status int
 	body   string
@@ -53,15 +49,6 @@ func (s *outageRouteStandIn) requests() []string {
 	return append([]string(nil), s.sent...)
 }
 
-// A core_outage row ends on a refusal Dispatch makes the same way however often the write is sent
-// (dispatch.PermanentRefusal), with one ERROR line that names the refusal, since a retry of it
-// would never end and tell nobody: 422 KEY_REUSED, an effect's key sent with another body. The
-// router's 404 of a Dispatch that serves no outage route, under /api/v1's code or /api/v2's, is a
-// wait (waitsForTheRoute), so the daemon and Dispatch deploy in either order. The controls are the
-// answers a retry rides out, each retried on the row's first backoff and logged as a failure: a
-// credential answer (403), and the route's own 503 OUTAGE_NOT_READY. Each row is queued on Postgres,
-// claimed as a lane claims it (claimDueOutboxRow), and run as runRow runs it: execute, then settle
-// with execute's answer.
 func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/projects/LEGION/legion-outages"
@@ -71,8 +58,7 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 		code   string
 		body   string
 		echo   bool
-		// want is what the run comes to: "waits", "retries" or "ends".
-		want string
+		want   string
 	}{
 		{"the router's 404 of a Dispatch older than /api/v2", http.StatusNotFound, "NOT_FOUND",
 			`{"code":"NOT_FOUND","error":"no route for POST ` + path + `","hint":"GET /api/v1 lists every route"}`, false, "waits"},
@@ -82,6 +68,8 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 			`{"code":"KEY_REUSED","error":"outage effect LEGION/3/41 was already used with different content"}`, true, "ends"},
 		{"control: 403 ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN",
 			`{"code":"ROLE_HOLDER_FORBIDDEN","error":"only the proven daemon of this project can write its outage"}`, true, "retries"},
+		{"403 ISSUE_CREATE_SCOPE_REQUIRED: the project's outage grant is off", http.StatusForbidden, "ISSUE_CREATE_SCOPE_REQUIRED",
+			`{"code":"ISSUE_CREATE_SCOPE_REQUIRED","error":"the Legion daemon's credential holds no issue-create scope, so it opens project LEGION's outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names LEGION, and it does not"}`, true, "retries"},
 		{"control: 503 OUTAGE_NOT_READY", http.StatusServiceUnavailable, "OUTAGE_NOT_READY",
 			`{"code":"OUTAGE_NOT_READY","error":"project LEGION already has open outage item 2; this join lands once it ends"}`, true, "retries"},
 	} {

@@ -1,4 +1,3 @@
-// Command registryinputs projects the Git facts the registry test needs without reading move maps.
 package main
 
 import (
@@ -40,8 +39,6 @@ type comparison struct {
 }
 
 func (c comparison) MarshalJSON() ([]byte, error) {
-	// Preserve the original key order: head and main precede the new-map fields only
-	// when immutability diagnostics already needed them.
 	if c.Main != "" {
 		return json.Marshal(struct {
 			registryPaths
@@ -194,7 +191,6 @@ func directoryID(path string) string {
 	return id
 }
 
-// Keep the traversal order of the log keys in the JSON object so existing inputs stay byte-identical.
 func (r gitRepo) orderingLogs(tip, stop string, candidates map[string]bool) (json.RawMessage, error) {
 	var logs strings.Builder
 	logs.WriteByte('{')
@@ -220,7 +216,6 @@ func (r gitRepo) orderingLogs(tip, stop string, candidates map[string]bool) (jso
 		fmt.Fprintf(&logs, "%q:%s", key, value)
 		var words []string
 		touched := map[string]bool{}
-		// A terminal field flushes the last commit's paths.
 		for field := range strings.SplitSeq(raw+"\x00end", "\x00") {
 			field = strings.TrimLeft(field, "\n")
 			if strings.HasPrefix(field, registry) {
@@ -360,8 +355,6 @@ func (r gitRepo) writePack(out io.Writer, trees map[string]bool) error {
 		ids = append(ids, tree)
 	}
 	slices.Sort(ids)
-	// The sandbox has no origin. Fetch missing blobs here in a blobless checkout, and
-	// include the complete trees so regenerating a move checks even files outside the map.
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
 	cmd := r.command(args...)
 	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
@@ -447,8 +440,6 @@ func run(checkout, out string) error {
 	if err != nil {
 		return err
 	}
-	// Preserve the previous JSON separators. Every string is an enum, object ID, base64
-	// value, or a pair of object IDs, so neither separator can appear inside a string.
 	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(raw)) + "\n"
 	return os.WriteFile(filepath.Join(out, "comparison.json"), []byte(spaced), 0o644)
 }

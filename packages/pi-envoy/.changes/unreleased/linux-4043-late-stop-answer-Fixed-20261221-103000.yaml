@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A Stop from Dispatch's live view whose turn ends after Dispatch's 5 s wait is still answered:
+    the session holds its reply for Dispatch's late window, 5 s plus 60 s, whether or not the stop
+    withdrew a queued message, so Dispatch records the late `stopped` answer instead of nothing.
+time: 2026-12-21T10:30:00Z
+custom:
+    Issue: LINUX-4043
