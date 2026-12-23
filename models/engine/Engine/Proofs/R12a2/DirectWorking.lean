@@ -120,6 +120,125 @@ theorem configuredUnreservedStartPrefix (merge : OpaqueMerge.State) :
     rcases h with h | h | h | h <;> cases h
   · rintro (⟨_, impossible, _⟩ | ⟨_, impossible, _⟩) <;> cases impossible
 
+private def sentEarly (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := stagedEarly merge
+  let w := world s
+  let w := { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 8 (some key) } }
+  let f := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := w } }
+  capture s (.send 8) { s.fleet with fleet := f, sent := put s.fleet.sent 8 (some ()) }
+
+private theorem unreservedSend (merge : OpaqueMerge.State) :
+    RuleRunner.Step mutant (stagedEarly merge) .daemon (.fleet (.send 8)) (sentEarly merge) := by
+  let s := stagedEarly merge
+  let t := (sentEarly merge).fleet
+  have send : TimedFleet.Step s.fleet .daemon (.send 8) t :=
+    .send _ _ ticket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _
+      (.engine _ _ _ _ (.sendStart _ 8 attempt active rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  refine .fleet _ (.native send) (by intro _ impossible; cases impossible) rfl (.inl rfl) (.inl rfl)
+    ⟨trivial, trivial, ?_⟩ ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · intro a found
+    have same : attempt = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨active, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    by_cases same : id = 8
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exact : (⟨8, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+        subst effect
+        exact ⟨rfl, rfl, active, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+      · have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
+        cases row : (s.native.drain.rows i).effects (.start, 8) with
+        | none => simp [NativeDrain.captureQueue, prior, row] at captured
+        | some effect => simp [NativeDrain.captureQueue, prior, row, attempt, key, Ne.symm atIssue] at captured
+    · simp [NativeDrain.captureQueue, same] at captured
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have atId : id = 8 := by
+      by_cases same : id = 8
+      · exact same
+      · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
+    subst id
+    have atIssue : i = 0 := by
+      have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
+      have outbox : (NativeDrain.world t).daemon.runtimeOutbox 8 = some key := rfl
+      have sent : t.sent 8 = some () := rfl
+      simpa [NativeDrain.captureCommit, prior, outbox, sent, attempt, key, eq_comm] using recorded
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect captured
+    have exact : (⟨8, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+    subst effect
+    exact ⟨active, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+private def buffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := sentEarly merge
+  { s with native := s.native.ingest s.fleet.now (.ready 8) }
+private def earlyWorld (merge : OpaqueMerge.State) : World :=
+  let w := world (buffered merge)
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 8 (some { attempt with phase := .running })
+    architectAuthority := put w.daemon.architectAuthority key (some 8) } }
+private def earlyFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  NativeTiming.acceptReady (buffered merge).fleet 8 ticket (earlyWorld merge)
+private def earlyRunning (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := buffered merge
+  let t := earlyFleet merge
+  { s with fleet := t, native := { s.native.captureFleet s.fleet (.connected 8) t with pendingInput := none } }
+
+private theorem unreservedReady (merge : OpaqueMerge.State) :
+    RuleRunner.Step mutant (buffered merge) .daemon (.acceptReady 8) (earlyRunning merge) := by
+  let s := buffered merge
+  let t := earlyFleet merge
+  have move : Move (world s) .daemon (.receiveRunning 8) (earlyWorld merge) :=
+    .receiveRunning _ 8 attempt active rfl rfl rfl rfl rfl
+  refine .acceptReady _ _ ticket _ rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨active, rfl, rfl, Or.inl rfl⟩, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩
+    (Nat.zero_lt_succ 0) move (by intro _ impossible; cases impossible)
+    ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have atId : id = 8 := by
+      by_cases same : id = 8
+      · exact same
+      · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
+    subst id
+    have atIssue : i = 0 := by
+      have result : t.results 8 = some (.running s.fleet.now) := rfl
+      have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
+      have running : (NativeDrain.world t).daemon.attempts 8 = some { attempt with phase := .running } := rfl
+      simpa [NativeDrain.captureCommit, result, prior, running, attempt, key, eq_comm] using recorded
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect captured
+    have exact : (⟨8, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+    subst effect
+    exact ⟨active, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+/-- The unreserved attempt actually gets a first turn through its own outbox
+send and native ready receipt; no running row is planted. -/
+theorem configuredUnreservedFirstTurn (merge : OpaqueMerge.State) :
+    ∃ t pendingState sentState ready live : RuleRunner.State,
+      RuleRunner.Path Original (grantLaunchState merge 0) t ∧
+      RuleRunner.Step mutant t .daemon (.fleet (.start key 8)) pendingState ∧
+      RuleRunner.Step mutant pendingState .daemon (.fleet (.send 8)) sentState ∧
+      RuleRunner.Step mutant sentState .daemon (.ingress (.ready 8)) ready ∧
+      RuleRunner.Step mutant ready .daemon (.acceptReady 8) live ∧
+      (world ready).daemon.attempts 8 ≠ some ⟨key, .architect, .running⟩ ∧
+      (world live).daemon.attempts 8 = some ⟨key, .architect, .running⟩ ∧
+      ¬ (fleet ready).hasAdmittedSlot key := by
+  refine ⟨offered merge, stagedEarly merge, sentEarly merge, buffered merge, earlyRunning merge, ?_,
+    unreservedIntent merge, unreservedSend merge, .ingress _ _, unreservedReady merge,
+    (by intro impossible; cases impossible), rfl, ?_⟩
+  · exact .next (.next (.next .initial (grantLaunchStep merge 0 (by decide))) (editStatus merge)) (publish merge)
+  · rintro ⟨_, impossible, _⟩
+    cases impossible
+
+#print axioms configuredUnreservedFirstTurn
 #print axioms configuredUnreservedStartPrefix
 
 end Engine.V7.Contracts.Proofs.R12a2
