@@ -237,6 +237,7 @@ func stringList(t *testing.T, v any) []string {
 	return out
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChart(t *testing.T) {
 	t.Parallel()
 	r := renderClusteredHub(t)
@@ -838,13 +839,9 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 	return got
 }
 
-func TestClusteredNatsHubCluster(t *testing.T) {
-	t.Parallel()
-	r := renderClusteredHub(t)
+func startRenderedHub(t *testing.T, r *clusteredHubRender) ([]*hubServer, []string) {
+	t.Helper()
 	natsServer := hubFixturePath(t, "TESTNATS_SERVER_2_15_4")
-	reloader := hubFixturePath(t, "NATS_CONFIG_RELOADER")
-	exporter := hubFixturePath(t, "NATS_PROMETHEUS_EXPORTER")
-
 	host := testport.LoopbackIP().String()
 	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
 		return r.newHubCluster(t, natsServer, host, ports)
@@ -856,6 +853,14 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	for i, s := range servers {
 		urls[i] = s.url()
 	}
+	return servers, urls
+}
+
+func TestClusteredNatsHubCluster(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	servers, urls := startRenderedHub(t, r)
+	exporter := hubFixturePath(t, "NATS_PROMETHEUS_EXPORTER")
 	byName := map[string]*hubServer{}
 	for _, s := range servers {
 		byName[s.name] = s
@@ -1235,21 +1240,33 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	single := awaitLastSeqs(t, exporterPorts, r1, 1, 5)
 	t.Logf("(c) the R1 stream %s: %d %s series: %v", r1, len(single), lastSeqMetric, single)
+}
+
+func TestClusteredNatsHubReload(t *testing.T) {
+	t.Parallel()
+	r := renderClusteredHub(t)
+	servers, urls := startRenderedHub(t, r)
+	reloader := hubFixturePath(t, "NATS_CONFIG_RELOADER")
 
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
-	startReloader := func(s *hubServer) *cmdtest.Process {
+	startReloader := func(s *hubServer) {
 		t.Helper()
 		pid := s.proc.Cmd.Process.Pid
 		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
-		p := startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		p.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+		s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
 		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
-		return p
+	}
+	awaitReloader := func(s *hubServer) {
+		t.Helper()
+		s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", s.proc.Cmd.Process.Pid))
 	}
 	pids := make([]int, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
-		s.reloader = startReloader(s)
+		startReloader(s)
+	}
+	for _, s := range servers {
+		awaitReloader(s)
 	}
 	restartPod := func(s *hubServer) {
 		t.Helper()
@@ -1258,7 +1275,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		s.proc.Terminate(t)
 		s.proc.WaitExit(t, "SIGTERM")
 		s.start(t)
-		s.reloader = startReloader(s)
+		startReloader(s)
+		awaitReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,

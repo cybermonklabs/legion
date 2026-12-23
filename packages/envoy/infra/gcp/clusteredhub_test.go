@@ -77,6 +77,7 @@ func awaitAny(t *testing.T, o pulumi.Output) any {
 	return out.Value
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubOutputs(t *testing.T) {
 	t.Parallel()
 	for _, tailnet := range []bool{true, false} {
@@ -117,6 +118,7 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	t.Parallel()
 	hub := exampleArgs()
@@ -158,6 +160,7 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -253,6 +256,7 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubDefaults(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -278,6 +282,7 @@ func TestClusteredNatsHubDefaults(t *testing.T) {
 	require.Equal(t, "512Mi", s.Listener.Memory)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubResolvesTheListenerEnvironment(t *testing.T) {
 	t.Parallel()
 	base := []string{
@@ -340,6 +345,7 @@ func TestClusteredNatsHubTakesPodsAboveTheirOwnAutopilotFloor(t *testing.T) {
 	require.Equal(t, "250m", s.Listener.CPU)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubTakesThe43ByteName(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()

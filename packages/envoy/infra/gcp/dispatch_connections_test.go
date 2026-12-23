@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
-		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
-}
-
 func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -23,7 +17,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 		want int
 	}{
 		{"off", false, 0},
-		{"on", true, dispatchConnectionsPerPod},
+		{"on", true, store.ConnectionsPerProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

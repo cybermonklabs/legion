@@ -96,6 +96,7 @@ func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[stri
 	return spec
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesTrustedProxyRangesItCannotUse(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

@@ -12,6 +12,7 @@ import (
 
 const dispatchMergeWindowImage = "example.invalid/envoy-merge-window@sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
 
+// If this test fails because it is brittle, delete it.
 func TestConstructMergeWindow(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{false, true} {

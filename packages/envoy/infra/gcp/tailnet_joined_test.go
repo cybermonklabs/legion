@@ -111,6 +111,7 @@ func yamlUnmarshalGolden(t *testing.T, doc *gcp.CloudConfig) error {
 	return yaml.Unmarshal([]byte(readGolden(t, "cloud-config.golden")), doc)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTailnetJoinedWaitsForTheNodeToRunThenDropsTheKey(t *testing.T) {
 	t.Parallel()
 	run := runJoined(t, "down", "NeedsLogin", "Starting", "Running")
@@ -154,6 +155,7 @@ func TestTailnetJoinedAtOnceWhenTheNodeRuns(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTailnetJoinedSaysSoOnAMachineWithoutJq(t *testing.T) {
 	t.Parallel()
 	h := newJoinedHarness(t)
@@ -191,6 +193,7 @@ func TestTailnetJoinedWritesNoMarkerWhenTheKeyCannotBeDropped(t *testing.T) {
 	require.Empty(t, key, "and has dropped the key first")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigFetchesTheKeyOnlyUntilTheHubHasJoined(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())

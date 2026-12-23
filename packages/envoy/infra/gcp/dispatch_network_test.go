@@ -279,6 +279,7 @@ func TestDispatchNetworkPlanRegionalNetworkFalse(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), dispatchClusterOnlyArgs()), map[dispatchResourceName]string{
@@ -292,6 +293,7 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)

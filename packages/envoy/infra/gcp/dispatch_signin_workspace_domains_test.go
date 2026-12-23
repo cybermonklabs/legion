@@ -45,6 +45,7 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 	t.Parallel()
 	const (

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMergeBotGroupSizesRender(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

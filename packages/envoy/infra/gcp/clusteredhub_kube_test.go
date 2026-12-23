@@ -73,6 +73,7 @@ func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetProvider(), clusteredProviderRef, "%s %s runs on the hub's provider", r.Type, r.Name)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -158,6 +159,7 @@ func wantChartValues(authConf string) map[string]any {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValues(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -167,6 +169,7 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	require.NotEmpty(t, s.AuthConf)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
 	t.Parallel()
 	args := calloutClusteredHub()
@@ -246,6 +249,7 @@ func TestClusteredNatsHubWebsocketWithoutSessionFallback(t *testing.T) {
 	require.NotContains(t, ws["merge"].(map[string]any), "no_auth_user")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
 	t.Parallel()
 	render := func(host, secret string) map[string]any {
@@ -325,6 +329,7 @@ func TestClusteredNatsHubWebsocketRefusesSeedsWithoutEcho(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -347,6 +352,7 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	require.Equal(t, want, values)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -417,6 +423,7 @@ func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
 	t.Parallel()
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
@@ -511,6 +518,7 @@ var (
 	tailnetPodLabels = map[string]any{"app.kubernetes.io/name": "nats-tailnet", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "tailnet"}
 )
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -525,6 +533,7 @@ func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, []any{
@@ -544,6 +553,7 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())

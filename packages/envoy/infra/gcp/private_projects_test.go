@@ -225,6 +225,7 @@ func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 	require.NoError(t, err, "the same hub without privateProjects")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAPrivateClusteredHubsChartWaitsForItsNetworkPolicy(t *testing.T) {
 	t.Parallel()
 	policy := clusteredChildURN(networkPolicyType, "envoy-nats")

@@ -18,6 +18,7 @@ func appDrain(t *testing.T, m *pulumitest.Mocks) (grace, wait float64) {
 	return template["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64), preStopSeconds(t, podContainer(t, template, "envoy-dispatch"))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDrainInputsRenderAndRefuse(t *testing.T) {
 	t.Parallel()
 	drain := func(preStop, grace *int) func() *gcp.DispatchArgs {

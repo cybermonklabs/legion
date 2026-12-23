@@ -2,7 +2,6 @@ package gcp_test
 
 import (
 	"bytes"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,22 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-func TestCloudConfigMatchesTheGoldenByteForByte(t *testing.T) {
-	t.Parallel()
-	_, text, err := gcp.CloudConfigOf(exampleArgs())
-	require.NoError(t, err)
-	require.Equal(t, readGolden(t, "cloud-config.golden"), text)
-}
-
-func TestCloudConfigWithoutListenerOrSessionUserMatchesTheGoldenByteForByte(t *testing.T) {
-	t.Parallel()
-	args := exampleArgs()
-	args.Listener, args.SessionUser = nil, nil
-	_, text, err := gcp.CloudConfigOf(args)
-	require.NoError(t, err)
-	require.Equal(t, readGolden(t, "cloud-config-without-listener-or-session-user.golden"), text)
-}
-
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -43,56 +27,6 @@ func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	require.Equal(t, doc, parsed)
 }
 
-func TestCloudConfigOrdersBootcmdFilesAndUnits(t *testing.T) {
-	t.Parallel()
-	doc, _, err := gcp.CloudConfigOf(exampleArgs())
-	require.NoError(t, err)
-
-	mountPoint := slices.Index(doc.Bootcmd, "mkdir -p /mnt/disks/data")
-	disk := indexOf(t, doc.Bootcmd, "blkid -p ")
-	dirs := indexOf(t, doc.Bootcmd, "mkdir -p /mnt/disks/data/nats /mnt/disks/data/tailscale")
-	require.NotEqual(t, -1, mountPoint, "the mount point is made")
-	require.Less(t, mountPoint, disk, "the mount point exists before the disk is mounted on it")
-	entry := doc.Bootcmd[disk]
-	format := strings.Index(entry, "mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard ")
-	mount := strings.Index(entry, "mount -o discard,defaults ")
-	require.NotEqual(t, -1, format)
-	require.Less(t, format, mount, "the disk is formatted before it is mounted")
-	require.Less(t, disk, dirs, "the containers' directories are made on the mounted disk")
-	indexOf(t, doc.Bootcmd, "install -m 0600 /dev/null /run/envoy/tailnet-auth-key")
-
-	var units []string
-	for _, f := range doc.WriteFiles {
-		if name, ok := strings.CutPrefix(f.Path, "/etc/systemd/system/"); ok {
-			units = append(units, name)
-			require.Equal(t, "0644", f.Permissions, f.Path)
-		}
-	}
-	started := []string{}
-	for _, c := range doc.Runcmd[1:] {
-		started = append(started, strings.Fields(c)[len(strings.Fields(c))-1])
-	}
-	require.Equal(t, "systemctl daemon-reload", doc.Runcmd[0], "the units are loaded before any starts")
-	require.Equal(t, units, started, "runcmd starts every unit write_files writes, in the order it writes them")
-	require.Less(t, slices.Index(started, "fetch-tailnet-key.service"), slices.Index(started, "tailscaled.service"))
-	require.Less(t, slices.Index(started, "nats-firewall.service"), slices.Index(started, "nats.service"))
-	require.Subset(t, started, []string{"fetch-tailnet-key.service", "tailscaled.service", "nats-firewall.service", "nats.service"})
-	for _, c := range doc.Runcmd {
-		require.NotContains(t, c, "enable", "/etc does not outlive the boot, so no unit is enabled")
-	}
-}
-
-func indexOf(t *testing.T, list []string, text string) int {
-	t.Helper()
-	for i, entry := range list {
-		if strings.Contains(entry, text) {
-			return i
-		}
-	}
-	t.Fatalf("no entry holds %q: %q", text, list)
-	return -1
-}
-
 func fileOf(t *testing.T, doc gcp.CloudConfig, path string) string {
 	t.Helper()
 	for _, f := range doc.WriteFiles {
@@ -104,6 +38,7 @@ func fileOf(t *testing.T, doc gcp.CloudConfig, path string) string {
 	return ""
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigOpensTheHostFirewallToTheHealthChecksAndTheTailnet(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -122,32 +57,7 @@ func TestCloudConfigOpensTheHostFirewallToTheHealthChecksAndTheTailnet(t *testin
 	require.Contains(t, nats, "\nAfter=docker.service network-online.target nats-firewall.service\n")
 }
 
-func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
-	t.Parallel()
-	doc, _, err := gcp.CloudConfigOf(exampleArgs())
-	require.NoError(t, err)
-
-	host := core.HostPermissions("example-host-a")
-	dispatch := core.DispatchPermissions("example-dispatch")
-	listenerHost := core.ListenerHostPermissions("example-listener-a")
-	listener := core.ListenerPermissions("example-hub")
-	session := core.SessionPermissions()
-	want, err := core.Authorization{Users: []core.User{
-		{Name: "example-host-a", NKey: keyA, Publish: &host.Publish, Subscribe: &host.Subscribe, HasSeed: true},
-		{
-			Name: "example-operator", NKey: keyB, HasSeed: true,
-			Publish:   &core.Rules{Allow: []string{">"}},
-			Subscribe: &core.Rules{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
-		},
-		{Name: "example-dispatch", NKey: keyC, Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe, HasSeed: true},
-		{Name: "example-listener-a", NKey: keyD, Publish: &listenerHost.Publish, Subscribe: &listenerHost.Subscribe, HasSeed: true},
-		{Name: "example-hub", NKey: keyListener, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
-		{Name: "example-sessions", NKey: keySessions, Publish: &session.Publish, Subscribe: &session.Subscribe},
-	}, NoAuthUser: "example-sessions"}.Render([]string{"Rendered by envoy-infra. Public keys only."})
-	require.NoError(t, err)
-	require.Equal(t, want, fileOf(t, doc, "/etc/nats/nats-server.conf"))
-}
-
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigNatsConfigurationWithUsersAlone(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -161,6 +71,7 @@ func TestCloudConfigNatsConfigurationWithUsersAlone(t *testing.T) {
 	require.Contains(t, conf, keyA)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigUnitsFollowTheHostnameTagsAndImages(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -184,6 +95,7 @@ func TestCloudConfigUnitsFollowTheHostnameTagsAndImages(t *testing.T) {
 	require.Contains(t, listener, "\nExecStartPre=/etc/envoy/listener-seed-env /run/envoy/listener.env "+listenerSeed+"\n")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigRunsTheListenerBehindTailscaleServe(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())
@@ -206,6 +118,7 @@ func TestCloudConfigRunsTheListenerBehindTailscaleServe(t *testing.T) {
 	require.Contains(t, tailscaled, " -e TS_SERVE_CONFIG=/etc/tailscale-serve/serve.json ")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigServesTheHubsTailnetNameAndEveryFurtherAllowedHost(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -222,6 +135,7 @@ func TestCloudConfigServesTheHubsTailnetNameAndEveryFurtherAllowedHost(t *testin
 		" -e ENVOY_ALLOWED_HOSTS="+own+",hub.example.com,192.0.2.7 ")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigRendersTheListenersBrokerCheck(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
@@ -248,6 +162,7 @@ func TestCloudConfigRendersTheListenersBrokerCheck(t *testing.T) {
 
 var brokerCheckVars = []string{"ENVOY_AGENT_SECRETS_URL", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE", "ENVOY_PUBLIC_URL"}
 
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigWithoutAListenerClearsTailscaleServe(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()

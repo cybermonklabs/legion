@@ -180,6 +180,7 @@ func TestFetchKeyWritesTheKeyReadableByRootAlone(t *testing.T) {
 	require.Empty(t, run.sleeps, "a first attempt that succeeds waits for nothing")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestFetchKeyFailsOnAPermissionDeniedAfterSixAttempts(t *testing.T) {
 	t.Parallel()
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
@@ -215,6 +216,7 @@ func TestFetchKeyRecoversFromAFailedAttempt(t *testing.T) {
 	requireOnlyTheKeyFile(t, run, authKey)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestFetchKeyRefusesAnEmptyPayload(t *testing.T) {
 	t.Parallel()
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse("")) })

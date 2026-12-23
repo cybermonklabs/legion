@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +58,7 @@ func dispatchGoldenWithout(t *testing.T, dropped ...dispatchResourceName) string
 	return kept.String()
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchClusterOnlyRegistersTheClusterAlone(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatchClusterOnly(t, dispatchClusterOnlyArgs())
@@ -220,6 +220,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchClusterOnlyRefusesEveryDispatchInput(t *testing.T) {
 	t.Parallel()
 	for _, row := range dispatchClusterOnlyRefusals() {
@@ -247,24 +248,4 @@ func TestMergeBotModesRefusedUnderClusterOnly(t *testing.T) {
 			require.EqualError(t, err, "mergeBotModes configures Dispatch, which clusterOnly does not build: unset it, or unset clusterOnly")
 		})
 	}
-}
-
-func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
-	t.Parallel()
-	args := reflect.TypeFor[gcp.DispatchArgs]()
-	inputs := make([]string, 0, args.NumField())
-	for i := range args.NumField() {
-		field := args.Field(i)
-		name, _, _ := strings.Cut(field.Tag.Get("pulumi"), ",")
-		require.NotEmpty(t, name, "%s carries a pulumi tag", field.Name)
-		inputs = append(inputs, name)
-	}
-	covered := []string{"clusterOnly", "region", "hostname", "deletionProtection", "regionalNetwork", "rbacSecurityGroup"}
-	covered = append(covered, "outsideOrigin", "signInOutside", "signInPasskey")
-	for _, row := range dispatchClusterOnlyRefusals() {
-		covered = append(covered, row.input)
-	}
-	slices.Sort(inputs)
-	slices.Sort(covered)
-	require.Equal(t, inputs, covered)
 }

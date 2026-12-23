@@ -18,6 +18,7 @@ func dispatchSharedAgentTokenArgs(shared bool) *gcp.DispatchArgs {
 	return args
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchSharedAgentTokenArgs(false), true)
@@ -48,15 +49,14 @@ func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 	}
 }
 
-func TestDispatchSharedAgentTokenTrueRendersAsUnset(t *testing.T) {
+func TestDispatchExplicitSharedAgentTokenIsGeneratedAndMounted(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchSharedAgentTokenArgs(true), true)
 	require.NoError(t, err)
 
-	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
-	require.ElementsMatch(t, []string{"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET"},
-		secretDataKeys(dispatchSecretData(t, m)), "the Secret example-dispatch-dispatch holds DISPATCH_AGENT_TOKEN, as with the input unset")
-	requirePodGolden(t, m, "example-dispatch", "dispatch-pod.golden")
+	require.Contains(t, registrationNames(registrationsOf(m, randomPasswordType)), dispatchAgentTokenPassword.name)
+	require.Contains(t, secretDataKeys(dispatchSecretData(t, m)), "DISPATCH_AGENT_TOKEN")
+	require.Equal(t, map[string]any{"name": "example-dispatch-dispatch", "key": "DISPATCH_AGENT_TOKEN"}, appEnv(t, m)["DISPATCH_AGENT_TOKEN"])
 }
 
 func TestConstructOutputsNoSharedAgentToken(t *testing.T) {

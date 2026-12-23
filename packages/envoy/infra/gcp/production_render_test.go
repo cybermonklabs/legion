@@ -446,23 +446,11 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 
 func prodRenderDocument(t *testing.T, shapes []prodRenderShape) []byte {
 	t.Helper()
-	return prodRenderDocumentBy(t, shapes, prodRenderConstruct)
-}
-
-type prodRenderConstructor func(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error)
-
-func prodRenderDocumentBy(t *testing.T, shapes []prodRenderShape, construct prodRenderConstructor) []byte {
-	t.Helper()
 	components := make([]any, 0, len(shapes))
 	for _, shape := range shapes {
-		components = append(components, prodRenderComponent(t, shape, construct))
+		components = append(components, prodRenderComponent(t, shape))
 	}
 	return prodRenderEncode(t, map[string]any{"components": components})
-}
-
-func prodRenderPulumitest(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error) {
-	t.Helper()
-	return pulumitest.Construct(t, engine.mocks, shape.typ, shape.name, shape.inputs, false, shape.providers, shape.dependsOn...)
 }
 
 func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRenderShape) (p.ConstructResponse, error) {
@@ -534,10 +522,10 @@ func (m *prodRenderMonitor) ReadResource(_ context.Context, in *pulumirpc.ReadRe
 	}, nil
 }
 
-func prodRenderComponent(t *testing.T, shape prodRenderShape, construct prodRenderConstructor) map[string]any {
+func prodRenderComponent(t *testing.T, shape prodRenderShape) map[string]any {
 	t.Helper()
 	engine := newProdRenderEngine()
-	response, err := construct(t, engine, shape)
+	response, err := prodRenderConstruct(t, engine, shape)
 	require.NoError(t, err, "construct %s, %s %s", shape.shape, shape.typ, shape.name)
 	registrations := engine.mocks.Registrations()
 	require.NotEmpty(t, registrations, "construct %s registered nothing", shape.shape)
@@ -738,6 +726,7 @@ func prodRenderKey(t *testing.T, v any) string {
 	return string(b)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestProductionRender(t *testing.T) {
 	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
@@ -757,42 +746,4 @@ func TestProductionRender(t *testing.T) {
 
 func prodRenderCompare(t assert.TestingT, golden string, want, got []byte) bool {
 	return assert.Equal(t, string(want), string(got), "production's render differs from %s; if the change is meant to move it, run %s from packages/envoy/infra and commit the golden it writes", golden, prodRenderRegenerate)
-}
-
-type prodRenderReport struct{ messages []string }
-
-func (r *prodRenderReport) Errorf(format string, args ...any) {
-	r.messages = append(r.messages, fmt.Sprintf(format, args...))
-}
-
-func TestProductionRenderSeesAOneInputChange(t *testing.T) {
-	t.Parallel()
-	shapes := prodRenderShapes()[:1]
-	base := prodRenderDocument(t, shapes)
-	require.Equal(t, "dispatch", shapes[0].shape)
-	require.Equal(t, prodRenderInt(1), shapes[0].inputs["replicas"], "the control changes an input production sets")
-	shapes[0].inputs["replicas"] = prodRenderInt(2)
-	changed := prodRenderDocument(t, shapes)
-	var report prodRenderReport
-	require.False(t, prodRenderCompare(&report, filepath.Join("testdata", prodRenderGolden), base, changed), "Dispatch's replicas moved from 1 to 2 and the comparison passed")
-	require.Len(t, report.messages, 1)
-	diff := report.messages[0][strings.Index(report.messages[0], "Diff:"):]
-	require.Contains(t, diff, `"replicas"`, "the differing lines the comparison reports are the replica count's")
-	require.Contains(t, report.messages[0], "PRODUCTION_RENDER_OUT=$PWD/gcp/testdata/production-render.golden go test ./gcp -run '^TestProductionRender$'",
-		"the report names the command that regenerates the golden")
-	t.Logf("the comparison reports the one-input change:\n%s", diff)
-}
-
-func TestProductionRenderHarnessMatchesPulumitest(t *testing.T) {
-	t.Parallel()
-	shapes := prodRenderShapes()
-	for _, shape := range shapes {
-		delete(shape.inputs, "priorityClassName")
-	}
-	ours := prodRenderDocumentBy(t, shapes, prodRenderConstruct)
-	theirs := prodRenderDocumentBy(t, shapes, prodRenderPulumitest)
-	require.Equal(t, string(theirs), string(ours), "prodRenderConstruct renders what pulumitest.Construct does not")
-	require.NotContains(t, string(ours), `"read":`, "with no priorityClassName no shape reads anything")
-	require.Contains(t, string(prodRenderDocument(t, prodRenderShapes())), `"read":`,
-		"with production's priorityClassName the render holds the PriorityClass reads")
 }

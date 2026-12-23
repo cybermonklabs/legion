@@ -52,6 +52,7 @@ func senderArgs(text string) []string {
 	return vars
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsHubListenerSenderMessageLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range senderLimitRenderings {

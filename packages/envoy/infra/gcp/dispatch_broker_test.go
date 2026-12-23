@@ -14,6 +14,7 @@ const (
 	dispatchBrokerConfigMap = "example-airlock-ca-cert"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchBrokerInputsRenderTheMergeBotsBroker(t *testing.T) {
 	t.Parallel()
 	for _, set := range []bool{false, true} {

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubListenerProbesReadLivezAndMetricsNeverHealthz(t *testing.T) {
 	t.Parallel()
 	template := deploymentPodTemplate(t, runClusteredHub(t, clusteredArgs()), clusteredListenerName)

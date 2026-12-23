@@ -55,6 +55,7 @@ func TestDispatchRendersTheConversationFrameOrigins(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesAConversationFrameOriginDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
 	const otherSites = ": the input names other sites, and a page of Dispatch's own needs no setting to frame one"

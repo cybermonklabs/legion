@@ -373,7 +373,7 @@ func TestGCPGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 		requests := f.recorded()
 		put := slices.Index(requests, "AddSecretVersion")
 		require.NotEqual(t, -1, put, requests)
-		require.Equal(t, put, slices.LastIndex(requests, "AddSecretVersion"), requests)
+		require.False(t, slices.Contains(requests[put+1:], "AddSecretVersion"), requests)
 		reads := 0
 		for _, request := range requests[put+1:] {
 			if request == "ListSecretVersions" {

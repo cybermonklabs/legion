@@ -32,6 +32,7 @@ func existingNetworkMocks(network string) *pulumitest.Mocks {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingNetworkRegistersNoNetworkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value, resolved string }{

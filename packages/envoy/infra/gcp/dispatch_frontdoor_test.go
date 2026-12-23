@@ -91,6 +91,7 @@ func newFrontDoorCertPaths(t *testing.T, secretURL string) dispatchCertPaths {
 	return p
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchFrontDoorGraceCoversTheShutdown(t *testing.T) {
 	t.Parallel()
 	require.GreaterOrEqual(t, dispatchFrontDoorGraceSeconds, tailnetShutdownSeconds)

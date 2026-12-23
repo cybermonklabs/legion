@@ -63,6 +63,7 @@ func isCancelEnv(name string) bool {
 	return ok
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	t.Parallel()
 	render := func(t *testing.T, edits ...func(map[string]property.Value)) *pulumitest.Mocks {

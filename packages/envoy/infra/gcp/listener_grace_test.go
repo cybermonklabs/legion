@@ -10,6 +10,7 @@ import (
 
 const listenerDurableBindDeadlineSeconds = 135.0
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())

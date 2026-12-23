@@ -433,6 +433,7 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	t.Parallel()
 	_, daemonKey := testnats.User(t)
@@ -583,6 +584,7 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

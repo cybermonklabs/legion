@@ -94,6 +94,7 @@ func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet boo
 	}, labels)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()
@@ -192,6 +193,7 @@ func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[float64]string{2.5: "tailnet.replicas 2.5 must be a whole number", 3.0: ""} {

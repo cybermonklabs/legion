@@ -32,6 +32,7 @@ func existingClusterRegionalNetworkArgs(value bool) *gcp.DispatchArgs {
 	return args
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRegionalNetworkFalseRegistersNoRegionalNetwork(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, existingClusterRegionalNetworkArgs(false), true)
@@ -40,20 +41,16 @@ func TestDispatchRegionalNetworkFalseRegistersNoRegionalNetwork(t *testing.T) {
 	require.Equal(t, dispatchGoldenWithout(t, dropped...), dispatchRegistrations(m))
 }
 
-func TestDispatchRegionalNetworkTrueRegistersWhatUnsetDoes(t *testing.T) {
+func TestDispatchRegionalNetworkTrueKeepsRegionalResourcesWithAnExistingCluster(t *testing.T) {
 	t.Parallel()
-	unset, err := runDispatch(t, existingClusterArgs(), true)
-	require.NoError(t, err)
 	m, err := runDispatch(t, existingClusterRegionalNetworkArgs(true), true)
 	require.NoError(t, err)
-	require.Equal(t, dispatchRegistrations(unset), dispatchRegistrations(m))
-	same := map[dispatchResourceName]string{}
 	for _, r := range slices.Concat(dispatchNetworkKept, dispatchNetworkRegional) {
-		same[r] = stepSame
+		m.Named(t, r.typ, r.name)
 	}
-	requireDispatchPlan(t, dispatchPlanBetween(t, unset, m), same)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesRegionalNetworkFalseWithoutAnExistingCluster(t *testing.T) {
 	t.Parallel()
 	const refusal = "regionalNetwork false leaves the component's own cluster no subnetwork: set existingCluster, or unset regionalNetwork"

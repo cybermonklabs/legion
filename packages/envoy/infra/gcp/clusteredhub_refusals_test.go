@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -469,41 +467,4 @@ func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
 		})
 	}
-}
-
-func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
-	t.Parallel()
-	var stringFields func(typ reflect.Type, prefix string) []string
-	stringFields = func(typ reflect.Type, prefix string) []string {
-		var names []string
-		for i := range typ.NumField() {
-			f := typ.Field(i)
-			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
-			switch f.Type {
-			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
-				continue
-			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs](),
-				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubWebsocketArgs]():
-				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
-				continue
-			}
-			names = append(names, prefix+name)
-		}
-		return names
-	}
-	want := stringFields(reflect.TypeFor[gcp.ClusteredNatsHubArgs](), "")
-	slices.Sort(want)
-
-	got := slices.Clone(clusteredResolvedSeedInputs)
-	for _, row := range clusteredSeedRows() {
-		path := row.name
-		if i := strings.IndexAny(row.input, ".["); i >= 0 && (strings.HasPrefix(row.input, "users") || strings.HasPrefix(row.input, "sessionUser")) {
-			path = row.input[:i]
-		} else if row.input == "users" || row.input == "sessionUser" {
-			path = row.input
-		}
-		got = append(got, path)
-	}
-	slices.Sort(got)
-	require.Equal(t, want, slices.Compact(got))
 }

@@ -130,6 +130,7 @@ var (
 	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment, dispatchListenerDeploy}
 )
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
@@ -151,6 +152,7 @@ func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
@@ -184,6 +186,7 @@ func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 	t.Parallel()
 	regionalOff := func() *gcp.DispatchArgs { return existingClusterRegionalNetworkArgs(false) }

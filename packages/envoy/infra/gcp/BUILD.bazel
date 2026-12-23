@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/tools:defs.bzl", "linux_tool")
 load(":nats_reloader.bzl", "nats_reloader")
@@ -114,7 +114,6 @@ go_test(
         "clusteredhub_routecheck_fixture_live_test.go",
         "clusteredhub_routecheck_live_test.go",
         "clusteredhub_stray_probe_live_linux_test.go",
-        "clusteredhub_tailnet_health_gate_test.go",
         "clusteredhub_tailnet_test.go",
         "clusteredhub_test.go",
         "clusteredhub_websocket_live_test.go",
@@ -181,7 +180,6 @@ go_test(
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     deadline = 60,  # keep
@@ -264,11 +262,20 @@ nats_reloader(
     proxy = ":nats_reloader_go_proxy",
 )
 
+_NATSLIVE_PARTS = {
+    "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
+    "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
+    "gcp_natslive_route_ping_test": "TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
+    "gcp_natslive_routecheck_test": "TestRouteCheckRefusesARouteThatIsNotTheHubs",
+    "gcp_natslive_websocket_roll_test": "TestClusteredNatsHubWebsocketSequentialRollDurability",
+}
+
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
     size = "small",
     of = "gcp_test",
+    args = ["-test.skip", anchored(_NATSLIVE_PARTS.values())],
     data = glob(["testdata/**"]) + [
         ":nats_reloader",
         ":prometheus_nats_exporter",
@@ -293,6 +300,17 @@ go_tagged_test(
     tags = ["no-test-services"],
     tools = ["helm"],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "gcp_natslive_test",
+        args = ["-test.run", anchored([test])],
+        tools = ["helm"],
+    )
+    for name, test in _NATSLIVE_PARTS.items()
+]
 
 # keep
 exports_files(

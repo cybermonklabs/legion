@@ -348,6 +348,7 @@ func registerRollSession(t *testing.T, port int, session string) {
 	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

@@ -161,6 +161,7 @@ func websocketTLS(t *testing.T) (string, *tls.Config) {
 	return dir, &tls.Config{RootCAs: roots, ServerName: "nats.internal.example", MinVersion: tls.VersionTLS12}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -464,6 +465,7 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 	return listener.Addr().String(), target
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

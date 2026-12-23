@@ -75,6 +75,7 @@ func TestDispatchPublicOriginIsRenderedAsABrowserWritesIt(t *testing.T) {
 	require.Equal(t, "https://dispatch.example.com:8443", settings.ServerURL)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesAPublicOriginItCannotServe(t *testing.T) {
 	t.Parallel()
 	with := func(edit func(*gcp.DispatchArgs)) func() *gcp.DispatchArgs {

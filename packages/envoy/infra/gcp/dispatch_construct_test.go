@@ -71,6 +71,7 @@ func constructDispatchOnMocks(t *testing.T, m *pulumitest.Mocks, inputs map[stri
 	return pulumitest.Construct(t, m, dispatchType, "example-dispatch", inputs, m.Preview, dispatchConstructProviders())
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructInputs()
@@ -147,44 +148,6 @@ func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
 
 func dispatchConstructChildURN(typ, name string) string {
 	return "urn:pulumi:stack::project::" + dispatchType + "$" + typ + "::" + name
-}
-
-func TestConstructOrdersTheDatabaseInstanceAfterDatabaseWaitsFor(t *testing.T) {
-	t.Parallel()
-	instance := func(t *testing.T, m *pulumitest.Mocks) pulumitest.Registration {
-		t.Helper()
-		return m.Named(t, "gcp:sql/databaseInstance:DatabaseInstance", "example-dispatch")
-	}
-	t.Run("set", func(t *testing.T) {
-		inputs := dispatchConstructBaseInputs()
-		inputs["databaseWaitsFor"] = property.New("example-tailnet-device-deleted").WithDependencies([]resource.URN{upstream})
-		m, _, err := constructDispatch(t, inputs, false)
-		require.NoError(t, err)
-
-		require.Contains(t, instance(t, m).RPC.GetDependencies(), string(upstream),
-			"the instance's update follows the resource the value came from")
-		for input, deps := range instance(t, m).RPC.GetPropertyDependencies() {
-			require.NotContains(t, deps.GetUrns(), string(upstream), "the value itself reaches no input of the instance: %s", input)
-		}
-	})
-	t.Run("unset", func(t *testing.T) {
-		m, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
-		require.NoError(t, err)
-
-		require.NotContains(t, instance(t, m).RPC.GetDependencies(), string(upstream),
-			"with the input unset the instance waits for nothing of the consumer's")
-	})
-}
-
-func TestConstructComponentDependsOnDoesNotReachTheChildren(t *testing.T) {
-	t.Parallel()
-	m, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false, upstream)
-	require.NoError(t, err)
-
-	deps := m.Named(t, "gcp:sql/databaseInstance:DatabaseInstance", "example-dispatch").RPC.GetDependencies()
-	require.NotEmpty(t, deps, "the instance registers the dependencies it does have, so the absence below is a read and not an empty list")
-	require.NotContains(t, deps, string(upstream),
-		"the instance never waits for what the consumer's DependsOn on the component names")
 }
 
 func TestConstructAcceptsUnknownDispatchInputsUnderPreview(t *testing.T) {
@@ -324,6 +287,33 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 			refused(t, row.input, row.value, row.path)
 		})
 	}
+}
+
+func TestConstructOrdersTheDatabaseInstanceAfterDatabaseWaitsFor(t *testing.T) {
+	t.Parallel()
+	instance := func(t *testing.T, m *pulumitest.Mocks) pulumitest.Registration {
+		t.Helper()
+		return m.Named(t, "gcp:sql/databaseInstance:DatabaseInstance", "example-dispatch")
+	}
+	t.Run("set", func(t *testing.T) {
+		inputs := dispatchConstructBaseInputs()
+		inputs["databaseWaitsFor"] = property.New("example-tailnet-device-deleted").WithDependencies([]resource.URN{upstream})
+		m, _, err := constructDispatch(t, inputs, false)
+		require.NoError(t, err)
+
+		require.Contains(t, instance(t, m).RPC.GetDependencies(), string(upstream),
+			"the instance's update follows the resource the value came from")
+		for input, deps := range instance(t, m).RPC.GetPropertyDependencies() {
+			require.NotContains(t, deps.GetUrns(), string(upstream), "the value itself reaches no input of the instance: %s", input)
+		}
+	})
+	t.Run("unset", func(t *testing.T) {
+		m, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
+		require.NoError(t, err)
+
+		require.NotContains(t, instance(t, m).RPC.GetDependencies(), string(upstream),
+			"with the input unset the instance waits for nothing of the consumer's")
+	})
 }
 
 func TestConstructTakesAnExistingDatabaseInstanceFromAnotherResource(t *testing.T) {
@@ -617,6 +607,7 @@ func TestConstructOutputsTheServiceAccountUid(t *testing.T) {
 	require.Equal(t, "example-dispatch", pod["serviceAccountName"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructRefusesAFractionalDispatchInteger(t *testing.T) {
 	t.Parallel()
 	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {

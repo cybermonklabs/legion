@@ -33,6 +33,7 @@ func proxyConnectionName(t *testing.T, m *pulumitest.Mocks) any {
 	return args[len(args)-1]
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingDatabaseInstanceRegistersNoInstanceOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
@@ -44,6 +45,7 @@ func TestDispatchExistingDatabaseInstanceRegistersNoInstanceOfItsOwn(t *testing.
 	}...), dispatchRegistrations(m))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingDatabaseInstanceKeepsGeneratedCredentials(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)

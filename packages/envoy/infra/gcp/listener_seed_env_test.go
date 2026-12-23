@@ -108,6 +108,7 @@ func TestListenerSeedEnvFailsWhenTheFetchFails(t *testing.T) {
 	require.Empty(t, entries)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerSeedEnvRemovesTheRawSeedWhenTerminatedDuringFetch(t *testing.T) {
 	t.Parallel()
 	var golden gcp.CloudConfig

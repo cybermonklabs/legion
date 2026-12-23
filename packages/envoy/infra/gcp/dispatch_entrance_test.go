@@ -58,6 +58,7 @@ func TestDispatchAdmitsTheLoadBalancersRanges(t *testing.T) {
 	policyIngressRules(t, m, "example-dispatch", 1)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchNamesItsNetworkEndpointGroup(t *testing.T) {
 	t.Parallel()
 	annotations := appServiceAnnotations(t, dispatchEntranceArgs())
@@ -178,6 +179,7 @@ func TestDispatchRefusesAnEntranceItHasNoOriginFor(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRendersNoEntranceWithBothUnset(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchPublicOriginArgs(), true)

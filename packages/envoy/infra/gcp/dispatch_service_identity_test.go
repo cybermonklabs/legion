@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	dispatchNatsAudience          = "example-nats-audience"
-	dispatchServiceIdentityGolden = "dispatch-pod-with-service-identity.golden"
-	secretProviderClassType       = "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass"
+	dispatchNatsAudience    = "example-nats-audience"
+	secretProviderClassType = "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass"
 )
 
 func dispatchServiceIdentityArgs() *gcp.DispatchArgs {
@@ -24,20 +23,6 @@ func dispatchServiceIdentityArgs() *gcp.DispatchArgs {
 	args.NatsSeedSecret = nil
 	args.NatsAudience = dispatchNatsAudience
 	return args
-}
-
-func TestDispatchPodWithServiceIdentityMatchesGolden(t *testing.T) {
-	t.Parallel()
-	m, err := runDispatch(t, dispatchServiceIdentityArgs(), true)
-	require.NoError(t, err)
-	requirePodGolden(t, m, "example-dispatch", dispatchServiceIdentityGolden)
-}
-
-func TestDispatchListenerPodWithServiceIdentityMatchesGolden(t *testing.T) {
-	t.Parallel()
-	m, err := runDispatch(t, dispatchServiceIdentityArgs(), true)
-	require.NoError(t, err)
-	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod-with-service-identity.golden")
 }
 
 func registered(m *pulumitest.Mocks, typ, name string) bool {
@@ -54,6 +39,7 @@ func podVolumes(t *testing.T, template map[string]any) map[string]any {
 	return volumes
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

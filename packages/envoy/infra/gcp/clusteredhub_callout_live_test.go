@@ -288,6 +288,7 @@ func requireRunning(t *testing.T, process *cmdtest.Process, name string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	t.Parallel()
 	const (

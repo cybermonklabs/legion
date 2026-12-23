@@ -51,6 +51,7 @@ func sqlInput(t *testing.T, m *pulumitest.Mocks, typ, key string) string {
 	return value.StringValue()
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseInputsDefaultToTodaysDatabaseAndLogin(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
@@ -78,6 +79,7 @@ func TestDispatchDatabaseInputsDefaultToTodaysDatabaseAndLogin(t *testing.T) {
 	requireDispatchPlan(t, plan, want)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRefusesADatabaseNameLoginOrPasswordOnItsOwnInstance(t *testing.T) {
 	t.Parallel()
 	const (
@@ -111,6 +113,7 @@ func TestDispatchRefusesADatabaseNameLoginOrPasswordOnItsOwnInstance(t *testing.
 	require.NoError(t, err)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseNameAloneLeavesTheLoginDispatch(t *testing.T) {
 	t.Parallel()
 	args := existingDatabaseInstanceArgs()
@@ -167,6 +170,7 @@ func TestDispatchResolverRefusesADatabaseNameThatIsNoPostgresIdentifier(t *testi
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseInputsBesideAnExistingInstanceShapeTheURLAlone(t *testing.T) {
 	t.Parallel()
 	args := existingDatabaseInstanceArgs()

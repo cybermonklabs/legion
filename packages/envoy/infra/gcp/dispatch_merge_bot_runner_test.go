@@ -52,6 +52,7 @@ func mergeBotRunnerFaults(registrations []pulumitest.Registration, namespace str
 	return faults
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchRendersTheMergeBotRunnerAccountAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

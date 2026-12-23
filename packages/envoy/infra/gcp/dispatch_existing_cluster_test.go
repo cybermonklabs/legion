@@ -63,6 +63,7 @@ func runExistingClusterOnMocks(t *testing.T, m *pulumitest.Mocks) error {
 	return runDispatchOnMocks(t, m, "example-dispatch", existingClusterArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingClusterRegistersNoClusterOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, existingClusterArgs(), true)
@@ -70,6 +71,7 @@ func TestDispatchExistingClusterRegistersNoClusterOfItsOwn(t *testing.T) {
 	require.Equal(t, dispatchGoldenWithout(t, dispatchResourceName{clusterType, "example-dispatch"}), dispatchRegistrations(m))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingClusterProviderTakesTheLookedUpCluster(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, existingClusterArgs(), true)
@@ -96,6 +98,7 @@ func TestDispatchExistingClusterProviderTakesTheLookedUpCluster(t *testing.T) {
 	require.Equal(t, existingClusterKubeconfig(), known.StringValue())
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	t.Parallel()
 	args := existingClusterArgs()

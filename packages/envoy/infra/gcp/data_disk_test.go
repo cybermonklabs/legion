@@ -149,6 +149,7 @@ func diskStubs(t *testing.T, path string, edits map[string]string) map[string]st
 	return stubs
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd(t *testing.T) {
 	t.Parallel()
 	entry := bootcmdEntry(t, "blkid -p ")

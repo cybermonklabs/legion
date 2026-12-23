@@ -75,6 +75,7 @@ func withoutListenerDeployment(render string) (string, int) {
 	return strings.Join(kept, "\n"), removed
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubListenerOutsideTheTailnetEntryRequiresACredential(t *testing.T) {
 	t.Parallel()
 	insideHub := runClusteredHub(t, clusteredArgs())
@@ -113,6 +114,7 @@ func TestClusteredNatsHubListenerOutsideTheTailnetEntryRequiresACredential(t *te
 	require.Contains(t, listenerCredentialProblem(shared(outsideEnv, "ENVOY_OIDC_ACCOUNTS"), clusteredListenerAccount), "ENVOY_OIDC_ACCOUNTS is <nil>")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -145,6 +147,7 @@ func TestClusteredNatsHubRunsItsOwnListenerWithoutTailnet(t *testing.T) {
 	require.Nil(t, s.Tailnet)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubTailnetListenerWithClientNamespacesRequiresACredential(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -209,6 +212,7 @@ func TestClusteredNatsHubTakesNatsReplicasBesideItsOwnListener(t *testing.T) {
 	require.Contains(t, s.Listener.Env, "ENVOY_NATS_REPLICAS=3")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructClusteredHubWithItsOwnListener(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()

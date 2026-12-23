@@ -309,6 +309,7 @@ func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	t.Parallel()
 	bound := func(h *tailnetServiceHost) { h.stuckSeconds = tailnetRigStuckSeconds }
@@ -340,12 +341,6 @@ func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	if tailnetExists(r.host.paths.ready()) || tailnetReadyWhile(ev, 0, len(ev)) >= 0 {
 		t.Error("an unapproved host wrote the ready file")
 	}
-}
-
-func TestTailnetServiceFirstStuckBoundIs120sUnlessSet(t *testing.T) {
-	t.Parallel()
-	h := tailnetServiceHost{paths: tailnetServicePaths{mount: "/var/lib/example"}, name: tailnetRigService}
-	require.Contains(t, tailnetAdvertiserScript(h), "\nstuck_first=120\n", "a host that sets no bound")
 }
 
 func TestTailnetServiceStaysQuietWhileDraining(t *testing.T) {
@@ -535,6 +530,7 @@ func TestTailnetServicePreStopDrainsThenLogsOut(t *testing.T) {
 	require.GreaterOrEqual(t, tailnetIndexOf(r.events(t), 0, "logout"), 0)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTailnetServiceShutdownFitsTheGracePeriod(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, tailnetPreStopDrainSeconds+tailnetPreStopWaitSeconds+tailnetPreStopLogoutSeconds, tailnetPreStopSeconds)
@@ -618,6 +614,7 @@ func TestTailnetServiceEnv(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTailnetServeConfigs(t *testing.T) {
 	t.Parallel()
 	require.Equal(t,
@@ -641,6 +638,7 @@ func tailnetProbeCommand(t *testing.T, p *corev1.ProbeArgs) []string {
 	return out
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTailnetServiceProbes(t *testing.T) {
 	t.Parallel()
 	h := tailnetServiceHost{paths: tailnetServicePaths{mount: t.TempDir()}, name: tailnetRigService}

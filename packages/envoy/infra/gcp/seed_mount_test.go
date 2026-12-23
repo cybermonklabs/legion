@@ -299,6 +299,7 @@ func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSeedStatInitContainer(t *testing.T) {
 	t.Parallel()
 	seeded := seededComponents(t)
@@ -394,6 +395,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSeedMountPermissions(t *testing.T) {
 	t.Parallel()
 	seeded := seededComponents(t)
