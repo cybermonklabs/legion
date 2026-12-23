@@ -66,9 +66,6 @@ func TestTheSectionReaderCutsADecisionsDocumentIntoItsSections(t *testing.T) {
 	}
 }
 
-// restoreIssue is an issue of a test database, DOC-1 unless another names it, its spec and the
-// documents the decisions step writes, each written through the document service and settled as
-// the release before left it.
 type restoreIssue struct {
 	t        *testing.T
 	database *store.Store
@@ -77,8 +74,6 @@ type restoreIssue struct {
 	spec     string
 }
 
-// newRestoreIssue creates project DOC, issue DOC-1 and its spec holding markdown, settled, so each
-// ask block of it holds its ask.
 func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	t.Helper()
 	database := storetest.Open(t)
@@ -96,17 +91,8 @@ func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	return issue
 }
 
-// conversionPointer is the pointer line to DOC-1's decisions document that newConversionIssue
-// writes in the spec's `## Decisions` part.
 const conversionPointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
 
-// newConversionIssue creates DOC-1 with a spec holding a requirement, the asks q-store and
-// q-format and a `## Decisions` part of the one pointer line conversionPointer; alice answers both
-// asks, the release before's agent writes the spec again without their blocks (replace), and the
-// issue gets its decisions document of four sections: one that restates q-store's answer and
-// links the requirement, one titled by q-format's citation whose body is its answer in other case
-// and spacing, one that cites no ask and holds an `Unsure:` paragraph, and one under `## Replaced`.
-// It answers the issue, the decisions document's id and the ids of q-store and q-format.
 func newConversionIssue(t *testing.T) (issue *restoreIssue, decisions, store, format string) {
 	t.Helper()
 	const asked = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
@@ -126,8 +112,6 @@ func newConversionIssue(t *testing.T) (issue *restoreIssue, decisions, store, fo
 	return issue, decisions, store, format
 }
 
-// another creates issue number of project DOC, DOC-<number>, after issue, on its database and
-// document service, and its spec holding markdown, settled as newRestoreIssue settles DOC-1's.
 func (issue *restoreIssue) another(number int, markdown string) *restoreIssue {
 	t := issue.t
 	t.Helper()
@@ -143,8 +127,6 @@ func (issue *restoreIssue) another(number int, markdown string) *restoreIssue {
 	return other
 }
 
-// document creates a document of the issue holding markdown as its version 1, written by alice
-// and indexed as an upload of a new document is, and settles it, so each ask block holds its ask.
 func (issue *restoreIssue) document(slug, name string, primary bool, role, markdown string) string {
 	t := issue.t
 	t.Helper()
@@ -184,31 +166,18 @@ func (issue *restoreIssue) document(slug, name string, primary bool, role, markd
 	return id
 }
 
-// agentOfTheReleaseBefore is the session the fixtures' writes of the release before are made as:
-// that release refused no write that dropped an answered ask's block, and recorded a bearer's
-// write as the session it named, with no act of a person.
 var agentOfTheReleaseBefore = model.Actor{Kind: "session", ID: "session-of-the-release-before"}
 
-// replace writes markdown over document and its version as the release before's agent wrote one
-// (agentOfTheReleaseBefore), and settles it: the drop of an answered ask's block the restore
-// exists to undo. The write is made through this build's upload with the person scope's mark, the
-// one way it still takes such a drop, and the agent names no person, so it records no removal
-// (dropperOf) and its version names no person (versionPerson).
 func (issue *restoreIssue) replace(document, markdown string) {
 	issue.t.Helper()
 	issue.write(document, markdown, agentOfTheReleaseBefore, WithPersonScope)
 }
 
-// replaceAsPerson writes markdown over document as alice, a person, and its version, and settles
-// it.
 func (issue *restoreIssue) replaceAsPerson(document, markdown string) {
 	issue.t.Helper()
 	issue.write(document, markdown, model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) context.Context { return ctx })
 }
 
-// write writes markdown over document as actor, in a context mark gives, with its version, whose
-// facts it appends with no event, as a version of the fixtures is recorded, and settles it. The
-// upload names the token the document stands at, read before the write as a caller reads it.
 func (issue *restoreIssue) write(document, markdown string, actor model.Actor, mark func(context.Context) context.Context) {
 	t := issue.t
 	t.Helper()
@@ -230,7 +199,6 @@ func (issue *restoreIssue) write(document, markdown string, actor model.Actor, m
 	settleCurrentGeneration(t, issue.service, document)
 }
 
-// answer has alice answer the ask of block blockID of document in text, and answers its id.
 func (issue *restoreIssue) answer(document, blockID, text string) string {
 	t := issue.t
 	t.Helper()
@@ -243,8 +211,6 @@ func (issue *restoreIssue) answer(document, blockID, text string) string {
 	return ask.ID
 }
 
-// run runs the decisions step's third phase over DOC, converting where convert, and answers what
-// it did to DOC-1.
 func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	t := issue.t
 	t.Helper()
@@ -261,7 +227,6 @@ func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	return done[0]
 }
 
-// latest is the markdown of document's newest version.
 func (issue *restoreIssue) latest(document string) string {
 	issue.t.Helper()
 	var markdown string
@@ -273,7 +238,6 @@ func (issue *restoreIssue) latest(document string) string {
 	return markdown
 }
 
-// refKey is document's ref_key.
 func (issue *restoreIssue) refKey(document string) string {
 	issue.t.Helper()
 	var refKey string
@@ -283,8 +247,6 @@ func (issue *restoreIssue) refKey(document string) string {
 	return refKey
 }
 
-// movedTo is each moved_to tuple the store states, from address to address, from document's
-// blocks.
 func (issue *restoreIssue) movedTo(document string) map[string]string {
 	issue.t.Helper()
 	rows, err := issue.database.Pool.Query(context.Background(), `
@@ -306,7 +268,6 @@ func (issue *restoreIssue) movedTo(document string) map[string]string {
 	return moves
 }
 
-// askRow is the block and the document the row of ask names.
 func (issue *restoreIssue) askRow(ask string) (string, string) {
 	issue.t.Helper()
 	var block, document string
@@ -338,8 +299,6 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	}
 	spec := issue.latest(issue.spec)
 	part := spec[strings.Index(spec, "## Decisions"):]
-	// Each restored ask is answered, so its opener keeps what a version keeps of it on a fleet of
-	// one build - its state, who answered and when (keptAskState) - and none of the answer's words.
 	for _, want := range []string{
 		`#q-store urgency="high" multiple="false" state="answered" answered_by="alice" answered_at="`,
 		`" shaped="dispatch://DOC-1/spec#b-r1"}`,
@@ -387,8 +346,6 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	}
 }
 
-// writeDuringRollback writes an edit as the release before does, with a version when versioned.
-// Hide the retirement only inside the fixture's transaction so the current writer can write it.
 func (issue *restoreIssue) writeDuringRollback(document, markdown string, versioned bool) documentRetirement {
 	t := issue.t
 	t.Helper()
@@ -502,8 +459,6 @@ func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
 	const ready = "# Decisions\n\n## Fail over by region\n\nWe switch one region at a time.\n"
 	const left = "\n## Which region goes first\n\n:::ask{#q-late urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n:::\n\nWe lean east until someone rules.\n"
 	prior := issue.writeDuringRollback(decisions, ready+left, true)
-	// This version is settled, but its block index has not recorded the ask. The pass's
-	// settlement writes no new version and cannot move that block without the index.
 	if cleared, err := issue.database.Pool.Exec(ctx,
 		`delete from document_blocks where artifact_id = $1 and block_id = 'q-late' and type = 'ask'`,
 		decisions); err != nil || cleared.RowsAffected() != 1 {
@@ -551,14 +506,8 @@ func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t
 			", which shapes dispatch://DOC-1/spec#b-r1.\n"
 	}
 	for _, test := range []struct {
-		name string
-		// prepare writes the decisions document and answers its id and the ask its section is
-		// about: the answered ask it cites, or the open ask whose block it holds.
-		prepare func(issue *restoreIssue) (string, string)
-		// settles is whether the decision settles that ask (from_ask), shaped the spec blocks it
-		// takes the section's links as, words what the spec's newest version holds of the section,
-		// restored how many asks the restore writes into the spec, and approval what becomes of
-		// the spec's approval ("" for a spec nobody approved).
+		name     string
+		prepare  func(issue *restoreIssue) (string, string)
 		settles  bool
 		shaped   []string
 		words    []string
@@ -708,8 +657,6 @@ func TestTheConversionWritesAKeepAsTheActorItsEventRecorded(t *testing.T) {
 	}
 	keep(proven, "alice")
 	keep(unnamed, "bob")
-	// alice's Keep appended its decision.kept beside the row, as Keep does (api's
-	// keepDecisionHeading); bob's row has none.
 	if _, err := issue.database.Pool.Exec(ctx, `
 		with bumped as (update issues set last_seq = last_seq + 1 where key = 'DOC-1' returning last_seq)
 		insert into events (issue_key, seq, type, actor, payload, notify)
@@ -739,7 +686,6 @@ func TestTheConversionWritesAKeepAsTheActorItsEventRecorded(t *testing.T) {
 		if err != nil || len(keptBy) != 1 || keptBy[0].ToID != test.want.ID || !reflect.DeepEqual(keptBy[0].Who, test.want) {
 			t.Errorf("the decision %s holds the kept_by tuples %+v (%v), want one to %s written by %+v", address, keptBy, err, test.want.ID, test.want)
 		}
-		// Each Keep was of the section as it stands, so each decision holds a kept_text_sum too.
 		keptSum, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.ValueKeptTextSum)
 		if err != nil || len(keptSum) != 1 || !reflect.DeepEqual(keptSum[0].Who, test.want) {
 			t.Errorf("the decision %s holds the kept_text_sum values %+v (%v), want one written by %+v", address, keptSum, err, test.want)
@@ -983,15 +929,12 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 			t.Fatalf("close DOC-1 in the database alone: %v", err)
 		}
 	}
-	// serveOneBuild takes the two processes serveTwoBuilds registered out of the fleet.
 	serveOneBuild := func(t *testing.T, issue *restoreIssue) {
 		t.Helper()
 		if _, err := issue.database.Pool.Exec(context.Background(), `delete from server_processes where commit in ('the-release-before', 'this-release')`); err != nil {
 			t.Fatalf("leave a fleet of one build: %v", err)
 		}
 	}
-	// droppedSpec is DOC-1 whose spec's answered ask lost its block to the release before's agent,
-	// with alice's browser connected to the spec's room.
 	droppedSpec := func(t *testing.T) (*restoreIssue, *docstest.Peer) {
 		t.Helper()
 		issue := newRestoreIssue(t, head+"\n:::ask{#q-left urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -1000,8 +943,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 		return issue, connectBrowser(t, newTestServer(t, issue.service).URL, issue.spec, "alice")
 	}
 	for _, test := range []struct {
-		name string
-		// write builds DOC-1 and alice's block, and answers the issue and the document holding it.
+		name  string
 		write func(t *testing.T) (*restoreIssue, string)
 	}{
 		{"settled on a fleet of one build", func(t *testing.T) (*restoreIssue, string) {
@@ -1070,8 +1012,6 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 			if copies != 0 {
 				t.Fatalf("alice's block holds %d copied_from tuples, want none: it copies no ask", copies)
 			}
-			// The versions the restore writes are every version of DOC-1's documents past the
-			// newest each held before it, and each is one the restore reports.
 			before := map[string]int{}
 			slugs := map[string]string{}
 			documents, err := issue.database.Pool.Query(ctx, `
@@ -1139,10 +1079,6 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 	}
 }
 
-// blocksHoldingNoneOfTheEight answers how many ask blocks id markdown holds, and fails t for each
-// of the eight server-owned attributes (pmdoc.ServerAttributes) one of them holds, naming what
-// markdown is and printing the block's opening line and markdown: a block that has no ask row and
-// is no copy of an ask holds none of the eight (R10).
 func blocksHoldingNoneOfTheEight(t *testing.T, what, markdown, id string) int {
 	t.Helper()
 	held := 0
@@ -1237,8 +1173,6 @@ func TestAVersionWrittenOnAFleetOfOneBuildHoldsNoneOfTheEightOnABlockWithNoAskRo
 	}
 }
 
-// partOf is the address of the document the current part_of tuple of ask's node names, "" for
-// none.
 func (issue *restoreIssue) partOf(ask string) string {
 	issue.t.Helper()
 	tuples, err := graphstore.CurrentOut(context.Background(), issue.database.Pool, graphstore.KindAsk, ask, []string{graphstore.TuplePartOf})
@@ -1253,9 +1187,6 @@ func (issue *restoreIssue) partOf(ask string) string {
 	return ""
 }
 
-// restoreWith runs the third phase on DOC-1 alone over work, the finder's read of an earlier
-// moment, as a pass that read its work before the issue's lock does, converting where convert, and
-// answers what it did.
 func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert bool) DecisionIssue {
 	t := issue.t
 	t.Helper()
@@ -1294,14 +1225,9 @@ func TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts(t
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, test := range []struct {
 		name, markdown, block string
-		// settle is what happens to the ask before the pass, on its row and its node.
-		settle func(issue *restoreIssue, decisions, ask string)
-		// held is whether a section held the ask block, and becomes a decision of its own.
-		held bool
-		// state is the state the restored block's stored opener keeps, as its node holds it
-		// (keptAskState): none for an ask its node holds open, the release before's answer on
-		// its row alone among them.
-		state string
+		settle                func(issue *restoreIssue, decisions, ask string)
+		held                  bool
+		state                 string
 	}{
 		{"a section holding an open ask", "# Decisions\n\n" + plain + "## Which region goes first\n\n" + ask("q-open") + lean, "q-open",
 			func(*restoreIssue, string, string) {}, true, ""},
@@ -1762,7 +1688,6 @@ func TestAConversionThatRetiresTheDecisionsDocumentFirstVersionsAPersonsUnsettle
 	}
 }
 
-// openerOf is the opening line of the ask block id that markdown holds, "" where it holds none.
 func openerOf(markdown, id string) string {
 	start := strings.Index(markdown, "ask{#"+id+" ")
 	if start < 0 {
@@ -1775,7 +1700,6 @@ func openerOf(markdown, id string) string {
 	return markdown[start : start+end]
 }
 
-// approveLatest records alice's approval of document's newest version, and answers its number.
 func (issue *restoreIssue) approveLatest(document string) int {
 	issue.t.Helper()
 	approved := latestVersionNumber(issue.t, issue.service, document)
@@ -1799,8 +1723,7 @@ func TestTheRestoreWritesBackTheBytesOfTheAskBlockAPersonApproved(t *testing.T) 
 			"- Archive: The cold tier.\n  - Its restores take a day.\n- Files: A nightly dump.\n:::\n"
 	}
 	for _, test := range []struct {
-		name string
-		// link is the block's link as the agent left it before removing the block.
+		name     string
 		link     string
 		approval string
 	}{
@@ -1866,10 +1789,7 @@ func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *
 		return ":::ask{#q-tie urgency=\"med\" multiple=\"false\"" + shaped + "}\nWhich store holds the corpus?\n:::\n"
 	}
 	for _, test := range []struct {
-		name string
-		// approved and given are the block's pointer as the person approved it and as an agent
-		// left it before it removed the block; restated is whether the decisions document holds a
-		// section that restates the ask and links r1, which the conversion writes into its block.
+		name            string
 		approved, given string
 		restated        bool
 		approval        string
@@ -2030,10 +1950,6 @@ func TestAMovedCopyTakesItsSourcesStateWhereTheCopysOwnSettlementHasNotRun(t *te
 	}
 }
 
-// answerArmingCopies has alice answer the ask of block blockID of document in text as the answer
-// route does: on the ask's node and row (asks.Settle), with the settlement of each copy of it
-// marked owed and armed for when the write commits (SettleCopiesOf), and into the ask's own block
-// (KeepAskBlockInStep). It answers the ask's id and the time of the answer.
 func (issue *restoreIssue) answerArmingCopies(document, blockID, text string) (string, time.Time) {
 	t := issue.t
 	t.Helper()

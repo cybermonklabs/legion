@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The readers of a document's debt marks on document_block_versions (a null version,
-// store_owed_at and store_owed_rule) that list, count or excuse a document's owed work leave a
-// retired document out (artifact_retirements, RetireDocument): it takes no new version
-// (retiredWriteRefusal), the graph backfill, rebuild-refs and its settlement write none of its
-// rows, and the block index's owed pass is to leave it too, so what its marks say it
-// owes is no work a pass is to do. The tests below hold three of them to that: the Decisions
-// step's probe of an owed index (recountOwed), the store census's owed tests (graphcensus'
-// typedNodeOwed, typedRowOwed, storeOnlyRead and danglingRead), and the restore's finder
-// (graphcensus.ReadRestoreWork), which the Decisions step counts. Each sets a live document with
-// the same marks and the same shapes beside the retired one, so what the live twin reads says the
-// reader ran over the shape, and what the retired document reads is the retirement's.
-
 // A Decisions step that counted zero keeps its cached zero while the only debt marks that stand
 // are a retired document's: its probe of whether a document owes its block index (recountOwed)
 // leaves a retired document out, whose debt the block index's owed pass is to leave unpaid,
@@ -198,10 +186,6 @@ func TestTheRestoresFinderListsNoWorkOfARetiredSpec(t *testing.T) {
 	}
 }
 
-// setDebtMarks gives document's row of document_block_versions the marks of a debt of this build:
-// store_owed_at, of this build's marking rule (store_owed_rule), and, where versionNull, a null
-// version beside it, as oweDocumentIndex marks a document owed an index; where not, the row keeps
-// its version, as the backfill's stale mark leaves it.
 func setDebtMarks(t *testing.T, database *store.Store, document string, versionNull bool) {
 	t.Helper()
 	marked, err := database.Pool.Exec(context.Background(), `
@@ -214,12 +198,6 @@ func setDebtMarks(t *testing.T, database *store.Store, document string, versionN
 	}
 }
 
-// writeOwedShapes writes, in document, each shape a census owed test excuses in a document that
-// owes its block index, at the document's address: the decision node #decided, live, with no row
-// (typedNodeOwed); the row of block removed, naming the decision node #removed, which the store
-// holds gone (typedRowOwed); a moved_to from #moved to #later, a block no row holds, whose far end
-// storeOnlyRead follows; and comment's citation of #moved, which resolves to no block through that
-// move (danglingRead).
 func writeOwedShapes(t *testing.T, database *store.Store, document, comment string) {
 	t.Helper()
 	ctx := context.Background()
@@ -258,8 +236,6 @@ func writeOwedShapes(t *testing.T, database *store.Store, document, comment stri
 	}
 }
 
-// restoreWorkOf is the restore's work as the finder reads it now (graphcensus.ReadRestoreWork), in
-// its order, each as its issue, its shape and its ask.
 func restoreWorkOf(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	work, err := graphcensus.ReadRestoreWork(context.Background(), database.Pool)

@@ -55,7 +55,6 @@ func main() {
 	os.Exit(code)
 }
 
-// usageError is an error of the arguments or the input, exit status 2.
 type usageError struct{ error }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -228,9 +227,6 @@ func readInput(path string, stdin io.Reader) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// parseCandidates reads the candidates file, refusing a field it does not know, a head that is no
-// whole commit id and text after the array, which would drop the candidates it lists unread. A
-// candidate without a rank takes its place in the file.
 func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 	var rows []struct {
 		Number     int    `json:"number"`
@@ -291,7 +287,6 @@ func decodeRows[T any](data []byte, rows *[]T) error {
 	return nil
 }
 
-// parseOpen reads gh pr list's JSON of numbers and heads, refusing a number listed twice.
 func parseOpen(data []byte) (map[int]string, error) {
 	var rows []struct {
 		Number     int    `json:"number"`
@@ -316,7 +311,6 @@ func parseOpen(data []byte) (map[int]string, error) {
 	return open, nil
 }
 
-// summarize writes the plan in short for a person.
 func summarize(w io.Writer, g cleangroups.Grouping) {
 	riding := 0
 	for _, round := range g.Rounds {

@@ -281,41 +281,47 @@ func TestAWorkspaceReadTakesTheMergedHeadsInEitherFormat(t *testing.T) {
 	}
 }
 
-// A workspace of a clone of either format whose working copy has no real parent commit, its @-
-// the root commit whose id is all zeros in the clone's format, restores its lost git worktree
-// entry with jj's own unborn ref and an empty index.
+// A workspace of the tmux runtime's clone or an issue pod's, in either format, whose working copy
+// has no real parent commit, its @- the root commit whose id is all zeros in the clone's format,
+// restores its lost git worktree entry with jj's own unborn ref and an empty index.
 func TestProvisionRestoresAWorkspaceWithNoRealParentCommitInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
-		t.Run(format, func(t *testing.T) {
-			t.Parallel()
-			origin := newFormatOrigin(t, format)
-			working, err := Provision(context.Background(), origin.runner(), provisionRequest(t))
-			if err != nil {
-				t.Fatalf("the provision from a %s origin: %v", format, err)
-			}
-			other := filepath.Join(t.TempDir(), "other")
-			runSetup(t, working.Clone, "jj", "workspace", "add", "--name", "other", "-r", "root()", other, "-R", working.Clone)
-			admin := gitWorktreeAdmin(t, other)
-			if err := os.RemoveAll(admin); err != nil {
-				t.Fatal(err)
-			}
-			var logged []string
-			err = restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), Workspace{Dir: other, Clone: working.Clone}, func(line string) {
-				logged = append(logged, line)
+		for _, path := range []string{"tmux", "issue pod"} {
+			t.Run(format+" "+path, func(t *testing.T) {
+				t.Parallel()
+				origin := newFormatOrigin(t, format)
+				req := provisionRequest(t)
+				if path == "issue pod" {
+					req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+				}
+				working, err := Provision(context.Background(), origin.runner(), req)
+				if err != nil {
+					t.Fatalf("the %s provision from a %s origin: %v", path, format, err)
+				}
+				other := filepath.Join(t.TempDir(), "other")
+				runSetup(t, working.Clone, "jj", "workspace", "add", "--name", "other", "-r", "root()", other, "-R", working.Clone)
+				admin := gitWorktreeAdmin(t, other)
+				if err := os.RemoveAll(admin); err != nil {
+					t.Fatal(err)
+				}
+				var logged []string
+				err = restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), Workspace{Dir: other, Clone: working.Clone}, func(line string) {
+					logged = append(logged, line)
+				})
+				if err != nil {
+					t.Fatalf("restore a workspace with no real parent commit: %v", err)
+				}
+				if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
+					t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
+				}
+				if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
+					t.Errorf("git status in the restored workspace = %q, want empty", got)
+				}
+				if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
+					t.Errorf("provisioning logged no fresh restoration: %q", logged)
+				}
 			})
-			if err != nil {
-				t.Fatalf("restore a workspace with no real parent commit: %v", err)
-			}
-			if head, err := os.ReadFile(filepath.Join(admin, "HEAD")); err != nil || strings.TrimSpace(string(head)) != rootHeadRef {
-				t.Errorf("HEAD = %q (%v), want %q", head, err, rootHeadRef)
-			}
-			if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
-				t.Errorf("git status in the restored workspace = %q, want empty", got)
-			}
-			if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
-				t.Errorf("provisioning logged no fresh restoration: %q", logged)
-			}
-		})
+		}
 	}
 }

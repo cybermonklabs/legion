@@ -1,7 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The conflict history fixtures read only these local modules and two saved runs.
 bun_test(
     name = "bun_test",
     size = "small",
@@ -23,11 +22,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the conflict measurement script's lint (`bunx biome check --error-on-warnings
-# --diagnostic-level=warn --max-diagnostics=none scripts/conflicts` from the root), with the root
-# biome.json and .gitignore, which its vcs.useIgnoreFile reads.
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -42,10 +39,9 @@ bun_script_test(
     directory = "",
 )
 
-# Job test-arm64: the conflict measurement script's typecheck (`bunx tsc --noEmit -p
-# scripts/conflicts` from the root, whose manifest pins TypeScript and Bun's types).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -58,5 +54,4 @@ bun_script_test(
     directory = "",
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
