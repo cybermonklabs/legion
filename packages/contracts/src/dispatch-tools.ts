@@ -2892,9 +2892,9 @@ export const dispatchToolSpecs = [
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
       "the reason and the caller that retracted it. A check with no result says so. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads GitHub at the heads where the check's pass " +
-      "must stand, each in that pull request's own repository, and derives one result from the " +
-      "run that its ci_check names at each head it reads. It reads none at the head of a pull " +
+      "Dispatch checks the listener record at heads where it accepted an agent's result and reads GitHub " +
+      "at other applicable heads, but never derives a result from `ci` in `cybermonklabs/legion`. " +
+      "It reads none at the head of a pull " +
       "request the check does not apply to. Where the issue has no open or merged pull request " +
       "in a check's ci_repo, that check reads no_head. " +
       "The derived result at the open pull request of the highest " +
