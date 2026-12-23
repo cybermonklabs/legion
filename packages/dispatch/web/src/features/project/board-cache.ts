@@ -3,6 +3,8 @@ import { useMemo, useSyncExternalStore } from "react";
 
 import {
   type BoardCellAddress,
+  type BoardClaimWarning,
+  type BoardCount,
   type BoardPages,
   type BoardReadScope,
   boardCountQuery,
@@ -102,6 +104,7 @@ interface BoardProjection {
   readonly reading: boolean;
   readonly empty: boolean;
   readonly error: Error | null;
+  readonly claimWarning: BoardClaimWarning | undefined;
 }
 
 function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
@@ -138,12 +141,15 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
     let total = 0;
     let awaiting = 0;
     let error: Error | null = null;
+    let claimWarning: BoardClaimWarning | undefined;
     for (const cell of cells) {
       const page = states.get(cell.page);
       const count = states.get(cell.count);
       const pages = page?.active ? (page.data as BoardPages | undefined) : undefined;
-      const size =
-        pages?.pages.at(-1)?.total ?? (typeof count?.data === "number" ? count.data : undefined);
+      const latest = pages?.pages.at(-1);
+      const counted = count?.data as BoardCount | undefined;
+      const size = latest?.total ?? counted?.total;
+      claimWarning ??= page?.active ? latest?.claimWarning : counted?.claimWarning;
       const failure = (page?.active ? page.error : count?.error) ?? null;
       total += size ?? 0;
       awaiting += Number(size === undefined && failure === null);
@@ -157,6 +163,7 @@ function watchBoardCache(client: QueryClient, scope: BoardReadScope) {
       reading,
       empty: awaiting === 0 && total === 0 && error === null,
       error,
+      claimWarning,
     };
     return previous;
   };
@@ -220,7 +227,7 @@ export function placeInBoardCache(
     }
     if (count !== undefined && change !== 0) {
       void client.cancelQueries({ queryKey: countKey, exact: true });
-      client.setQueryData(countKey, count + change);
+      client.setQueryData(countKey, { ...count, total: count.total + change });
       restores.push(() => {
         client.setQueryData(countKey, count);
       });

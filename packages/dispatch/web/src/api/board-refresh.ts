@@ -1,6 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { type BoardFilters, type BoardPages, boardProjectKey } from "./board-reads";
+import {
+  type BoardCount,
+  type BoardFilters,
+  type BoardPages,
+  boardProjectKey,
+} from "./board-reads";
 import type { RefreshTarget } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -14,10 +19,10 @@ function cachedStatus(
   project: string,
   key: string
 ): string | undefined {
-  for (const [, data] of client?.getQueriesData<BoardPages | number>({
+  for (const [, data] of client?.getQueriesData<BoardPages | BoardCount>({
     queryKey: boardProjectKey(project),
   }) ?? []) {
-    if (typeof data !== "object") continue;
+    if (data === undefined || !("pages" in data)) continue;
     for (const page of data.pages) {
       const row = page.items?.find((issue) => issue.key === key);
       if (row !== undefined) return row.status;

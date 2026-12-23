@@ -38,6 +38,7 @@ import type {
   StatusChangeAnswer,
   UserState,
 } from "../../api/types";
+import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
   answerStatusChanges,
@@ -45,6 +46,7 @@ import {
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -439,6 +441,54 @@ test("a live collapsed Done count keeps the Board visible after its last open ma
     expect(within(board).queryByRole("region", { name: "No matching project issues" })).toBeNull();
   } finally {
     cleanup();
+  }
+});
+
+test("an Unclaimed Board adds a card when its holder ends without an issue event", async () => {
+  const holder = runningAgent({ session_id: "holding-session" });
+  const registry = spyOn(api, "listAgents").mockResolvedValue([holder]);
+  const free = issue({ key: "CORE-1", status: "todo", title: "Free card" });
+  const held = issue({
+    key: "CORE-2",
+    status: "todo",
+    title: "Held card",
+    holder_state: "live",
+    claim: { actor: { kind: "session", id: holder.session_id }, at: eventTime },
+  });
+  const rows = [free, held];
+  const { cleanup, queryClient, requests } = renderBoard(
+    {},
+    false,
+    rows,
+    "/projects/CORE?unclaimed=1"
+  );
+  try {
+    const todo = within(await screen.findByRole("region", { name: "Project board" })).getByRole(
+      "region",
+      { name: "Todo" }
+    );
+    expect(within(todo).getByRole("article", { name: "CORE-1 Free card" })).toBeVisible();
+    expect(within(todo).queryByRole("article", { name: "CORE-2 Held card" })).toBeNull();
+    await act(async () => {
+      await queryClient.fetchQuery(agentsQuery());
+    });
+    expect(registry).toHaveBeenCalled();
+    const before = requests.length;
+    registry.mockResolvedValue([{ ...holder, title: "Renamed live session" }]);
+    await act(async () => {
+      await queryClient.fetchQuery({ ...agentsQuery(), staleTime: 0 });
+    });
+    expect(requests).toHaveLength(before);
+    rows[1] = { ...held, holder_state: "gone" };
+    registry.mockResolvedValue([]);
+    await act(async () => {
+      expect(await queryClient.fetchQuery({ ...agentsQuery(), staleTime: 0 })).toEqual([]);
+    });
+    expect(await within(todo).findByRole("article", { name: "CORE-2 Held card" })).toBeVisible();
+    expect(within(todo).getByTestId("board-column-header")).toHaveTextContent(/2$/);
+  } finally {
+    cleanup();
+    registry.mockRestore();
   }
 });
 

@@ -12,7 +12,7 @@ type BoardFilters struct {
 	Q        string `query:"q"`
 	OpenAsks bool   `query:"open_asks"`
 	Unread   bool   `query:"unread"`
-	Claim    string `query:"claim" enum:"takeable"`
+	Claim    string `query:"claim" enum:"takeable,unclaimed"`
 	Roots    bool   `query:"roots"`
 }
 

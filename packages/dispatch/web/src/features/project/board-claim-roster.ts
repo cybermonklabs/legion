@@ -1,0 +1,45 @@
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
+
+import { type BoardFilters, boardProjectKey } from "../../api/board-reads";
+import { refreshQueries } from "../../api/query-refresh";
+import { useAgentRows } from "../refs/agent-registry";
+
+export function useBoardClaimRoster(project: string, enabled: boolean) {
+  const client = useQueryClient();
+  const roster = useAgentRows(enabled);
+  const previous = useRef<{ project: string; signature: string } | undefined>(undefined);
+  const signature = useMemo(() => {
+    if (!enabled || roster.isPending) return undefined;
+    if (roster.isError) return roster.refilling ? "refilling" : "unreachable";
+    const blocked: string[] = [];
+    const now = Date.now();
+    for (const agent of roster.agents) {
+      if (agent.state === "gone") continue;
+      if (
+        agent.state === "unresponsive" &&
+        agent.last_seen > 0 &&
+        now - agent.last_seen > ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS
+      )
+        continue;
+      blocked.push(agent.session_id);
+    }
+    return JSON.stringify(blocked.sort());
+  }, [enabled, roster.agents, roster.isError, roster.isPending, roster.refilling]);
+  useEffect(() => {
+    if (!enabled || signature === undefined) {
+      previous.current = undefined;
+      return;
+    }
+    const last = previous.current;
+    previous.current = { project, signature };
+    if (last?.project !== project || last.signature === signature) return;
+    refreshQueries(client, [
+      {
+        queryKey: boardProjectKey(project),
+        when: (_data, query) => (query.queryKey[3] as BoardFilters).claim === "takeable",
+      },
+    ]);
+  }, [client, enabled, project, signature]);
+}

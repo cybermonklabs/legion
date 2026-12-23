@@ -54,7 +54,9 @@ export function answerBoardReads(initial: IssueSummary[], state: UserState = {})
             issue.title.toLowerCase().includes(query)) &&
           (params.get("roots") !== "true" || issue.parent === null) &&
           (params.get("open_asks") !== "true" || issue.open_asks > 0) &&
-          (params.get("claim") !== "takeable" || issue.claim === null)
+          (params.get("claim") !== "takeable" ||
+            issue.claim === null ||
+            issue.holder_state === "gone")
       );
       const limit = Number(params.get("limit") ?? 50);
       const offset = Number(params.get("offset") ?? 0);

@@ -17,7 +17,6 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Link, NavigationType, useNavigationType } from "react-router-dom";
 
 import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
-import { ApiError } from "../../api/client";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
@@ -65,6 +64,7 @@ import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";
+import { useBoardClaimRoster } from "./board-claim-roster";
 import {
   announceMove,
   type BoardFocus,
@@ -409,14 +409,7 @@ export function IssueBoard({
     ]
   );
   const projection = useBoardProjection(scope);
-  const claimError =
-    filters.unclaimed && projection.error instanceof ApiError
-      ? projection.error.code === "ENVOY_REFILLING"
-        ? "refilling"
-        : projection.error.code === "ENVOY_UNAVAILABLE"
-          ? "unreachable"
-          : undefined
-      : undefined;
+  useBoardClaimRoster(project, filters.unclaimed);
   const moveView = useMemo(() => boardMoveView(queryClient, scope), [queryClient, scope]);
   const userState = useQuery(userStateQuery());
   const noIdentityFiltersExpanded = labels.length > 0;
@@ -996,7 +989,7 @@ export function IssueBoard({
           stacked: true,
         }}
       />
-      <UnclaimedUnchecked reason={claimError} />
+      <UnclaimedUnchecked reason={projection.claimWarning} />
     </>
   );
   const questionDialog =
@@ -1043,7 +1036,7 @@ export function IssueBoard({
           }
         />
       ) : null}
-      {projection.error === null || claimError !== undefined ? null : (
+      {projection.error === null ? null : (
         <p className={textSecondaryOnSurface} role="alert">
           Could not load some board columns.
         </p>

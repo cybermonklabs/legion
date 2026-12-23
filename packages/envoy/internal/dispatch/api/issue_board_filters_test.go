@@ -194,6 +194,14 @@ func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_REFILLING" || response.Header().Get("Retry-After") != "7" {
 		t.Errorf("list claims while the roster refills: %d %s; want 503 ENVOY_REFILLING with a 7s retry", response.Code, response.Body.String())
 	}
+	unclaimed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/BOARD/issues?limit=1&claim=unclaimed&sort=rank", nil, "alice")
+	if unclaimed.Code != http.StatusOK {
+		t.Fatalf("list unclaimed issues while the roster refills: %d %s", unclaimed.Code, unclaimed.Body.String())
+	}
+	answer := decodeBody[page[displaymodel.IssueSummary]](t, unclaimed)
+	if answer.Total != 2 || len(answer.Items) != 1 || (answer.Items[0].Key != free && answer.Items[0].Key != closed) {
+		t.Errorf("fallback page: got %+v; want a page of %s and %s with their total", answer, free, closed)
+	}
 }
 
 func TestIssueListOpenAsksKeepsIssuesWithAnOpenAsk(t *testing.T) {

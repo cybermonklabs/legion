@@ -33,20 +33,28 @@ export const boardFilterKey = (project: string, filters: BoardFilters) =>
 const cellKey = (project: string, filters: BoardFilters, { status, lane }: BoardCellAddress) =>
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
 
-function readCell(
+export type BoardClaimWarning = "refilling" | "unreachable";
+export type BoardPage = PageOfIssueSummary & { readonly claimWarning?: BoardClaimWarning };
+export interface BoardCount {
+  readonly total: number;
+  readonly claimWarning?: BoardClaimWarning;
+}
+
+async function readCell(
   project: string,
   filters: BoardFilters,
   { status, lane }: BoardCellAddress,
   limit: number,
   offset: number,
   signal: AbortSignal
-) {
-  const attempt = () =>
+): Promise<BoardPage> {
+  const attempt = (claim = filters.claim) =>
     api.get(
       "/api/v2/projects/{key}/issues",
       { key: project },
       {
         ...filters,
+        ...(claim === undefined ? {} : { claim }),
         status: [status],
         ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
         limit,
@@ -54,32 +62,48 @@ function readCell(
       },
       { signal }
     );
-  return retryNoRoute(
-    attempt,
-    (error) => {
-      if (
-        !(error instanceof ApiError) ||
-        error.status !== 400 ||
-        error.code !== "QUERY_KEY_UNKNOWN"
-      ) {
-        return false;
-      }
-      const key = error.body.key;
-      return typeof key === "string" && key !== "label" && Object.hasOwn(filters, key);
-    },
-    { signal, exhausted: notOfferedYetError }
-  );
+  const read = (claim = filters.claim) =>
+    retryNoRoute(
+      () => attempt(claim),
+      (error) => {
+        if (
+          !(error instanceof ApiError) ||
+          error.status !== 400 ||
+          error.code !== "QUERY_KEY_UNKNOWN"
+        ) {
+          return false;
+        }
+        const key = error.body.key;
+        return typeof key === "string" && key !== "label" && Object.hasOwn(filters, key);
+      },
+      { signal, exhausted: notOfferedYetError }
+    );
+  try {
+    return await read();
+  } catch (error) {
+    if (filters.claim !== "takeable" || !(error instanceof ApiError) || error.status !== 503) {
+      throw error;
+    }
+    const warning =
+      error.code === "ENVOY_REFILLING"
+        ? "refilling"
+        : error.code === "ENVOY_UNAVAILABLE"
+          ? "unreachable"
+          : undefined;
+    if (warning === undefined) throw error;
+    return { ...(await read("unclaimed")), claimWarning: warning };
+  }
 }
 
-export type BoardPages = InfiniteData<PageOfIssueSummary, number>;
+export type BoardPages = InfiniteData<BoardPage, number>;
 
 export function boardCountQuery(project: string, filters: BoardFilters, cell: BoardCellAddress) {
   return queryOptions({
     queryKey: [...cellKey(project, filters, cell), "count"] as const,
-    queryFn: async (context) => {
+    queryFn: async (context): Promise<BoardCount> => {
       await boardMovesSettled(context, project);
       const answer = await readCell(project, filters, cell, 1, 0, context.signal);
-      return answer.total;
+      return { total: answer.total, claimWarning: answer.claimWarning };
     },
   });
 }

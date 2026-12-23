@@ -316,9 +316,10 @@ const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilter
 		  ), 0))
 		  and (not $23::boolean or i.parent_key is null)
 		  and ($24::text[] is null or i.claimed_by is null
-		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))`
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
 
-const issueListFiltersV2Parameters = 24
+const issueListFiltersV2Parameters = 25
 
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`

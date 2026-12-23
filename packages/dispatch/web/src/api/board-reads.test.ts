@@ -24,7 +24,9 @@ test("a Board filter refused by the old server retries with the same filter", as
     })
   );
   try {
-    await expect(client.fetchQuery(boardCountQuery("CORE", { q: "work" }, cell))).resolves.toBe(24);
+    await expect(
+      client.fetchQuery(boardCountQuery("CORE", { q: "work" }, cell))
+    ).resolves.toMatchObject({ total: 24 });
     expect(sent).toEqual([
       "?q=work&status=done&limit=1&offset=0",
       "?q=work&status=done&limit=1&offset=0",
@@ -85,3 +87,46 @@ test("a full member outside a private project gets no Board cards or counts", as
     client.clear();
   }
 });
+
+for (const refusal of ["ENVOY_UNAVAILABLE", "ENVOY_REFILLING"] as const) {
+  test(`an Unclaimed Board keeps cards without a claim during ${refusal}`, async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const filters = { claim: "takeable" } as const;
+    const seen: (string | null)[] = [];
+    answerRequests(
+      http.get("/api/v2/projects/CORE/issues", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        const claim = query.get("claim");
+        seen.push(claim);
+        if (claim === "takeable")
+          return Response.json(
+            { code: refusal, error: "Could not read the roster" },
+            { status: 503 }
+          );
+        if (claim !== "unclaimed")
+          return Response.json({ error: "A held issue might escape this query" }, { status: 400 });
+        return Response.json({
+          items: [{ key: "CORE-1", claim: null }],
+          total: 1,
+          limit: Number(query.get("limit")),
+          offset: 0,
+        });
+      })
+    );
+    const warning = refusal === "ENVOY_REFILLING" ? "refilling" : "unreachable";
+    try {
+      await expect(
+        client.fetchQuery(boardCountQuery("CORE", filters, cell))
+      ).resolves.toMatchObject({ total: 1, claimWarning: warning });
+      const { pages } = await client.fetchInfiniteQuery(boardPageQuery("CORE", filters, cell));
+      expect(pages[0]).toMatchObject({
+        items: [{ key: "CORE-1", claim: null }],
+        total: 1,
+        claimWarning: warning,
+      });
+      expect(seen).toEqual(["takeable", "unclaimed", "takeable", "unclaimed"]);
+    } finally {
+      client.clear();
+    }
+  });
+}

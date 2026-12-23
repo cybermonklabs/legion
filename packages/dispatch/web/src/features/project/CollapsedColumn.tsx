@@ -2,7 +2,7 @@ import { useDroppable } from "@dnd-kit/core";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { boardCountQuery, type BoardReadScope } from "../../api/board-reads";
+import { type BoardReadScope, boardCountQuery } from "../../api/board-reads";
 import { Pill } from "../../components/Pill";
 import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
@@ -47,7 +47,7 @@ export function CollapsedColumn({
         className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-xl border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
-        <Pill>{count ?? "–"}</Pill>
+        <Pill>{count?.total ?? "–"}</Pill>
         <span
           className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
           style={{ writingMode: "vertical-rl" }}

@@ -162,7 +162,8 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
 	"roots=true keeps issues with no parent; open_asks=true keeps open issues with an open ask; unread=true compares "+
 	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
-	"issues whose claims are empty or can be taken from their current session, with the same listener refusals. "+
+	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
+	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
@@ -531,6 +532,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
+	unclaimed := filters.Claim == "unclaimed"
 	open := filters.Open || routeStatus != ""
 	var claimRoster *routeRoster
 	var blockingClaimHolders []string
@@ -546,12 +548,12 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), keys,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders}
+		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed}
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}
 	inSQL := routeStatus == ""
-	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable
+	boardFilters := q != "" || filters.OpenAsks || filters.Unread || filters.Roots || takeable || unclaimed
 	if inSQL && !boardFilters && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
 		decoded, _ := decodedV2(r)
 		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
