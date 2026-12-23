@@ -661,6 +661,22 @@ func resultText(res event.ToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
+// heldLeases is the number of the rig's sessions whose lease a holder has not released or let
+// expire, by the database's clock.
+func (r *rig) heldLeases() int {
+	r.t.Helper()
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer conn.Close(r.ctx)
+	var n int
+	if err := conn.QueryRow(r.ctx, `select count(*) from sessions where lease_owner is not null and lease_expires_at > clock_timestamp()`).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
 // anonMemory is the anonymous memory a process holds resident, RssAnon of /proc/<pid>/status, in
 // bytes.
 func anonMemory(t *testing.T, pid int) int64 {
