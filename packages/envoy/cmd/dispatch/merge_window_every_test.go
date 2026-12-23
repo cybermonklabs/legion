@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The boot's evaluator (mergeWindowEvaluator) loads, for a repository whose merge bot mode is not
-// off, every open pull request that is not a draft, approved or not, since the window judges each
-// one there (spec R12); a repository whose mode is off keeps only those with approval evidence. It
-// fails where the boot's Load reads every repository as one whose bot is off.
 func TestTheBootsEvaluatorLoadsEveryOpenPullRequestOfABotRepository(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
