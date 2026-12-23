@@ -509,8 +509,9 @@ func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) 
 	})
 	t.Logf("bus refused the publish: %s", refusal.Error)
 
-	// A message past the server's max payload: the route refuses it as bus.ErrTooLarge before any
-	// bus work (refuseTooLargeToPublish), the caller's own 413, not a bus that did not answer.
+	// A message past the server's max payload is the caller's own 413, not a bus that did not
+	// answer, whether the route's early check (refuseTooLargeToPublish) or the send's own refusal
+	// (bus.ErrTooLarge) answers it: this row does not tell the two apart.
 	oversized, oversizedRecord := serveRecorded(t,
 		func(logger *logging.Logger) http.HandlerFunc { return sendHandler(state, logger) },
 		postJSON("/v1/messages/send", sendBody(map[string]any{
