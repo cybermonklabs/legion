@@ -80,6 +80,20 @@ func TouchedTables(sql string) []string {
 	return slices.Compact(names)
 }
 
+// RowWrittenTables names, sorted and once each, the tables of TouchedTables whose rows a statement
+// of the migration writes: the targets of insert into, update and delete from. It reads the
+// migration as TouchedTables does, so a write in a function's body or in dynamic SQL is not named.
+func RowWrittenTables(sql string) []string {
+	var names []string
+	for _, touch := range matchedTouches(readMigration(sql)) {
+		if touch.writes == writesRows {
+			names = append(names, touch.name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // touch is one table a statement of a migration names, with what the statement does to its rows.
 type touch struct {
 	name   string

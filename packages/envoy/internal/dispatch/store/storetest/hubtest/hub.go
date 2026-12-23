@@ -25,8 +25,8 @@ const Application = "hubtest listener hub"
 // Hub is a listener hub of a test's own on a test store, as cmd/dispatch's configureWakes builds
 // the process's one: the test registers each wake on it (Wake) before Start, as configureWakes
 // registers every wake before the hub's Run, and hands the wakes to the loops it starts. Its one
-// connection, named Application, comes from the store's pool, and a test can end it and hold its
-// redial (Drop, HoldDial).
+// connection, named Application, is dialled from a listener pool beside the store's pool
+// (storetest.Dedicated), and a test can end it and hold its redial (Drop, HoldDial).
 type Hub struct {
 	t   testing.TB
 	hub *pglisten.Hub

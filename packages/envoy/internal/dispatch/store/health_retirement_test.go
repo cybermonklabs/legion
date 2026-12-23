@@ -1,4 +1,4 @@
-package main
+package store_test
 
 import (
 	"context"
@@ -19,8 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,11 +28,11 @@ import (
 func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	const bound = 250 * time.Millisecond
 
-	t.Run("failure while healthRetirementAllowance retirements are in progress", func(t *testing.T) {
-		// Each of the first healthRetirementAllowance failures is retired and held in BeforeClose,
+	t.Run("failure while HealthRetirementAllowance retirements are in progress", func(t *testing.T) {
+		// Each of the first HealthRetirementAllowance failures is retired and held in BeforeClose,
 		// so that many retirements are in flight together; the failure after them finds the
 		// allowance spent and is released through the pool.
-		const retired = healthRetirementAllowance
+		const retired = store.HealthRetirementAllowance
 		gate := storetest.NewStatementGate()
 		recorder := &healthSocketRecorder{}
 		destroyed := &destroyedHealthReleases{}
@@ -54,7 +52,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			unblock[i] = sync.OnceFunc(func() { close(release[i]) })
 		}
 
-		base := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			wrapDial(config, recorder.wrap)
 			config.BeforeClose = func(conn *pgx.Conn) {
 				if !isHealthConn(conn) {
@@ -120,7 +118,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
-		// Each of the first healthRetirementAllowance failures is retired: Hijack gives back the
+		// Each of the first HealthRetirementAllowance failures is retired: Hijack gives back the
 		// pool's one permit, so while every retirement so far is still held in BeforeClose, the
 		// next probe succeeds on a fresh connection dialed strictly after the failed one's socket
 		// closed.
@@ -137,7 +135,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
-		// One more failure, with healthRetirementAllowance retirements still held, is released
+		// One more failure, with HealthRetirementAllowance retirements still held, is released
 		// through the pool rather than retired: its raw socket closes before Release, and
 		// pgxpool's destructor holds the single pool permit while it runs BeforeClose. Only that
 		// failed connection reached the pool's Release, so the others are the retirements in
@@ -208,7 +206,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	t.Run("NetConn unwrapping closes inner socket without blocking on outer Close", func(t *testing.T) {
 		gate := storetest.NewStatementGate()
 		recorder := &healthSocketRecorder{}
-		tracked := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		tracked := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			wrapDial(config, recorder.wrap)
 		})
 		linkedBase, link := storetest.LinkedStore(t, tracked, nil)
@@ -273,7 +271,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 
 	t.Run("ShouldPing disabled on health pool only", func(t *testing.T) {
 		var sharedPings, healthPings atomic.Int64
-		database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		database := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			config.MinConns, config.MinIdleConns = 0, 0
 			config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 				if isHealthConn(params.Conn) {
@@ -312,7 +310,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			counter := &storetest.StatementCounter{}
 			gate := storetest.NewStatementGate()
 			tracer := multitracer.New(counter, gate)
-			database, _ := storetest.LinkedStore(t, storetest.Open(t), tracer)
+			database, _ := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), tracer)
 			health := newHealthProbe(database.Pool)
 			t.Cleanup(health.Close)
 			var stale *pgx.Conn
@@ -338,7 +336,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			counter := &storetest.StatementCounter{}
 			gate := storetest.NewStatementGate()
 			tracer := multitracer.New(counter, gate)
-			database, link := storetest.LinkedStore(t, storetest.Open(t), tracer)
+			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), tracer)
 			health := newHealthProbe(database.Pool)
 			t.Cleanup(health.Close)
 			if err := health.PingWithin(context.Background(), time.Second); err != nil {
@@ -361,19 +359,14 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 
 		t.Run("non-fatal PgError does not retry", func(t *testing.T) {
 			counter := &storetest.StatementCounter{}
-			empty, err := store.Open(context.Background(), storetest.Empty(t))
-			if err != nil {
-				t.Fatalf("open an empty database: %v", err)
-			}
-			t.Cleanup(empty.Pool.Close)
-			database := storetest.Reopened(t, empty, func(config *pgxpool.Config) {
+			database := storetest.Reopened(t, store.OpenEmptyTestStore(t), func(config *pgxpool.Config) {
 				config.MinConns, config.MinIdleConns = 0, 0
 				config.ConnConfig.Tracer = counter
 			})
 			health := newHealthProbe(database.Pool)
 			t.Cleanup(health.Close)
 			before := counter.Count()
-			_, err = health.SchemaVersionWithin(context.Background(), time.Second)
+			_, err := health.SchemaVersionWithin(context.Background(), time.Second)
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
 				t.Fatalf("SchemaVersionWithin on empty database = %v; want PgError 42P01", err)
@@ -392,7 +385,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 					counter := &storetest.StatementCounter{}
 					gate := storetest.NewStatementGate()
 					tracer := multitracer.New(counter, gate)
-					database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+					database := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 						config.MinConns, config.MinIdleConns = 0, 0
 						config.ConnConfig.Tracer = tracer
 						wrapDial(config, func(conn net.Conn) net.Conn {
@@ -424,163 +417,15 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		})
 	})
-
-	t.Run("closePool keeps health open while the shared pool's close waits and joins retirements", func(t *testing.T) {
-		gate := storetest.NewStatementGate()
-		var hookMu sync.Mutex
-		beforeCloseCounts := map[*pgx.Conn]int{}
-		var observed []*pgx.Conn
-
-		base := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-			config.BeforeClose = func(conn *pgx.Conn) {
-				if !isHealthConn(conn) {
-					return
-				}
-				hookMu.Lock()
-				beforeCloseCounts[conn]++
-				hookMu.Unlock()
-			}
-			config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
-				if isHealthConn(conn) {
-					hookMu.Lock()
-					observed = append(observed, conn)
-					hookMu.Unlock()
-				}
-				return nil
-			}
-		})
-		database, link := storetest.LinkedStore(t, base, gate)
-		health := newHealthProbe(database.Pool)
-		t.Cleanup(health.Close)
-		ctx := context.Background()
-
-		// Warm health and hold a shared connection so the shared pool's close waits for it while
-		// health probes remain available: closePool closes the health probe last.
-		if err := health.PingWithin(ctx, time.Second); err != nil {
-			t.Fatalf("warm health pool: %v", err)
-		}
-		sharedConn, err := database.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire shared connection: %v", err)
-		}
-		var sharedReleased sync.Once
-		releaseShared := func() { sharedReleased.Do(sharedConn.Release) }
-		t.Cleanup(releaseShared)
-
-		// closePool's probes run on a fake that the row never moves, so closePool returns only once
-		// its worker has closed every pool and joined every retirement, never on failed probes.
-		closed := make(chan struct{})
-		go func() {
-			closePool(processPools{shared: database.Pool, health: health},
-				silenceBounds{clock: clocktest.New(time.Now()), probeTimeout: healthProbeTimeout, pause: drainPollInterval})
-			close(closed)
-		}()
-		if err := testwait.Until(t, "the shared pool's close to begin refusing statements", func() (error, bool) {
-			_, err := database.Pool.Exec(ctx, "select 2")
-			return err, err != nil
-		}); err == nil {
-			t.Fatal("a statement on the shared pool during closePool answered; want it refused")
-		}
-
-		// While the shared pool's close waits for sharedConn, trigger a timed-out health probe that
-		// retires its connection and verify concurrent probes recover before closePool finishes.
-		gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
-			t.Cleanup(link.Hold(t, conn))
-		})
-		if err := health.PingWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("held probe during the shared pool's close wait = %v; want deadline exceeded", err)
-		}
-
-		var probesWG sync.WaitGroup
-		probeErrs := make(chan error, 4)
-		for range 4 {
-			probesWG.Add(1)
-			go func() {
-				defer probesWG.Done()
-				probeErrs <- health.PingWithin(ctx, time.Second)
-			}()
-		}
-		probesWG.Wait()
-		close(probeErrs)
-		for probeErr := range probeErrs {
-			if probeErr != nil {
-				t.Errorf("concurrent health probe while closePool waited on the shared pool: %v; want nil", probeErr)
-			}
-		}
-
-		// Now let closePool finish closing the shared pool, the health probe and any retirement.
-		releaseShared()
-		testwait.Receive(t, "closePool to finish closing health and retirements", closed)
-
-		if err := health.PingWithin(ctx, time.Second); !errors.Is(err, store.ErrPoolClosed) {
-			t.Fatalf("health probe after closePool = %v; want ErrPoolClosed", err)
-		}
-
-		hookMu.Lock()
-		defer hookMu.Unlock()
-		if len(observed) < 2 {
-			t.Fatalf("observed %d health connections; want at least 2 (warm + replacement)", len(observed))
-		}
-		for _, conn := range observed {
-			select {
-			case <-conn.PgConn().CleanupDone():
-			default:
-				t.Errorf("health connection %p did not finish CleanupDone before closePool returned", conn)
-			}
-			if got := beforeCloseCounts[conn]; got != 1 {
-				t.Errorf("BeforeClose ran %d times on health connection %p; want 1", got, conn)
-			}
-		}
-	})
 }
 
-// closePool gives up on a health retirement that outlasts its probes. The health probe's close,
-// closePool's last, joins each retirement of a failed health connection (healthProbe.Close), and
-// a retirement's BeforeClose hook and cleanup run with no bound of their own. The probes the
-// closing health pool refuses fail, so after silentProbes of them closePool returns with the
-// retirement still held in BeforeClose, as it returns with any close still waiting once the
-// database has stopped answering. A closePool that closed the health probe only after its worker
-// returned would wait for the retirement, and the row would fail at testwait's deadline.
-func TestClosingThePoolGivesUpOnAHealthRetirementThatOutlastsItsProbes(t *testing.T) {
-	t.Parallel()
-	gate := storetest.NewStatementGate()
-	entered, release := make(chan struct{}), make(chan struct{})
-	var held atomic.Bool
-	base := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
-		config.BeforeClose = func(conn *pgx.Conn) {
-			if isHealthConn(conn) && held.CompareAndSwap(false, true) {
-				close(entered)
-				<-release
-			}
-		}
-	})
-	database, link := storetest.LinkedStore(t, base, gate)
-	health := newHealthProbe(database.Pool)
-	t.Cleanup(health.Close)
-	// Registered after the probe, so it runs before the probe's Close, which joins the retirement.
-	t.Cleanup(sync.OnceFunc(func() { close(release) }))
-	ctx := context.Background()
-	if err := health.PingWithin(ctx, time.Second); err != nil {
-		t.Fatalf("warm the health connection: %v", err)
-	}
-	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
-		t.Cleanup(link.Hold(t, conn))
-	})
-	if err := health.PingWithin(ctx, 250*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the held probe answered %v; want context.DeadlineExceeded", err)
-	}
-	testwait.Receive(t, "the failed health connection's retirement to reach its BeforeClose", entered)
+// healthPurpose is a health probe's pool as cmd/dispatch declares one (its healthPurpose), which a
+// test of package store cannot import from a main package.
+var healthPurpose = store.Purpose{Name: "health probe", Size: 1, ApplicationName: "dispatch-health", NoAcquirePing: true}
 
-	returned := make(chan struct{})
-	go func() {
-		closePool(processPools{shared: database.Pool, health: health},
-			silenceBounds{clock: clock.Real(), probeTimeout: healthProbeTimeout, pause: time.Millisecond})
-		close(returned)
-	}()
-	testwait.Receive(t, "closePool to return while the health retirement is held in BeforeClose", returned)
-	if err := health.PingWithin(ctx, time.Second); !errors.Is(err, store.ErrPoolClosed) {
-		t.Fatalf("a health probe after closePool returned answered %v; want store.ErrPoolClosed", err)
-	}
+// newHealthProbe is a health probe over a health pool beside base, as cmd/dispatch makes one.
+func newHealthProbe(base *store.Pool) *store.HealthProbe {
+	return store.NewHealthProbe(store.NewPurposePool(base, healthPurpose))
 }
 
 func isHealthConn(conn *pgx.Conn) bool {

@@ -58,8 +58,8 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		durations bool
 		names     []string
 	}{
-		{"cmd/dispatch", false, []string{"healthPoolSize", "healthRetirementAllowance", "listenerConnections", "listenerConnections - 1", "connectionsPerProcess", "2 * connectionsPerProcess"}},
-		{"internal/dispatch/store", false, []string{"SharedPoolSize"}},
+		{"cmd/dispatch", false, []string{"healthPoolSize", "listenerConnections", "listenerConnections - 1", "connectionsPerProcess", "2 * connectionsPerProcess"}},
+		{"internal/dispatch/store", false, []string{"HealthRetirementAllowance", "SharedPoolSize"}},
 		{"internal/dispatch/githubapp/ratelimit", false, []string{"2 * GraphQLLanePoolSize"}},
 		{"internal/dispatch/docs", false, []string{"RoomsPoolSize", "RoomAppendsPoolSize", "CompactionPoolSize"}},
 		{"internal/dispatch/duty", false, []string{"LeasePoolSize"}},
@@ -125,7 +125,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 		{"internal/dispatch/events", "HorizonPoolSize", events.HorizonPoolSize},
 		{"internal/dispatch/githubapp/ratelimit", "2 * GraphQLLanePoolSize", 2 * ratelimit.GraphQLLanePoolSize},
 		{"cmd/dispatch", "healthPoolSize", healthPoolSize},
-		{"cmd/dispatch", "healthRetirementAllowance", healthRetirementAllowance},
+		{"internal/dispatch/store", "HealthRetirementAllowance", store.HealthRetirementAllowance},
 		{"internal/dispatch/processes", "RegistryPoolSize", processes.RegistryPoolSize},
 		{"internal/dispatch/hnswfreeze", "Connections", hnswfreeze.Connections},
 		{"cmd/dispatch", "listenerConnections", listenerConnections},

@@ -277,7 +277,7 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 }
 
 // A serving process's connections are the Sizes the Purposes of the pools it opens declare, beside
-// the health probe's retirement allowance (healthRetirementAllowance), the registry's pool, the HNSW
+// the health probe's retirement allowance (store.HealthRetirementAllowance), the registry's pool, the HNSW
 // freeze's connection and the connections the listener pool dials and hands off
 // (listenerConnections); the listener pool holds none of its own, so its Size is no term.
 // This test sums the pools it lists from the declarations of the packages that use them and holds
@@ -294,7 +294,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	for _, pool := range budgetedPools {
 		counted[pool.Name]++
 	}
-	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size) + healthRetirementAllowance
+	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size) + store.HealthRetirementAllowance
 	for _, purpose := range []store.Purpose{
 		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
 		outbox.PoolPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,

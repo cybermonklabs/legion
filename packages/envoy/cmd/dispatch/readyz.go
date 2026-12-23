@@ -42,7 +42,7 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 // after that it only pings. A failed optional build stays pending, so such a process answers
 // 503 naming it until `envoy-dispatch migrate` or a restart builds it. No history fill is a
 // prerequisite: a process answers ready with one owed (readiness.Check lists none).
-func readyzHandler(database *store.Store, health *healthProbe, release *readiness.Build) http.HandlerFunc {
+func readyzHandler(database *store.Store, health *store.HealthProbe, release *readiness.Build) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +181,7 @@ func (g *readinessGate) openAfterRegistration(ctx context.Context, handler http.
 	return g.served.Load() != nil
 }
 
-func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, health *healthProbe, build readiness.Build) {
+func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, health *store.HealthProbe, build readiness.Build) {
 	defer close(g.pollDone)
 	ticker := time.NewTicker(readinessPollPeriod)
 	defer ticker.Stop()

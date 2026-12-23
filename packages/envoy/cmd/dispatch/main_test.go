@@ -1047,7 +1047,7 @@ func TestHealthzNamesAMissingStream(t *testing.T) {
 				client = &bus.Client{}
 			}
 			for _, db := range []struct {
-				health *healthProbe
+				health *store.HealthProbe
 				status int
 				ok     string
 			}{{healthProbeOf(t, database), http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
@@ -1386,7 +1386,7 @@ type gitHubReadsHealth struct {
 // returning its status and body. A nil database is a process with none, and so no health pool.
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
-	var pool *healthProbe
+	var pool *store.HealthProbe
 	if database != nil {
 		pool = healthProbeOf(t, database)
 	}
@@ -1529,7 +1529,7 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	closed := healthProbeOf(t, storetest.Open(t))
 	closed.Close()
 	for name, probe := range map[string]struct {
-		health *healthProbe
+		health *store.HealthProbe
 		status int
 	}{
 		"a database":        {healthProbeOf(t, storetest.Open(t)), http.StatusOK},
@@ -1621,7 +1621,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // packets dropped, nothing refused and nothing reset, which is what a security-group change, an
 // availability-zone partition, or an endpoint that accepts and then stalls looks like to the
 // client. A stopped container cannot produce it - its port refuses instantly - so the probe's
-// own wait only shows here. Without healthProbeTimeout that wait is two minutes on a
+// own wait only shows here. Without store.HealthProbeTimeout that wait is two minutes on a
 // cold dial, which pgxpool floors it at, and unbounded once the connection is up, because an
 // http.Server request context carries no deadline: either way the probe does not answer, and
 // three polls that never answer replace the task and cancel every in-flight request of every
@@ -1654,7 +1654,7 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 		database.Pool.Close()
 	})
 
-	// The zero clock.Deadline keeps the probe's bound at healthProbeTimeout on the real clock,
+	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
 	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
@@ -1719,7 +1719,7 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 		database.Pool.Close()
 	})
 	bucket := unansweringBucket{filestest.NewMemory()}
-	// The zero clock.Deadline keeps the probe's bound at healthProbeTimeout on the real clock,
+	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
 	// as main arms it: that bound is what this row tests.
 	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, healthProbeOf(t, database), nil, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
 	defer server.Close()

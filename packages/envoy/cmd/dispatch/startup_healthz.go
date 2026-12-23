@@ -44,10 +44,10 @@ type natsHealth struct {
 // the file store. /metrics is unauthenticated like the other probes, so whoever reaches Dispatch's
 // HTTP port can read it, and registry serves it.
 //
-// health is the health probe /healthz and /readyz read through (healthProbe); nil is a process
+// health is the health probe /healthz and /readyz read through (store.HealthProbe); nil is a process
 // with no database, whose probes answer 503. d is the end of the /healthz database probe's bound,
-// armed on clock.Real (healthProbe.SchemaVersionOnBy): main passes the zero value, which keeps
-// healthProbeTimeout, and so do the tests of that bound; the other tests that probe a database
+// armed on clock.Real (store.HealthProbe.SchemaVersionOnBy): main passes the zero value, which keeps
+// store.HealthProbeTimeout, and so do the tests of that bound; the other tests that probe a database
 // pass the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))). database is the store /readyz
 // reads a step-off process's release prerequisites from (readyzHandler).
 //
@@ -57,7 +57,7 @@ type natsHealth struct {
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, health *healthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, health *store.HealthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
@@ -69,7 +69,7 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
-func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, health *healthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, health *store.HealthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
@@ -222,7 +222,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // build migrated is installed at this build's own version (pmdoc.Install), and the process keeps
 // serving, so a release that ships a type migration takes no process of the previous build out of
 // service. Nothing here waits on the shared pool, and each probe bounds its own wait
-// (healthProbeTimeout, or the end d gives it, and files.HealthTimeout), which records why a
+// (store.HealthProbeTimeout, or the end d gives it, and files.HealthTimeout), which records why a
 // probe that answers late is as bad as one that never answers. The database and file-store probes
 // run side by side: each takes up to two seconds, and one after the other they would take four,
 // past the three-second prober (the compose healthcheck and the deploy script). A probe that fails
@@ -300,7 +300,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(health *healthProbe, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(health *store.HealthProbe, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {

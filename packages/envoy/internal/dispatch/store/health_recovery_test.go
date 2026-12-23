@@ -1,4 +1,4 @@
-package main
+package store_test
 
 import (
 	"context"
@@ -22,16 +22,16 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	const bound = 250 * time.Millisecond
 	for _, probe := range []struct {
 		name string
-		call func(context.Context, *healthProbe) error
+		call func(context.Context, *store.HealthProbe) error
 	}{
-		{"PingWithin", func(ctx context.Context, health *healthProbe) error {
+		{"PingWithin", func(ctx context.Context, health *store.HealthProbe) error {
 			return health.PingWithin(ctx, bound)
 		}},
-		{"SchemaVersionWithin", func(ctx context.Context, health *healthProbe) error {
+		{"SchemaVersionWithin", func(ctx context.Context, health *store.HealthProbe) error {
 			_, err := health.SchemaVersionWithin(ctx, bound)
 			return err
 		}},
-		{"SchemaVersionOn", func(ctx context.Context, health *healthProbe) error {
+		{"SchemaVersionOn", func(ctx context.Context, health *store.HealthProbe) error {
 			ctx, cancel := context.WithTimeout(ctx, bound)
 			defer cancel()
 			_, err := health.SchemaVersionOn(ctx, clock.Real())
@@ -40,7 +40,7 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	} {
 		t.Run(probe.name, func(t *testing.T) {
 			gate := storetest.NewStatementGate()
-			database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
+			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), gate)
 			health := newHealthProbe(database.Pool)
 			t.Cleanup(health.Close)
 			ctx := context.Background()
@@ -84,7 +84,7 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			resume:        make(chan struct{}),
 		}
 		var healthCloses atomic.Int64
-		base := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
 			config.BeforeClose = func(conn *pgx.Conn) {
 				if isHealthConn(conn) {
 					healthCloses.Add(1)

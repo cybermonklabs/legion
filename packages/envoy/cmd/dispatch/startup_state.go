@@ -94,7 +94,7 @@ type startupState struct {
 	// dialled from (listenDial, store.Dedicated), the event horizon's and the lease pool. The
 	// events outbox's is declared where the outbox is built (startOutbox), and shutdown closes them
 	// all (processPools).
-	health             *healthProbe
+	health             *store.HealthProbe
 	listen             *store.PurposePool
 	horizon            *store.PurposePool
 	leasePool          *store.PurposePool

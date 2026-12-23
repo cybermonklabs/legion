@@ -274,11 +274,11 @@ type bootConfig struct {
 	// httpDrainBeforeDocuments, so the document service's budget fits before the exit deadline.
 	HTTPDrain time.Duration
 	// ShutdownProbe bounds each health probe by which the shutdown learns that the database has
-	// stopped answering, zero for production's: healthProbeTimeout's two seconds, and
+	// stopped answering, zero for production's: store.HealthProbeTimeout's two seconds, and
 	// drainPollInterval between two; shutdownProbes turns it into the shutdown's silenceBounds. Only
 	// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT, under the test hooks, sets it, since a test whose
 	// database stops answering waits silentProbes probes out before the process exits;
-	// resolveBootConfig refuses one longer than healthProbeTimeout, which no probe runs past
+	// resolveBootConfig refuses one longer than store.HealthProbeTimeout, which no probe runs past
 	// whatever its context, so the setting can only shorten a probe.
 	ShutdownProbe time.Duration
 	// SearchFillReleaseTimeout bounds the keyword fill's release of its hold as the process stops

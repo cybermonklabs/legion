@@ -25,7 +25,7 @@ import (
 )
 
 // bootProbeDialDelay is the delay the proxy adds to each chosen dial. Three seconds exceeds the
-// warm probe's two-second bound (healthProbeTimeout), so the health pool's cold dial needs
+// warm probe's two-second bound (store.HealthProbeTimeout), so the health pool's cold dial needs
 // the boot probe's own bound.
 const bootProbeDialDelay = 3 * time.Second
 
@@ -43,7 +43,7 @@ const registryRefusalLine = "a live server process refuses this one's signing ke
 
 // The boot's first probe of the database outlasts the bound /healthz's probe reads within, and it
 // leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
-// always cold, and why the warm bound is no bound for it, is on healthProbe.SchemaVersionWithin; the
+// always cold, and why the warm bound is no bound for it, is on store.HealthProbe.SchemaVersionWithin; the
 // boot's own bound is bootProbeTimeout, thirty seconds. The proxy delays only the health pool's
 // dial. The process must still register, serve, and answer that first /healthz 200.
 //
@@ -111,7 +111,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 	if status != http.StatusOK || !health.DB {
 		t.Fatalf("the first /healthz answered %d with db %t, want 200 with db true: the boot's probe opened the "+
 			"health pool, so this read paid no dial; a 503 says this read was that pool's first and paid the "+
-			"%s dial inside healthProbeTimeout's two seconds:\n%s",
+			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
 	if failed := process.logLines("dispatch: health probe failed"); len(failed) > 0 {

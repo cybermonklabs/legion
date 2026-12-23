@@ -26,8 +26,8 @@ import (
 const deregisterTimeout = 5 * time.Second
 
 // bootProbeTimeout bounds each probe that this process's boot makes of the database, below. It
-// is the cold-read bound healthProbe.SchemaVersionWithin exists to take, where
-// healthProbeTimeout - two seconds - is the warm one /healthz reads within, and it is fifteen
+// is the cold-read bound store.HealthProbe.SchemaVersionWithin exists to take, where
+// store.HealthProbeTimeout - two seconds - is the warm one /healthz reads within, and it is fifteen
 // times that.
 //
 // This probe is also the read that pays that cold dial. The health probe's pool
@@ -78,7 +78,7 @@ const bootProbeTimeout = 30 * time.Second
 // before the process counts as live once more; beside a live process whose keys it does not share
 // it refuses (Registration.Lost), and serving stops as at a signal and ends the process with 1
 // once drained (serveUntilStopped). The caller starts the serving loops after admission.
-func joinRegistry(ctx context.Context, database *store.Store, health *healthProbe, instance processes.Instance,
+func joinRegistry(ctx context.Context, database *store.Store, health *store.HealthProbe, instance processes.Instance,
 	assets []string, gate *readinessGate) (*processes.Registration, error) {
 	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)

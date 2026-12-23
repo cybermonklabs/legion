@@ -90,22 +90,30 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*_history)\b`)
 
 // A history's rows come from its trigger and from its fill, which runs in the background and never
-// in a migration, so no deploy waits on a copy of the event log. So no migration but one that
-// creates a *_history table names it among the tables it touches (pgmigrate.TouchedTables), as an
-// insert into it would: the file that creates it, and a baseline that covers that file and so
-// creates it too. TouchedTables reads no function body and no do block, so a copy written in one
-// is the reviewer's to find.
+// in a migration, so no deploy waits on a copy of the event log. So no migration writes a row of a
+// *_history table (pgmigrate.RowWrittenTables: an insert into it, an update of it or a delete from
+// it), the one that creates it included, one migration creates each, and no other names it among
+// the tables it touches (pgmigrate.TouchedTables), as an index on it does. A baseline creates each
+// table the files it covers create, so the set is read without its baselines (Migration.Baseline).
+// Both readers read the ordinary statements of a do block as statements, and neither reads a
+// function's body or a statement run as dynamic SQL, so a copy written in one is the reviewer's to
+// find.
 func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	creators := map[string][]string{}
+	migrations = slices.DeleteFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Baseline != nil })
+	creators := map[string]string{}
 	for _, migration := range migrations {
 		for _, match := range historyCreated.FindAllStringSubmatch(pgmigrate.WithoutComments(migration.SQL), -1) {
 			table := strings.ToLower(match[1])
-			creators[table] = append(creators[table], migration.Name)
+			if creator, created := creators[table]; created {
+				t.Errorf("%s creates %s, which %s already creates: one migration creates each history", migration.Name, table, creator)
+				continue
+			}
+			creators[table] = migration.Name
 		}
 	}
 	for _, entity := range HistoryEntities {
@@ -114,13 +122,19 @@ func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 		}
 	}
 	for _, migration := range migrations {
+		for _, table := range pgmigrate.RowWrittenTables(migration.SQL) {
+			if strings.HasSuffix(table, "_history") {
+				t.Errorf("%s writes rows of %s: a history's rows come from its trigger and its background fill, never from a migration",
+					migration.Name, table)
+			}
+		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !strings.HasSuffix(table, "_history") {
 				continue
 			}
-			if !slices.Contains(creators[table], migration.Name) {
-				t.Errorf("%s touches %s, which %s creates: a history's rows come from its trigger and its background fill, never from a migration",
-					migration.Name, table, cmp.Or(strings.Join(creators[table], " and "), "no migration"))
+			if creator := creators[table]; creator != migration.Name {
+				t.Errorf("%s touches %s, which %s creates: no migration but its creator locks a history",
+					migration.Name, table, cmp.Or(creator, "no migration"))
 			}
 		}
 	}

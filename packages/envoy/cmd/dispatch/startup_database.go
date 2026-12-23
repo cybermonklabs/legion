@@ -78,6 +78,28 @@ const listenerConnections = 5
 // testlimits.ConnectionsPerTestProcess).
 const testHooksListenerConnections = 1
 
+// healthPoolSize bounds the connections the health probe uses (healthPurpose). The probe answers
+// one question - is Postgres reachable, and at which schema - and asks it on a connection nothing
+// else can take, so one is not a ration but the whole design.
+const healthPoolSize = 1
+
+// healthPurpose is the health probe's pool (store.HealthProbe), which /healthz, /readyz, the boot's
+// probe before this process joins the registry and shutdown's probes read through. The server
+// declares one per process and closes it last, once the shared pool has closed, so the probe
+// answers for as long as that close waits. Its connections name themselves dispatch-health in
+// pg_stat_activity, so a reader of the database's sessions, and a test's proxy that holds the
+// probe by name, tells the probe from a request. It sends no ping when a connection is taken
+// (NoAcquirePing): each probe runs its own statement at once and retires a connection that
+// failed it itself (store.HealthProbe), where a ping that failed inside Acquire would be destroyed
+// by pgxpool with no caller able to close its socket.
+var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health", NoAcquirePing: true}
+
+// newHealthProbe is the health probe over a health pool beside base (healthPurpose), opening
+// nothing: the pool opens at the probe's first read.
+func newHealthProbe(base *store.Pool) *store.HealthProbe {
+	return store.NewHealthProbe(store.NewPurposePool(base, healthPurpose))
+}
+
 // budgetedPools are the pools of a serving process that a test process's connection budget scales
 // (store.NewBudget), at production's sizes: the shared pool and every purpose pool but the health
 // probe's and the listener pool, whose connections no budget scales (budgetFixed). Their order
@@ -90,10 +112,10 @@ var budgetedPools = []store.Purpose{
 }
 
 // budgetFixed is what a process given a connection budget opens outside budgetedPools, whatever its
-// budget: the health probe's pool and retirement allowance (healthRetirementAllowance), the
+// budget: the health probe's pool and retirement allowance (store.HealthRetirementAllowance), the
 // registry's pool, the HNSW freeze's direct connection (hnswfreeze.Connections) and one connection
 // per listener it may hold at once, the test hooks' included.
-const budgetFixed = healthPoolSize + healthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections +
+const budgetFixed = healthPoolSize + store.HealthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections +
 	listenerConnections + testHooksListenerConnections
 
 // minBudget is the fewest connections DISPATCH_TEST_POOL_BUDGET may give a test process: every
@@ -112,7 +134,7 @@ func minBudget() int { return store.MinBudget(budgetFixed, budgetedPools...) }
 // that holds connections times this must fit in the database's max_connections less its reserve
 // (store.SharedPoolSize says how to check it).
 func connectionsPerProcess() int {
-	total := healthPoolSize + healthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections
+	total := healthPoolSize + store.HealthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections
 	for _, pool := range budgetedPools {
 		total += int(pool.Size)
 	}
@@ -173,7 +195,7 @@ func (startup *startupState) openDatabase() {
 	// A step-on process runs no migration and no release pass: `envoy-dispatch migrate` runs
 	// them. It opens the database, trying again until it can, and waits until the readiness gate's
 	// poll reads every release prerequisite done, which /readyz reports meanwhile, through the
-	// health probe (healthProbe), which it declares as it opens the database. A step-off process
+	// health probe (store.HealthProbe over healthPurpose), which it declares as it opens the database. A step-off process
 	// migrates here and runs the release passes below, before it listens. Neither waits for a
 	// history fill: each starts them in the background once it serves (startStoreLoops).
 	startup.histories = store.NewHistoryGate()
@@ -217,7 +239,7 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 	// The purpose pools this process opens beside the shared pool, each at its first use: the
-	// health probe's (healthProbe, declared as the database opened above), the listener pool every
+	// health probe's (healthPurpose, declared as the database opened above), the listener pool every
 	// LISTEN and dedicated connection is dialled from (listenPurpose), both at their declared sizes,
 	// which no budget scales; and, at the sizes the budget gives them, the event horizon's
 	// (events.HorizonPurpose), which the API's and the document service's Horizons both observe

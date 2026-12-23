@@ -29,7 +29,7 @@ var (
 	testRoomsPurpose       = Purpose{Name: "document rooms", Size: 4, MinSize: 1, ApplicationName: "dispatch-rooms"}
 	testRoomAppendsPurpose = Purpose{Name: "document room appends", Size: 8, MinSize: 1, ApplicationName: "dispatch-room-appends"}
 	testCompactionPurpose  = Purpose{Name: "document compaction", Size: 2, MinSize: 1, ApplicationName: "dispatch-compaction"}
-	testHealthPurpose      = Purpose{Name: "health probe", Size: 1, ApplicationName: "dispatch-health"}
+	testHealthPurpose      = Purpose{Name: "health probe", Size: 1, ApplicationName: "dispatch-health", NoAcquirePing: true}
 	testListenerPurpose    = Purpose{Name: "listener", Size: 1}
 	testLeasePurpose       = Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize, MinSize: duty.LeasePoolMinSize}
 	testOutboxPurpose      = Purpose{Name: "events outbox", Size: 2, MinSize: 1}
@@ -37,14 +37,14 @@ var (
 	testHorizonPurpose     = Purpose{Name: "event horizon", Size: 2, MinSize: 1}
 )
 
-// readSchemaVersionOn is the read cmd/dispatch's health probe makes (SchemaVersion), on a
-// connection of health.
+// readSchemaVersionOn is the health probe's read (HealthProbe.readSchemaVersion), on a connection
+// of health.
 func readSchemaVersionOn(ctx context.Context, health *PurposePool) (int, error) {
 	pool, err := health.Open()
 	if err != nil {
 		return 0, err
 	}
-	return SchemaVersion(ctx, pool)
+	return NewHealthProbe(health).readSchemaVersion(ctx, pool)
 }
 
 // The pool refuses a second connection to a caller that already holds one of its transactions:

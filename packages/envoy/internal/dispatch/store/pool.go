@@ -218,8 +218,8 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 // seconds for one. The shared pool keeps 55 of those 64 connections: 8 are the two GitHub GraphQL
 // lanes' pools, which package ratelimit declares (ratelimit.GraphQLLanePoolSize), so the session
 // that holds a GraphQL read's slot is a lane's, never one a request waits for; and 1 is the health
-// probe's retirement allowance, which cmd/dispatch declares (healthRetirementAllowance), so a
-// process holds a retiring health backend beside its replacement without opening more in all.
+// probe's retirement allowance (HealthRetirementAllowance), so a process holds a retiring health
+// backend beside its replacement without opening more in all.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -465,19 +465,6 @@ func NewBudget(budget, fixed int, pools ...Purpose) (Budget, error) {
 		sizes[pools[i].Name]++
 	}
 	return Budget{sizes: sizes}, nil
-}
-
-// SchemaVersion is the highest schema migration Postgres has applied, read on q: the read
-// cmd/dispatch's health probe makes on a connection of its own pool.
-func SchemaVersion(ctx context.Context, q Queryer) (int, error) {
-	// The cast holds the result at bigint whichever type the column has: a connection that
-	// prepared this read while schema_migrations.version was an integer would otherwise fail it
-	// once after a boot widens the column ("cached plan must not change result type").
-	var version int
-	if err := q.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_migrations").Scan(&version); err != nil {
-		return 0, err
-	}
-	return version, nil
 }
 
 // Hijack returns one connection of its own for LISTEN, from dial, the process's listener pool

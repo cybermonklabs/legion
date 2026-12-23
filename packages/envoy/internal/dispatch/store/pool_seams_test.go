@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"context"
@@ -12,17 +12,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// probeReadStart is how the health probe's read starts (store.SchemaVersion), as the row below finds
+// probeReadStart is how the health probe's read starts (HealthProbe.readSchemaVersion), as the row below finds
 // that read among the statements of its database.
 const probeReadStart = "select coalesce(max(version), 0)"
 
 // probeReadDeadline is a pgx tracer that reads, as the health probe's read starts, the deadline
 // the context pgx was handed for it reports, and hands the first reading to seen. It is installed
-// on a store's pool, and the health pool copies it (store.PurposePool.Open).
+// on a store's pool, and the health pool copies it (PurposePool.Open).
 type probeReadDeadline struct {
 	seen chan readDeadline
 }
@@ -47,7 +46,7 @@ func (p *probeReadDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 func (*probeReadDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // A health probe on a clock a test moves ends when the test moves that clock to the probe's bound,
-// and not before: SchemaVersionOn arms healthProbeTimeout on its clock, SchemaVersionOnBy arms the
+// and not before: SchemaVersionOn arms HealthProbeTimeout on its clock, SchemaVersionOnBy arms the
 // moment its Deadline names there, and no wall-clock bound runs beneath the read. The probe is
 // held by a lock on schema_migrations, so only its bound can end it. A probe that armed its bound
 // on the wall clock arms nothing on the fake. One with a wall-clock bound beneath the fake's hands
@@ -60,12 +59,12 @@ func TestTheHealthProbeEndsItsReadAtTheBoundArmedOnItsClock(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		bound time.Duration
-		probe func(ctx context.Context, health *healthProbe, c clock.Clock) (int, error)
+		probe func(ctx context.Context, health *HealthProbe, c clock.Clock) (int, error)
 	}{
-		{"SchemaVersionOn arms healthProbeTimeout", healthProbeTimeout, func(ctx context.Context, health *healthProbe, c clock.Clock) (int, error) {
+		{"SchemaVersionOn arms HealthProbeTimeout", HealthProbeTimeout, func(ctx context.Context, health *HealthProbe, c clock.Clock) (int, error) {
 			return health.SchemaVersionOn(ctx, c)
 		}},
-		{"SchemaVersionOnBy arms its deadline's moment", 7 * time.Second, func(ctx context.Context, health *healthProbe, c clock.Clock) (int, error) {
+		{"SchemaVersionOnBy arms its deadline's moment", 7 * time.Second, func(ctx context.Context, health *HealthProbe, c clock.Clock) (int, error) {
 			return health.SchemaVersionOnBy(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true))
 		}},
 	} {
@@ -73,11 +72,11 @@ func TestTheHealthProbeEndsItsReadAtTheBoundArmedOnItsClock(t *testing.T) {
 			// A database of the row's own at the newest schema, so the lock it takes on
 			// schema_migrations holds no other row, on a pool whose tracer the health pool copies.
 			read := &probeReadDeadline{seen: make(chan readDeadline, 1)}
-			database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Tracer = read })
+			database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = read })
 			t.Cleanup(func() {
 				testwait.Returns(t, "every connection of the traced store's pool to come back, so the pool closes", database.Pool.Close)
 			})
-			health := newHealthProbe(database.Pool)
+			health := NewHealthProbe(NewPurposePool(database.Pool, testHealthPurpose))
 			t.Cleanup(health.Close)
 			ctx := testwait.Context(t)
 			holder, err := database.Pool.Begin(ctx)
