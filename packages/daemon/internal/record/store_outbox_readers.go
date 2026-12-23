@@ -409,6 +409,18 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
+func OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
+	var seconds float64
+	err := tx.QueryRow(ctx, `select coalesce(extract(epoch from ($2::timestamptz - min(coalesce(failing_since, next_at)))), 0)::double precision
+		from outbox where project = $1 and kind = any($3::text[])
+		and coalesce(failing_since, next_at) <= $2
+		and (lease_until > $2 or `+string(outboxPauseFree)+`)`, project, now, lifecycleKindNames).Scan(&seconds)
+	if err != nil {
+		return 0, fmt.Errorf("read the oldest overdue lifecycle row of %s: %w", project, err)
+	}
+	return seconds, nil
+}
+
 // HeldRows is every due, unleased lifecycle row of project's issues a lane may not run at now
 // (outboxClaimable negated) that has a lifecycle row of its issue running to wait on (outboxLaneFree
 // negated), by next_at then id, each with that row: the oldest of its issue's running lifecycle

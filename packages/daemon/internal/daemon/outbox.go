@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
@@ -360,6 +361,8 @@ type outbox struct {
 	// project hold, holds this daemon's launches within one sweep. nil — a daemon with no pause
 	// service, a test's runner — reads nothing.
 	refreshPause func(context.Context) error
+	ownerMetrics *ownergauge.Gauges
+	ownerFaults  string
 	// unheldWarned is every claim publish has written its refusal's Warn line for since that
 	// claim's hold last passed (a claim.Token), so a claim's held rows — one at each attempt of its
 	// backoff, and several of them taking turns — write one line between them. The claim's next
@@ -1330,7 +1333,11 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	var failedAt *time.Time
+	if record.LaneOf(row.Kind) == record.LaneLifecycle && !errors.Is(cause, wait.ErrWaiting) && supervise.DecisionErrorLevel(cause) >= slog.LevelError {
+		failedAt = &now
+	}
+	return r.retryAt(ctx, row, nextAt, cause, failedAt)
 }
 
 // readAgainKinds are the kinds whose failed read backs off to an hour (workflow.ReadAgainMost)
@@ -1362,14 +1369,14 @@ func retryDelay(kind record.OutboxKind, attempts int) time.Duration {
 // (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store now by the outbox's clock,
 // which the row keeps as the moment its wait began; any other cause hands none, and the store
 // clears the wait (record.Store.RetryOutbox).
-func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
+func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error, failedAt *time.Time) error {
 	var awaitsPodAt *time.Time
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
 		now := r.now().UTC()
 		awaitsPodAt = &now
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt, failedAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}

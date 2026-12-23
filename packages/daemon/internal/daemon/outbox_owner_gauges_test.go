@@ -1,0 +1,190 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/ownergauge"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+)
+
+func outboxGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	var now time.Time
+	if err := pool.QueryRow(t.Context(), `select date_trunc('second', clock_timestamp())`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := pool.QueryRow(t.Context(), `insert into outbox(kind, issue, payload, next_at, attempts, last_error)
+		values('wait_due', 'LEGION-208', '{"id":"test-wait"}', $1, 0, '') returning id`, now).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return &outbox{pool: pool, records: record.NewStore(), dispatchProject: "LEGION", now: func() time.Time { return now }, log: slog.New(slog.DiscardHandler),
+		ownerMetrics: ownergauge.New(true, "legion", "test-daemon")}, &now, id
+}
+
+func claimGaugeRow(t *testing.T, r *outbox, id int64, now time.Time) record.OutboxRow {
+	t.Helper()
+	var row record.OutboxRow
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var claimed bool
+		var err error
+		row, claimed, err = r.records.ClaimRow(ctx, tx, id, now, outboxLease)
+		if err == nil && !claimed {
+			err = errors.New("lifecycle row not claimed")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func TestTheOverdueAgeCountsFromTheFirstFailureThroughRetriesAndAHeldAttempt(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	assertOutboxAge(t, r, 0)
+	first := *now
+	for i := range 16 {
+		row := claimGaugeRow(t, r, id, *now)
+		r.settle(t.Context(), row, errors.New("effect failed"))
+		var since *time.Time
+		if err := r.pool.QueryRow(t.Context(), `select failing_since, next_at from outbox where id=$1`, id).Scan(&since, now); err != nil {
+			t.Fatal(err)
+		}
+		if since == nil || !since.Equal(first) {
+			t.Fatalf("failure attempt %d: failing_since = %v, want %v", i+1, since, first)
+		}
+		// The fake clock is now at the next due time. The row is still backing off
+		// one second before that time, even though its first failure is overdue.
+		next := *now
+		*now = next.Add(-time.Second)
+		assertOutboxAge(t, r, now.Sub(first).Seconds())
+		*now = next
+	}
+	row := claimGaugeRow(t, r, id, *now)
+	var since *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select failing_since from outbox where id=$1`, row.ID).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	if since == nil || !since.Equal(first) {
+		t.Fatalf("held attempt: failing_since = %v, want %v", since, first)
+	}
+	*now = now.Add(time.Second)
+	assertOutboxAge(t, r, now.Sub(first).Seconds())
+}
+
+func TestAWaitOrRoutineRefusalClearsTheFirstFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"wait", wait.ErrWaiting},
+		{"routine refusal", wait.Routine(errors.New("release holds this start"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, now, id := outboxGaugeFixture(t)
+			r.settle(t.Context(), claimGaugeRow(t, r, id, *now), errors.New("effect failed"))
+			*now = now.Add(time.Minute)
+			assertOutboxAge(t, r, 60)
+			r.settle(t.Context(), claimGaugeRow(t, r, id, *now), tc.err)
+			assertOutboxAge(t, r, 0)
+		})
+	}
+}
+
+func assertOutboxAge(t *testing.T, r *outbox, want float64) {
+	t.Helper()
+	if !r.sweep(t.Context()) {
+		t.Fatal("sweep did not finish")
+	}
+	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != want {
+		t.Fatalf("oldest overdue = %g seconds, want %g", got, want)
+	}
+}
+
+func outboxSample(t *testing.T, r *outbox, name string) float64 {
+	t.Helper()
+	response := httptest.NewRecorder()
+	r.ownerMetrics.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for line := range strings.Lines(response.Body.String()) {
+		if strings.HasPrefix(line, name+"{") {
+			_, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+			got, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+	}
+	t.Fatalf("no %s sample: %s", name, response.Body.String())
+	return 0
+}
+
+func TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered(t *testing.T) {
+	t.Parallel()
+	r, now, _ := outboxGaugeFixture(t)
+	const stamp = "owner_loop_last_run_timestamp_seconds"
+	assertOutboxAge(t, r, 0)
+	first := outboxSample(t, r, stamp)
+	*now = now.Add(time.Minute)
+	r.refreshPause = func(context.Context) error { return errors.New("pause unavailable") }
+	if r.sweep(t.Context()) {
+		t.Fatal("sweep reported success after the pause read failed")
+	}
+	if got := outboxSample(t, r, stamp); got != first {
+		t.Fatalf("failed pause read moved the last-run timestamp from %g to %g", first, got)
+	}
+	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != 0 {
+		t.Fatalf("failed pause read published age %g, want prior age zero", got)
+	}
+	r.refreshPause = func(context.Context) error { return nil }
+	assertOutboxAge(t, r, 60)
+	if got := outboxSample(t, r, stamp); got != first+60 {
+		t.Fatalf("healthy sweep last run = %g, want %g", got, first+60)
+	}
+	if _, err := r.pool.Exec(t.Context(), `alter table outbox rename to outbox_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Minute)
+	if r.sweep(t.Context()) || outboxSample(t, r, stamp) != first+60 {
+		t.Fatal("failed lane read advanced the gauge")
+	}
+}
+
+func TestAPauseHeldRowIsNotOverdue(t *testing.T) {
+	t.Parallel()
+	r, now, _ := outboxGaugeFixture(t)
+	*now = now.Add(time.Minute)
+	assertOutboxAge(t, r, 60)
+	if _, err := r.pool.Exec(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', $1, 'operator', 'test')`, *now); err != nil {
+		t.Fatal(err)
+	}
+	assertOutboxAge(t, r, 0)
+}
+
+func TestAHealthySlowRowStaysUnderTheBound(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	row := claimGaugeRow(t, r, id, *now)
+	*now = now.Add(240 * time.Second)
+	if _, err := r.pool.Exec(t.Context(), `update outbox set lease_until = $1 where id = $2`, now.Add(outboxLease), id); err != nil {
+		t.Fatal(err)
+	}
+	assertOutboxAge(t, r, 240)
+	r.settle(t.Context(), row, nil)
+	assertOutboxAge(t, r, 0)
+}

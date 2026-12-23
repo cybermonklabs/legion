@@ -221,34 +221,55 @@ func (r *outbox) sweepInterval() time.Duration {
 // (wakeUnfinished). A pause read that fails is logged and the flag keeps what it held: the next
 // sweep reads it again, and the outbox's own claim reads the pause from the store at every row
 // regardless (record's outboxPauseFree).
-func (r *outbox) sweep(ctx context.Context) {
+func (r *outbox) sweep(ctx context.Context) bool {
+	if r.ownerFaults != "" && r.waitForOwnerFault(ctx, "block-outbox", "") != nil {
+		return false
+	}
+	pauseOK := true
 	if r.refreshPause != nil {
-		if err := r.refreshPause(ctx); err != nil && ctx.Err() == nil {
-			r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
+		if err := r.refreshPause(ctx); err != nil {
+			pauseOK = false
+			if ctx.Err() == nil {
+				r.log.Error("pause: the outbox sweep could not read whether the project is paused; the flag keeps what it held until the next sweep", "error", err)
+			}
 		}
 	}
-	r.wakeUnfinished(ctx)
+	overdue, ok := r.wakeUnfinished(ctx, pauseOK)
+	if pauseOK && ok && r.ownerMetrics != nil {
+		r.ownerMetrics.OutboxRan(r.now(), overdue)
+	}
+	return pauseOK && ok
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
 // backing off or held. A lane that has nothing to run goes back to waiting, so it costs an idle
 // lane one list; a lane whose rows a lapsed lease held back is the one it is for, and so is every
 // lane a resume lets its held rows out on (decision 22).
-func (r *outbox) wakeUnfinished(ctx context.Context) {
+func (r *outbox) wakeUnfinished(ctx context.Context, pauseOK bool) (float64, bool) {
 	var lanes []record.LaneKey
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	var overdue float64
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	observe := pauseOK && r.ownerMetrics != nil
+	if observe {
+		options.IsoLevel = pgx.RepeatableRead
+	}
+	if err := store.TransactWith(ctx, r.pool, options, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject)
+		if err == nil && observe {
+			overdue, err = record.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+		}
 		return err
 	}); err != nil {
 		if ctx.Err() == nil {
 			r.log.Error("outbox sweep failed; the next tick tries again", "error", err)
 		}
-		return
+		return 0, false
 	}
 	for _, key := range lanes {
 		r.wakeLane(key)
 	}
+	return overdue, true
 }
 
 // wake tells the lane that runs kind for issue that a row of it was written or made due. Before
@@ -504,7 +525,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 			nextAt = limit.until
 			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		}
-		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+		if err := r.retryAt(ctx, listed, nextAt, cause, nil); err != nil {
 			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
 			return err
 		}
@@ -528,7 +549,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	}
 	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
-		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
+		if err := r.retryAt(ctx, row, limit.until, cause, nil); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return nil
@@ -552,7 +573,12 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// connection: the claim's transaction has committed. A run that ends after the last lease its
 	// renewal committed is logged once at Warn before its settle.
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
-	err := r.execute(ctx, row)
+	var err error
+	if r.ownerFaults != "" && record.LaneOf(row.Kind) == record.LaneLifecycle {
+		err = r.executeOwnerFixture(ctx, row)
+	} else {
+		err = r.execute(ctx, row)
+	}
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",

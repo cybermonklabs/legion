@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -259,6 +260,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	environ := o.environment()
+	deployment, _ := envValue(environ, "OWNER_DEPLOYMENT")
+	ownerMetrics := ownergauge.New(cfg.Runtime.Name == "actors", plan.project, deployment)
+	if ownerMetrics != nil {
+		metricsListener, err := net.Listen("tcp", ownergauge.Address)
+		if err != nil {
+			return fmt.Errorf("listen for owner metrics: %w", err)
+		}
+		defer ownerMetrics.Serve(metricsListener, log)()
+	}
 	var quota *gitHubQuotaListener
 	if address, _ := envValue(environ, gitHubQuotaListenAddrVariable); address != "" {
 		if cfg.DispatchURL == "" || o.workflowTokens != nil {
@@ -893,6 +903,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		workflow.outbox.ownerMetrics = ownerMetrics
+		if ownerMetrics != nil {
+			workflow.outbox.ownerFaults, _ = envValue(environ, "OWNER_FAULTS_FILE")
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,

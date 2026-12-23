@@ -570,7 +570,7 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	p.resumeOwedSpawns(ctx, ended)
 	p.endLiveHolds(ctx, ended)
 	if r := p.workflow.outboxWake.Load(); r != nil {
-		r.wakeUnfinished(ctx)
+		r.wakeUnfinished(ctx, false)
 	}
 	p.applyResumePass(ctx, ended)
 }
