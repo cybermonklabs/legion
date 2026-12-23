@@ -1,7 +1,5 @@
 //go:build linux
 
-// A session's Dispatch projects: named at its first register, stated by every enrollment the
-// helper makes for it, kept on its record across a restart, and never changed by a later register.
 package helper
 
 import (

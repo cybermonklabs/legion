@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/secrets/tokenscope.go
-// The scope of one GitHub installation token a minter made or handed over. The airlock proxy
-// reads it to name the installation a call went out under.
 package secrets
 
 // TokenScope is what a minter knows of one installation token it answered: the account the

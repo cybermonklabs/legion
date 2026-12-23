@@ -1,22 +1,3 @@
-// packages/envoy/internal/cipher/leasetime/leasetime.go
-// Package leasetime holds the waits the broker's two enrollment renewers keep, and answers
-// whether an enrollment lease outlives the longest outage the broker does not give back.
-//
-// A gap of up to NotServingSweeps sweeps between two records that a broker serves still counts
-// as a broker serving, so the broker gives none of it back: a lease that runs out inside such a
-// gap is simply over, and its session is refused until something enrolls it again. A lease is
-// long enough when, for every instant such a gap can begin at, the renewer that holds the lease
-// renews it again before it runs out. That is not one wait but each renewer's whole retry
-// schedule, which this package walks.
-//
-// Each renewer calls the same steps this package's model walks — RenewAfter and NextBackoff for
-// agent-secrets renew, HelperRenewAfter for agent-secrets-helper, and RenewClientTimeout for the
-// HTTP client of each — so a change to a renewer's schedule moves the refusal with it.
-//
-// It is a leaf on purpose: the standard library and nothing else. Both renewers are client
-// binaries (cmd/cipher, cmd/cipher-helper), and internal/cipher/config, the one
-// place that refuses a lease, pulls in the broker's API, policy, secret and Postgres packages,
-// which neither binary has any other reason to carry.
 package leasetime
 
 import "time"

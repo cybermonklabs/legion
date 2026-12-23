@@ -1,8 +1,3 @@
-// pod_person_test.go drives a person's pod of a role namespace (podperson): every person's pod of
-// the namespace runs as its one account, and the pod's owner label names its person. The pod enrols
-// as that person under a session named for its UID, its enrolment and each renewal ask the cluster
-// again, each of its signed calls asks the roster again, and its person alone lists and revokes its
-// login, also while the roster refuses them.
 package enroll
 
 import (

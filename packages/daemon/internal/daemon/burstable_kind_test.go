@@ -23,35 +23,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The Burstable issue pod live proof (scripts/e2e/burstable-kind.sh, whose driver is
-// burstable_live_test.go, built with -tags e2e) writes its legion.yaml files and builds its Sandbox
-// runtime with the functions here.
-
-// burstableLiveStub is the agent every launched shim wraps: it sleeps, so the pod stays up for
-// kubectl to read and nothing dials a model, Dispatch or NATS.
 var burstableLiveStub = []string{"/bin/sh", "-c", "exec sleep infinity", "burstable-stub"}
 
-// kindLivePlacement is where a kind proof's daemon launches: its controller launch and the
-// runtime namespace of its pods.
 type kindLivePlacement struct {
 	controller config.ControllerLaunch
 	namespace  string
 }
 
-// writeBurstableLiveConfig writes the case's legion.yaml, and the token files it names, under
-// dir: the worker stream bound at streamHost, the worker image, the cluster as kubeconfig's
-// kubeContext, and extra appended to its runtime.kubernetes block (a `resources` block here, the
-// share proof's `pod` block in share_volumes_kind_test.go). Its project names no repository in the
-// file, which the loader refuses; the repository the proof launches on is the runtime's cache set
-// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders. A placement,
-// when given, sets the `controller:` launch line and the runtime namespace in place of `legion`.
 func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string, placement ...kindLivePlacement) string {
 	t.Helper()
 	namespace, controllerLine := "legion", ""
@@ -105,20 +90,8 @@ runtime:
 	return path
 }
 
-// burstableLiveRuntimeOption adjusts the sandbox options before the proof starts the runtime.
 type burstableLiveRuntimeOption func(*sandbox.Options)
 
-// burstableLiveRuntime builds the Sandbox runtime from cfg as boot does for a first launch:
-// sandboxOptions over the loaded configuration on the cluster client rc and the worker stream
-// listener, with the proof's stand-ins: the store answers as the daemon's does for an issue's
-// first launch, the provisioning token is one a public repository never needs, every role's gh
-// files hold a placeholder token, the agent is a sleep stub, the cache set names cache alone, the
-// public repository the proof launches on, so the repository cache an issue pod's launch makes is
-// that repository's, and the shared public leak check is the stand-in setting's
-// (liveLeakCheckSetting), read by boot's own reader (leakCheckSource) through the stand-in App
-// outboxTokens under leakCheckAPI (serveLiveLeakCheck). It returns the options the runtime was
-// built from, which hold the issue pod's reservation as sandboxOptions translated it and the
-// runtime's reader of the leak check.
 func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
@@ -143,9 +116,6 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 		owner := strings.ToLower(repo.Owner())
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
 	})
-	// The controller's own bundle, which its launch and its refresh both ask for by owner
-	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
-	// the proof's one owner, since the project serves cache alone.
 	opts.ControllerCredential = func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 		rendered := ghconfig.Render("ghs_placeholder", string(appauth.Review), time.Now().Add(time.Hour))
 		owner := strings.ToLower(cache.Owner())
@@ -154,14 +124,9 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 		}
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
 	}
-	// The stand-in bundle holds the launch's own owner and no other, so the proof's project
-	// serves none of its own: every pod it makes projects what it was launched with, and no pod
-	// has drifted from a directory the daemon serves (sandbox's movedGhDirs).
 	opts.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return nil }
 	opts.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cache} }
 	opts.Agent = burstableLiveStub
-	// Each pod's launcher is pushed the check before any role of the pod starts, and a launch
-	// whose launcher names the image's pin is refused without a reader (launchers.serveLeakCheck).
 	opts.LeakCheck = leakCheckSource(outboxTokens{}, leakCheckAPI, opts.LeakCheckSetting)
 	for _, option := range options {
 		option(&opts)
@@ -174,13 +139,6 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	return rt, opts, nil
 }
 
-// serveLiveLeakCheck stands in for GitHub's REST root under the kind proofs' runtimes: the root
-// boot's own reader of the shared public leak check (leakCheckSource) reads the check under, at
-// the tag a pod's launcher names, before that launcher is pushed it. It answers the tarball route
-// of the repository the proofs' setting names (liveLeakCheckSetting), at any tag, to the bearer
-// of the read lease the stand-in App outboxTokens mints on that repository's owner and to no
-// other, with a tarball of GitHub's shape holding the stand-in check (liveLeakCheckMembers). So no
-// credential is read, and no request reaches GitHub.
 func serveLiveLeakCheck(t *testing.T) string {
 	t.Helper()
 	setting, err := liveLeakCheckSetting()
@@ -202,10 +160,6 @@ func serveLiveLeakCheck(t *testing.T) string {
 	}})
 }
 
-// liveLeakCheckMembers is the stand-in check the kind proofs' pods install: every file its
-// manifest digest covers (leakguard.ManifestFiles), whose launcher answers its --help as the real
-// one does (leakguardtest.AnswersHelp). It passes the launcher's install and its --help
-// verification and holds none of the real check's rules, which no write of a stub agent reaches.
 func liveLeakCheckMembers() map[string]leakguardtest.Member {
 	return map[string]leakguardtest.Member{
 		leakguardtest.CheckName:    {Body: "#!/bin/sh\n" + leakguardtest.AnswersHelp(os.DevNull), Mode: 0o755},
@@ -215,10 +169,6 @@ func liveLeakCheckMembers() map[string]leakguardtest.Member {
 	}
 }
 
-// liveLeakCheckSetting is the deployment's shared leak check as the kind proofs configure it: the
-// stand-in repository these tests read (leakCheckSetting), with the manifest digest of the
-// stand-in check the proofs serve (liveLeakCheckMembers), so a role's install under it is the
-// check its pod was told (leakguard.Installed).
 func liveLeakCheckSetting() (leakguard.Setting, error) {
 	members := liveLeakCheckMembers()
 	digest, err := leakguard.Manifest(func(name string) ([]byte, error) {
@@ -234,19 +184,8 @@ func liveLeakCheckSetting() (leakguard.Setting, error) {
 	return leakguard.Setting{Repository: leakCheckSetting.Repository, ManifestSHA256: digest}, nil
 }
 
-// liveSessionDSN is the session database URL the kind proofs' providers Secret holds: a
-// documentation placeholder, which no pod dials, since every role's agent is a sleep stub and no
-// Oh My Pi opens a session.
 const liveSessionDSN = "postgres://legion:not-a-secret@sessions.internal.example:5432/sessions"
 
-// liveProvidersSecret is the providers Secret an operator keeps for cfg's project
-// (sandbox.ProvidersSecretName), as the kind proofs stand it in: every key cfg's runtime mounts in
-// every pod, as sandboxOptions translates the file — the session database's URL key under
-// session_store postgres (runtime.kubernetes.session_dsn_secret), and each provider key and
-// providers secret, the keys the runtime's own list names (sandbox's Runtime.providers) — each
-// holding a placeholder. Without it the kubelet cannot mount any pod's providers volume, and the
-// pod waits at Init until its launch times out. The proofs' files configure no provider key and no
-// providers secret, so it holds the URL key alone.
 func liveProvidersSecret(cfg config.Config, log *slog.Logger) (*corev1.Secret, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
@@ -270,9 +209,6 @@ func liveProvidersSecret(cfg config.Config, log *slog.Logger) (*corev1.Secret, e
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: sandbox.ProvidersSecretName(project), Namespace: k.Namespace}, Data: data}, nil
 }
 
-// liveRootSpec is the root architect's launch of issue on repo, whose default branch is
-// defaultBranch, with prompt as its role prompt. It carries the answer the architect's machine
-// gives its launch of whether it commits in its phase (builtinCommits).
 func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt string, repo ghrepo.Repository, defaultBranch string) runtime.SpawnSpec {
 	return runtime.SpawnSpec{
 		Claim: token, Project: project, Tree: issue, Issue: issue, Role: claim.RoleArchitect, Generation: 1, BootToken: bootToken,
@@ -282,16 +218,10 @@ func liveRootSpec(project, issue string, token claim.Token, bootToken, prompt st
 	}
 }
 
-// builtinCommits is the answer of whether role commits in its phase that a claim's machine writes
-// into the spec of its launch (supervise.Machine.spawnSpec) where the issue's plan defines no role
-// of its own: that of Legion's built-in roles (stepplan.Deployment.CommitsInPhase).
 func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: stepplan.Deployment{Roles: stepplan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
 
-// firstLaunchStore answers the runtime as the daemon's store does for an issue's first launch:
-// its tree live, no other tree running it, its Sandbox its own tree's, and no controller claim
-// stored.
 type firstLaunchStore struct{}
 
 func (firstLaunchStore) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
@@ -330,8 +260,6 @@ func (firstLaunchStore) RaiseGatewayClass(context.Context, string, string, int64
 	return runtime.GatewayClass{}, nil
 }
 
-// publicCloneTokens is the provisioning token for a public repository, which GitHub never asks
-// git for.
 type publicCloneTokens struct{}
 
 func (publicCloneTokens) Token(context.Context, ghrepo.Repository) (string, error) {

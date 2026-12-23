@@ -1,6 +1,3 @@
-// pod_registrars_test.go drives BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE at POST
-// /v1/oauth/exchange/pod-sessions on the real broker api_test.go mounts: which logins the route
-// admits for which pods, and that the registration audience is accepted there and nowhere else.
 package api_test
 
 import (
