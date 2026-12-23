@@ -328,16 +328,45 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
                 break
 
 
-def bootstrap_table_bounds(base, sources):
-    # These are registration observations for the introduction only, not a second
-    # source of allowances for a base that already declares literal table limits.
-    if base not in (
-        "1f7cac60ed09e04e4b30501d71859911f62a318d",
-        "5b0653a348fec642696a58739b20626dc0af95de",
-    ):
+def require_table_bootstrap_inputs(base):
+    data = (CHECKER / "bun-table-timeout-inputs.json").read_bytes()
+    expected = "3bf21ea45dbec51b5b1ac7df739cd391f1af16973c9b37aab544cc9cc19bb8b1"
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("UNKNOWN: Bun table bootstrap input manifest does not match the audited census")
+    rows = json.loads(data)
+    paths = {row[0] for row in rows}
+    if not paths or len(paths) != len(rows):
+        raise ValueError("UNKNOWN: Bun table bootstrap input paths missing or not unique")
+    actual = {}
+    for entry in subprocess.check_output(
+        ["git", "ls-tree", "--full-tree", "-r", "-z", base],
+    ).split(b"\0"):
+        if entry:
+            attrs, raw_path = entry.split(b"\t", 1)
+            path = os.fsdecode(raw_path)
+            if path in paths:
+                mode, _, digest = attrs.decode("ascii").split()
+                actual[path] = f"{mode}:{digest}"
+    mismatches = [
+        [path for path, *digests in rows if actual.get(path) != digests[profile]]
+        for profile in (0, 1)
+    ]
+    if all(mismatches):
+        changed = min(mismatches, key=len)
+        raise ValueError(
+            f"UNKNOWN: audited Bun table timeout inputs differ at {len(changed)} "
+            f"path(s); first: {changed[0]}"
+        )
+
+
+def bootstrap_table_bounds(base, sources, *, adopted):
+    # The case list in the trusted base ends the bootstrap. Compare that base
+    # directly, without reading or using any recorded historical allowances.
+    if adopted:
         return {}
+    require_table_bootstrap_inputs(base)
     data = (CHECKER / "bun-table-timeout-bootstrap.json").read_bytes()
-    expected = "2c255416f7dd4dce55871c425f731946bd312a8b240f7321650b96787455620a"
+    expected = "915b4af742548963e481ca389282abfbf605702e413479621e03cb7e0ff64bf3"
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("Bun table bootstrap bounds do not match the audited census")
     result = defaultdict(dict)
@@ -436,7 +465,7 @@ def check(graph, scratch, base):
         scanned = parse_sources(inputs, timeout_compiler())
         caps = read_caps(head.get("bazel/test-case-exceptions.tsv", ""))
         old_bounds = bootstrap_bounds(base)
-        old_tables = bootstrap_table_bounds(base, old)
+        old_tables = bootstrap_table_bounds(base, old, adopted="bazel/test-case-exceptions.tsv" in old_files)
         for path, key in after_ids.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
