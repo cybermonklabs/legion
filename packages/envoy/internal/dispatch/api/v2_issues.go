@@ -273,7 +273,7 @@ type projectIssuesV2Query struct {
 
 // issueReadV2Query is GET /api/v2/issues/{key}'s query.
 type issueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence"`
+	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,pull_request_heads"`
 	// Exclude leaves out a member the read answers unasked: artifacts, whose statements the read
 	// then does not run, so exclude=artifacts with no include reads the issue's row alone, but for
 	// the one read every query of this route makes: a request that asks for display trees
@@ -298,6 +298,8 @@ type issueReadV2 struct {
 	// with include=comment_count (issueCommentCountStatement). It comes before the lists below, as
 	// Blocks does.
 	CommentCount *int `json:"comment_count,omitempty"`
+	// PullRequestHeads pairs each attributed pull request's source branch and head commit.
+	PullRequestHeads *[]issuePullRequestHead `json:"pull_request_heads,omitempty"`
 	// Artifacts are the issue's artifacts, [] when it holds none. Only exclude=artifacts leaves
 	// them out, which omitzero makes optional in the document: every other read writes the member,
 	// since artifactRowsV2 answers a list that is never nil.
@@ -328,6 +330,14 @@ type issueReadV2 struct {
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
 	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
+}
+
+type issuePullRequestHead struct {
+	Repo    string `json:"repo"`
+	Number  int    `json:"number"`
+	State   string `json:"state" enum:"open,merged,closed"`
+	HeadRef string `json:"head_ref"`
+	HeadSHA string `json:"head_sha"`
 }
 
 // issueReachV2 is what the Envoy listener says of an issue (include=reach): where its route reaches
@@ -809,7 +819,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
 		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
-		referencedByCount: wants("referenced_by_count"),
+		referencedByCount: wants("referenced_by_count"), pullRequestHeads: wants("pull_request_heads"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -831,6 +841,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if wants("comment_count") {
 		answer.CommentCount = &parts.commentCount
+	}
+	if wants("pull_request_heads") {
+		answer.PullRequestHeads = &parts.pullRequestHeads
 	}
 	if wants("progress") {
 		answer.Progress = &parts.progress

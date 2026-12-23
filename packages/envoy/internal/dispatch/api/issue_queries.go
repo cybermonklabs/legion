@@ -2343,8 +2343,8 @@ type issuePullRequest struct {
 // its artifacts unless its exclude= names them and each other part only where its include= names
 // it (the route map's J3). Given no part, readIssueParts reads the row alone: one batch of the
 // row's statement, without its progress (issueRowStatement), and its external links', and no
-// second batch. pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
-// issueReadV2 carries no pull request (dispatch://INFRA-4071/spec R2).
+// second batch. The singular pullRequest part belongs to GET /api/v1/issues/{key}; the
+// pullRequestHeads part is opt-in on GET /api/v2/issues/{key}.
 type issueReadParts struct {
 	// artifacts is how the read reads the issue's artifacts, if at all (issueArtifactsRead).
 	artifacts issueArtifactsRead
@@ -2355,6 +2355,7 @@ type issueReadParts struct {
 	progress bool
 
 	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest, approvalGate bool
+	pullRequestHeads                                                                                    bool
 }
 
 // issueArtifactsRead is how an issue's read reads the issue's artifacts beside their rows: not at
@@ -2395,6 +2396,7 @@ type issueRead struct {
 	gatedSteps        []string
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	pullRequestHeads  []issuePullRequestHead
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
@@ -2509,6 +2511,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 				return nil
 			}
 			read.pullRequest = pullRequest
+			return err
+		})
+	}
+	if parts.pullRequestHeads && !atCut {
+		first.Queue(issuePullRequestHeadsStatement, key).Query(func(rows pgx.Rows) error {
+			heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[issuePullRequestHead])
+			read.pullRequestHeads = heads
 			return err
 		})
 	}
@@ -2850,6 +2859,12 @@ const issuePullRequestStatement = `
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
 		limit 1
 	`
+
+const issuePullRequestHeadsStatement = `
+	select repo, number, state, head_ref, head_sha from pull_request_heads
+	where issue_key = $1 and head_ref <> '' and head_sha <> ''
+	order by repo, number
+`
 
 // scanIssuePullRequest decodes the row issuePullRequestStatement answers. Its address is the url
 // the row stores, else https://github.com/<repo>/pull/<number>, the one GitHub gives the pull
