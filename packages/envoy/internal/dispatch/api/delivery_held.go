@@ -118,7 +118,17 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if actor.Kind != "session" || actor.ID != attempt.SessionID {
+	// Until the relay settles the attempt it names no session, and the session its committed
+	// intent names may report on it as that session may accept it (acceptDeliveryAs).
+	intentNamesActor := false
+	if actor.Kind == "session" && attempt.SessionID == "" && attempt.State == model.DeliveryStatePending {
+		intentNamesActor, err = messageIntentNamesSession(ctx, tx, message, number, actor.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if actor.Kind != "session" || (actor.ID != attempt.SessionID && !intentNamesActor) {
 		writeError(w, r, apicode.HeldForbidden, "only the attempt's session may report its held state")
 		return
 	}
@@ -135,8 +145,9 @@ func (s *server) recordDeliveryHeld(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attempt, err = scanMessageDelivery(tx.QueryRow(ctx, `update message_deliveries
-		set held_reason = $3, held_at = case when $3::text is null then null else coalesce(held_at, now()) end
-		where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns, message.ID, number, reason))
+		set held_reason = $3, held_at = case when $3::text is null then null else coalesce(held_at, now()) end,
+			session_id = $4
+		where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns, message.ID, number, reason, actor.ID))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
