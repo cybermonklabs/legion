@@ -1,0 +1,22 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no replyContext, the bound
+// the head's part-one driver gives each request a turn makes. It ends 30 s before the test
+// binary's deadline, where the base's own waits give up, and has no end under -timeout 0. It reads
+// t.Deadline rather than the base's testwait.Remaining, which fails t and so belongs to the test's
+// own goroutine, since a turn's requests run on goroutines of their own.
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
+	if deadline, ok := t.Deadline(); ok {
+		return context.WithDeadline(context.Background(), deadline.Add(-30*time.Second))
+	}
+	return context.WithCancel(context.Background())
+}

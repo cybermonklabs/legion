@@ -54,7 +54,8 @@ func Server(t *testing.T, spec Spec) string {
 // handler, or a close of its own beside the one Serve registers. The server's URL holds the
 // fake's own path. The close Serve registers waits for the server's handlers to return under a
 // bound (closeServer), under -timeout 0 too: a handler a failed test left held fails the test by
-// name where that bound ends, rather than holding it until go test's alarm ends the binary.
+// name where that bound ends, rather than holding it until go test's alarm ends the binary, or,
+// with no alarm under -timeout 0, for as long as the handler stays held.
 func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Helper()
 	own := "/" + rand.Text()

@@ -408,13 +408,14 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the five seams this checkout's part-one driver calls
+# builds, the base's version of each of the six seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all five beside the tests that use them (basis_stays_scratch_dispatch_test.go and
-# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
-# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
-# package daemon defines no function of that name. seedTransact, the seed's transaction
+# head defines all six beside the tests that use them (basis_stays_scratch_dispatch_test.go,
+# seed_at_test.go and daemon_test.go), files the control does not copy. Each seam's Go is a file
+# under scripts/e2e/lib whose name ends .go.txt, which no Go tool reads there, and the control
+# copies it where TREE's package daemon defines no function of that name. seedTransact, the
+# seed's transaction
 # (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
@@ -429,7 +430,9 @@ news_base() {
 # seedLineRole, the role a member's promotion starts in the phase the member stands in
 # (approved-version-news-control-line-role.go.txt), asks the base's phase.RoleFor, since the base
 # reads a phase's role from the phase where the head reads it from the line of the task default
-# (recordtest.LineRole), a package the base lacks.
+# (recordtest.LineRole), a package the base lacks. replyContext, the bound of each request a turn
+# makes (approved-version-news-control-reply.go.txt), ends 30 s before the test binary's
+# deadline, where the base's own waits give up.
 # The transcript names each file written and each seam TREE already defines.
 #
 # The other seams the copied files call belong to another package (phase, workflow, api) or to a
@@ -450,7 +453,16 @@ news_base() {
 #   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and
 #     counts a claim's reader as the head's serve does;
 #   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
-#     completion carries no rating, as every completion did before the plan was rated.
+#     completion carries no rating, as every completion did before the plan was rated;
+#   - Envoy's public githubtest: no file; the base's fake GitHub is the daemon's own
+#     internal/githubtest, whose Server and Spec the driver calls as it calls Envoy's, so the
+#     copied files import that package in its place;
+#   - workflow.New's core: no file; the base's workflow.New takes no core, so the copied seed
+#     drops its import of workflow/workflowtest and the workflowtest.Core it passes;
+#   - api.HandoffCompleteRequest's Report: no file; a completion carries no report, as every
+#     completion did before reports;
+#   - testpg.OpenStore: no file; the driver opens the base's store through store.Open, and drops
+#     its import of testpg, which nothing else of it calls.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -459,7 +471,8 @@ control_compat() {
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
     "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
     "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
-    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through"; do
+    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through" \
+    "replyContext approved-version-news-control-reply.go.txt approved_version_news_control_reply_live_test.go bounds each request a turn makes through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
@@ -490,6 +503,20 @@ control_compat() {
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
       'PlanRating: &rating, PlanReason: &reason\}' '}' \
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+  [ -d "$tree/packages/envoy/githubtest" ] ||
+    control_adapt "$tree" - "the base has no packages/envoy/githubtest: its fake GitHub is the daemon's internal/githubtest" \
+      '"github\.com.sjawhar.envoy.githubtest"' '"github.com\/sjawhar\/legion\/daemon\/internal\/githubtest"'
+  [ -d "$tree/packages/daemon/internal/workflow/workflowtest" ] ||
+    control_adapt "$tree" - "the base has no workflow/workflowtest: its workflow.New takes no core" \
+      '^[[:space:]]*"github\.com.sjawhar.legion.daemon.internal.workflow.workflowtest"$' '' \
+      ', workflowtest\.Core\)' ')'
+  sed -n '/^type HandoffCompleteRequest struct/,/^}/p' "$api_dir"/*.go | grep -E '^[[:space:]]+Report[[:space:]]' >/dev/null ||
+    control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's Report" \
+      ', Report: versionNewsReport\([^}]*\)\}' '}'
+  grep -q -E '^func OpenStore\(' "$tree"/packages/daemon/internal/testpg/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base lacks testpg.OpenStore: its store opens through store.Open" \
+      'testpg\.OpenStore\(' 'store.Open(' \
+      '^[[:space:]]*"github\.com.sjawhar.legion.daemon.internal.testpg"$' ''
 }
 
 # control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied

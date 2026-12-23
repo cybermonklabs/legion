@@ -1472,6 +1472,10 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535", "50601219288"]
     },
+    "//packages/daemon/internal/repocache/fakegcs:fakegcs_test": {
+      "uncached_seconds": 3,
+      "uncached_runs": ["50592398535"]
+    },
     "//packages/daemon/internal/repocache:repocache_test": {
       "uncached_seconds": 85,
       "uncached_runs": ["50592398535", "50601219288"]
