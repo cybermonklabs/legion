@@ -242,7 +242,7 @@ export function CompactRow({
               : priority.level !== null && <Priority compact value={priority} />}
         </span>
         <span
-          className="flex w-14 shrink-0 items-center self-stretch text-xs"
+          className="flex min-w-14 shrink-0 items-center self-stretch text-xs"
           data-row-part="urgency"
         >
           {priority === undefined
