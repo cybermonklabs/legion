@@ -12,6 +12,36 @@ all_files()
 
 # keep
 exports_files(
+    ["cc-id.sh"],
+    visibility = ["//visibility:public"],
+)
+
+harness_test(
+    name = "cc_id_test",
+    size = "small",
+    src = "cc-id.test.sh",
+    data = ["cc-id.sh"],
+    tags = ["block-network"],
+)
+
+tool_harness_test(
+    name = "go_build_cache_test",
+    size = "small",
+    src = "go-build-cache.test.sh",
+    args = [
+        "$(rlocationpath @go_build_cache//:cc_id.txt)",
+        "$(rlocationpath :cc-id.sh)",
+    ],
+    data = [
+        "cc-id.sh",
+        "@go_build_cache//:cc_id.txt",
+    ],
+    tags = ["block-network"],
+    tools = ["go"],
+)
+
+# keep
+exports_files(
     ["contract-order-status.sh"],
     visibility = [
         "//scripts:__pkg__",

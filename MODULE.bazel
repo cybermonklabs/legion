@@ -117,6 +117,20 @@ go_module_proxy_repository(
     worker_drops = "@@//bazel/go:worker_workspace_drops",
 )
 
+go_build_cache_repository = use_repo_rule("//bazel/go:build_cache.bzl", "go_build_cache_repository")
+
+go_build_cache_repository(
+    name = "go_build_cache",
+    go_work = "@@//:go_work",
+    modules = [
+        "packages/daemon",
+        "packages/envoy",
+        "tools",
+    ],
+    proxy = "@go_module_proxy//:proxy",
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 go_deps.gazelle_override(

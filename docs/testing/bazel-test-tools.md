@@ -53,11 +53,18 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper puts it first on `PATH` and sets its `GOROOT`.
   It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
   Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules `go.work` and each module's `go.sum` name, downloaded and verified by go in a build action keyed on those files.
-  The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
-  The declared go's caches are the test's own, so each run compiles what it builds from nothing.
+  The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, and `GOFLAGS=-modcacherw`.
+  A module absent from the proxy fails to download instead of reaching the network or the runner's caches.
+  The test's `GOCACHE` starts with links to `@go_build_cache//:build_cache`, which Bazel builds from the Go standard library and dependency packages imported by the daemon, Envoy and tools modules.
+  The cache runs against the declared SDK and module proxy, and its compile action checks the host C compiler's version and `cc1` digest against the identity captured when Bazel fetched the repository.
+  If the identities differ, run `bazel fetch --force --repo=@go_build_cache` with the same `gcc` on the fetch and action paths.
+  Because the identity does not cover the system headers and linker, Bazel builds the seed locally and does not share the compile action's cache across runners. The tests' own caching is unchanged.
+  In a private Linux sandbox, the cache and tests use `/tmp/legion-go-modcache`: Go needs matching absolute source paths to reuse compiled module packages.
+  Outside that sandbox, the module cache stays in the test's `TEST_TMPDIR`, where Go can still reuse matching standard-library entries.
+  The shared tree is outside the main runfiles, so source-tree copies do not include it.
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a [`go_export_data`](bazel-go-export-data.md) instead.
 
-- `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
+- `go_module_graph` declares the same SDK and selects the offline tree `@go_module_proxy_graph//:proxy` without the shared build cache.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.

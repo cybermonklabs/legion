@@ -23,9 +23,11 @@ if [ -n "${LEGION_TOOL_PATH:-}" ]; then
   done
   export PATH="$first$PATH"
 fi
+go_cache=
 for variable in ${LEGION_TOOL_FILES:-}; do
   file=$(resolve "${!variable}")
   export "$variable=$file"
+  if [ "$variable" = LEGION_GO_CACHE ]; then go_cache=$file; fi
 done
 for variable in ${LEGION_TOOL_DIRS:-}; do
   file=$(resolve "${!variable}")
@@ -34,10 +36,21 @@ done
 
 if [ -n "${LEGION_GO_PROXY:-}" ]; then
   tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
+  modcache=$tmp/modcache
+  if [ -n "$go_cache" ] &&
+    awk '$5 == "/tmp" && $4 ~ /\/_hermetic_tmp$/ {found = 1} END {exit !found}' /proc/self/mountinfo 2>/dev/null &&
+    mkdir /tmp/legion-go-modcache; then
+    modcache=/tmp/legion-go-modcache
+  fi
   export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
-    GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
+    GOMODCACHE="$modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
+  if [ -n "$go_cache" ]; then
+    cache=$(cd "$go_cache" && pwd -P)
+    cp -Rs "$cache/." "$GOCACHE/"
+    date +%s >"$GOCACHE/trim.txt"
+  fi
 fi
 
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then

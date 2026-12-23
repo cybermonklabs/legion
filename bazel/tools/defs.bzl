@@ -35,9 +35,8 @@ which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bu
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
 reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/module_proxy.bzl),
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
-tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
-GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner.
+tree's bytes are those go.sum pins). Its build cache starts with @go_build_cache//:build_cache,
+outside the main runfiles copied by the test wrappers.
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
@@ -86,7 +85,10 @@ TOOLS = {
     ),
     "go": struct(
         path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
+        files = {
+            "LEGION_GO_CACHE": "@go_build_cache//:build_cache",
+            "LEGION_GO_PROXY": "@go_module_proxy//:proxy",
+        },
         data = ["//:go_work"],
     ),
     "go_module_graph": struct(
