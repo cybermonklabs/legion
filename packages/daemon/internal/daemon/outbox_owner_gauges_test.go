@@ -452,13 +452,48 @@ func (h *openedPullClock) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return h.Engine.Apply(ctx, tx, fact)
 }
 
+func recordBoundStartTask(t *testing.T, r *outbox) {
+	t.Helper()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		const issue = "LEGION-208"
+		version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: "plan-artifact", GivenAt: r.now()}
+		tasks := []record.PlanTask{
+			{Issue: issue, Generation: 1, PlanVersion: 1, Task: "prepare", BlockText: "Prepare the change.", State: record.TaskDone},
+			{Issue: issue, Generation: 1, PlanVersion: 1, Task: "merge", BlockText: "Merge the change.", Needs: []string{"prepare"},
+				Merges: true, State: record.TaskWaiting},
+		}
+		if err := r.records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if _, err := r.records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, r.records, issue, 1, task.Task)); err != nil {
+				return err
+			}
+		}
+		return r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, issue, 1, "merge"),
+			record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	t.Helper()
+	var branch string
+	if err := r.pool.QueryRow(t.Context(), `select t.branch from issues i join plan_tasks t
+		on t.issue = i.key and t.generation = i.generation and t.task = i.slot_binding_task
+		where i.key = 'LEGION-208'`).Scan(&branch); err != nil {
+		t.Fatalf("read the bound task's recorded branch: %v", err)
+	}
+	if branch == "" || branch == "legion/LEGION-208" {
+		t.Fatalf("the bound task's recorded branch = %q, want its own branch", branch)
+	}
 	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
 		quietLogger(), workflowtest.Core)
 	clock := &openedPullClock{Engine: engine}
 	applyFact(t, r.pool, "github", "replacement-opened", intake.PullRequestOpened{
-		Repo: "acme/widgets", Number: 2, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "replacement", UpdatedAt: r.now(),
+		Repo: "acme/widgets", Number: 2, Branch: branch, Base: "main", HeadSHA: "replacement", UpdatedAt: r.now(),
 	}, clock)
 	if clock.at.IsZero() {
 		t.Fatal("pull request fact did not reach the workflow")
@@ -492,6 +527,7 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 				github_repo = 'acme/widgets', default_branch = 'main' where key = 'LEGION-208'`); err != nil {
 				t.Fatal(err)
 			}
+			recordBoundStartTask(t, r)
 			assertBindingState(t, r, true)
 			var failure *time.Time
 			if tc.failed {
