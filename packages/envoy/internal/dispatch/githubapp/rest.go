@@ -78,6 +78,23 @@ func (e *ResponseReadError) Unwrap() error { return e.err }
 // read the answer and classified it, and raw readers need the complete body even on errors.
 var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
+type restPermitRefusal struct{ error }
+
+func (e *restPermitRefusal) Unwrap() error { return e.error }
+
+type restRequestPermitKey struct{}
+
+// WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
+// including retries, redirects and token requests. A refused permit sends nothing.
+func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
+	return context.WithValue(ctx, restRequestPermitKey{}, permit)
+}
+
+func restRequestPermit(ctx context.Context) func(context.Context) error {
+	permit, _ := ctx.Value(restRequestPermitKey{}).(func(context.Context) error)
+	return permit
+}
+
 type restTransport func(*http.Request) (*http.Response, error)
 
 func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
@@ -115,18 +132,31 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call != nil && call.bounded == nil && !call.pastHold {
+			if held := c.heldLimit(call.caller, call.scope); held != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, held
+			}
+		}
+		permitCtx := req.Context()
+		if call != nil && call.bounded != nil {
+			permitCtx = call.bounded
+		}
+		// A local refusal has no transport timing or GitHub attempt to record.
+		if permit := restRequestPermit(permitCtx); permit != nil {
+			if err := permit(permitCtx); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, &restPermitRefusal{err}
+			}
+		}
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
 		if call.bounded == nil {
-			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope); held != nil {
-					if req.Body != nil {
-						_ = req.Body.Close()
-					}
-					return nil, held
-				}
-			}
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}
@@ -409,6 +439,10 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 }
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
+	var refused *restPermitRefusal
+	if errors.As(err, &refused) {
+		return nil, 0, nil, refused
+	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited

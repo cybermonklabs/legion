@@ -283,6 +283,22 @@ type Request struct {
 	// on a later run that re-sends the marked prefix within the cache's life, which reads
 	// it at the cache's price instead of the input price.
 	NoCache bool
+	// CacheSystem marks the end of the system prompt for the cache as well, on the kinds
+	// Anthropic serves, where the provider holds the tools and the system prompt as a prefix
+	// of their own before the messages. A caller that sends one system prompt with a
+	// different history each time, as a component that answers about one record per call
+	// does, reads that prefix back on every call instead of writing it again; a caller whose
+	// history is the stable part, as the daemon's answer loop is, leaves it unset and keeps
+	// every breakpoint for the history. The mark takes one of the four Anthropic allows, so
+	// a run that sets it marks one boundary fewer in the history. Request.NoCache turns it
+	// off with the others, and on every other kind the field changes nothing.
+	CacheSystem bool
+	// Session names the conversation the run belongs to, for a gateway in front of the
+	// provider that keeps one conversation's calls on one upstream account: every request of
+	// the run carries it as the x-litellm-session-id header. A provider keeps a prompt cache
+	// per account, so a later call reads a cached prefix back only from the account that wrote
+	// it, and calls that share a prefix name one session. Empty sends no such header.
+	Session string
 	// Tools are the tools the model may call.
 	Tools []Tool
 	// Bounds are the limits of the run.
