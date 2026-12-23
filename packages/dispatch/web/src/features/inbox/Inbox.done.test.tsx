@@ -1,10 +1,3 @@
-/**
- * Done in the Inbox page (dispatch://INFRA-8121/spec R1 to R4): the rows of the threads the reader
- * dismissed and the asks they answered, drawn with the Inbox's own short row; Answered by; the
- * keys `a` and `r`; Change answer opening the ask's card in its change form with no page
- * between; the record of the reader's answers and replies in the opened row; and Show more.
- * What the Answered by you page's tests proved of its rows is proved here of Done's.
- */
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
@@ -60,15 +53,12 @@ import {
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
 import { clearReplyDraft } from "./reply-drafts";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installInboxApiMocks();
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 beforeEach(() => {
@@ -79,8 +69,6 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). Answers
- *  what puts the width back. */
 function widenToReadingPane(): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -103,9 +91,6 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
 
 const NO_MARKS: MyAgreementsResponse = { limit: 200, offset: 0, rows: [], total: 0 };
 
-/** Done's reads: the Inbox's own open asks (none), the dismissed threads and the answers, and the
- *  Agree marks - or the refusal of their read - as each test gives them. Answers the spy of the
- *  answers read. */
 function doneReads({
   answers,
   dismissed = [],
@@ -128,7 +113,6 @@ function doneReads({
   return listMyAnswers;
 }
 
-/** The ask an answer of the fixture answers, as `GET /api/v1/asks/{id}` reads it. */
 function answeredQuestion(answer: AskAnswer, overrides: Partial<Ask> = {}): Ask {
   return {
     anchor: null,
@@ -169,7 +153,6 @@ function askRead(ask: Ask, answers: AskAnswer[]): AskRead {
   };
 }
 
-/** One row of the list by its id. */
 function row(id: string): HTMLElement {
   return shortRow(id);
 }
@@ -205,8 +188,6 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     await waitFor(() =>
       expect(rowIds()).toEqual(["ask-reply", "ask-1", "reply:c1", "ask-token", "ask-plain"])
     );
-    // Every answered row is the Inbox's own short row: its head, its context and its actions,
-    // the question drawn by the renderer on line one.
     for (const id of ["ask-reply", "ask-1", "ask-token", "ask-plain"]) {
       for (const marker of [
         "[data-inbox-row-head]",
@@ -221,13 +202,9 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
         "Which release path?"
       )
     );
-    // The owner link opens the issue itself, as the Answered by you page's did: the ask's own
-    // page is the column's Open page.
     const ownerLink = within(row("ask-1")).getByRole("link", { name: /CORE-1/ });
     expect(ownerLink.closest("[data-inbox-row-context]")).not.toBeNull();
     expect(ownerLink).toHaveAttribute("href", "/issues/CORE-1");
-    // How the reader dealt with each, and the token's row alone says an agent answered through
-    // their token.
     const handled = (id: string) => row(id).querySelector("[data-done-handled]");
     expect(handled("ask-reply")?.textContent).toBe("Replied");
     expect(handled("ask-1")?.textContent).toBe("Answered");
@@ -237,7 +214,6 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     expect(
       rowIds().filter((id) => row(id).textContent?.includes("through your token") === true)
     ).toEqual(["ask-token"]);
-    // The act line: Agree and Change answer on an answer; nothing on a reply alone.
     const line = row("ask-1").querySelector<HTMLElement>("[data-done-act-line]") as HTMLElement;
     expect(within(line).getByRole("button", { name: "Agree" })).toHaveAttribute(
       "aria-pressed",
@@ -245,7 +221,6 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
     );
     expect(within(line).getByRole("button", { name: "Change answer" })).toBeTruthy();
     expect(row("ask-reply").querySelector("[data-done-act-line]")).toBeNull();
-    // The dismissed thread is the Inbox's thread row, whose Dismiss is Move to Inbox here.
     expect(row("reply:c1").querySelector("[data-done-act-line]")).toBeNull();
     expect(
       row("reply:c1").querySelector('[data-inbox-dismiss="reply:c1"]')?.getAttribute("aria-label")
@@ -321,7 +296,6 @@ test("changing Answered by releases an excluded Done row under the reader's hand
   }
 });
 
-// The keys of the design: on the row in hand `a` presses Agree and `r` Change answer.
 test("a presses Agree and r presses Change answer on the focused answered row", async () => {
   const user = userEvent.setup();
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
@@ -346,7 +320,6 @@ test("a presses Agree and r presses Change answer on the focused answered row", 
     ]);
     row("ask-1").focus();
     await user.keyboard("r");
-    // Below the column's width the row opens in place of the list, its card in the change form.
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-1&show=done");
     const card = await waitFor(() => {
@@ -360,9 +333,6 @@ test("a presses Agree and r presses Change answer on the focused answered row", 
   }
 });
 
-/** Done over `ask-newer`, answered at 05:00, and `ask-1`, answered before it: a save of ask-1's
- *  change to Hold (event 105) is then the newest act of all, which would put ask-1 first if the
- *  list did not keep its place. Answers what each change sent. */
 function changeReads(): AnswerAskInput[] {
   const holdAnswer: AskAnswer = {
     at: "2026-10-08T09:00:00Z",
@@ -375,7 +345,6 @@ function changeReads(): AnswerAskInput[] {
     answers: () =>
       answersPage([
         ...(changed ? [answerEntry({ answer: holdAnswer, at: holdAnswer.at, event_id: 105 })] : []),
-        // Newer than ask-1's first answer, older than its change.
         answerEntry({
           ask_id: "ask-newer",
           at: "2026-10-08T05:00:00Z",
@@ -405,23 +374,18 @@ function changeReads(): AnswerAskInput[] {
   return sent;
 }
 
-/** The change `changeReads` answers, made in the open form inside `form`: Hold, no text, Save. */
 async function saveHold(user: UserEvent, form: HTMLElement) {
   await user.click(await within(form).findByRole("radio", { name: "Hold" }));
   await user.clear(within(form).getByLabelText("Your answer"));
   await user.click(within(form).getByRole("button", { name: "Save answer" }));
 }
 
-/** The record's answers of `ask-1` inside `root`. */
 function ask1Answers(root: HTMLElement): HTMLElement[] {
   return [
     ...root.querySelectorAll<HTMLElement>('li[data-answer-row="ask-1"][data-done-entry="answer"]'),
   ];
 }
 
-// R4 and the Answered by you page's own row: one press opens the ask's card in its change form,
-// seeded with the current answer, with no page between; Save sends the change; the list keeps
-// its place, the row reads Answer changed, and the record shows the replaced answer.
 test("Change answer opens the seeded form in the column; after Save the row keeps its place and the record shows the change", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -430,8 +394,6 @@ test("Change answer opens the seeded form in the column; after Save the row keep
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
     await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
-    // The row is selected and its card opens in the column, in its change form: the press's
-    // focus goes to the form.
     expect(address()).toBe("/?item=ask-1&show=done");
     const pane = await screen.findByTestId("inbox-pane");
     const ship = (await within(pane).findByRole("radio", { name: "Ship" })) as HTMLInputElement;
@@ -446,7 +408,6 @@ test("Change answer opens the seeded form in the column; after Save the row keep
         { expected_answer_at: SHIP_ANSWER.at, expected_edited_at: null, selected: ["Hold"] },
       ])
     );
-    // The list keeps its place: ask-1's newest act is now the newest of all, and it stays second.
     await waitFor(() =>
       expect(row("ask-1").querySelector("[data-done-handled]")?.textContent).toBe("Answer changed")
     );
@@ -455,7 +416,6 @@ test("Change answer opens the seeded form in the column; after Save the row keep
       "aria-pressed",
       "false"
     );
-    // The record: the new answer, current, over the one it replaced, Changed since.
     const entries = ask1Answers(pane);
     expect(entries).toHaveLength(2);
     const [top, older] = entries as [HTMLElement, HTMLElement];
@@ -469,8 +429,6 @@ test("Change answer opens the seeded form in the column; after Save the row keep
   }
 });
 
-// R4 at the reading column's width, from the column: its one Change answer is the ask's card's
-// own, and a save there keeps the list's place as the row's press does.
 test("the column's Change answer keeps the list's place after a save", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -495,8 +453,6 @@ test("the column's Change answer keeps the list's place after a save", async () 
   }
 });
 
-// R4 in the drawer, where the row is the card: `r` on the card in hand presses the card's own
-// Change answer, its one, and a save there keeps the list's place.
 test("r on a drawer card opens that card's change form, and a save keeps the list's place", async () => {
   const user = userEvent.setup();
   const sent = changeReads();
@@ -523,8 +479,6 @@ test("r on a drawer card opens that card's change form, and a save keeps the lis
   }
 });
 
-// Review #3: a press of Change answer opens its form once. Cancelled, then left for another row,
-// the ask's card drawn again on the way back is its card, not the form the spent press opened.
 test("a cancelled Change answer opens no form when the reader comes back to its row", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -558,8 +512,6 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
     await waitFor(() => expect(pane().querySelector('[data-answer-card="ask-2"]')).not.toBeNull());
     await user.click(row("ask-1").querySelector("time") as HTMLElement);
     await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"));
-    // The card draws the ask's settled record, whose own Change answer stands where the form's
-    // Save answer would.
     const card = await waitFor(() => {
       const found = pane().querySelector<HTMLElement>('[data-answer-card="ask-1"]');
       if (found === null) throw new Error("ask-1's card is not drawn");
@@ -574,8 +526,6 @@ test("a cancelled Change answer opens no form when the reader comes back to its 
   }
 });
 
-// A press spent before the reader left Done does not spend the next one: back in Done, the first
-// Change answer opens its form.
 test("after leaving Done and coming back, the first Change answer opens its form", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -604,8 +554,6 @@ test("after leaving Done and coming back, the first Change answer opens its form
   }
 });
 
-// The form takes the focus once, and only while the reader has not moved it while the ask is
-// read: a reader who has gone on to the search box keeps it there.
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -637,8 +585,6 @@ test("a Change answer leaves body focus alone after the reader's later control i
   doneReads({ answers: () => answersPage([answerEntry()]) });
   const held = Promise.withResolvers<AskRead>();
   restores.push(spyOn(api, "getAsk").mockImplementation(() => held.promise));
-  // A focus stop elsewhere on the page can disappear independently of this Inbox's stable
-  // rows. Its native removal drops focus to body without a new focusin event.
   const later = document.createElement("button");
   later.textContent = "A later control";
   document.body.append(later);
@@ -664,8 +610,6 @@ test("a Change answer leaves body focus alone after the reader's later control i
   }
 });
 
-// Each field is a whole stored text: one leading mark is a byte order mark; a second is content.
-// The later, unmarked key must link in both cases, so a missing rendering cannot pass the check.
 test.each(
   ["subject", "chosen options", "answer", "reply"].flatMap((field) =>
     [1, 2].map((marks) => [field, marks] as const)
@@ -739,7 +683,6 @@ test.each(
   }
 });
 
-// The fields the Answered by you page drew of each answer and reply, in the opened row's record.
 test("the record draws each answer's chosen options from their trees, its text, and the Agree mark", async () => {
   const widthWas = widenToReadingPane();
   doneReads({
@@ -793,13 +736,10 @@ test("the record draws each answer's chosen options from their trees, its text, 
     expect(entry.querySelector("time")?.getAttribute("datetime")).toBe(SHIP_ANSWER.at);
     await waitFor(() => expect(entry.querySelector("[data-done-entry-agreed]")).not.toBeNull());
     expect(entry.querySelector("[data-done-entry-agreed]")?.textContent).toBe("✓ Agreed");
-    // The row's Agree reads the same mark.
     expect(within(row("ask-1")).getByRole("button", { name: /Agreed/ })).toHaveAttribute(
       "aria-pressed",
       "true"
     );
-    // One Change answer in the column: the ask's card's own. The head draws Agree and no second
-    // Change answer.
     await waitFor(() =>
       expect(
         within(pane.querySelector('[data-answer-card="ask-1"]') as HTMLElement).getByRole(
@@ -810,7 +750,6 @@ test("the record draws each answer's chosen options from their trees, its text, 
     );
     expect(within(pane).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
     expect(pane.querySelector("header [data-done-agree]")).not.toBeNull();
-    // The head opens the ask's own page, as the server names it, and its owner link the issue.
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
@@ -826,10 +765,6 @@ test("the record draws each answer's chosen options from their trees, its text, 
   }
 });
 
-// The contract of dispatch://INFRA-8121/comment/b838d8f7-5e35-44c0-b6f1-f62629cb1649's last point:
-// a mark written through a personal token is the agent's, not the reader's own Agree. So it draws
-// no Agreed in the record and leaves the row's Agree unpressed; the reader's own mark on the
-// answer before it, read in the same read, draws its Agreed.
 test("a mark made through a personal token draws no Agreed and leaves Agree unpressed", async () => {
   const widthWas = widenToReadingPane();
   const earlier = "2026-10-08T02:00:00Z";
@@ -879,7 +814,6 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
           'li[data-answer-row="ask-1"][data-done-entry="answer"]'
         ),
       ].find((entry) => entry.querySelector("time")?.getAttribute("datetime") === at);
-    // The reader's own mark draws: the marks are read, and the record draws what they hold.
     await waitFor(() =>
       expect(entryAt(earlier)?.querySelector("[data-done-entry-agreed]")).not.toBeNull()
     );
@@ -961,9 +895,7 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
     } else {
       await waitFor(() => check(entry.textContent ?? ""));
     }
-    // A reply is no answer: neither the row nor the record offers Change answer or Agree.
     expect(row("ask-2").querySelector("[data-done-act-line]")).toBeNull();
-    // The head opens the ask on its document, and its owner link the document itself.
     expect(pane.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes?ask=ask-2"
@@ -979,7 +911,6 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
   }
 });
 
-// The answers read pages by 50; Show more reads the next page of the read that is behind.
 test("Show more reads the next page of answers and draws it", async () => {
   const user = userEvent.setup();
   const widthWas = widenToReadingPane();
@@ -1049,8 +980,6 @@ test("Done with nothing in it says what comes here", async () => {
   }
 });
 
-// Review #5: a refused read of the Agree marks is never drawn as no mark. Agree holds its press,
-// since it cannot know the mark a press would change, and the page says the read failed.
 test("a refused read of the Agree marks holds each Agree and says the read failed", async () => {
   const user = userEvent.setup();
   doneReads({
@@ -1077,8 +1006,6 @@ test("a refused read of the Agree marks holds each Agree and says the read faile
   }
 });
 
-// Review #2: Answered by can leave the loaded page with no row while an older page holds a match.
-// The list says nothing matches in what is loaded, not that nothing exists, and Show more stays.
 test("a narrowing that leaves the loaded page empty keeps Show more and says only what is loaded", async () => {
   const user = userEvent.setup();
   const firstPage = Array.from({ length: 50 }, (_, index) =>
@@ -1125,9 +1052,6 @@ test("a narrowing that leaves the loaded page empty keeps Show more and says onl
   }
 });
 
-// Completeness #5: an answer the reader replaced reads Changed since, as on the Answered by you
-// page, also once the ask was closed or opened again after the change. The newest answer of such
-// an ask is neither current nor replaced: its row's reason says what became of it.
 test.each<[string, "open" | "resolved", string]>([
   ["closed", "resolved", "Closed, so it can't be changed"],
   ["opened again", "open", "Open again: answer it from the Inbox"],
@@ -1198,8 +1122,6 @@ test.each<[string, "open" | "resolved", string]>([
   }
 );
 
-// Completeness #6: the row's owner opens the issue itself, as the Answered by you page's owner
-// link did, and `o` still opens the ask's own page from the row, as the column's Open page does.
 test("below 1280 px `o` on a focused answered row opens the ask's own page, not its owner", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
@@ -1221,16 +1143,10 @@ test("below 1280 px `o` on a focused answered row opens the ask's own page, not 
   }
 });
 
-/** The reading column as it stands now: a change of what it draws can draw a new one. */
 function pane(): HTMLElement {
   return screen.getByTestId("inbox-pane");
 }
 
-// Completeness #2: an answered ask whose thread the reader dismissed is that thread's row, so it
-// keeps what main's Dismissed view drew of the thread: the thread column's own body for an ask's
-// thread (`AskThreadBody`, with the thread's read mark), the record under it, and the head's act
-// line and Move to Inbox. The column's one Change answer is the thread's card's own, which draws
-// the ask's change form there until the form closes.
 test("an answered ask whose thread is dismissed opens as its thread, and Change answer draws the form there until it closes", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -1260,7 +1176,6 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(
       head().querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: Which release path?");
-    // One Change answer in the column: the thread's card's own, none in the head.
     const thread = () => pane().querySelector('[data-inbox-thread="ask-1"]') as HTMLElement;
     const change = await within(thread()).findByRole("button", { name: "Change answer" });
     expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
@@ -1282,9 +1197,6 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
   }
 });
 
-// Completeness #2 and #3, in the drawer: the card of an answered ask whose thread is dismissed
-// offers what a thread's card offers - its thread, Open, Mark read and Move to Inbox - with the
-// act line and the reader's record; the card of any other answered ask has its record and Open.
 test("the drawer's card of an answered ask draws the record, and with a dismissed thread the thread card's controls", async () => {
   const user = userEvent.setup();
   doneReads({
@@ -1320,7 +1232,6 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
     expect(threaded.querySelector("[data-answer-card]")).toBeNull();
     expect(threaded.querySelector("[data-done-act-line]")).not.toBeNull();
     expect(threaded.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
-    // One Change answer on the card: its thread's card's own, none on the act line.
     await within(threaded.querySelector('[data-inbox-thread="ask-1"]') as HTMLElement).findByRole(
       "button",
       { name: "Change answer" }
@@ -1354,7 +1265,6 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
       "/issues/CORE-1/asks/ask-plain"
     );
     expect(within(plain).queryByRole("button", { name: "Mark read" })).toBeNull();
-    // One Change answer on this card too: the ask's card's own.
     await within(plain.querySelector('[data-answer-card="ask-plain"]') as HTMLElement).findByRole(
       "button",
       { name: "Change answer" }
@@ -1366,8 +1276,6 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
   }
 });
 
-// A mouse selection leaves focus outside the Change answer card. The Inbox's shared keys still
-// quote the selected question and offer Define.
 test("q and d act on the selected words of the card a Change answer opens, the focus outside it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
@@ -1484,8 +1392,6 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
       dismissed = [thread];
       await reread(client);
     },
-    /** Change answer on the row, from its act line. Answers the column and the change's box,
-     *  which holds the recorded words. */
     open: async (user: UserEvent) => {
       await waitFor(() => expect(rowIds()).toEqual(listed.before));
       await user.click(within(row("reply:ask-1")).getByRole("button", { name: "Change answer" }));
@@ -1498,7 +1404,6 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
   };
 }
 
-/** Words typed after the recorded ones, then the focus taken out of the box. */
 async function typeAndLeave(user: UserEvent, box: HTMLElement): Promise<void> {
   await user.click(box);
   await user.keyboard("{End} Hold the rest.");
@@ -1574,9 +1479,6 @@ function heldChangeSave() {
   };
 }
 
-// The change the reader is making keeps the row it is in after the row's id leaves Done, as in
-// the Inbox (`changeUnderWay`). The ask is still in Done under its own id, so the page says
-// nothing left, and the row draws no Move to Inbox for the thread row id it no longer has.
 test("in Done, a row whose answer the reader is changing keeps the column and the changed words when its thread goes back into the Inbox, draws no Move to Inbox, and the page says nothing left", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1594,8 +1496,6 @@ test("in Done, a row whose answer the reader is changing keeps the column and th
   }
 });
 
-// A cancelled change leaves nothing to keep the row for: the column moves on to the ask as Done
-// lists it now.
 test("in Done, a row kept for a change of its answer lets the column move on once the reader cancels the change", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1889,8 +1789,6 @@ test("in Done, a row once kept for a change and listed again follows its ask, wi
   }
 });
 
-// An open change is the reader's writing whatever it holds: with nothing typed and the focus in
-// its box, the row stays, and `o`, which opens the selected row's page, lands in the box.
 test("in Done, Change answer open with the focus in its box and nothing typed keeps the row when its thread goes back into the Inbox, and o lands in the box", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1917,8 +1815,6 @@ test("in Done, Change answer open with the focus in its box and nothing typed ke
   }
 });
 
-// Back at the recorded words the reader is still in the change: the row stays, the focus with
-// it, and `a`, which agrees with the selected row's answer, lands in the box.
 test("in Done, a change kept after its thread went back stays when the reader edits back to the recorded words, and a lands in the box with no agreement written", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1948,8 +1844,6 @@ test("in Done, a change kept after its thread went back stays when the reader ed
   }
 });
 
-// A change that picks another option and leaves the words alone is a change: the row stays with
-// the pick, the focus out of the form.
 test("in Done, a change that only picks another option keeps the row and the pick when its thread goes back into the Inbox with the focus out of the form", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -1975,7 +1869,6 @@ test("in Done, a change that only picks another option keeps the row and the pic
   }
 });
 
-// The answers read can change between requests, leaving a row out while its reply is being written.
 function disappearingAnsweredRow(withThread = false) {
   let answers = [answerEntry()];
   let dismissed = withThread ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
@@ -2054,7 +1947,6 @@ test.each([1440, 1024])(
   }
 );
 
-// The send can outlive its draft: a pending reply still holds the form until it settles.
 test("in Done, an answered row with a reply in flight stays when the answers read leaves it out", async () => {
   const width = widenToReadingPane();
   const user = userEvent.setup();
@@ -2088,8 +1980,6 @@ test("in Done, an answered row with a reply in flight stays when the answers rea
   }
 });
 
-// Done names an answered ask by its dismissed thread while it has one, else by the ask. Both
-// names must receive the landing even if the row changes its name while a reply is out.
 test.each([
   ["thread to ask, success", "reply:ask-1", "ask-1", true, false, "succeeds"],
   ["ask to thread, success", "ask-1", "reply:ask-1", false, true, "succeeds"],
@@ -2197,8 +2087,6 @@ test.each([
   }
 );
 
-// Done's answered row replies from the ask's card, so a refused Reply leaves its words in that
-// card's box and the row must keep them (`askSendRefused` in `own-send-landing.ts`).
 test.each([
   ["in the refusal's own commit", false],
   ["in the commit of the read that leaves it out", true],

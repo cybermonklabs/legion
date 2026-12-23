@@ -1,9 +1,3 @@
-/**
- * The Inbox's **Dismiss**: what one press sends, what it takes off the page before the server
- * answers, what it puts back when the server refuses, and the `e` and the bulk bar that press it
- * (INFRA-450).
- */
-
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import {
   QueryClient,
@@ -55,18 +49,12 @@ import {
 } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 
-// A thread row's checkbox is named after its subject's plain-text reading (`PlainText`), which
-// reads nothing until the lazy Markdown engine has loaded, and the rows find each checkbox by that
-// name. So the file loads the engine before its first row, in whatever order the rows run.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** What a press carries for one of this file's Reply rows: the version the fixture draws them
- *  at, which every row of it shares. */
 const SEEN = { version: replyRow("c1").version };
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -74,8 +62,6 @@ afterEach(() => {
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
 
-/** A client holding everything the Inbox reads, with `asks` open and `rows` in its thread
- *  read (`seedInbox`), and Done's answers read holding `answers`, none unless given. */
 function seeded(
   rows: readonly MyReplyRow[],
   asks: readonly InboxRow[] = [],
@@ -97,9 +83,6 @@ function rowIds(): string[] {
 }
 
 test("the body names either the rows with what the page drew in each or the list's narrowing with its read mark", () => {
-  // A dismissal names every row it changes with what the page drew in it, per kind: a Reply
-  // row's own version, and an Agent row's newest session reply with the ids it drew as unread,
-  // which is what keeps the press from burying a write the page never drew.
   const reply = replyRow("c1");
   const agent = plannerAgentRow();
   expect(inboxDismissBody({ rows: [dismissThreadRow(reply), dismissThreadRow(agent)] })).toEqual({
@@ -109,16 +92,10 @@ test("the body names either the rows with what the page drew in each or the list
     },
     threads: ["reply:c1", "agent:message-1"],
   });
-  // A restore draws the rows back rather than burying anything, so it carries nothing: the
-  // route refuses a restore that names any.
   expect(inboxDismissBody({ restore: true, rows: [dismissThreadRow(reply)] })).toEqual({
     restore: true,
     threads: ["reply:c1"],
   });
-  // **Select all** of the paged view: the ids are not all loaded, so the narrowing and the list's
-  // own `as_of` go instead - never both, which the route refuses - and it carries nothing drawn
-  // either, the server drawing the rows itself there. A Type filter that narrows the threads is
-  // named by type, for the route by type.
   expect(inboxDismissBody({ filters: {}, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
     kind: ["reply", "agent"],
@@ -133,11 +110,9 @@ test("a press under the narrowing changes the threads the list answers at or bef
   const body = inboxDismissBody({ filters: {}, through: AS_OF });
   const row = replyRow("c1");
   expect(dismissesThread(row, body)).toBe(true);
-  // Written in since the mark: the reader has not seen that write, so the press leaves it.
   expect(
     dismissesThread({ ...row, reply: { ...row.reply, created_at: "2026-10-12T03:00:00Z" } }, body)
   ).toBe(false);
-  // By id, the narrowing says nothing: the ids alone decide.
   expect(dismissesThread(row, inboxDismissBody({ rows: [dismissThreadRow(row)] }))).toBe(true);
   expect(dismissesThread(row, inboxDismissBody({ rows: [dismissThreadRow(replyRow("c9"))] }))).toBe(
     false
@@ -155,8 +130,6 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   const control = document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]');
   await user.click(control as HTMLElement);
 
-  // At once, with the request still out: the row is gone and the shared unread count has dropped
-  // by the one unread row it took.
   await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
     seen_replies: { "reply:c1": SEEN },
@@ -300,13 +273,10 @@ test.each([
   }
 });
 
-// A row's id is its thread's kind, whatever type the row is drawn as: a Comment row and an
-// approval's thread row are each a `reply:` id, which the dismiss route takes.
 test("Dismiss on a Comment row and on an approval's thread row sends each row's reply: id", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockResolvedValue({ dismissed: 1 });
-  // The approval's thread row reads its ask for its body, which no assertion here needs.
   restores.push(spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {})));
   renderInbox(
     seeded([
@@ -333,15 +303,12 @@ test("Dismiss on a Comment row and on an approval's thread row sends each row's 
   ]);
 });
 
-/** A thread row's own Dismiss, by the row's id. */
 function dismissOf(id: string): HTMLElement {
   const control = document.querySelector<HTMLElement>(`[data-inbox-dismiss="${id}"]`);
   if (control === null) throw new Error(`${id} Dismiss missing`);
   return control;
 }
 
-/** The `detail` of each click the document hears, in order, until `stop`: which click of a
- *  pointer's run it is, or 0 for a click no pointer made. */
 function clickDetails(): { details: number[]; stop: () => void } {
   const details: number[] = [];
   const hear = (event: MouseEvent) => {
@@ -351,11 +318,6 @@ function clickDetails(): { details: number[]; stop: () => void } {
   return { details, stop: () => document.removeEventListener("click", hear, true) };
 }
 
-// A row's Dismiss takes its row out of the list at once, so the row below moves up under the
-// pointer, and the second click of a double click lands on that row's Dismiss. The control acts on
-// the first click of a pointer's run alone, so the gesture sends one dismiss, of the row pressed,
-// and leaves the row that moved up listed. Every dismiss is one write in turn (`inbox:dismiss`),
-// so a second would be sent once the first has landed.
 test("a double click on a row's Dismiss sends one dismiss, though its second click lands on the Dismiss of the row that moved up", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
@@ -365,7 +327,6 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
   try {
     renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    // One run of the pointer: the second click is the double click's (`detail` 2).
     await user.pointer([
       { keys: "[MouseLeft]", target: dismissOf("reply:c1") },
       { keys: "[MouseLeft]", target: dismissOf("reply:c9") },
@@ -387,10 +348,6 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
   }
 });
 
-// A click after the pointer has moved starts a run of its own (`detail` 1), and Enter on a
-// focused Dismiss clicks it with no pointer (`detail` 0): each is a press of its own row, made
-// while the dismisses before it are still out, and each row leaves at once. The writes go one in
-// turn (`inbox:dismiss`), each once the one before it has landed.
 test("a Dismiss clicked after the pointer moved, and one pressed with Enter, each dismiss their own row", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
@@ -436,7 +393,6 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
-  // Back in the list, in the place it held.
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
@@ -451,8 +407,6 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   const view = await screen.findByTestId("inbox-reading-view");
   await user.click(view.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
 
-  // The view is still open - on the row the selection moved to - and the refusal is on screen
-  // above it, not in the list's hidden header.
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe("Could not dismiss 1 thread: not found.");
   expect(alert.closest("[hidden]")).toBeNull();
@@ -495,8 +449,6 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  // What the browser would do with each click is read here and then stopped, so no click leaves
-  // the test's page.
   const followed: boolean[] = [];
   const record = (event: Event) => {
     followed.push(!event.defaultPrevented);
@@ -549,7 +501,6 @@ test("a short row's cut texts carry their whole text as a title: an ask's questi
   renderInbox(seeded([agent], [ask]));
   await waitFor(() => expect([...rowIds()].sort()).toEqual(["agent:message-1", "ask-long"]));
 
-  // Each is cut with an ellipsis where the line is too narrow, so the whole of it is the title.
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
   expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
   const owner = document
@@ -569,9 +520,6 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
   await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
   await screen.findByRole("alert");
 
-  // The reader's hand is on the row the refusal put back, and the next read of the list no longer
-  // holds it - somebody else dealt with the thread. It stays where they can see it, as any row
-  // under their hand does: the press that took it out of the hold has settled.
   const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
   act(() => row?.focus());
   act(() => {
@@ -580,12 +528,7 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-// A read of the Inbox's threads, of the Dismissed view or of the count asked while a dismiss is
-// out - an event's refresh, another surface - can reach Dispatch before the dismiss does, and its
-// answer would put the dismissed thread back in the list and in the unread count while the press
-// is still out.
 test("a read of either view or the count asked while a dismiss is out waits for its answer, and never puts the thread back", async () => {
-  // What Dispatch holds, which each read answers with as it is when it is asked.
   const server = { dismissed: [] as MyReplyRow[], inbox: [replyRow("c1"), replyRow("c9")] };
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
     threadsRead(page.state === "dismissed" ? server.dismissed : server.inbox)
@@ -623,8 +566,6 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(result.current).toMatchObject({ count: 1, inboxThreads: ["c9"] });
 
-  // Dispatch has not taken the dismiss, so a read that reached it now would answer c1 still in
-  // the Inbox, and counted.
   const reads = listMyReplies.mock.calls.length;
   await act(async () => {
     void client.invalidateQueries({ queryKey: myRepliesKey });
@@ -633,8 +574,6 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   expect(listMyReplies).toHaveBeenCalledTimes(reads);
   expect(result.current).toMatchObject({ count: 1, dismissedThreads: [], inboxThreads: ["c9"] });
 
-  // Dispatch takes it, and a reply lands on c5 meanwhile: the reads go now, and draw what it
-  // holds.
   server.inbox = [replyRow("c9"), replyRow("c5")];
   server.dismissed = [replyRow("c1")];
   await act(async () => {
@@ -651,8 +590,6 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   );
 });
 
-/** The selection one list keeps, over one listed Reply row, `c1`, with the client that serves it:
- *  `dismissedHere` and `forgetDismissed` are read off it. */
 function renderSelection() {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -678,12 +615,6 @@ function renderSelection() {
   return { id, result };
 }
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 06:2xZ): the bar's hand-off parks the
-// focus in the row the reader marked last while its Dismiss is out, and the list's hand hold skips
-// a row named here (`dismissedHere`). A name that ended when Dispatch took the press, while a read
-// still drew the row, let that hold keep the row for the parked focus, and in WebKit the row never
-// left the page (builds Job `infra-3135-infra-3135-r30e-d70p`). So the name stands until the page
-// no longer draws the row.
 test("a Dismiss Dispatch took names its row until the page no longer draws it", async () => {
   const dismissed = answerInboxDismisses();
   const answer = Promise.withResolvers<{ dismissed: number }>();
@@ -697,16 +628,12 @@ test("a Dismiss Dispatch took names its row until the page no longer draws it", 
     answer.resolve({ dismissed: 1 });
     await settle();
   });
-  // Dispatch took it, and the page still draws the row: a read has not dropped it yet.
   act(() => result.current.forgetDismissed((drawn) => drawn === id));
   expect(result.current.dismissedHere(id)).toBe(true);
-  // The page has let the row go.
   act(() => result.current.forgetDismissed(() => false));
   expect(result.current.dismissedHere(id)).toBe(false);
 });
 
-// The rollback of a refused Dismiss puts the row back as an ordinary row, so nothing of the press
-// is left to wait for, and its name ends at once, whatever the page draws.
 test("a Dismiss Dispatch refused no longer names its row", async () => {
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(new ApiError(409, { error: "conflict" }));
@@ -716,9 +643,6 @@ test("a Dismiss Dispatch refused no longer names its row", async () => {
   await waitFor(() => expect(result.current.dismissedHere(id)).toBe(false));
 });
 
-/** A `user_thread_state.updated` the live feed delivers: `payload.login`'s read of the Inbox's
- *  threads moved, of `payload.thread_id` alone or, with none, of every thread a dismiss or a
- *  Mark all read changed. */
 function threadStateEvent(payload: { login: string; thread_id?: string }): DispatchEvent {
   return {
     actor: { id: payload.login, kind: "user" },
@@ -732,13 +656,7 @@ function threadStateEvent(payload: { login: string; thread_id?: string }): Dispa
   } as DispatchEvent;
 }
 
-// Dispatch publishes a dismiss's thread-state event, which names no thread, once it has taken the
-// threads out, so a read asked after it answers the dismiss. The hold ends on that event though
-// the dismiss's answer is still out, and a thread somebody else started meanwhile shows then
-// rather than wait for an answer that may be late. The viewer's read of one thread in another tab,
-// and another login's dismiss, are not this press's and leave the hold.
 test("a thread somebody else starts while a dismiss is out shows once the dismiss's thread-state event has come", async () => {
-  // What Dispatch holds, which each read answers with as it is when it is asked.
   const server = { dismissed: [] as MyReplyRow[], inbox: [replyRow("c1"), replyRow("c9")] };
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
     threadsRead(page.state === "dismissed" ? server.dismissed : server.inbox)
@@ -776,7 +694,6 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(result.current).toMatchObject({ count: 1, inboxThreads: ["c9"] });
 
-  // Dispatch has taken the dismiss, and bob has started a thread with alice since (c5).
   const started = replyRow("c5");
   server.inbox = [
     replyRow("c9"),
@@ -790,7 +707,6 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
     void client.invalidateQueries({ queryKey: myRepliesKey });
     await settle();
   });
-  // Neither event is the dismiss's: no read has asked Dispatch.
   expect(listMyReplies).toHaveBeenCalledTimes(reads);
   expect(result.current).toMatchObject({ count: 1, dismissedThreads: [], inboxThreads: ["c9"] });
 
@@ -798,8 +714,6 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
     hearLiveEvent(client, threadStateEvent({ login: "alice" }), "alice");
     void client.invalidateQueries({ queryKey: myRepliesKey });
   });
-  // The dismiss's answer is still out, and both views and the count are what Dispatch holds: c1
-  // dismissed, and bob's thread in the Inbox and counted.
   await waitFor(() =>
     expect(result.current).toMatchObject({
       count: 2,
@@ -821,15 +735,12 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
 test("`e` dismisses the thread row in hand and does nothing on an ask", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  // Held open, so the list under test is the one the key leaves behind rather than the read the
-  // landed press asks for.
   const settle = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(settle.promise);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
   renderInbox(seeded([replyRow("c1")], [ask]));
 
   await waitFor(() => expect(rowIds()).toContain("reply:c1"));
-  // The focused row is the key's hand below the reading column's width.
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
   act(() => askRow?.focus());
   await user.keyboard("e");
@@ -951,15 +862,12 @@ test.each([
 test("the bulk bar offers Snooze for the asks among the selection and Dismiss for the threads", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
-  // Held open, as the row's own press above is: this file's read answers the same rows, so a
-  // landed press would draw the dismissed row again before the press is read here.
   const settle = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(settle.promise);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
   renderInbox(seeded([replyRow("c1")], [ask]));
 
   await waitFor(() => expect(rowIds()).toContain("reply:c1"));
-  // A thread row takes the mark `x` makes, as an ask does.
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
@@ -1022,9 +930,6 @@ test("Select all over the Inbox's own read names every row of the group by id an
   await user.click(screen.getByRole("button", { name: "Select all" }));
   await screen.findByText("Every row selected");
 
-  // The Inbox's thread read is unpaged, so every id of the group is in hand - the rows behind
-  // **Show more** and inside a folded band with them - and one request names them all, each
-  // under the version its own row is showing.
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
@@ -1055,8 +960,6 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   await user.click(screen.getByRole("button", { name: "Select all" }));
   await screen.findByText("Every row selected");
 
-  // This list is the one the server pages, so the ids behind **Show more** are not loaded: the
-  // press names the narrowing and the mark the list was read at instead, never both.
   await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
@@ -1066,9 +969,6 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   });
 });
 
-/** Done over the answered question `ask-1`, which waits on bob now and whose thread the reader
- * dismissed, and the dismissed Comment thread `c1`. The answer history says question even when
- * the thread was started by a typed Decision block. */
 function seededDone(askType: "question" | "decision" | "approval" = "question"): QueryClient {
   const client = seeded(
     [],
@@ -1087,8 +987,6 @@ function seededDone(askType: "question" | "decision" | "approval" = "question"):
   return client;
 }
 
-/** Select all over Done's list at `address`, which draws `listed`, then Move to Inbox: the
- * one route and body the press sent. Counting both writers detects an unintended fallback too. */
 async function moveAllToInbox(
   address: string,
   listed: readonly string[],
@@ -1114,8 +1012,6 @@ async function moveAllToInbox(
     : { body: typed[0], by: "type" };
 }
 
-// The by-type route can name exactly the Type-filtered threads, including an ask's thread.
-// The old Reply address is read as Comment and Message, never sent as a visible Reply type.
 test.each([
   ["Type = Question", "/?show=done&type=question", ["reply:ask-1"], ["question"]],
   ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment"]],
@@ -1149,8 +1045,6 @@ test("Done keeps an answered Decision thread under Decision and restores only De
   });
 });
 
-// The server narrowing carries no Assignee selection. A selection containing another person
-// therefore names the drawn ids rather than restoring hidden rows.
 test.each([
   ["another person only", "/?show=done&assignee=bob", ["reply:ask-1"]],
   [
@@ -1168,8 +1062,6 @@ test.each([
   }
 );
 
-// With no Type value and an Assignee selection of the reader alone or of everyone, the narrowing
-// names exactly the dismissed threads the list holds, the ones behind Show more included.
 test.each([
   ["the reader", "/?show=done&assignee=alice"],
   ["everyone", "/?show=done&assignee=everyone"],
@@ -1183,8 +1075,6 @@ test.each([
   }
 );
 
-// Under a Type filter the paged view's Select all goes to the route by type, so moving Comment
-// rows to the Inbox puts back no ask's thread.
 test("Select all in Done under Comment sends the narrowing by type", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
@@ -1218,8 +1108,6 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
   expect(byKind).not.toHaveBeenCalled();
 });
 
-// A server that serves no route by type refuses the press. The rows return with the refusal;
-// the request never falls back to the broader route by kind.
 test("an old server's 404 refuses the Move to Inbox by type and puts the rows back", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
@@ -1256,17 +1144,11 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
   expect(byKind).not.toHaveBeenCalled();
 });
-/** The test DOM's window, whose viewport `matchMedia` answers from: from 1280 px the Inbox draws
- *  short rows beside a reading column, below it cards. */
 const testWindow = window as unknown as {
   happyDOM: { setViewport(size: { width: number }): void };
   innerWidth: number;
 };
 
-// A thread row prints its root in one line, so a root its author deleted - whose subject the
-// delete cleared - reads as the deleted line in the title and in every name the row's controls
-// carry, rather than as an empty line; an edited root carries ` · edited` after its title; and
-// a root that stands unedited carries neither. Both layouts draw the same.
 test.each([
   ["a card, below the reading column's width", undefined],
   ["a short row, beside the reading column", 1440],
@@ -1278,8 +1160,6 @@ test.each([
     try {
       renderInbox(
         seeded([
-          // The deleted root was edited first, so ` · edited` can be drawn, and only the row's own
-          // reading of the delete keeps it off.
           replyRow("c1", {
             deleted_at: "2026-10-12T00:40:00Z",
             deleted_by: { id: "alice", kind: "user" },
@@ -1319,9 +1199,6 @@ test.each([
   }
 );
 
-// A dismissal the reader stopped may have been made: the rows come back as after a refusal, but
-// the page says Dispatch may have made it and that the next press is one of its own, rather
-// than a refusal in the stopped write's own words, which are a composer's.
 test("a dismissal the reader stopped says it may have been made, not that it was refused", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1346,8 +1223,6 @@ test("a dismissal the reader stopped says it may have been made, not that it was
   }
 });
 
-// A move back to the Inbox the reader stopped may have been made as well: the rows come back to
-// Done, and the page says so in the words of the move, not of a dismissal.
 test("a move back to the Inbox the reader stopped says it may have been made", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -1381,16 +1256,12 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   }
 });
 
-// A bulk snooze the reader stopped may have been saved: the bar says so apart from any refusal,
-// and that the next pick is a press of its own, rather than "Could not snooze" in the stopped
-// write's own words, which are a composer's.
 test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
   const snoozes = answerAskSnoozes().mockRejectedValue(
     new NetworkError("/api/v1/me/asks/ask-1/snooze", new TypeError("Failed to fetch"))
   );
   restores.push(snoozes);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  // The pick reads the Inbox again once its writes settle.
   restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
   const client = seeded([], [ask]);
   renderInbox(client);

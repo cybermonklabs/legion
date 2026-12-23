@@ -9,23 +9,11 @@ import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const InboxItemFocusContext = createContext(false);
 
-/** The form's nearest focusable ancestor outside the ask's card, else null. The card itself - its
- *  article, or the ask body where no card stands around it - takes the focus of a press on its
- *  own text (`tabIndex` -1, the card in hand), and the form's leaving can take it off the page
- *  too, as an answer that lands swaps the card for its record: so the search starts past the
- *  card. */
 function focusableAroundCard(form: HTMLElement): HTMLElement | null {
   const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
   return card.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
 }
 
-/** Where the focus goes from a form whose control leaves or disables under it: the nearest
- *  focusable ancestor outside the ask's card (`focusableAroundCard`), where that is part of the
- *  ask's own item - in the Inbox's list layout the ask's own row (`ROW_SELECTOR`), so the focus
- *  goes to no other row, and in the reading column the column's own focus stop
- *  (`PANE_SCROLLER_SELECTOR`) - else null. Any other ancestor holds more than the ask, as the
- *  Dashboard's main content does, and takes no focus; the module doc of
- *  `components/focus-place.ts` states the rule. */
 export function handOffPlace(form: HTMLElement): HTMLElement | null {
   const place = focusableAroundCard(form);
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
@@ -60,25 +48,16 @@ export function handOffFocus(form: HTMLElement, byReader = false): void {
   });
 }
 
-/** The answer form as the ask body (`ask-body/AskBody.tsx`) holds it: the form while it is in the
- *  page, and the callback ref that the body puts on its `<form>`. */
 export type AnswerForm = [
   formRef: { current: HTMLFormElement | null },
   trackForm: (form: HTMLFormElement | null) => (() => void) | undefined,
 ];
 
 interface AnswerFormFocusOptions {
-  /** Whether the reader's own act closes the form in the render last drawn (`useAskAnswerForm`'s
-   *  `closedByReader`): the form's going then keeps the reader's landing (`handOffFocus`). */
   closedByReader: { readonly current: boolean };
-  /** Dispatch's refusal of this card's Approve for the form of The Spec, kept for the ask. */
   formRefusal: ApiError | null;
-  /** Called with the form as it enters the page (`useInboxAskForm`'s `onAttach`). */
   onFormAttached: (form: HTMLFormElement) => void;
-  /** Whether the card's answer is out. */
   pending: boolean;
-  /** Whether this card gives the focus that the kept refusal owes (`useAskAnswerForm`): true
-   *  once, and only while the focus is free for the form given. */
   takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
@@ -137,22 +116,6 @@ export function useAnswerFormFocus({
       handOffFocus(form);
     }
   });
-  // A refusal of the form is an answer the reader acts on in this form, so the focus is on the
-  // control they pressed once the refusal shows. The form holds its controls while the answer is
-  // out (`refusing`), and a held control keeps the focus, so a focus still inside the form stays
-  // where it is: on the pressed control, or where the reader moved it in the form. A control that
-  // disabled itself under the focus meanwhile gets the focus back once it is enabled again. A
-  // body drawn again after the press - the host took the card that wrote out of the page - holds
-  // no pressed control, and takes the focus the press owes onto Answer, the press the refusal's
-  // next step names; a pressed control no longer in the page stands for the same kind of control
-  // in the form: Answer, or the answer field. Either way the focus moves only while it is free
-  // for the form: inside it, or, while the reader has not moved it out of the form since the
-  // press, on the body, on an element that holds the form, or where the hand-off above put it
-  // (`takeFormRefusalFocus`). A reader who moved it elsewhere keeps it there, and so does a focus
-  // on the body once they had moved, which a live update that took away the control they moved
-  // to left there. Another card of the same ask on the page shows the refusal and takes no
-  // focus. An answer that lands leaves the focus where the hand-off put it, as every answered
-  // form does.
   useEffect(() => {
     if (pending) return;
     const pressed = handedOffFrom.current;

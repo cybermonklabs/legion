@@ -1,12 +1,3 @@
-/**
- * The reader's own Answer and Reply in an Inbox, on the Inbox's own writes: each card is drawn
- * under the writes `Inbox` provides (`InboxAskWrites`, `useOutstandingAnswerWrites`) and under its
- * own Send's hold on the row the reader is on (`useInboxOwnSend`), and its Answer or Reply reads
- * them (`useInboxSendHold`). An Inbox Send holds its form from the press through the read of the
- * Inbox after it, and that read's bound ends the hold with its reason; the busy word shows only
- * while the write is out, on a form drawn again meanwhile too, and no commit after the landing
- * draws it.
- */
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
@@ -72,9 +63,6 @@ beforeAll(async () => {
 
 installAskCardApiMocks();
 
-/** The Inbox's own Send's hold (`useInboxOwnSend`), as `Inbox` keeps it, with `subject` the row
- *  the reader is on, and the host it gives the forms of that row. `onLanded` hears each own Send
- *  the forms tell the host has landed. */
 function OwnSendHold({
   children,
   onLanded,
@@ -118,8 +106,6 @@ function OwnSendHold({
   );
 }
 
-/** The writes `Inbox` draws its rows and its reading column under (`InboxAskWrites`), with its
- *  own Send's hold on `subject` (`OwnSendHold`), around `children`. */
 function InboxWrites({
   children,
   onLanded,
@@ -157,9 +143,6 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
   return null;
 }
 
-/** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
- *  an answer, and presses Answer with Enter. `answerAsk` is what Dispatch answers the answer's
- *  request with (`answerAskAnswers`). */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
@@ -264,7 +247,6 @@ test("a press on the held Send sends nothing once its answer has landed", async 
   try {
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(true));
     expect(reads).toBe(1);
-    // A recorded answer without a response body leaves the form available to inspect.
     await act(async () => out.resolve(null as unknown as Ask));
     await waitFor(() => expect(reads).toBe(2));
     await waitFor(() => expect(send.textContent).toBe("Answer"));
@@ -283,10 +265,6 @@ test("a press on the held Send sends nothing once its answer has landed", async 
   }
 });
 
-// An answer that landed is no unsent draft. The card the Inbox keeps drawn while its read after
-// the answer is out, and until that read drops the row, still reads Answer, from the pick beside
-// the cleared words; when the card leaves the pick goes too, and the tab keeps no draft of the
-// answered ask.
 test("an answered ask's pick goes when its card leaves after the Inbox's read, and the card reads Answer until then", async () => {
   answerDraftsSignedIn("alice");
   const user = userEvent.setup();
@@ -309,7 +287,6 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
     await act(async () => nextRead.resolve([]));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
     expect(send.textContent).toBe("Answer");
-    // The read the Inbox adopted drops the answered ask's row, and its card with it.
     act(() => setAnswerVisible(false));
     expect(kept()).toBeNull();
   } finally {
@@ -344,9 +321,6 @@ test("words typed after a bodyless answer lands survive leaving and returning to
   }
 });
 
-// The reader moves to another row once the answer has landed and comes back before the Inbox's
-// read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
-// outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.
 test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
@@ -501,7 +475,6 @@ test("an Inbox Answer remounted during its POST says Answering until the write s
   onFakeClock(async () => {
     const post = Promise.withResolvers<Ask>();
     const read = Promise.withResolvers<InboxRow[]>();
-    // A bodiless success leaves the form mounted to show its label during the read.
     const written = null as unknown as Ask;
     const user = userOnFakeClock();
     const open = answeredAsk({ answer: null, options: [], state: "open" });
@@ -584,13 +557,11 @@ test.each(["read completes", "read deadline expires"] as const)(
     onFakeClock(async () => {
       const post = Promise.withResolvers<Ask>();
       const read = Promise.withResolvers<InboxRow[]>();
-      // A bodiless success leaves the button mounted while the Inbox reads again.
       const written = null as unknown as Ask;
       let reads = 0;
       let button: HTMLButtonElement | undefined;
       let unmount: (() => void) | undefined;
       let notifications: HeldNotifications | undefined;
-      // Each commit of the card: what Answer says, and whether it is held.
       const commits = recordCommits<null>(() =>
         button?.isConnected
           ? `${button.textContent ?? ""}${heldNotDisabled(button, "Answer") ? ", held" : ""}`
@@ -627,9 +598,6 @@ test.each(["read completes", "read deadline expires"] as const)(
         notifications.tell();
         await tick(20);
 
-        // The form stays held through the read and then through the Inbox's own wait for the row
-        // it keeps (`settling`), which ends after the read hold does, and no commit after the
-        // landing draws the busy word.
         const drawn = sinceLanded().map((commit) => commit.drawn);
         expect(drawn).toContain("Answer, held");
         expect(drawn.every((label) => label === "Answer" || label === "Answer, held")).toBe(true);
@@ -646,7 +614,6 @@ test.each(["read completes", "read deadline expires"] as const)(
     })
 );
 
-/** A settled ask, whose thread takes a reply. */
 const settledAsk = answeredAsk();
 
 const ownReply: Comment = {
@@ -675,17 +642,8 @@ const emptyReplies: MyRepliesResponse = {
   total: 0,
 };
 
-/** What Dispatch answers a reply to the ask with (`answerIssueComments`), called with the ask's
- *  issue and the comment the reply posts. */
 type ReplyAnswer = (issueKey: string, input: CreateCommentInput) => Promise<Comment>;
 
-/** Draws the settled ask's thread in the Inbox's reading column, on the row of the ask's thread,
- *  with the Inbox's reads a Send reads again (`readInboxAfterSend`): its asks, its threads, and
- *  the replies reads beside them. The first read of each answers at once; the asks' second read
- *  waits on `askRead` and every later one on `followUp`, and the threads' second waits on
- *  `threadRead`. `outside`, where given, is drawn beside the Inbox, under none of its writes.
- *  `createReply` answers every reply to the ask that a composer posts, the Inbox's and the one
- *  `outside` draws alike. */
 function renderInboxReply(
   createReply: ReplyAnswer,
   Recorded?: Commits<null>["Recorded"],
@@ -929,8 +887,6 @@ test.each(["read completes", "read deadline expires"] as const)(
       const user = userOnFakeClock();
       let send: HTMLButtonElement | undefined;
       let notifications: HeldNotifications | undefined;
-      // Each commit of the composer: what Reply says, and whether its box is held. Reply itself is
-      // `aria-disabled` once the landing empties the box, which refuses it.
       const commits = recordCommits<null>(() => {
         if (send?.isConnected !== true) return "";
         const held = send.closest("form")?.querySelector("textarea")?.readOnly === true;
@@ -972,9 +928,6 @@ test.each(["read completes", "read deadline expires"] as const)(
         notifications.tell();
         await tick(20);
 
-        // The form stays held through the read and then through the Inbox's own wait for the rows
-        // it keeps (`settling`), which ends after the read hold does, and no commit after the
-        // landing draws the busy word.
         const drawn = sinceLanded().map((commit) => commit.drawn);
         expect(drawn).toContain("Reply, held");
         expect(drawn.every((label) => label === "Reply" || label === "Reply, held")).toBe(true);
@@ -1066,8 +1019,6 @@ test.each(["initial Send", "retry via Send"] as const)(
         await user.click(field);
         await user.paste("[@Planner](dispatch://agent/preparing-planner) please look.");
         const body = field.value;
-        // Send retries the refused reply with the edited draft, through the same send handler as
-        // Retry. The held clock leaves its new recipient unknown until this press asks for states.
         await user.click(send);
         const press = pressOfWrite();
         expect(press).not.toBeNull();
@@ -1102,7 +1053,6 @@ test.each(["initial Send", "retry via Send"] as const)(
           { body, delivery: "aside", reply_to: parent },
           expect.objectContaining({ key: expect.any(String) })
         );
-        // The capture runs in the write's mock, which control-flow narrowing does not follow.
         expect(writePress as WritePress).toBe(press);
         expect(heldNotDisabled(send, "Send")).toBe(true);
         expect(field.readOnly).toBe(true);
@@ -1172,9 +1122,6 @@ test("the Inbox Reply waits for an offline read and its queued follow-up", async
   }
 });
 
-// A composer of the same ask outside the Inbox - the page under the Inbox drawer - sends under the
-// ask's own name (`useSending`), which the Inbox's writes do not hold. While its reply is out the
-// Inbox's Reply says so and is held, so it never looks free while a press of it sends nothing.
 test("an Inbox Reply is held, saying Replying, while a composer outside the Inbox sends a reply to the same ask", async () => {
   const user = userEvent.setup();
   const outsidePost = Promise.withResolvers<Comment>();
@@ -1188,8 +1135,6 @@ test("an Inbox Reply is held, saying Replying, while a composer outside the Inbo
       />
     </div>
   );
-  // Both composers post the same request, so its answer tells them apart by order: the page's
-  // Reply is pressed first, and any post after it is the Inbox's.
   const { view } = renderInboxReply(
     async () => {
       if (sent.length === 0) {
@@ -1218,7 +1163,6 @@ test("an Inbox Reply is held, saying Replying, while a composer outside the Inbo
     await user.click(inboxSend);
     expect(sent).toEqual(["page"]);
 
-    // The landing clears the ask's draft, which both boxes show, and lets the Inbox's go.
     await act(async () => outsidePost.resolve(ownReply));
     await waitFor(() => expect(inboxField.readOnly).toBe(false));
     expect(inboxSend.textContent).toBe("Reply");
