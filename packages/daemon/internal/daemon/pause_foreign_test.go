@@ -72,7 +72,17 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	if status != http.StatusConflict || refusal.Code != "PROJECT_PAUSED" {
 		t.Fatalf("a spawn of another project's issue while the project is paused = %d %s, want 409 PROJECT_PAUSED", status, strings.TrimSpace(string(body)))
 	}
-	time.Sleep(time.Second)
+	// The pause's refusal comes before the spawn creates its claim or its machine
+	// (api's refusedWhilePaused), and no launch comes without a claim's machine: so the refused
+	// spawn left no machine and no claim behind it, and nothing can launch it.
+	for _, m := range r.supervisor().supervised() {
+		if c := m.Published(); c.Issue == "OTHERPROJECT-6" {
+			t.Fatalf("the daemon supervises %s after the refused spawn, want no machine of OTHERPROJECT-6 while the project is paused", c.Token)
+		}
+	}
+	if rows := r.count(`select count(*) from claims where issue = 'OTHERPROJECT-6'`); rows != 0 {
+		t.Fatalf("%d claims of OTHERPROJECT-6 after the refused spawn, want none while the project is paused", rows)
+	}
 	if got := r.rt.launches()[launches:]; len(got) != 0 {
 		t.Fatalf("%d launches after the refused spawn (%+v), want none while the project is paused", len(got), got)
 	}
