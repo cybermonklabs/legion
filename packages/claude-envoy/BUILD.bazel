@@ -159,6 +159,7 @@ bun_test(
         "zsh",
     ],
 )
+        "tmux",
 
 bun_test(
     name = "bun_test_answers",

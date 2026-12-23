@@ -257,6 +257,7 @@ _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_3_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_5_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_8_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_CLICKHOUSE,
@@ -270,7 +271,9 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
     "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_timeline_unknown_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_volume_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_versions_blockers_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
 }
 
