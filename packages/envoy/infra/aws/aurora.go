@@ -11,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// auroraEngineVersion is the Aurora PostgreSQL the database the component makes runs: 16, the
-// major the Dispatch tasks' client image is built for.
 const auroraEngineVersion = "16.11"
 
-// auroraMasterUsername is the master login of the database the component makes.
 const auroraMasterUsername = "dispatch_admin"
 
-// newAurora registers the database Dispatch runs on when the operator names none: <name>-db, an
-// Aurora PostgreSQL Serverless v2 cluster on the task's private subnets alone (<name>-db-subnets),
-// behind its own group <name>-db-sg, storage encrypted, the master's password in a secret RDS
-// manages, seven days of backups and a final snapshot on delete, deletion-protected and protected
-// under deletionProtection; and its one writer, <name>-db-writer.
 func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	s := b.s
 	tags := b.tags("-db")
@@ -122,7 +114,6 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	if err != nil {
 		return databaseServer{}, err
 	}
-	// RDS creates the managed master secret with the cluster; its value is JSON with the password.
 	secret := cluster.MasterUserSecrets.Index(pulumi.Int(0)).SecretArn().Elem()
 	var secretPolicy *secretsmanager.SecretPolicy
 	if mode != "none" {
@@ -137,7 +128,6 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 			return databaseServer{}, err
 		}
 	}
-	// The bootstrap connects once the writer exists.
 	endpoint := pulumi.All(cluster.Endpoint, writer.ID()).ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput)
 	if secretPolicy != nil {
 		endpoint = pulumi.All(endpoint, secretPolicy.ID()).ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput)

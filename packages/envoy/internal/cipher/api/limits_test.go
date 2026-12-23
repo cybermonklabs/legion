@@ -1,6 +1,3 @@
-// This file is package api rather than api_test, the package every other test file in this
-// directory is in, for one reason: the derivation row below asserts perAddressFactor itself, and
-// a constant is not worth exporting merely so a test can read it.
 package api
 
 import (
@@ -13,9 +10,7 @@ import (
 // mountedRereadBuckets are the two stores' shared reread sizings at MinReplicas: cmd/cipherd
 // divides the Secret Manager fleet budget under gcp-secret-manager and the default one
 // otherwise, and RereadOverallFor derives each pod's own bucket from whichever of the two the
-// process has. Both rows below run over both of them, because the per-address limit is derived
-// from whichever one this process mounts, and a property that held for only one of the two
-// would be exactly the bug the derivation exists to fix.
+// process has. The per-address limit must protect the shared bucket for both configurations.
 var mountedRereadBuckets = []struct {
 	name    string
 	overall ratelimit.Limit

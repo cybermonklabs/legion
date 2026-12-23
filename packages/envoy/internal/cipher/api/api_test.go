@@ -1457,6 +1457,9 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	}
 
 	pending := request("DEEL_API_KEY")
+	if pending.RecordID == nil || *pending.RecordID == "" {
+		t.Fatalf("a pending request has no record ID: %+v", pending)
+	}
 	page := ts.URL + "/approve/" + *pending.RecordID
 	if pending.State != "pending" || pending.ApproveURL == nil || *pending.ApproveURL != page {
 		t.Fatalf("a pending request = %+v, want approve_url %s", pending, page)
@@ -1479,26 +1482,41 @@ func TestEveryAnswerNamingAPendingSecretRequestLinksItsPage(t *testing.T) {
 	}
 
 	code := ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")
-	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+	codeStatus, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+	if codeStatus != http.StatusOK {
+		t.Fatalf("lookup the machine login = %d %s, want 200", codeStatus, body)
+	}
 	login := decode[wireRecord](t, body).RecordID
-	_, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if login == "" || login == *pending.RecordID {
+		t.Fatalf("lookup the machine login = %q, want a record other than %q", login, *pending.RecordID)
+	}
+	codeStatus, body = ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover, nil)
+	if codeStatus != http.StatusOK {
+		t.Fatalf("list pending records = %d %s, want 200", codeStatus, body)
+	}
 	rows := decode[struct {
 		Pending []wirePendingEntry `json:"pending"`
 	}](t, body).Pending
 	if len(rows) != 2 {
 		t.Fatalf("GET /v1/pending = %s, want the secret request and the machine login", body)
 	}
+	var foundRequest, foundLogin bool
 	for _, row := range rows {
 		switch row.RecordID {
 		case *pending.RecordID:
+			foundRequest = true
 			if row.ApproveURL == nil || *row.ApproveURL != page || row.DispatchScopes != nil {
 				t.Errorf("the secret request's row = %+v, want approve_url %s and no dispatch_scopes", row, page)
 			}
 		case login:
+			foundLogin = true
 			if row.ApproveURL != nil || row.DispatchScopes != nil {
 				t.Errorf("the machine login's row = %+v, want no approve_url and no dispatch_scopes", row)
 			}
 		}
+	}
+	if !foundRequest || !foundLogin {
+		t.Fatalf("pending list = %s, want records %s and %s", body, *pending.RecordID, login)
 	}
 
 	ts.decide(t, testApprover, *pending.RecordID, true)
