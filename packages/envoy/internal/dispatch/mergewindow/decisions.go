@@ -165,12 +165,9 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 	return ids, rows.Err()
 }
 
-// decide records decisions, judged of input at now, as repo's decisions, and fills the journal
-// rows ids with them: each row's verdict is that of its pull request, "" where the pass judged no
-// such pull request, and changed says it differs from the pull request's decision before, where no
-// decision and no verdict count as free. A decision that stands as recorded is not written again.
-// One transaction holds it all, so a pass whose input did not change fills from what this wrote
-// (fillDecided). PruneJournal deletes old rows.
+// decide records the current decisions and fills the source rows collected before the snapshot.
+// A source row gets a payload only for its exact head, but gets a decision time either way.
+// The same transaction also records peer-read transitions not carried by a source row.
 func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
@@ -190,34 +187,32 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx, `with d as (select * from unnest($2::int[], $3::text[], $4::text[], $5::text[], $8::timestamptz[])
-				as d (number, verdict, holders, mergeable, peer_read_until))
-			update merge_window_events e set decided_at = $6, verdict = coalesce(d.verdict, ''),
-				changed = coalesce(nullif(d.verdict, ''), 'free') <> coalesce(p.verdict, 'free'),
-				holders = coalesce(d.holders::jsonb, '[]'::jsonb), mergeable = coalesce(d.mergeable, ''), peer_read_until = d.peer_read_until
+	if _, err := tx.Exec(ctx, `with next_decision as (
+			select n.*, n.verdict <> coalesce(p.verdict, 'free') as verdict_changed,
+				(p.peer_read_until is not null or n.peer_read_until is not null) and
+				((p.head,p.verdict,p.peer_read_until) is distinct from (n.head,n.verdict,n.peer_read_until)
+					or coalesce(p.peer_read_until > prior.decided_at,false) is distinct from
+						coalesce(n.peer_read_until > $8::timestamptz,false)) as peer_changed
+			from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
+				as n (number,head,verdict,holders,mergeable,peer_read_until)
+			left join merge_window_decisions p on p.repo=$1 and p.number=n.number
+			left join merge_window_decision_inputs prior on prior.repo=$1
+		), filled as (
+			update merge_window_events e set decided_at=$8, verdict=coalesce(d.verdict,''),
+				changed=coalesce(d.verdict_changed or d.peer_changed,false),
+				holders=coalesce(d.holders::jsonb,'[]'::jsonb), mergeable=coalesce(d.mergeable,''),
+				peer_read_until=d.peer_read_until
 			from merge_window_events x
-			left join d on d.number = x.number
-			left join merge_window_decisions p on p.repo = x.repo and p.number = x.number
-			where e.id = x.id and x.repo = $1 and x.id = any($7::bigint[]) and x.decided_at is null`,
-			repo, numbers, verdicts, holders, mergeables, now, ids, peerReadUntil); err != nil {
-			return err
-		}
-	}
-	// A source event can belong to a different pull request than the changed verdict.
-	if _, err := tx.Exec(ctx, `insert into merge_window_events
-		(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable, peer_read_until)
-		select $1, d.number, d.head, 'peer_read_decision', 'dispatch', $9, $8, $8,
-			d.verdict, true, d.holders::jsonb, d.mergeable, d.until
-		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
-			as d (number,head,verdict,holders,mergeable,until)
-		left join merge_window_decisions p on p.repo=$1 and p.number=d.number
-		left join merge_window_decision_inputs prior on prior.repo=$1
-		where (p.peer_read_until is not null or d.until is not null)
-			and ((p.head,p.verdict,p.peer_read_until) is distinct from (d.head,d.verdict,d.until)
-				or coalesce(p.peer_read_until > prior.decided_at,false) is distinct from coalesce(d.until > $8,false))
-			and not exists (select 1 from merge_window_events x
-				where x.repo=$1 and x.id=any($10::bigint[]) and x.number=d.number and x.head=d.head)
+			left join next_decision d on d.number=x.number and d.head=x.head
+			where e.id=x.id and x.repo=$1 and x.id=any($10::bigint[]) and x.decided_at is null
+			returning e.number,e.head,e.changed
+		)
+		insert into merge_window_events
+			(repo,number,head,kind,source,source_id,event_at,decided_at,verdict,changed,holders,mergeable,peer_read_until)
+		select $1,d.number,d.head,'peer_read_decision','dispatch',$9,$8,$8,
+			d.verdict,true,d.holders::jsonb,d.mergeable,d.peer_read_until
+		from next_decision d where d.peer_changed and not exists (
+			select 1 from filled f where f.number=d.number and f.head=d.head and f.changed)
 		on conflict do nothing`, repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil, now, input, ids); err != nil {
 		return err
 	}
@@ -249,7 +244,7 @@ func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo s
 	_, err := lease.Exec(ctx, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
 			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, ''), peer_read_until = d.peer_read_until
 		from merge_window_events x
-		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number
+		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number and d.head = x.head
 		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now)
 	return err
 }
