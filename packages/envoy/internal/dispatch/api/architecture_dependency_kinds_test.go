@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// dependencyKindNotes is the note set of a source whose one note holds an edge of each kind: api
-// builds against store, and at run time reads what events publishes.
 func dependencyKindNotes() map[string]string {
 	return map[string]string{
 		"api.md":    "---\ntitle: HTTP API\ndepends_on: {store: build, events: runtime}\n---\nThe API.\n",
@@ -28,8 +26,6 @@ func dependencyKindNotes() map[string]string {
 	}
 }
 
-// dependencyKindEdges is each edge of dependencyKindNotes, named by componentEdgeName, with its
-// kind.
 var dependencyKindEdges = map[string]string{
 	componentEdgeName("api", "events"): "runtime",
 	componentEdgeName("api", "store"):  "build",
@@ -59,7 +55,6 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 	handler, database := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
-	// A refused sync fails the test, and every row still runs, so one run shows each reader's answer.
 	if synced := syncSource(t, handler, "CORE", "legion/arch"); synced.LastError != nil {
 		t.Errorf("the sync refused the notes: %s", *synced.LastError)
 	}
@@ -106,8 +101,6 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 	}
 }
 
-// treeDependencyKinds reads the architecture tree at path and answers each component's
-// dependencies with their kinds.
 func treeDependencyKinds(handler http.Handler, path string) func(t *testing.T) map[string]string {
 	return func(t *testing.T) map[string]string {
 		edges := map[string]string{}
@@ -129,10 +122,6 @@ func treeDependencyKinds(handler http.Handler, path string) func(t *testing.T) m
 	}
 }
 
-// referenceDependencyKinds reads, for each component id of project CORE, the depends_on edges at
-// path (GET /api/v1/references or GET /api/v2/references) that go from it or come to it, as
-// direction ("from" or "to") says, from the answer's list of edges, and answers each edge with its
-// dependency_kind.
 func referenceDependencyKinds(handler http.Handler, path, list, direction string, ids ...string) func(t *testing.T) map[string]string {
 	return func(t *testing.T) map[string]string {
 		edges := map[string]string{}
@@ -160,8 +149,6 @@ func referenceDependencyKinds(handler http.Handler, path, list, direction string
 	}
 }
 
-// getJSONObject answers the JSON object GET target answers alice (getRaw), and fails the test on
-// any status but 200.
 func getJSONObject(t *testing.T, handler http.Handler, target string) map[string]any {
 	t.Helper()
 	body := getRaw(t, handler, target)
@@ -172,12 +159,10 @@ func getJSONObject(t *testing.T, handler http.Handler, target string) map[string
 	return object
 }
 
-// componentEdgeName names the edge from one component id to another.
 func componentEdgeName(from, to string) string {
 	return from + " -> " + to
 }
 
-// optionalKind is a kind the database answers, "" for null.
 func optionalKind(kind *string) string {
 	if kind == nil {
 		return ""
@@ -185,8 +170,6 @@ func optionalKind(kind *string) string {
 	return *kind
 }
 
-// describeDependencyEdges is edges, each with its kind quoted, in name order: a kind that is
-// missing reads "".
 func describeDependencyEdges(edges map[string]string) string {
 	names := slices.Sorted(maps.Keys(edges))
 	described := make([]string, len(names))
@@ -196,8 +179,6 @@ func describeDependencyEdges(edges map[string]string) string {
 	return "[" + strings.Join(described, ", ") + "]"
 }
 
-// newDependencyKindServer is a server whose project CORE has one architecture source,
-// legion/arch, holding files at shaArch, synced once: the sync must take the notes.
 func newDependencyKindServer(t *testing.T, files map[string]string) (http.Handler, *store.Store, *fakeGitHubApp) {
 	t.Helper()
 	fake := &fakeGitHubApp{
@@ -220,7 +201,6 @@ func newDependencyKindServer(t *testing.T, files map[string]string) (http.Handle
 func TestTheArchitectureTreeAnswersEachDependencyWithItsKind(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newDependencyKindServer(t, dependencyKindNotes())
-	// store -> events as a build from before the kinds writes an edge: three columns, no kind.
 	if _, err := database.Pool.Exec(context.Background(),
 		`insert into component_depends (project_key, from_id, to_id) values ('CORE', 'store', 'events')`); err != nil {
 		t.Fatalf("store an edge with no kind: %v", err)
@@ -245,7 +225,6 @@ func TestTheArchitectureTreeAnswersEachDependencyWithItsKind(t *testing.T) {
 	}
 }
 
-// treeComponents is the list components of an architecture tree's answer, each a JSON object.
 func treeComponents(t *testing.T, tree map[string]any) []map[string]any {
 	t.Helper()
 	list, ok := tree["components"].([]any)
@@ -259,9 +238,6 @@ func treeComponents(t *testing.T, tree map[string]any) []map[string]any {
 	return components
 }
 
-// treeDependencies answers, for each component of an architecture tree's answer, by id, its
-// depends_on and its dependencies as the answer wrote them: "depends_on <JSON>, dependencies
-// <JSON>", where a member the component does not hold reads null.
 func treeDependencies(t *testing.T, tree map[string]any) map[string]string {
 	t.Helper()
 	dependencies := map[string]string{}
@@ -272,24 +248,17 @@ func treeDependencies(t *testing.T, tree map[string]any) map[string]string {
 	return dependencies
 }
 
-// referencesReads are the two versions of the references read, each with the list its answer
-// holds the edges in.
 var referencesReads = []struct{ path, list string }{
 	{"/api/v1/references", "edges"},
 	{"/api/v2/references", "items"},
 }
 
-// referencesTarget is the read at path of the edges of component id of project CORE, from it or to
-// it as direction ("from" or "to") says, with query's parameters besides.
 func referencesTarget(path, direction, id string, query url.Values) string {
 	values := url.Values{direction: {"dispatch://CORE/component/" + id}}
 	maps.Copy(values, query)
 	return path + "?" + values.Encode()
 }
 
-// referenceEdgeLines answers each edge of the list of a references answer (edges on /api/v1,
-// items on /api/v2) as "<kind> <direction> <the other end's id> <dependency_kind>", with "-" for an
-// edge that holds no dependency_kind, sorted.
 func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []string {
 	t.Helper()
 	items, ok := answer[list].([]any)
@@ -363,8 +332,6 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			query         url.Values
 			want          []string
 		}{
-			// The read with no dependency_kind lists the issue's affects edge, which every row
-			// below that names a kind drops.
 			{"to", "events", url.Values{}, []string{"affects in " + issue.Key + " -", "depends_on in CORE/api runtime", "depends_on in CORE/delivery runtime"}},
 			{"to", "events", url.Values{"dependency_kind": {"runtime"}}, []string{"depends_on in CORE/api runtime", "depends_on in CORE/delivery runtime"}},
 			{"from", "api", url.Values{"dependency_kind": {"runtime"}}, []string{"depends_on out CORE/delivery runtime", "depends_on out CORE/events runtime"}},
@@ -397,8 +364,6 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 	for _, read := range referencesReads {
 		for _, row := range []struct {
 			given []string
-			// names is what the refusal says beside dependency_kind: the value, quoted, or how
-			// many times the key is given.
 			names string
 		}{
 			{[]string{"compile"}, `"compile"`},
@@ -464,30 +429,11 @@ func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 	}
 }
 
-// The files of testdata/main-answer-shapes are the baseline of
-// TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore. Each holds the key paths of an answer of
-// production's Dispatch to one read a client of main makes of a component and its edges, with the
-// JSON type at each path and no value. The answers are kept on the issue that adds dependency kinds,
-// and each file is made from its answer by
-//
-//	jq -c '[paths as $p | {path: ($p | map(if type=="number" then "[]" else . end) | join(".")), type: (getpath($p) | type)}] | unique'
-//
-// and then laid out by Biome's formatter (`bunx biome format --write`); a later capture remakes a
-// file with the same commands. Every path is kept, so a false, a null and an empty list or object
-// keep theirs. An array index is written [], and a key of a map that holds data rather than a field
-// name would be written {}; these answers hold no such key. The five references files also hold
-// state and visibility at the node and at each edge's node: model.GraphNode answers both for a
-// component, and no capture holds them.
-
-// mainAnswerShape is one entry of a shape file: a key path of an answer and the JSON type of the
-// value at it, as jq names the types.
 type mainAnswerShape struct {
 	Path string `json:"path"`
 	Type string `json:"type"`
 }
 
-// readMainAnswerShape is the shape file name of testdata/main-answer-shapes: each path with the
-// types main answered at it.
 func readMainAnswerShape(t *testing.T, name string) map[string][]string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "main-answer-shapes", name))
@@ -508,9 +454,6 @@ func readMainAnswerShape(t *testing.T, name string) map[string][]string {
 	return shape
 }
 
-// answerPathTypes is every key path of value with the JSON types value holds at it, as the jq
-// command above writes them: each array index written [], and the answer itself, the empty path,
-// left out.
 func answerPathTypes(value any) map[string][]string {
 	shape := map[string][]string{}
 	var walk func(path string, value any)
@@ -539,7 +482,6 @@ func answerPathTypes(value any) map[string][]string {
 	return shape
 }
 
-// jsonTypeName is jq's name of the type of a value encoding/json decoded into an any.
 func jsonTypeName(value any) string {
 	switch value.(type) {
 	case nil:
@@ -558,8 +500,6 @@ func jsonTypeName(value any) string {
 	return fmt.Sprintf("%T", value)
 }
 
-// alwaysWrittenFields are the JSON names of the fields of value's struct type that its encoding
-// writes on every value: each whose tag neither omits an empty value (openAPIOmitsEmpty) nor is "-".
 func alwaysWrittenFields(value any) []string {
 	structure := reflect.TypeOf(value)
 	var names []string
@@ -574,13 +514,6 @@ func alwaysWrittenFields(value any) []string {
 	return names
 }
 
-// mainShapeProblems names each way answer, the branch's answer to a read a client of main makes,
-// departs from shape, main's answer to it (readMainAnswerShape). First each element of the answer's
-// list of edges, list (edges on /api/v1, items on /api/v2, "" for an answer with none), is held on
-// its own to every field the wire types write on every edge and every node (graphEdgeRead,
-// model.GraphNode), so one edge that lost a field fails though the others hold it. Then, array
-// indexes folded into [], every path main answered must be in the answer, and each type the
-// answer holds at a path main answered must be one main answered there.
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
@@ -622,18 +555,11 @@ func mainShapeProblems(answer any, shape map[string][]string, list string) []str
 	return problems
 }
 
-// clientOfMainProse is the prose of a component that writes each node and mark of the prose trees
-// main answered, and no other: a paragraph with a link and an emphasis, a heading below the first
-// level, a tight list whose item holds a strong text and a code span, and a table whose cell holds
-// a code span.
 const clientOfMainProse = "The server, with [its guide](https://example.com/guide) and *its one rule*.\n\n" +
 	"## Parts\n\n" +
 	"- **API** answers `HTTP`\n- Delivery\n\n" +
 	"| Part | Kind |\n| --- | --- |\n| `api` | build |\n"
 
-// clientOfMainNotes is the note set of TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore:
-// server holds every other component, api builds against delivery and store, delivery builds
-// against store and reaches events at run time, and legacy is there to be retired.
 func clientOfMainNotes() map[string]string {
 	return map[string]string{
 		"server.md":   "---\ntitle: Server\npaths: [packages/server]\n---\n" + clientOfMainProse,
@@ -645,20 +571,11 @@ func clientOfMainNotes() map[string]string {
 	}
 }
 
-// clientOfMainMaker and clientOfMainChanger are the actors every seeded issue is stored as made
-// and last changed by: a session an agent named under the shared token, which carries its origin
-// and its owner and no proof, and a session its own token proved. Between them they hold each
-// member of an actor main answered at those two places, and no other.
 const (
 	clientOfMainMaker   = `{"kind":"session","id":"session-made","origin":{"host":"host-a","machine":"machine-a","cwd":"/work/a","tmux":"work","pane":"%1","session_title":"Delivery"},"owner":"alice"}`
 	clientOfMainChanger = `{"kind":"session","id":"session-changed","origin":{"host":"host-b","machine":"machine-b","cwd":"/work/b","session_title":"Delivery"},"proven":true}`
 )
 
-// seedClientOfMain imports clientOfMainNotes into project CORE and files the issues whose rows
-// the tree's lists hold: one on delivery with a priority and a child that inherits it, one on
-// delivery and legacy with an external link, one declared not architectural with a child, and
-// one nobody attached. A second sync retires legacy, so the issue on it is a retired link. It
-// answers the handler and the keys of the issues with an affects edge into delivery, sorted.
 func seedClientOfMain(t *testing.T) (http.Handler, []string) {
 	t.Helper()
 	handler, database, fake := newDependencyKindServer(t, clientOfMainNotes())
@@ -696,11 +613,6 @@ func seedClientOfMain(t *testing.T) (http.Handler, []string) {
 	return handler, slices.Sorted(slices.Values([]string{work.Key, linked.Key}))
 }
 
-// clientOfMainReads are the reads of a client of main that the shape files hold, each with its
-// shape file, whether it asks for the trees as the dashboard does (Dispatch-Trees: 1), and the
-// list its answer holds the edges in, "" for none: the architecture tree, and the references read
-// of a component's depends_on edges from it and to it on /api/v1 and on /api/v2, with the
-// dashboard's header, and with no kind at all, as the dashboard reads a node's references.
 var clientOfMainReads = []struct {
 	shape, target string
 	trees         bool

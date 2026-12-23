@@ -445,8 +445,6 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// graphEdgesInOrder is every row of graph_edges as text, its seven columns before dependency_kind,
-// which every restatement declares, ordered by every one of them.
 func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `

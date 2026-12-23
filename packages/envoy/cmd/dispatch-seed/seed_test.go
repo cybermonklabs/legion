@@ -517,8 +517,6 @@ func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
 	}
 }
 
-// plannedEdges is every dependency edge of plan as `<project>/<from>-><to>`, sorted, each with
-// ` <kind>` after it when withKind is set.
 func plannedEdges(plan *seedPlan, withKind bool) []string {
 	var edges []string
 	for _, component := range plan.components {
@@ -535,8 +533,6 @@ func plannedEdges(plan *seedPlan, withKind bool) []string {
 	return edges
 }
 
-// storedEdges is every component_depends row as plannedEdges spells an edge, sorted, with "null"
-// for a row that holds no kind when withKind is set.
 func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
 	t.Helper()
 	kind := ""
@@ -556,9 +552,6 @@ func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
 	return edges
 }
 
-// assertDependencyEdgesCarryThePlansKinds holds every stored component_depends row to the plan's
-// edge, kind and all, and the plan to at least one edge of each kind. The checksums cannot see a
-// kind the writer left out, since both runs would leave it out alike.
 func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	want := plannedEdges(run.plan, true)

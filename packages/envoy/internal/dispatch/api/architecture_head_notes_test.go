@@ -78,9 +78,6 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 	}
 }
 
-// headArchitectureNotes reads every .dispatch/architecture/*.md of the checkout: each file's text
-// by its name, and each note's depends_on edges by its id (noteEdges). A note whose edges cannot be
-// read fails the test, naming it.
 func headArchitectureNotes(t *testing.T) (map[string]string, map[string]map[string]string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(repositoryRoot(t), ".dispatch", "architecture", "*.md"))
@@ -107,11 +104,6 @@ func headArchitectureNotes(t *testing.T) (map[string]string, map[string]map[stri
 	return files, edges
 }
 
-// noteEdges answers the depends_on edges a note's front matter writes, each target with the kind
-// written for it, decoded here with yaml.v3 rather than by the parser under test. As notes.Parse
-// does, it passes over one byte order mark the note starts with (text.WithoutLeadingMark); a second
-// mark is the first line's text, so a note behind two opens no front matter. A note with no front
-// matter between --- lines, or whose depends_on is no mapping of target to kind, is refused.
 func noteEdges(raw string) (map[string]string, error) {
 	withoutMark, _ := text.WithoutLeadingMark(raw)
 	opener, rest, found := strings.Cut(withoutMark, "\n")

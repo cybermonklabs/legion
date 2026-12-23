@@ -43,10 +43,6 @@ function isItemKind(kind: string | undefined): kind is ItemKind {
   return ITEM_KINDS.some((item) => item === kind);
 }
 
-/** A depends_on edge between components names its kind, build or runtime, right after the
- *  relation's own name on either side (`depends_on (runtime)`, `depends_on (runtime) from`); an
- *  edge Dispatch stored before the kinds, or sent by a Dispatch from before them, carries none and
- *  reads as it always did. */
 export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
   const relation =

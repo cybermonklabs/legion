@@ -178,9 +178,6 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 	return tx.Commit(ctx)
 }
 
-// hasColumn reads from the catalogue whether the schema's table has column. A database migrated
-// from a release before a column was added has none, and the seed fills it with --no-migrate, so a
-// writer of that table asks first.
 func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
 	var has bool
 	if err := r.database.Pool.QueryRow(ctx, `select exists (

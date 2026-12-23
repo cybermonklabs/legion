@@ -205,11 +205,9 @@ func TestParseDependsOnKinds(t *testing.T) {
 	t.Parallel()
 	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
 	for _, row := range []struct {
-		name  string
-		files map[string][]byte
-		// edges is, for a valid set, each component's edges.
-		edges map[string][]Dependency
-		// problems is, for a refused set, every problem, in any order.
+		name     string
+		files    map[string][]byte
+		edges    map[string][]Dependency
 		problems []string
 	}{
 		{
@@ -306,8 +304,6 @@ func TestParseDependsOnKinds(t *testing.T) {
 			},
 		},
 		{
-			// splitFrontMatter keeps each line's "\r", and yaml.v3 counts "\r\n" as one line break,
-			// so the one-line check must count it as one too.
 			name: "a CRLF note writes depends_on on one line, and the mapping it breaks is refused",
 			files: map[string][]byte{
 				"x.md": []byte("---\r\ntitle: X\r\ndepends_on: {a: build}\r\n---\r\nA note.\r\n"),
@@ -320,8 +316,6 @@ func TestParseDependsOnKinds(t *testing.T) {
 			},
 		},
 		{
-			// yaml.v3 counts a U+2028 inside a quoted title as a line break, so a depends_on below it
-			// has a later line number than the "\n"s give it.
 			name: "a flow mapping over two lines below a title holding U+2028 is refused",
 			files: map[string][]byte{
 				"x.md": note("title: \"A\u2028B\"\ndepends_on: {a: build,\n  g: runtime}"),

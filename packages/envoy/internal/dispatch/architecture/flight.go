@@ -135,9 +135,6 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight)
 	}
-	// A source is touched without a new parse only while it holds no recorded failure and no edge
-	// with no kind: a row a build from before kinds wrote is read and parsed again, at the same
-	// commit and tree too, so it gains its kind or the source records why its notes give none.
 	current := source.LastError == nil && !source.edgesWithoutKind
 	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		return i.touch(ctx, source, commit)

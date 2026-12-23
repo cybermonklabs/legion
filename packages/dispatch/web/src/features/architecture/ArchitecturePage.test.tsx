@@ -405,9 +405,6 @@ test("the details list open work first by status then activity, fold the done is
   }
 });
 
-/** A model in neutral values for the rows on a component's dependencies: App holds Web, Contracts,
- *  Docs and Server, and Web depends on Contracts at build, on Server at runtime, and on Docs by an
- *  edge Dispatch stored before the kinds, which has none. */
 function dependencyFixture(): ArchitectureTree {
   const part = (id: string, title: string, overrides: Partial<ArchitectureComponentRead> = {}) =>
     component({ id, parent: "app", title, ...overrides });
@@ -429,7 +426,6 @@ function dependencyFixture(): ArchitectureTree {
   });
 }
 
-/** Each component Web's details list under Depends on links to that component's own details. */
 function expectDependencyLinks(list: HTMLElement): void {
   for (const [name, id] of [
     ["Contracts", "contracts"],
@@ -460,7 +456,6 @@ test("a component's details show each dependency with its kind, build or runtime
   }
 });
 
-// A Dispatch from before the kinds answers `depends_on` alone; the details list it as they did.
 test("an answer with no dependencies, from a Dispatch before the kinds, still links each component depended on", async () => {
   const before: ArchitectureTree = JSON.parse(
     JSON.stringify(dependencyFixture(), (key, value) =>

@@ -411,8 +411,6 @@ func componentRows(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-// componentEdges reads CORE's component_depends rows as `<from>-><to> <kind>`, in id order, with
-// "null" for an edge that holds no kind: a row a build from before kinds wrote.
 func componentEdges(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -619,8 +617,6 @@ func TestALegacySourceIsRefusedUntilItsNotesCarryKinds(t *testing.T) {
 	}
 	fake := &fakeSource{t: t, files: legacy}
 	importer, database := newImporterFixture(t, fake)
-	// Commit A as a build from before kinds projected it: the source row records A's commit and
-	// tree with no error, and the edges are inserted with three columns, as that build writes them.
 	var sourceID, snapshotID int64
 	if err := database.Pool.QueryRow(ctx, `
 		update architecture_sources set last_sync_at = now(), last_commit = $1, last_tree_sha = $2
@@ -1474,8 +1470,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		t.Fatalf("web's digest after E = %q, want a new one", afterE["web"].Digest)
 	}
 
-	// Commit F makes api, with an edge of each kind, to platform and to web; platform and web
-	// have none of their own.
 	withAPI := func(dependsOn string) map[string]string {
 		files := tree("The web, once more.\n")
 		files["api.md"] = "---\ntitle: API\ndepends_on: " + dependsOn + "\n---\nThe API.\n"
@@ -1490,9 +1484,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"api":      {stamp(&importF), stamp(&importF), afterF["api"].Digest},
 	})
 
-	// The digests main wrote at F, whose formula digests an edge by its target's id alone
-	// (mainComponentDigest): the database as main's import of the same notes left it, before the
-	// first import of this build. A component with no edge digests alike under both formulas.
 	set := make(map[string][]byte, len(typed))
 	for name, content := range typed {
 		set[name] = []byte(content)
@@ -1512,8 +1503,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 			t.Fatalf("store main's digest of %s: %v", component.ID, err)
 		}
 	}
-	// Commit G imports the same notes, the first import of this build: api's edges gained their
-	// kinds, so its digest and changed_at move once; platform and web keep both.
 	importG := importAt(strings.Repeat("8", 40), typed)
 	if !importG.After(importF) {
 		t.Fatalf("import G at %s is not after import F at %s", importG, importF)
@@ -1524,8 +1513,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"api":      {stamp(&importF), stamp(&importG), afterF["api"].Digest},
 	})
 
-	// Commit H changes the kind of api's edge to web alone: api's changed_at and digest move, its
-	// made_at stays, and web, the target, keeps its facts.
 	importH := importAt(strings.Repeat("9", 40), withAPI("{platform: build, web: build}"))
 	afterH := componentFacts(t, database)
 	if afterH["api"].Digest == afterF["api"].Digest {
@@ -1537,8 +1524,6 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 		"api":      {stamp(&importF), stamp(&importH), afterH["api"].Digest},
 	})
 
-	// Commit I writes api's mapping in another order, and commit J writes `{}` on web, whose
-	// depends_on was absent: neither moves anything.
 	reordered := withAPI("{web: build, platform: build}")
 	importAt(strings.Repeat("a", 40), reordered)
 	check("after I", afterH)

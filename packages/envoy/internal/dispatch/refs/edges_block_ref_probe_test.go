@@ -185,11 +185,8 @@ func createViewBefore(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// graphEdgesStatement opens the view statement of a migration that restates graph_edges.
 const graphEdgesStatement = "create or replace view graph_edges "
 
-// viewText is the view statement of migration name, read from the embedded text of its up file,
-// after graphEdgesStatement: its column list, its arms and its closing semicolon.
 func viewText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
@@ -203,12 +200,6 @@ func viewText(t *testing.T, name string) string {
 	return view
 }
 
-// viewBeforeText is graph_edges as blockRefProbeBefore states it with the eighth column,
-// dependency_kind, that kindsRestatement adds and refs' reads select: kindsRestatement's own view
-// statement with its tuple arm's block_ref probe as blockRefProbeBefore states it. The probe is
-// the run of lines in which blockRefProbeBefore's view and blockRefProbeRestatement's differ, and
-// kindsRestatement, which restates blockRefProbeRestatement's view, holds that run once. Each
-// view is read without its comment lines (statementLines), which a restatement may word anew.
 func viewBeforeText(t *testing.T) string {
 	t.Helper()
 	before := statementLines(viewText(t, blockRefProbeBefore))
@@ -233,8 +224,6 @@ func viewBeforeText(t *testing.T) string {
 	return strings.Replace(kinds, probeAfter, probeBefore, 1)
 }
 
-// statementLines is the lines of view, a view statement, except each line that holds a comment
-// alone.
 func statementLines(view string) []string {
 	var lines []string
 	for _, line := range strings.Split(view, "\n") {

@@ -37,13 +37,11 @@ import (
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
-	Origins   text.Origins
-	Direction string
-	Kind      string
-	ID        string
-	Kinds     []string
-	// DependencyKind, build or runtime, keeps the depends_on edges of that kind alone
-	// (graph_edges.dependency_kind) and drops every edge of another kind; empty keeps every edge.
+	Origins        text.Origins
+	Direction      string
+	Kind           string
+	ID             string
+	Kinds          []string
 	DependencyKind string
 	// ExcludeKinds drops edge kinds the caller never means by "referenced by": an ask's
 	// inbound `replies_to` edges are its own clarification thread, which its card renders.
@@ -123,9 +121,7 @@ type edgeRow struct {
 	sourceSeq *int64
 	// atBlock is the node id of the queried document's, comment's, message's or ask's block at
 	// the queried end — a part, for an ask — on such a read of an edge at one of its blocks.
-	atBlock *string
-	// dependencyKind is the kind of a depends_on edge whose row holds one (graph_edges'
-	// dependency_kind); nil on every other edge.
+	atBlock        *string
 	dependencyKind *string
 }
 
@@ -556,12 +552,6 @@ const EdgesTag = "/* refs.Edges */"
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
 // an ask citing the document from a part included (asksCitingTheDocument). The statement it
 // sends opens with `select` and then EdgesTag.
-//
-// Each row carries the edge's dependency kind, the view's dependency_kind, which only its
-// depends_on arm writes: an arm over graph_edges selects it, and every arm over the blocks' link
-// tables, which hold no depends_on edge, answers null. A query's DependencyKind keeps the
-// depends_on edges of that kind alone, in the statement, so a caller that pages the rows pages
-// those edges and counts them right.
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with

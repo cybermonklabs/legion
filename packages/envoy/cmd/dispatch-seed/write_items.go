@@ -360,7 +360,6 @@ func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anc
 }
 
 func (r *seedRun) writeComments(ctx context.Context) error {
-	// comments.answers is migration 20261105014808's (hasColumn).
 	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
 	if err != nil {
 		return err

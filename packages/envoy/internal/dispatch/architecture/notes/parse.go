@@ -53,12 +53,6 @@ type frontMatter struct {
 	External  bool      `yaml:"external"`
 }
 
-// dependsOn is a note's depends_on, one flow mapping of each target's id to the kind of the edge,
-// written on one line with its key: `depends_on: {contracts: build, envoy-listener: runtime}`. A
-// block mapping is refused, and so is a flow mapping that is not on one line with its key, which
-// splitFrontMatter refuses, since UnmarshalYAML sees neither the key nor where the mapping ends. An
-// absent depends_on, a null one and `{}` are no edge. edges is every good edge, sorted by id, and
-// problems names each bad one without the note's name, which Parse writes before it.
 type dependsOn struct {
 	edges    []Dependency
 	problems []string
@@ -70,7 +64,6 @@ type dependsOn struct {
 func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	switch {
 	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:
-		// The list form, which has no kind: each entry is an edge with none.
 		for _, entry := range node.Content {
 			if entry.Kind != yaml.ScalarNode {
 				d.problems = append(d.problems, dependsOnForm)
@@ -101,7 +94,6 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 		case value.Kind != yaml.ScalarNode:
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has %s for its kind (write build or runtime)", target, nodeKindName(value.Kind)))
 		case value.ShortTag() == "!!null" || kind == "":
-			// `{a: }`, `{a: ~}` and `{a: null}`, and `{a: ""}`.
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has no kind (write build or runtime)", target))
 		case kind != Build && kind != Runtime:
 			d.problems = append(d.problems, fmt.Sprintf("depends_on edge %q has the unknown kind %q (write build or runtime)", target, value.Value))
@@ -113,10 +105,8 @@ func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// dependsOnForm is the problem of a depends_on that is not a flow mapping of ids to kinds on one line.
 const dependsOnForm = "depends_on must map each target's id to the kind of the edge on one line, as {contracts: build, envoy-listener: runtime}, or be {} for no edge"
 
-// nodeKindName names, with its article, a YAML node that is not a scalar and stands for a value.
 func nodeKindName(kind yaml.Kind) string {
 	switch kind {
 	case yaml.SequenceNode:
@@ -223,8 +213,6 @@ func Parse(files map[string][]byte) (Model, error) {
 }
 
 func unstorableFrontMatter(matter frontMatter) string {
-	// An edge's kind is Build or Runtime (dependsOn.UnmarshalYAML keeps no other), so only its
-	// target's id can hold such a string.
 	dependsOn := make([]string, 0, len(matter.DependsOn.edges))
 	for _, edge := range matter.DependsOn.edges {
 		dependsOn = append(dependsOn, edge.ID)
@@ -311,9 +299,6 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	return matter, body, nil
 }
 
-// flowDependsOn answers the depends_on key at the top level of a front-matter block when its value
-// is a flow mapping, and nil when the value is another node, when the block has no depends_on and
-// when the block is not YAML.
 func flowDependsOn(block string) *yaml.Node {
 	var document yaml.Node
 	if yaml.Unmarshal([]byte(block), &document) != nil || len(document.Content) == 0 {
@@ -336,13 +321,10 @@ func flowDependsOn(block string) *yaml.Node {
 	return nil
 }
 
-// lineEnd answers the offset in block at which its line-th line ends, its lines counted from 1 as
-// yaml.v3 counts a node's Line: "\r\n", "\r", "\n", U+0085, U+2028 and U+2029 each end one.
 func lineEnd(block string, line int) int {
 	for at, char := range block {
 		switch {
 		case char == '\r' && strings.HasPrefix(block[at+1:], "\n"):
-			// "\r\n" is one line break, which its "\n" ends.
 		case char == '\r', char == '\n', char == '\u0085', char == '\u2028', char == '\u2029':
 			if line--; line == 0 {
 				return at

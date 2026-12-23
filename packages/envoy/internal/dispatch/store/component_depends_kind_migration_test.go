@@ -9,17 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// componentDependsKindVersion is the migration that gives each component_depends edge its kind,
-// build or runtime, and graph_edges the column dependency_kind.
 const componentDependsKindVersion = 20261222162113
 
-// graphEdgesColumnsBefore is graph_edges' column list as probeRestatement stated it, the newest
-// restatement before this one, before dependency_kind.
 var graphEdgesColumnsBefore = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "created_at", "source_seq"}
 
-// seedTwoSourcesWithEdges seeds project CORE with two architecture sources, legion/arch and
-// acme/infra, their components and the edges of each, written with three columns as the release
-// before the migration writes them (architecture.Importer.project, cmd/dispatch-seed).
 func seedTwoSourcesWithEdges(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `
@@ -38,9 +31,6 @@ func seedTwoSourcesWithEdges(t *testing.T, store *Store) {
 	}
 }
 
-// componentDependsState reads every component_depends row as JSON, in key order, without kind,
-// and the kinds as `<from>-><to> <kind>`, with "null" for an edge that holds none and "-" for every
-// edge where the table has no kind column.
 func componentDependsState(t *testing.T, store *Store) (rows string, kinds []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -59,7 +49,6 @@ func componentDependsState(t *testing.T, store *Store) (rows string, kinds []str
 	return rows, kinds
 }
 
-// relationColumnNames is a relation's columns in the order it declares them.
 func relationColumnNames(t *testing.T, store *Store, relation string) []string {
 	t.Helper()
 	var columns []string
@@ -72,8 +61,6 @@ func relationColumnNames(t *testing.T, store *Store, relation string) []string {
 	return columns
 }
 
-// dependsOnKinds reads the depends_on rows of graph_edges as `<from> <to> <dependency_kind>`, with
-// "null" for a row whose edge holds no kind.
 func dependsOnKinds(t *testing.T, store *Store) []string {
 	t.Helper()
 	var kinds []string
@@ -86,8 +73,6 @@ func dependsOnKinds(t *testing.T, store *Store) []string {
 	return kinds
 }
 
-// componentDependsKindDown runs the migration's down file on store's database, as an operator runs
-// it by hand.
 func componentDependsKindDown(t *testing.T, store *Store) {
 	t.Helper()
 	down := readMigrationText(t, kindsRestatement+".down.sql")
@@ -118,7 +103,6 @@ func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 		t.Fatalf("kinds after the migration = %v, want every edge with a null kind %v", kinds, want)
 	}
 
-	// The release before's insert, three columns, and this release's, with each kind.
 	if _, err := store.Pool.Exec(ctx, `
 		insert into component_depends (project_key, from_id, to_id) values ('CORE', 'web', 'store') on conflict do nothing
 	`); err != nil {

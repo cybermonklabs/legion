@@ -310,8 +310,6 @@ func (p *seedPlan) planComponents() {
 				component.Parent = fmt.Sprintf("component-%d", number/3+1)
 			}
 			if number > 1 {
-				// Every other edge of the plan is runtime, so a scale that gives each project one
-				// edge still stores both kinds.
 				component.Depends = notes.Dependency{ID: fmt.Sprintf("component-%d", number), Kind: notes.Build}
 				if edges%2 == 1 {
 					component.Depends.Kind = notes.Runtime

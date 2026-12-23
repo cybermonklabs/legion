@@ -249,9 +249,6 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 	return updated, errSourceMoved
 }
 
-// loadSourceByRepo loads the source row and, in the same statement, whether any edge of the
-// components it projects holds no kind: a row a build from before kinds wrote, which the next sync
-// reads and parses again whatever its head (syncOnce).
 func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (loadedSource, error) {
 	var source loadedSource
 	var err error

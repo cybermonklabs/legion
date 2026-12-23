@@ -497,9 +497,6 @@ describe("DispatchClient", () => {
     });
   });
 
-  // The references read keeps the depends_on edges of one kind when asked (`dependency_kind`), and
-  // a request that names no kind sends the URL it sent before the parameter existed, so a
-  // Dispatch from before it answers that request as it always did.
   test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
     const { fetchImpl, requests } = fakeFetch(
       Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))

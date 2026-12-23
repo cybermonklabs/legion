@@ -585,10 +585,6 @@ func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatemen
 	return recorder.statements[0]
 }
 
-// edgeStatementRows runs an in statement and answers its rows, in the order it gave them, each as
-// the key of main's six fields, and, where the statement answers dependency_kind as a seventh
-// column, as the head's does, each row's dependency kind beside it (nil for a row with none);
-// kinds is nil for a statement that answers six columns, as main's does.
 func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatement) (keys []edgeKey, kinds []*string) {
 	t.Helper()
 	rows, err := q.Query(context.Background(), statement.sql, statement.args...)

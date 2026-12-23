@@ -126,10 +126,6 @@ function emptyGraph(kind: string): { node: { kind: string; id: string }; edges: 
   return { node: { kind, id: "node" }, edges: [] };
 }
 
-/** Each key path of a JSON answer with the JSON type at it, one `<path> <type>` string each,
- *  sorted, as the shape files of main's answers are made from a captured answer: jq's
- *  `[paths as $p | {path: ($p | map(if type=="number" then "[]" else . end) | join(".")), type:
- *  (getpath($p) | type)}] | unique`, every path, an array index read as `[]`. */
 function answerShape(answer: unknown): string[] {
   const shape = new Set<string>();
   const walk = (value: unknown, prefix: readonly string[]) => {
@@ -149,9 +145,6 @@ function answerShape(answer: unknown): string[] {
   return [...shape].sort();
 }
 
-/** The shape of main's answer to one read (`answerShape`'s form): the file of that name under
- *  packages/envoy/internal/dispatch/api/testdata/main-answer-shapes, made from Dispatch's own
- *  answer at main, which the server's tests of the depends_on kinds hold its answers to. */
 function mainShape(read: string): string[] {
   const file = new URL(
     `../../../envoy/internal/dispatch/api/testdata/main-answer-shapes/${read}.shape.json`,
@@ -18196,14 +18189,6 @@ describe("executeDispatchTool", () => {
       expect(inboundWords(kinds)).toBe(words);
     });
 
-    // A depends_on edge between components carries its kind (`dependency_kind`), build or runtime,
-    // each as the architecture notes' parser defines it (`notes.DependencyKind`).
-    // Each end prints it after the relation's name, and an edge with none (a row Dispatch stored
-    // before the kinds) prints as it always did. The answers are Dispatch's references read of a
-    // component in neutral values; each one's key set is main's answer to the same read, the shape
-    // files under packages/envoy/internal/dispatch/api/testdata/main-answer-shapes, with
-    // `dependency_kind` beside each edge's kind and nothing else added, so the row reads what a
-    // server answers.
     test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
       const component = (id: string): GraphNode => ({
         kind: "component",
@@ -18219,7 +18204,6 @@ describe("executeDispatchTool", () => {
         state: "live",
         visibility: "project",
       });
-      // An edge's excerpt is the other component's title, as Dispatch answers it.
       const edge = (
         direction: "in" | "out",
         id: string,

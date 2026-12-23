@@ -209,7 +209,6 @@ func claimConflict(name, first, second string) error {
 	return fmt.Errorf("%q is claimed by both %s.md and %s.md", name, first, second)
 }
 
-// buildDependencies is the ids of the build edges of dependencies, in their order.
 func buildDependencies(dependencies []notes.Dependency) []string {
 	var ids []string
 	for _, dependency := range dependencies {
