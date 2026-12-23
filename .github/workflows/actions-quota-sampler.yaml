@@ -1,0 +1,87 @@
+name: Actions quota sampler
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/actions-quota-sampler.yaml
+  workflow_dispatch:
+
+permissions: {}
+cache-mode: none
+
+concurrency:
+  group: actions-quota-sampler-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  sample:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.head_ref == 'INFRA-3663/actions-quota-sampler') ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/INFRA-3663/actions-quota-sampler')
+    name: Sample hour ${{ matrix.hour }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      actions: read # read the core quota headers on one run listing each minute
+    timeout-minutes: 65
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        hour: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    steps:
+      - name: Read the repository job token's quota every 15 seconds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          start=$SECONDS
+          end=$((start + 3600))
+          next=$start
+          failed=0
+          while (( next < end )); do
+            delay=$((next - SECONDS))
+            if (( delay > 0 )); then sleep "$delay"; fi
+            at=$(date -u +%FT%TZ)
+            if ! timeout 5s gh api rate_limit | jq -er --arg at "$at" '
+              .resources
+              | select([.core.used, .core.limit, .core.remaining, .core.reset,
+                        .graphql.used, .graphql.limit, .graphql.reset] | all(type == "number"))
+              | "actions-quota sample at=\($at) core used=\(.core.used) limit=\(.core.limit) remaining=\(.core.remaining) reset=\(.core.reset | todateiso8601) graphql used=\(.graphql.used) limit=\(.graphql.limit) reset=\(.graphql.reset | todateiso8601)"
+            '; then
+              echo "actions-quota sample error at=$at"
+              failed=1
+            fi
+            if (( (next - start) % 60 == 0 )); then
+              at=$(date -u +%FT%TZ)
+              if ! timeout 5s gh api --include --silent \
+                  "repos/$GITHUB_REPOSITORY/actions/runs?per_page=1" |
+                awk -v at="$at" '
+                  { sub(/\r$/, "") }
+                  tolower($1) == "x-ratelimit-resource:"  { resource = $2 }
+                  tolower($1) == "x-ratelimit-used:"      { used = $2 }
+                  tolower($1) == "x-ratelimit-limit:"     { limit = $2 }
+                  tolower($1) == "x-ratelimit-remaining:" { remaining = $2 }
+                  tolower($1) == "x-ratelimit-reset:"     { reset = $2 }
+                  END {
+                    if (resource != "core" || used !~ /^[0-9]+$/ || limit !~ /^[0-9]+$/ ||
+                        remaining !~ /^[0-9]+$/ || reset !~ /^[0-9]+$/) exit 1
+                    printf "actions-quota runs at=%s core used=%s limit=%s remaining=%s reset=%s\n",
+                      at, used, limit, remaining, strftime("%Y-%m-%dT%H:%M:%SZ", reset, 1)
+                  }
+                '; then
+                echo "actions-quota runs error at=$at"
+                failed=1
+              fi
+            fi
+            next=$((next + 15))
+          done
+          delay=$((end - SECONDS))
+          if (( delay > 0 )); then sleep "$delay"; fi
+          exit "$failed"
