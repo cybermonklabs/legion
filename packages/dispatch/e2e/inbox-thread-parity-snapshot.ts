@@ -61,7 +61,6 @@ import {
   verifyPaintWitnessPNG,
   withPaintDeadline,
 } from "./acceptance/inbox-thread-parity-compare";
-import { MARK_PRESSED_SINCE_SCRIPT } from "./inbox-open-press-record";
 import type {
   OpenStages,
   StageCapture,
@@ -70,6 +69,7 @@ import type {
 import { chromiumLaunch } from "./chromium-network";
 import { nextFrames } from "./frames";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
+import { MARK_PRESSED_SINCE_SCRIPT } from "./inbox-open-press-record";
 import { inboxList, inboxPane, inboxRow, selectedRow, selectRow } from "./inbox-pane";
 import type { PairReceiptReading } from "./inbox-thread-pair-observations";
 import type { ParityAliases, ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
