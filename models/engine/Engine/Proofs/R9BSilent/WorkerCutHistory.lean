@@ -19,7 +19,7 @@ private theorem workerFreezeChangeScope {s : NativeDrain.State} {f : TimedFleet.
       s.workerCuts (query, generation)) : query = issue ∧ generation = fence := by
   by_cases same : (query, generation) = (issue, fence)
   · exact Prod.mk.inj same
-  · exact (changed (by simp [NativeDrain.State.freezeWorkers, put, same] <;> split <;> simp [put, same])).elim
+  · exact (changed (by simp [NativeDrain.State.freezeWorkers] <;> split <;> simp [put, same])).elim
 
 private theorem nativeWorkerCutFrame {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p (.drain e) t) : WorkerCutFrame s t := by
@@ -31,7 +31,8 @@ private theorem nativeWorkerCutFrame {s t : RuleRunner.State} {p e}
     intro query generation changed
     have exactChange : (s.native.drain.freezeWorkers s.fleet i (x.modeEpoch+1)).workerCuts (query, generation) ≠
         s.native.drain.workerCuts (query, generation) := changed
-    obtain ⟨rfl, rfl⟩ := workerFreezeChangeScope exactChange
+    obtain ⟨sameIssue, sameGeneration⟩ := workerFreezeChangeScope exactChange
+    subst query generation
     exact ⟨⟨x, found, rfl⟩,
       { x with modeEpoch := x.modeEpoch+1, stepless := decide (old = .a2) },
       by simp [NativeDrain.reflect, NativeDrain.world, put], rfl⟩
@@ -55,13 +56,13 @@ private theorem attachedWorkerCutFrame {s t : RuleRunner.State} {p e limits}
     expose_names
     have effect : (s.native.drain.freezeWorkers s.fleet issue (s.mode.epoch + 1)).workerCuts (query, generation) ≠
         s.native.drain.workerCuts (query, generation) := changed
-    obtain ⟨rfl, rfl⟩ := workerFreezeChangeScope effect
+    obtain ⟨sameIssue, sameGeneration⟩ := workerFreezeChangeScope effect
+    subst query generation
     obtain ⟨row, found, stamp, _⟩ := observes
     refine ⟨⟨row, found, congrArg (· + 1) stamp⟩,
       { row with modeEpoch := s.mode.epoch+1, stepless := false }, ?_, rfl⟩
     change put (world s).dispatch.issues issue (((world s).dispatch.issues issue).map _) issue = _
     simp [found, put, RuleRunner.modeIsA2, OpaqueModeDrain.State.fence]
-  case abortSwitch => exact (changed rfl).elim
 
 private theorem captureKeepsWorkerCuts (s : RuleRunner.NativeState) (f g : TimedFleet.State) (event : TimedFleet.Event) :
     (s.captureFleet f event g).drain.workerCuts = s.drain.workerCuts := by

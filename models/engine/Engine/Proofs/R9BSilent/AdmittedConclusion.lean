@@ -142,4 +142,100 @@ theorem admittedDrainEventuallyConcludes (r : Runner Original) (boot : Boots r) 
 
 #print axioms admittedDrainEventuallyConcludes
 
+private def DrainBreak (r : Runner Original) (key : EscalationKey) (k : Nat) : Prop :=
+  Outbox.DrainExitLabel (r.state k) (r.event k) key.issue ∨ ¬ (timed (r.state (k+1))).current key
+
+/-- The first break of an admitted drain is the actual indexed compare-and-set
+or an actual step ending the same issue run. Even on a terminal break, this
+returns the exact reservation held before and immediately after that step. -/
+theorem coveredAdmittedDrainReachesFirstBreak (r : Runner Original) (boot : Boots r)
+    (service : DispatchService r) (limits : Limits) (config : ∀ j, (r.state j).native.limits = some limits)
+    (n epoch : Nat) (key : EscalationKey) (res : Admission.Reservation) (old target : Mode)
+    (current : (timed (r.state n)).current key) (held : res ∈ (fleet (r.state n)).occupied) (belongs : res.key = key)
+    (admitted : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state n)).grantReplies res.id = some (.committed grant))
+    (phase : IssueDrainPhase (r.state n) key.issue old target)
+    (stamped : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch = epoch)
+    (mode : ∀ j ≥ n, (r.state j).keepsMode (timed (r.state j)))
+    (covers : (∀ j ≥ n, (timed (r.state j)).current key) →
+      (∀ j ≥ n, ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue) →
+      ∃ k ≥ n, ∀ j ≥ k,
+        (r.state j).native.drain.coveredAtSwitch (timed (r.state j)) key.issue (epoch+1) ∧
+        (r.state j).native.dutyDrain.covered (timed (r.state j)) key.issue old (epoch-1)) :
+    ∃ m ≥ n,
+      (∀ j, n ≤ j → j ≤ m → CutoverRunAt (r.state j) key epoch res ∧
+        IssueDrainPhase (r.state j) key.issue old target ∧
+        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch) ∧
+      ((∃ abort, CutoverConclusion r m key.issue epoch old target abort ∧
+        CutoverRunAt (r.state (m+1)) key (if abort then epoch+1 else epoch) res) ∨
+        (∃ row, (world (r.state (m+1))).dispatch.issues key.issue = some row ∧
+          key.epoch < (row.key key.issue).epoch ∧ res ∈ (fleet (r.state (m+1))).occupied)) := by
+  have existsBreak : ∃ k ≥ n, DrainBreak r key k := by
+    apply Classical.byContradiction
+    intro absent
+    have noExit : ∀ k ≥ n, ¬ Outbox.DrainExitLabel (r.state k) (r.event k) key.issue :=
+      fun k later left => absent ⟨k, later, Or.inl left⟩
+    have still : ∀ k ≥ n, (timed (r.state k)).current key := by
+      intro k later
+      by_cases same : n = k
+      · subst k; exact current
+      · have successor : k - 1 + 1 = k := by omega
+        rw [← successor]
+        apply Classical.byContradiction
+        intro lost
+        exact absent ⟨k-1, by omega, Or.inr lost⟩
+    have phaseAt := Outbox.keepsDrainingUntilConclusion r limits (config 0) n key.issue epoch old target phase stamped noExit
+    obtain ⟨start, earlier, covered⟩ := covers still noExit
+    obtain ⟨m, later, _, chose⟩ := Outbox.coveredDrainGetsConclusion r boot service limits config start key.issue epoch old target
+      (fun k after => phaseAt k (Nat.le_trans earlier after))
+      (fun k after => Outbox.drainingUsesDispatchEpoch r boot limits (config 0) k key.issue epoch (by
+        obtain ⟨draining, era⟩ := phaseAt k (Nat.le_trans earlier after)
+        exact ⟨⟨old, target, draining⟩, era⟩))
+      (fun k after => (covered k after).1) (fun k after => (covered k after).2)
+      (fun k after => mode k (Nat.le_trans earlier after))
+    exact noExit m (Nat.le_trans earlier later) chose
+  obtain ⟨bound, lower, broke⟩ := existsBreak
+  obtain ⟨m, earlier, _, broke, first⟩ := firstWitness (DrainBreak r key) n bound ⟨bound, lower, Nat.le_refl _, broke⟩
+  have noPriorExit : ∀ j, n ≤ j → j < m → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue :=
+    fun j later upper label => first j later upper (Or.inl label)
+  have within : ∀ j, n ≤ j → j ≤ m → (timed (r.state j)).current key := by
+    intro j lower upper
+    by_cases same : n = j
+    · subst j; exact current
+    · have succ : j-1+1 = j := by omega
+      rw [← succ]
+      apply Classical.byContradiction
+      intro lost
+      exact first (j-1) (by omega) (by omega) (Or.inr lost)
+  have reservation : ∀ j, n ≤ j → j ≤ m+1 → res ∈ (fleet (r.state j)).occupied ∧
+      (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state j)).grantReplies res.id = some (.committed grant)) := by
+    intro j lower upper
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le lower
+    clear lower
+    induction k with
+    | zero => exact ⟨held, admitted⟩
+    | succ k prev =>
+      obtain ⟨owned, committed⟩ := prev (by omega)
+      exact R9.currentAdmittedReservationStays r boot (n+k) key res (within _ (by omega) (by omega)) belongs owned committed
+  have window : ∀ j, n ≤ j → j ≤ m → CutoverRunAt (r.state j) key epoch res ∧ IssueDrainPhase (r.state j) key.issue old target ∧
+      ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch := by
+    intro j after upper
+    obtain ⟨p, e⟩ := Outbox.keepsDrainingThrough r limits (config 0) n key.issue epoch old target phase stamped j after
+      (fun k lower before => noPriorExit k lower (Nat.lt_of_lt_of_le before upper))
+    obtain ⟨row, visible, stamp⟩ := Outbox.drainingUsesDispatchEpoch r boot limits (config 0) j key.issue epoch ⟨⟨old, target, p⟩, e⟩
+    obtain ⟨other, saved, identifies, _⟩ := within j after upper
+    have same := Option.some.inj (saved.symm.trans visible)
+    subst other
+    exact ⟨⟨⟨row, visible, identifies.symm, stamp⟩, (reservation j after (by omega)).1, belongs⟩, p, e⟩
+  refine ⟨m, earlier, window, ?_⟩
+  rcases broke with selected | lost
+  · obtain ⟨saved, p, g⟩ := window m earlier (Nat.le_refl _)
+    obtain ⟨abort, conclusion⟩ := actualDrainExitConcludes r boot m key.issue epoch old target limits (config m)
+      (drainExitFromDispatch r m key.issue selected) selected p g
+    exact Or.inl ⟨abort, conclusion, cutoverKeepsRunAndReservation r m epoch key res old target abort saved conclusion⟩
+  · rcases R9.currentOrLaterRunEpoch r m key (within m earlier (Nat.le_refl _)) with active | ⟨row, found, later⟩
+    · exact (lost active).elim
+    · exact Or.inr ⟨row, found, later, (reservation (m+1) (by omega) (Nat.le_refl _)).1⟩
+
+#print axioms coveredAdmittedDrainReachesFirstBreak
+
 end Engine.V7.Contracts.Proofs.R9BSilent
