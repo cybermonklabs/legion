@@ -8,6 +8,9 @@ load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 # The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
 
+# gazelle:exclude nats-census
+# gazelle:exclude red-at-base
+
 # Keep this on Linux: the proof checks which processes own the listening socket via /proc.
 # keep
 tool_harness_test(
