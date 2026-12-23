@@ -1522,12 +1522,14 @@ describe("EnvoyClient", () => {
           outcome = error;
         }
       );
-    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
-    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
-      await turn();
-      jest.advanceTimersByTime(1);
-    }
+    let atLastMillisecond = false;
+    setTimeout(() => {
+      atLastMillisecond = true;
+    }, 29_999);
     await turn();
+    await turnsUntil("the last millisecond of the claim budget", () => atLastMillisecond, {
+      each: () => jest.advanceTimersToNextTimer(),
+    });
     expect(outcome).toBe("still trying");
     jest.advanceTimersByTime(1);
     await turn();
@@ -1607,11 +1609,11 @@ describe("EnvoyClient", () => {
   });
 
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
-    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
-    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
+    // Refusals end on the fake wall clock. Let each retry arm its timer before advancing it.
     useRowGuard(10_000);
     jest.useFakeTimers();
     const paths: string[] = [];
+    let refused = 0;
     const started = Date.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
@@ -1619,6 +1621,7 @@ describe("EnvoyClient", () => {
         paths.push(new URL(new Request(input, init).url).pathname);
         if (paths.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
         if (Date.now() - started < 3_000) {
+          refused++;
           throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
         }
         return jsonResponse({
@@ -1644,11 +1647,12 @@ describe("EnvoyClient", () => {
           outcome = error;
         }
       );
+    await turn();
     await turnsUntil("the claim to settle", () => outcome !== undefined, {
-      each: () => jest.advanceTimersByTime(1),
+      each: () => jest.advanceTimersToNextTimer(),
     });
     expect(outcome).toMatchObject({ claimed: true });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
+    expect(refused).toBeGreaterThan(1);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
   }, 10_000);

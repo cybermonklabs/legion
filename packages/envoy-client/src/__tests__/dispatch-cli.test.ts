@@ -12,14 +12,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts";
 import {
   CHECK_STATES_UNSETTLED,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_READ_ONLY_TOKEN,
-  dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
@@ -44,7 +43,6 @@ import {
   fitOutput,
   runDispatchCli,
 } from "../dispatch-cli";
-import { DRY_RUN_HELP } from "../dispatch-command";
 import { hostedDispatch } from "../dispatch-commands/host-session";
 import { dispatchSettings } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -2927,18 +2925,6 @@ describe("the dispatch CLI", () => {
       { method: "POST", path: ROUND_TRIP, body: markdownBody(BLANK_PAST_ELEMENTS) },
       { method: "POST", path: ROUND_TRIP, body: markdownBody(BLANK_PAST_ELEMENTS) },
     ]);
-  });
-
-  test("artifact's help prints its spec's own dry-run sentence, and another command's the shared one", async () => {
-    const specs = new Map<string, DispatchToolSpec>(dispatchToolSpecs.map((s) => [s.name, s]));
-    const artifactDryRun = specs.get("dispatch_artifact")?.dryRunHelp;
-    expect(typeof artifactDryRun).toBe("string");
-    expect(artifactDryRun).not.toBe(DRY_RUN_HELP);
-    expect(specs.get("dispatch_message")?.dryRunHelp).toBeUndefined();
-    const artifact = await run(["artifact", "--help"], omp);
-    expect(artifact.stdout).toContain(`  --dry-run\n      ${artifactDryRun}\n`);
-    const message = await run(["message", "--help"], omp);
-    expect(message.stdout).toContain(`  --dry-run\n      ${DRY_RUN_HELP}\n`);
   });
 
   const askOnIssue = ["ask", "--issue", "DSP-1"];

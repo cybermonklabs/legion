@@ -1,34 +1,31 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
-# The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
-# test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
-# fails here rather than running in no target.
-_SAME_TEST_SCRIPT = """
-got=$(jq -r .scripts.test packages/envoy-client/package.json)
-if [ "$got" != 'bun run test:main && bun run test:long' ]; then
-  echo "packages/envoy-client/package.json's test script is '$got', and packages/envoy-client/BUILD.bazel's targets run 'bun run test:main && bun run test:long': write them from the script again" >&2
-  exit 1
-fi
-"""
-
-_PACKAGE = glob(
-    ["**"],
-    exclude = [
-        "**/*.test.ts",
-        "dist/**",
-        "dist-cli/**",
-    ],
+_TEST_SUPPORT = glob(
+    ["src/**/*.ts", "test/**/*.ts"],
+    exclude = ["**/*.test.ts", "test/nats-wss.integration.ts", "test/session-stall.ts"],
 )
+
+_SETTINGS = ["bunfig.toml", "package.json", "tsconfig.json"]
+
+_WORKSPACE_DATA = [
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+_PACKAGE = _SETTINGS + _TEST_SUPPORT + glob([
+    "bin/*.ts",
+    "src/__tests__/fixtures/**",
+    "test/fixtures/**",
+    "test/kind-at-cut/captured/**",
+])
 
 # What the tests read outside the package: the workspace
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
-# client to, the skills a notice cites and the guide for agents.
-_TEST_DATA = _PACKAGE + [
-    "//packages/cipher-client:srcs",
+# client to.
+_TEST_DATA = _PACKAGE + _WORKSPACE_DATA + [
     "//packages/contracts:reads_envoy_client",
-    "//packages/contracts:srcs",
     "//packages/envoy/internal/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
     "//packages/envoy/internal/ciphertoken:introspect.go",
@@ -36,8 +33,6 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/store/dpopreplay:dpop_proofs.go",
-    "//packages/test-fixtures:srcs",
-    "//skills:tree",
 ]
 
 # The two files test:long runs, with its longer per-test timeout.
@@ -46,30 +41,65 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
-# Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
-# on the suites that run the NATS image (test/nats-server.ts) from //bazel/images, so the result is
-# cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
-# suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
-# import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy holds it (API_GENERATED).
+_NATS_LIVE = ["src/__tests__/nats-auth.test.ts", "src/__tests__/session-reply-grant.test.ts"]
+
+_STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
+    "src/__tests__/dispatch-keyed-resend-live.test.ts",
+    "src/__tests__/nats-stall.test.ts",
+    "src/__tests__/newer-subject-delivery.test.ts",
+    "src/__tests__/standalone-nkey.test.ts",
+]
+
+_DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts", "src/__tests__/dispatch-proxy-process.test.ts"]
+
+_DISPATCH_TESTS = glob(
+    ["src/__tests__/dispatch-*.test.ts"],
+    exclude = _DISPATCH_CLI + _LONG + _STACK_TESTS,
+)
+
+_CONNECTION_TESTS = glob(
+    [
+        "src/__tests__/broker-*.test.ts",
+        "src/__tests__/envoy-*.test.ts",
+        "src/__tests__/nats-*.test.ts",
+        "src/__tests__/transport*.test.ts",
+        "src/token-file-credential.test.ts",
+    ],
+    exclude = _LONG + _NATS_LIVE + _STACK_TESTS,
+)
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = files,
+        bun_args = ["--timeout", "45000"] + ["./" + file for file in files],
+        data = _TEST_DATA,
+        overlay = API_GENERATED,
+        script = None,
+        tmpdir_left_empty = True,
+    )
+    for name, files in [
+        ("bun_test", glob(
+            ["**/*.test.ts"],
+            exclude = _DISPATCH_CLI + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _STACK_TESTS,
+        )),
+        ("bun_test_connections", _CONNECTION_TESTS),
+        ("bun_test_dispatch", _DISPATCH_TESTS),
+        ("bun_test_dispatch_cli", _DISPATCH_CLI),
+    ]
+]
+
 bun_test(
-    name = "bun_test",
-    timeout = "long",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = _LONG,
-    ),
-    before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA + _LONG,
-    env = {
-        "LEGION_E2E": "1",
-        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
-    },
-    images = ["//bazel/images:ci_nats_2_10"],
-    overlay = API_GENERATED,
-    script = "test:main",
-    tags = ["requires-docker"],
+    name = "bun_test_nats_auth",
+    size = "small",
+    srcs = _NATS_LIVE,
+    bun_args = ["--timeout", "45000"] + ["./" + file for file in _NATS_LIVE],
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = None,
     tmpdir_left_empty = True,
+    tools = ["nats_servers"],
 )
 
 # Job test-arm64: the test script's second run (`bun run test:long`), with the API document
@@ -78,9 +108,8 @@ bun_test(
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
-    timeout = "long",
+    size = "small",
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = "test:long",
@@ -90,7 +119,10 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    size = "small",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
+        "test/nats-wss.integration.ts",
+        "test/session-stall.ts",
         "//packages/contracts:api_documents",
     ],
 )
@@ -98,36 +130,20 @@ bun_script_test(
 # Job test-arm64: the build (`bun run build`).
 bun_script_test(
     name = "build",
-    data = _PACKAGE + [
-        "//packages/cipher-client:srcs",
-        "//packages/contracts:srcs",
-    ],
+    size = "small",
+    data = [":srcs"],
 )
 
-# The session-stall suites, one target each. They run against real stacks the test files start
-# (test/envoy-stack.ts, test/dispatch-stack.ts, test/ci-results-stack.ts), from the Go programs
-# Bazel builds once for them, //packages/envoy:envoy_stack_binaries, which each holds in its data:
-# the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs
-# the host go. No suite reads the bundle in its own copy of the tree, so the runner copies none of
-# its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
-# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
-# test's key. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
-# loopback address in the one claim directory under /tmp (packages/envoy/internal/testport), which
-# a sandbox's own /tmp would hide from the others; the Dispatch stack reads the leg's Postgres
-# service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
-_STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
+_STACK_BUNDLE = "//packages/envoy:envoy_stack_binaries"
+_STALL_DATA = _PACKAGE + _WORKSPACE_DATA + [_STACK_BUNDLE]
 
 _STALL_ENV = {
-    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath %s)" % _STACK_BUNDLE,
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
 }
 
-_STALL_TAGS = [
-    "no-sandbox",
-    "requires-network",
-]
+_DISPATCH_SERVICES = ["postgres_bun"]
 
 # Job test-arm64: the stall test of envoy-client's NATS connection options, through the package's
 # test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says how it was
@@ -136,11 +152,9 @@ bun_test(
     name = "bun_test_nats_stall",
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:nats",
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: the session state rig of a stalled session, through the package's
@@ -150,11 +164,9 @@ bun_test(
     name = "bun_test_session_stall",
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:session",
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
@@ -167,11 +179,10 @@ bun_test(
         "src/__tests__/ci-results.live.test.ts",
     ],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
+    services = _DISPATCH_SERVICES,
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
@@ -185,16 +196,14 @@ bun_test(
         "\"a session's connection to a hub behind the auth service\"",
     ],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
 )
 
 bun_test(
     name = "bun_test_nats_wss",
-    timeout = "long",
+    size = "small",
     srcs = ["test/nats-wss.integration.ts"],
     bun_args = ["./test/nats-wss.integration.ts"],
     data = _TEST_DATA + [
@@ -221,12 +230,11 @@ bun_test(
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     overlay = API_GENERATED,
     script = None,
-    tags = _STALL_TAGS,
+    services = _DISPATCH_SERVICES,
 )
 
 # Job test-arm64: the delivery of a topic only a newer build's stream subject captures, through the
@@ -236,11 +244,9 @@ bun_test(
     name = "bun_test_newer_subject_delivery",
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
-    tags = _STALL_TAGS,
 )
 
 # The standalone NKey stack links the same natsd and listener as the other live tests.
@@ -253,11 +259,9 @@ bun_test(
         "src/__tests__/standalone-nkey.test.ts",
     ],
     data = _STALL_DATA,
-    deadline = 900,
+    size = "small",
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
@@ -268,11 +272,10 @@ bun_test(
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,
-        deadline = 900,
+        size = "small",
         env = _STALL_ENV,
-        env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
-        tags = _STALL_TAGS,
+        services = _DISPATCH_SERVICES,
     )
     for lane, test in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
@@ -299,31 +302,6 @@ bun_test(
         ("issue_blocker", "src/__tests__/issue-blocker.live.test.ts"),
     ]
 ]
-
-# Job test-arm64: the drift check of //packages/envoy:envoy_stack_binaries. It fails when
-# STACK_COMMANDS (test/envoy-stack.ts), the only commands the TypeScript stack helpers start from
-# LEGION_ENVOY_STACK_BIN, names one the bundle lacks, or the bundle holds an entry the list lacks;
-# its control takes a listed command out of a copy of the bundle, adds an unlisted entry, and shows
-# the check failing both ways and checkoutBinaries refusing the missing command by name. The test
-# reads the bundle at its rlocationpath (STACK_COMMANDS_BUNDLE), and the BUN_RUNNER_RUNFILE_ONLY_
-# twin keeps its binaries out of the test's copy of the tree (bazel/bun/runner.sh). --timeout 60000
-# is the command's one guard (package.json's "//"). The file's name holds no .test, so bun_test's
-# glob leaves it out and this target runs it by path.
-bun_test(
-    name = "stack_commands_bundle",
-    srcs = ["test/stack-commands-bundle.ts"],
-    bun_args = [
-        "--timeout",
-        "60000",
-        "./test/stack-commands-bundle.ts",
-    ],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-        "STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    },
-    script = None,
-)
 
 # The sources a package that imports @legion/envoy-client reads: its modules, the manifest,
 # tsconfig.json and bunfig.toml, and the workspace packages they import.

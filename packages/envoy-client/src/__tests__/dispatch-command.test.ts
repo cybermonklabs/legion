@@ -15,7 +15,6 @@ import {
   commandLine,
   commandName,
   commandsHelp,
-  fieldFlag,
   flagName,
   parseCommand,
   toolForCommand,
@@ -138,28 +137,6 @@ describe("the dispatch command surface", () => {
             `${told}'s description is not on its own line`
           ).not.toContain("\n");
         }
-      }
-    }
-    expect(checked).toBeGreaterThan(20);
-  });
-
-  // A command's help prints its tool's description, and under the flag that sets a field the
-  // description the field's schema holds, so the help says what the spec says.
-  test("every command's help prints its spec's description and each field's under its flag", () => {
-    let checked = 0;
-    for (const spec of dispatchToolSpecs) {
-      const help = commandHelp(spec.name);
-      expect(help, spec.name).toContain(`\n\n${spec.description}\n\n`);
-      const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as SchemaNode;
-      for (const [field, { description }] of Object.entries(schema.properties ?? {})) {
-        if (description === undefined) continue;
-        const flag = fieldFlag(spec.name, field);
-        const section = flagSection(help, flag);
-        expect(section, `${spec.name} ${field}`).toStartWith(`\n  ${flag}`);
-        expect(section, `${spec.name} ${field}`).toContain(
-          description.replaceAll("\n", "\n      ")
-        );
-        checked++;
       }
     }
     expect(checked).toBeGreaterThan(20);

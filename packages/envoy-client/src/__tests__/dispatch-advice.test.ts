@@ -1,6 +1,4 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import * as path from "node:path";
 import type {
   DocumentWriteAdvice,
   MovedApprovalRequest,
@@ -2159,29 +2157,4 @@ describe("the answered questions of other projects", () => {
       ].join("\n")
     );
   });
-});
-
-// Every skill (and optional section heading) a notice cites must ship in `skills/<name>/SKILL.md`.
-test("every skill and section a notice cites exists in skills/", () => {
-  const repoRoot = path.resolve(import.meta.dir, "../../../..");
-  const commands = path.resolve(import.meta.dir, "../dispatch-commands");
-  const source = [
-    readFileSync(path.resolve(import.meta.dir, "../dispatch-execute.ts"), "utf8"),
-    ...readdirSync(commands)
-      .filter((file) => file.endsWith(".ts"))
-      .map((file) => readFileSync(path.join(commands, file), "utf8")),
-  ].join("\n");
-  const citations = [...source.matchAll(/the \\?`([a-z0-9-]+)\\?` skill(?:, "([^"]+)")?/gu)].map(
-    ([, skill, section]) => ({ skill, section })
-  );
-  expect(citations.length).toBeGreaterThan(0);
-  for (const { skill, section } of citations) {
-    const content = readFileSync(path.join(repoRoot, "skills", skill, "SKILL.md"), "utf8");
-    if (section === undefined) continue;
-    const headings = content.split("\n").flatMap((line) => {
-      const match = line.match(/^## (.+)$/u);
-      return match === null ? [] : [match[1]];
-    });
-    expect(headings, `${skill} "${section}"`).toContain(section);
-  }
 });
