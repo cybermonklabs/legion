@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -241,6 +242,16 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 
 func TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry(t *testing.T) {
 	t.Parallel()
+	testControllerClaimWakesPendingFeed(t, false)
+}
+
+func TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder(t *testing.T) {
+	t.Parallel()
+	testControllerClaimWakesPendingFeed(t, true)
+}
+
+func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
+	t.Helper()
 	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
 	seed, public := testnats.User(t)
 	grant := natsgrant.Dispatch("claim-wake-test")
@@ -260,6 +271,16 @@ func TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry(t *testing.T) {
 	}
 	t.Cleanup(dispatch.Close)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	if replacing {
+		const previous = "ses_claim_wakes_previous"
+		lane.register(t, previous)
+		lane.claim(t, previous, role)
+		harness.sessionClock.Advance(session.LiveWindow + time.Minute)
+		read := roles.NewBuckets(dispatch, roles.Windows{Now: harness.sessionClock.Now})
+		if resolution, err := roles.ResolveHolder(t.Context(), read, read, role); err != nil || resolution.HolderState != session.Unresponsive {
+			t.Fatalf("before appending the feed: holder state %s, error %v; want unresponsive", resolution.HolderState, err)
+		}
+	}
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()
 	outboxRoleIssue(t, database, "TT-1", role)
@@ -290,6 +311,9 @@ func TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '1 hour'
 		where id in ($1, $2)`, event.ID, other.ID); err != nil {
 		t.Fatalf("keep both retries outside the test's observation window: %v", err)
+	}
+	if replacing {
+		harness.sessionClock.Advance(session.GoneHorizon)
 	}
 
 	lane.register(t, holder)

@@ -70,6 +70,8 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 
 // A claim only changes when a verified feed can try to send. The publisher reads the role again
 // before forwarding: a claim that ended during this wake supplies no destination.
+// A new holder can take a feed even if its prior destination failed; the wake keeps that
+// attempt's failure and count intact.
 func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) {
 	if len(projects) == 0 {
 		return
@@ -83,7 +85,7 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 			update events set next_attempt_at = now()
 			where coalesce(issue_key, artifact_id::text, project_key) = any($1::text[])
 			  and project_key = any($1::text[]) and type = $2
-			  and published_at is null and next_attempt_at > now() and publish_error is null
+			  and published_at is null and next_attempt_at > now()
 			  and (payload ->> 'pending') is distinct from 'true'
 			  and exists (select 1 from held)
 		)

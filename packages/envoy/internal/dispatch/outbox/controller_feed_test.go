@@ -453,6 +453,12 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	outbox.passKeptExpiries(ctx, unfenced{})
 	item := requireOneFeedForward(t, rig, recv, event)
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupeKey(taken, feedHolder))
+	if item.PayloadSummary != taken.PayloadSummary {
+		t.Errorf("reconstructed summary = %q, want original %q", item.PayloadSummary, taken.PayloadSummary)
+	}
+	if copies := storedCopies(t, rig.client, "notifications.dispatch.project.TT.controller.feed"); copies != 0 {
+		t.Errorf("the project owner subject stored %d feed copies; want none", copies)
+	}
 	if publishedAt(t, rig.database, ordinary.ID) == nil {
 		t.Fatal("the control feed without an unread takeover copy was reopened")
 	}

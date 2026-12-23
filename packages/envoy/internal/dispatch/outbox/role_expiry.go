@@ -536,10 +536,16 @@ func rebuildControllerFeedCopy(ctx context.Context, deps Deps, held expiredCopy)
 		return contracts.Envelope{}, err
 	}
 	event.ProjectKey = &event.Project
-	event.Payload = json.RawMessage(payload)
+	if err := json.Unmarshal(payload, &event.Payload); err != nil {
+		return contracts.Envelope{}, err
+	}
 	item, err := envelope(event, "", nil)
+	if err != nil {
+		return contracts.Envelope{}, err
+	}
+	item.Topic = contracts.RoleTopicPrefix + held.role
 	item.DedupeKey = held.dedupeKey
-	return item, err
+	return item, nil
 }
 
 // expiryClaimQuery is claimExpiredCopies's one statement: the due unsettled rows, oldest first,
