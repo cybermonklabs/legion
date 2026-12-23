@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// readyPlanAgent is the claim of agent on the child implementersOfTwoTasks records, a worker of
-// the implementer's role in its tree, launched and ready.
 func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken(testProject, "LEGION-209", agent)
@@ -35,23 +33,8 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	return token
 }
 
-// A request by role of an issue of several tasks that names a plan task the plan cannot answer for
-// is refused, and reaches no agent: on the issue, whose tasks a and b each run a step of the
-// implementer under agents of their own (impl-a and impl-b, both ready) and whose implementer's
-// phases row last named impl-a's claim (implementersOfTwoTasks), a `planTask` that is no task of
-// the plan (bb, a misspelling of b) and a `planTask` that is a task of the plan with no step of the
-// implementer (c, the tester's) are each refused 409 PLAN_TASK_NOT_OF_ROLE at every action of the
-// agent door (stop, retry, suspend, resume, fresh session, compact), with a `claim` named and
-// without, and at the operator's spawn, naming the plan's tasks or the tasks that have a step of
-// the implementer. Each refusal launches nothing and leaves both claims as they were, impl-a's
-// among them, which the role's row names.
-//
-// The fault it catches is an invalid explicit selector reaching another task's worker. The
-// control is workerToken replacing its explicit-task branch with OpenRuns, the role's first open run and
-// record.RunWorker, propagating the read error but skipping planTaskOfRole and ambiguity
-// selection. The first implementer run is impl-a's, so an unclaimed invalid request reaches it
-// instead of being refused, and a named request is judged against that wrong selection.
 func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-209"
 	for _, tc := range []struct {
 		name     string
@@ -110,6 +93,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 }
 
 func TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims(t *testing.T) {
+	t.Parallel()
 	for _, action := range agentDoorActions {
 		t.Run(action.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -131,6 +115,7 @@ func TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims(t *testing.T) {
 }
 
 func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
+	t.Parallel()
 	for _, multiple := range []bool{false, true} {
 		name := "one claim by role"
 		if multiple {
@@ -159,6 +144,7 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 }
 
 func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	implementersOfTwoTasks(t, h, false)
 	first := readyPlanAgent(t, h, "implementer")
@@ -186,6 +172,7 @@ func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
 }
 
 func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
+	t.Parallel()
 	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +196,7 @@ func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 }
 
 func TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	implementersOfTwoTasks(t, h, true)
 	a := readyPlanAgent(t, h, "impl-a")

@@ -1,15 +1,5 @@
 package api
 
-// project_repositories.go is GET /api/v2/access/projects/{key}/repositories, served at /api/v2
-// alone: the repositories every issue of a project and its pull requests resolve to
-// (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
-// credential to (its client is internal/cipher/projectrepos). The list names a private project's
-// repositories, so only a verified service-account token whose subject and issuer an entry of
-// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). When any service
-// list is set, each list grants only its own routes: the repository read, the access answers,
-// or the privacy-store routes. Dispatch refuses a service token on every other route and on
-// the live socket (serviceTokenActor, decideServiceToken).
-
 import (
 	"context"
 	"errors"
@@ -26,17 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// projectRepositoriesPattern is the route's pattern under /api/v2.
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
-// projectRepositoriesRoute is the route's one mount, by the name routeName gives a request's
-// route: the one route a reader's service-account token is accepted on while a reader is listed.
 const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
-// errServiceTokenOffItsRoute is serviceTokenActor's refusal, while any list names an entry, of a
-// verified service-account token that servesServiceToken does not accept on the request's route:
-// the answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It
-// is one value, which decideServiceToken knows it by.
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
 // ServiceSubject identifies a verified service account by its token subject and issuer name.
@@ -46,8 +29,6 @@ type ServiceSubject struct {
 	Issuer, Subject string
 }
 
-// serviceSubjectList is one list of the verified service-account tokens Dispatch admits: its
-// entries, and the routes, as routeName names them, a listed entry's token is admitted on.
 type serviceSubjectList struct {
 	entries []ServiceSubject
 	stores  PrivacyStores
@@ -69,13 +50,6 @@ func listsAnySubject(lists []serviceSubjectList) bool {
 	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
 }
 
-// servesServiceToken reports whether a verified service-account token of subject, which issuer
-// signed, is accepted on ctx's request under lists. While any list names an entry, a token is
-// accepted only as an entry of a list, at that list's routes alone, whichever list it is, so a
-// listed subject is held to its own routes whether or not another list names anyone. While no list
-// names one, a token of the one unnamed issuer is accepted on routes other than the privacy
-// boundary, which always requires its own entry. A token of a named issuer always needs an
-// entry: two trusted clusters can each run a service account with the same subject.
 func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
 	route := routeName(ctx)
 	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
@@ -90,14 +64,6 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 	return false
 }
 
-// decideServiceToken resolves a request's service-account token before its route does anything,
-// and carries the decision as the caller every layer behind it resolves (resolvedCallerKey), so a
-// token serviceTokenActor refuses (errServiceTokenOffItsRoute) is refused on a route that never
-// resolves its caller, a public one, as on every other: 401 UNAUTHORIZED before anything is read.
-// That refusal is the one answer it writes; every other outcome, another refusal included, is the
-// route's to answer. Outside the privacy boundary it only resolves JWT-shaped bearers when some
-// list names an entry. The live socket resolves through serviceTokenActor and admits no scoped
-// service token.
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
@@ -122,25 +88,13 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// projectRepositories is the route's answer. The broker's client reads exactly these two keys,
-// each once and in this case, and refuses a body that holds any other or a null list
-// (projectrepos.readAnswer); refs.ProjectRepositories answers an empty list, never nil.
 type projectRepositories struct {
 	Project      string   `json:"project" description:"The project's key, as the path names it."`
 	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one, but a pull request of a fork's parent that Dispatch read through the fork, which adds the parent by no attribution. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
 }
 
-// projectRepositoryReaderRefusal is the route's refusal of a caller that readsProjectRepositories
-// does not admit.
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
-// getProjectRepositories answers GET /api/v2/access/projects/{key}/repositories. A caller that
-// does not resolve is answered as every route answers it
-// (writeAuthenticationError: 401 NO_IDENTITY for a request with no credential), and one that
-// resolves to anything but a listed reader 403 PROJECT_REPOSITORY_READER_REQUIRED; neither refusal
-// reads anything, and neither names the project. A listed reader is answered 404
-// PROJECT_NOT_FOUND for a key no project has, else the list, read in the snapshot that found the
-// project.
 func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -182,14 +136,6 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-// readsProjectRepositories is the route's caller rule: a verified service-account token, as
-// serviceTokenActor resolves it (a Service, no Owner and model.Credential.ServiceAccount set),
-// whose subject and issuer (model.Credential.ServiceAccountIssuer) an entry of readers names.
-// Every other caller is refused whatever service it names: a person's sign-in, a personal token,
-// the shared agent token, a session's broker token, the broker token of an account entry that
-// names no person and no project, which the covered repositories admit (provesServiceAlone) and
-// whose service is the account the entry lists, a subject readers may hold for its verified token,
-// and the token of a listed subject that another trusted issuer signed.
 func readsProjectRepositories(caller model.Actor, readers []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false
