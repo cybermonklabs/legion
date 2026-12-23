@@ -39,6 +39,9 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.judgeStep", Form: "unread", Ordinal: 1}: {Reason: "a target the call reads only inside its handler answers at-call TARGET_NOT_READABLE once the " +
 		"judge refuses nothing before it, whatever rule the judge names at-call after it", Code: "626fe5a1daec873f"},
 	{Function: "api.server.judgeStep", Form: "atCall != nil", Ordinal: 1}: {Reason: "a judge's at-call is the step's at-call RULE_AT_CALL with the rule's own code (atCallStep)", Code: "626fe5a1daec873f"},
+	{Function: "api.server.judgeSight", Form: "api.sightRowRefusal", Ordinal: 1}: {Reason: "the gate's not-found refusal of a row the caller does not see, " +
+		"or that no row holds, answers the step at-call TARGET_NOT_READABLE (layerJudgement.unreadable), as the call answers such a row before any rule " +
+		"of its route; the read's error is returned with it", Code: "50d5743f478c8cdb"},
 	{Function: "api.missingTargetUnreadable", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}: {Reason: "a read's pgx.ErrNoRows is a target the call cannot " +
 		"find, which judgeStep answers at-call TARGET_NOT_READABLE, as readStepTargets answers one", Code: "dcd3f86658102fe5"},
 	{Function: "the function literal #1 in api.server.judgeIssueWrite", Form: "documents != nil", Ordinal: 1}: {Reason: "the " +

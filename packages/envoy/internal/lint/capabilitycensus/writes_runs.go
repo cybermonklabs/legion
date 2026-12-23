@@ -242,6 +242,12 @@ var methodsRun = map[string]runEntry{
 		"its wrap functions, all pgtype's own, and calls no method of the target (pgtype.go planScan)"},
 	pgxModule + "/pgtype.ScanPlan.Scan": {runs: scanRuns, reason: "a plan of pgtype's own codecs decodes the field into the target it is handed as a row's " +
 		"scan does (scanRuns)"},
+	pgxModule + "/pgtype.NewCompositeBinaryScanner":         {reason: pgtypeCompositeReads},
+	pgxModule + "/pgtype.CompositeBinaryScanner.FieldCount": {reason: pgtypeCompositeReads},
+	pgxModule + "/pgtype.CompositeBinaryScanner.Next":       {reason: pgtypeCompositeReads},
+	pgxModule + "/pgtype.CompositeBinaryScanner.OID":        {reason: pgtypeCompositeReads},
+	pgxModule + "/pgtype.CompositeBinaryScanner.Bytes":      {reason: pgtypeCompositeReads},
+	pgxModule + "/pgtype.CompositeBinaryScanner.Err":        {reason: pgtypeCompositeReads},
 	pgxModule + "/pgconn.SafeToRetry": {runs: slices.Concat(errorsMethods, named("SafeToRetry")),
 		reason: "it matches the error it is handed with errors.As, which runs each error's As and Unwrap, and runs the match's SafeToRetry"},
 	pgxModule + "/pgconn.Timeout": {runs: errorsMethods, reason: "it matches the error it is handed with errors.Is and errors.As, which run each error's Is, As and Unwrap"},
@@ -284,6 +290,8 @@ const (
 	rowToReason         = "it reads the row it is handed through its Scan, Values, RawValues and FieldDescriptions, and pgx runs on the row's destinations what its scan runs (scanRuns, rows.go)"
 	goldmarkLinksReason = "it links the nodes it is handed into the tree through their Parent, PreviousSibling and NextSibling and the setters of those, " +
 		"first taking a node out of its old parent with that parent's RemoveChild (ensureIsolated, ast.go)"
+	pgtypeCompositeReads = "it reads the composite's binary buffer through pgio's reader, its field count and each field's OID and bytes, " +
+		"or answers what it read, and calls no method of the *Map it keeps nor of any value (composite.go)"
 	goldmarkAttributeReason = "it keeps the value it is handed among the node's attributes, calling no method of it (ast.go)"
 )
 
