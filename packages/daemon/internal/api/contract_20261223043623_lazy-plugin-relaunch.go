@@ -1,6 +1,6 @@
 package api
 
-// 20261222171432 lazy-plugin-relaunch: a new release does not restart a running agent process.
+// 20261223043623 lazy-plugin-relaunch: a new release does not restart a running agent process.
 // The daemon serves the process's calls, and sends it ordinary tasks, on the plugin contract the
 // process registered.
 //
@@ -20,7 +20,7 @@ package api
 // claims whose process has reported ready (the claim is ready, idle or in a turn). It leaves out a
 // claim in a pod update round and a claim whose launch installs no plugin (a Claude Code role in
 // a pod). No request or answer changes shape, and DaemonAPIFloor does not move.
-const lazyPluginRelaunchContract = 20261222171432
+const lazyPluginRelaunchContract = 20261223043623
 
 func init() {
 	registerEntry(contractEntry{id: lazyPluginRelaunchContract, slug: "lazy-plugin-relaunch"})

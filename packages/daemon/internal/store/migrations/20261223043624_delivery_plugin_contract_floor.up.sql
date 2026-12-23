@@ -15,6 +15,6 @@
 -- where start_obligation ? 'minPluginContract';
 -- update outbox set payload = payload - 'minPluginContract'
 -- where kind = 'supervise' and payload ? 'minPluginContract';
--- delete from schema_version where version=20261222171433;
+-- delete from schema_version where version=20261223043624;
 -- commit;
 alter table pending_task_deliveries add column plugin_contract_floor jsonb;

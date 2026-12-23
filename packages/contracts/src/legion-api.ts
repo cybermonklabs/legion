@@ -941,7 +941,7 @@ const legionHeldOutboxRow = z.object({
  * moves it later. The kinds are the daemon's three paced lanes: `launch`, a role process it is
  * about to start, including the relaunch a task raises for a claim registered below that task's
  * minimum plugin contract; `plugin-refresh`, the boot's or the sweep's relaunch of a claim that
- * holds such a task (contract 73, entry 20261222171432); and `catch-up`, the notice a start
+ * holds such a task (contract 73, entry 20261223043623); and `catch-up`, the notice a start
  * writes to an architect already running in place of a launch, whose outbox row stands held
  * while its place waits in the queue. A launch the daemon
  * holds out of the pacing because its claim's launches failed `launch_failure_limit` times within
@@ -2367,7 +2367,7 @@ const legionPaused = z.object({
  * `withoutWakesWaiting`). A reader that finds it absent has been served that stripped body and
  * learns nothing about which wakes wait; it is never a daemon older than this plugin, whom the
  * boot gate and `legion probe-image` refuse. `claimsToRefresh` is how many claims the stale-plugin
- * lane can act on because their work requires a higher contract than they registered (contract 73, entry 20261222171432).
+ * lane can act on because their work requires a higher contract than they registered (contract 73, entry 20261223043623).
  * The count can include work not yet in `wakesWaiting`. No count is added for a session just
  * because its contract differs. It is optional for the
  * same reason `wakesWaiting` is and no other: the route strips it
