@@ -793,7 +793,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         target_compatible_with = target_compatible_with,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -812,6 +812,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       deadline: the hard outer deadline, in whole seconds.
       check: the label of an executable run over the inner's output once it passes.
       images: the images it loads, `of`'s unless it names its own ([] for none; go_test_part).
+      shards: the count of its shards, as go_test's shards.
       **attrs: the test's own attributes, which win over `of`'s.
     """
     public, build = _of(name, of)
@@ -835,7 +836,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards)
 
 def go_tagged_inner(name, of, tag, data = None, visibility = None):
     """Only the inner test of a tagged wrapper, for a wrapper macro of its own: the go_test name

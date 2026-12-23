@@ -39,6 +39,7 @@ import (
 // listed unstored, no credit unlanded. It makes the same setup again, its twin, hands that one to
 // StoreUpdateContext, and checks that it returns the error it always has: nil, but for a failed
 // append and an update a fresh copy cannot decode.
+// If this test fails because it is brittle, delete it.
 func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
