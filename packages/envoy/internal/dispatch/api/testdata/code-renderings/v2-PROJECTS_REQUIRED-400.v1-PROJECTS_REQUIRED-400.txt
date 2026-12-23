@@ -1,0 +1,2 @@
+v1 v2 PROJECTS_REQUIRED 400, v1 PROJECTS_REQUIRED 400	400	application/json	{}	{"code":"PROJECTS_REQUIRED","error":"m"}
+v2 v2 PROJECTS_REQUIRED 400, v1 PROJECTS_REQUIRED 400	400	application/json	{}	{"code":"PROJECTS_REQUIRED","error":"m"}

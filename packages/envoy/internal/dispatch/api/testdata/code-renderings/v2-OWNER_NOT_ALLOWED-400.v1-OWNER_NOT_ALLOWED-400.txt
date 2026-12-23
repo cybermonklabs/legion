@@ -1,0 +1,2 @@
+v1 v2 OWNER_NOT_ALLOWED 400, v1 OWNER_NOT_ALLOWED 400	400	application/json	{}	{"code":"OWNER_NOT_ALLOWED","error":"m"}
+v2 v2 OWNER_NOT_ALLOWED 400, v1 OWNER_NOT_ALLOWED 400	400	application/json	{}	{"code":"OWNER_NOT_ALLOWED","error":"m"}

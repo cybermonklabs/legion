@@ -1,0 +1,2 @@
+v1 v2 MEMBER_OWNS 409, v1 MEMBER_OWNS 409	409	application/json	{}	{"code":"MEMBER_OWNS","error":"m"}
+v2 v2 MEMBER_OWNS 409, v1 MEMBER_OWNS 409	409	application/json	{}	{"code":"MEMBER_OWNS","error":"m"}
