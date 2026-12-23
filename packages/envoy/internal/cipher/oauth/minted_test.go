@@ -1,6 +1,3 @@
-// minted_test.go drives the token a broker pod mints for a grant of a capability the broker mints
-// and holds (requests.MintedKind): what introspection answers of it, and that it is no subject
-// token for another exchange. The fixture is exchange_test.go's.
 package oauth_test
 
 import (

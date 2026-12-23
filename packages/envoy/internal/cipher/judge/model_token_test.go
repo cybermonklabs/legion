@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/judge/model_token_test.go
-// The bearer the judge presents to its model, as NewModel wires it from a
-// ciphertoken.GoogleAccount: the metadata server's identity token with no account named, the token
-// generateIdToken mints with one, and no verdict but an error, with no call to the model, when
-// that mint is refused. The metadata server and IAM Service Account Credentials are
-// ciphertokentest's stands-in, and the model is this package's own.
 package judge
 
 import (

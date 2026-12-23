@@ -1,15 +1,3 @@
-// Package wake is the broker's one best-effort side channel: a POST to Envoy's
-// notifications.agent.<sessionID> subject via /v1/messages/send so a session already watching
-// for wake events knows a secret decision landed. /v1/messages/publish rejects any
-// notifications.agent.* topic outright (cmd/listener/api.go's publishHandler:
-// "cannot publish to agent topics; use /v1/messages/send for direct agent messages"), so this
-// targets the session directly with target_session instead of publishing to that topic. The
-// body is the listener's own (listenerwire.SendRequest). The envelope's source is "envoy" — the
-// platform's own enum (contracts.Envelope.Validate) has no "agent-secrets" entry, and the broker
-// is a backend service speaking on the platform's behalf here, not an agent session, so "agent"
-// would misrepresent it. Notify never reports failure to its caller and never blocks the
-// decision it announces on Envoy being reachable — the client's own status poll is always the
-// authority, this is only a nudge to check sooner.
 package wake
 
 import (

@@ -1,6 +1,3 @@
-// machine_logins_test.go drives GET /v1/launcher-credentials and POST
-// /v1/launcher-credentials/{id}/revoke-by-approver, the machine-login routes Dispatch's page relays
-// to, on the same real broker api_test.go mounts.
 package api_test
 
 import (

@@ -1,6 +1,3 @@
-// Package gcp is the secret store over Google Cloud Secret Manager, with the agent-secrets key in
-// Cloud KMS: Store, the broker's reads, and Backend, its registry entry. Its fake Secret Manager
-// is gcptest.FakeSecretManager.
 package gcp
 
 import (

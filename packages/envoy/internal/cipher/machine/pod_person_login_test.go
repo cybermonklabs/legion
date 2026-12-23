@@ -1,8 +1,3 @@
-// pod_person_login_test.go drives VerifyServiceToken and TokenLogin for a person's pod of a role
-// namespace (podperson), with no setting naming its account: the cluster says whose pod it is, by
-// its owner label, and the roster of its namespace says whether that person may act. Such a pod
-// logs in under the one login service podperson.LoginService, with its owner as the credential's
-// operator.
 package machine
 
 import (

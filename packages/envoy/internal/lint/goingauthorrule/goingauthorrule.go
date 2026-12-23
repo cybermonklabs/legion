@@ -1,14 +1,3 @@
-// Package goingauthorrule keeps the going routes and caller gate from copying the store's author
-// rule.
-//
-// Whether a credential proves an author is decided by graphstore.ProvesAuthor, which lives beside
-// the store that records an author, and whether a run's record names a credential by
-// graphstore.NamesCredential. A copy of either in the going routes or the caller gate drifts from
-// it unnoticed: the routes would then answer a run to a credential the store's rule says names
-// nobody, or refuse one it says names its author.
-//
-// A call is read as it is written: a call of a selector whose left side is the name graphstore,
-// anywhere in the file. A call named in a comment is no call. The rule is judged in api's own pass.
 package goingauthorrule
 
 import (
@@ -23,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports a copy of the author rule in api's going routes, a call there of the author
-// rule their caller rule asks, and a test of graphstore's that the going routes or the caller
-// rules call other than once.
 var Analyzer = &analysis.Analyzer{
 	Name: "goingauthorrule",
 	Doc:  "reports a func goingActorNamesSomebody in internal/dispatch/api/going_routes.go, each call there of graphstore.ProvesAuthor, which the caller rule callerAuthor asks, a count other than one of its calls of graphstore.NamesCredential (goingRunIsTheCallers), and a count other than one of route_callers.go's calls of graphstore.ProvesAuthor (callerKind.facts)",

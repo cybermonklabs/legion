@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/stands.go
-// The six stand-ins a Service answers as: Google's token endpoint, Microsoft's authority, an
-// AWS service that checks the signature it was sent, the WebSocket upgrade a bound host answers,
-// and two the broker's model judge reads — Dispatch's two issue reads, and the Compute Engine
-// metadata server a machine reads its own identity token from. The model endpoint the judge
-// calls is in model.go, and GitHub's App endpoints are in github.go, beside this file. Each is a
-// value holding what it answers and what it was asked, and each installs its Answer on a Service
-// (Service.AnswerWith), so one of them may play a host of its own in the command and the same
-// one may play the bound host of a row that already has a service.
 package proxyrulestest
 
 import (
