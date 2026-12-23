@@ -169,6 +169,35 @@ func TestACommittedVersionReleasesThePreviousLatestReread(t *testing.T) {
 	}
 }
 
+// A settlement commits its version outside Ledger.Commit (commitSettlement), and that version
+// releases the previous latest version's re-read rendering as every committed version does, so
+// the settled room holds no second rendering of its document.
+func TestASettledVersionReleasesThePreviousLatestReread(t *testing.T) {
+	t.Parallel()
+	service, artifactID := editCostCreatedRoom(t, "Alpha paragraph holds words.\n\nBravo paragraph holds more.\n")
+	holdRoomsResident(t, service)
+	// No renderer version stamps version 1, so the settlement's compare renders it again and
+	// keeps what it made in the room's cache (holdsVersionRendering).
+	if _, err := service.store.Pool.Exec(context.Background(), `update artifact_versions set renderer_version = null where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("unstamp version 1: %v", err)
+	}
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	editAsPeer(t, service, artifactID, replaceRun("Alpha paragraph holds", "Alpha paragraph now holds"))
+	settleCurrentGeneration(t, service, artifactID)
+	if number := latestVersionNumber(t, service, artifactID); number != 2 {
+		t.Fatalf("the settlement left version %d, want version 2", number)
+	}
+	cache := service.rereadRoom(artifactID)
+	if cache == nil {
+		t.Fatal("the document's room is not resident after its settlement")
+	}
+	if entry := cache.entry(1); entry != nil {
+		t.Fatal("the room keeps version 1's re-read rendering after its settlement committed version 2")
+	}
+}
+
 // A text-only read borrows the room's current markdown without retaining the block projection
 // that only a blocks read needs. A later blocks read still installs that projection normally.
 func TestATextReadKeepsNoResidentBlockProjection(t *testing.T) {

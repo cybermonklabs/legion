@@ -598,8 +598,9 @@ func (l *Ledger) rereadService() *Service {
 
 // joinRereads advances the room's latest-version cache past every version this transaction made
 // durable, then gives it each re-read entry made for a queued version (rereadCache.keep). It runs
-// in the commit's after-commit step, beside the publish: a rollback neither invalidates the old
-// latest version nor adds an entry for a version whose number another write may reuse.
+// in the commit's after-commit step, beside the publish, and after a settlement's own commit
+// (commitSettlement): a rollback neither invalidates the old latest version nor adds an entry for
+// a version whose number another write may reuse.
 func (l *Ledger) joinRereads() {
 	for artifactID, version := range l.latest {
 		if cache := l.rereadService().rereadRoom(artifactID); cache != nil {

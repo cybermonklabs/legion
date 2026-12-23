@@ -2380,7 +2380,8 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // takes it the instant the commit drops it, and must find the cursor at the head. advanced
 // reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
 // tell then whether it holds what its cursor says (Ledger.fail). Once the commit has released the
-// room's state, the last version it appended is noted to the compaction queue
+// room's state, the room's re-read cache takes the versions the settlement wrote
+// (Ledger.joinRereads), and the last version it appended is noted to the compaction queue
 // (noteStoredUpdates).
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
@@ -2398,6 +2399,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
+	ledger.joinRereads()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
