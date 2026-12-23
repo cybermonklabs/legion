@@ -1,5 +1,3 @@
-//go:build natslive
-
 package testnats_test
 
 import (
@@ -12,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A stream restored from a snapshot ($JS.API.STREAM.RESTORE) keeps the duplicate window of the
-// messages it holds: the server rebuilds it from them, so a second store of a held message's
-// Nats-Msg-Id is refused as a duplicate at the held message's sequence, while a new id stores.
-// The delivery-promise model's rebuildStep rests on this (tests/models/delivery-promise), on three
-// replicas of the module's nats-server, the version the clustered hub runs.
 func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
