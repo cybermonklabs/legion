@@ -458,8 +458,11 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 			if err := json.Unmarshal(copy.Data, &own); err != nil {
 				t.Fatalf("%s: read the copy on %s: %v", publish.Path, copy.Subject, err)
 			}
-			if want := "dispatch-" + own.SourceEventID + ":" + copy.Subject; msgID != want {
-				t.Errorf("%s: the copy on %s is event %s, and the second send publishes it under Nats-Msg-Id %s, not its own %s", publish.Path, copy.Subject, own.SourceEventID, msgID, want)
+			// The topic send's Nats-Msg-Id is its row's form, which a reader without the row
+			// cannot derive; the second send replays the id the stream holds, and the envelope's
+			// own identity stays the event's whatever the form.
+			if want := "dispatch-" + own.SourceEventID; own.EventID != want || own.DedupeKey != want {
+				t.Errorf("%s: the copy on %s is event %s named %q with dedupe key %q, want %s for both", publish.Path, copy.Subject, own.SourceEventID, own.EventID, own.DedupeKey, want)
 			}
 			ack, err := s.JS.PublishMsg(&natsgo.Msg{Subject: copy.Subject, Data: copy.Data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{msgID}}})
 			if err != nil {

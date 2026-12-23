@@ -83,6 +83,10 @@ type takenKeepsWindow struct {
 
 func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID) }
+	// A topic send under its row's new form is a stored publish too, and no keep.
+	if !strings.HasPrefix(subject, bus.KeptRoleSubjectPrefix) {
+		return publish()
+	}
 	nth := int(w.publisher.keeps.Add(1))
 	if nth > len(w.publisher.takers) {
 		return publish()

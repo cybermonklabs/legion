@@ -245,8 +245,8 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
-	if written := eventUpdates(t, database) - before; written != 3 {
-		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
+	if written := eventUpdates(t, database) - before; written != 6 {
+		t.Fatalf("the batch updated events %d times for its 3 events, want two writes each, the form's and the record's; the outbox logged:\n%s", written, logged.String())
 	}
 	reached := []string{contracts.LegacyDispatchIssueSubject("T-2", denied.Type), contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)

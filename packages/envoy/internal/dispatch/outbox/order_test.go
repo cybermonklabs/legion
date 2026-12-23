@@ -54,13 +54,13 @@ func holdRow(t *testing.T, database *store.Store, holder uuid.UUID) {
 }
 
 // writePublisherHold writes the publisher hold's row naming holder, lapsing an hour from now on the
-// database's clock, as duty's takeHold writes it, and answers the write's error: a test makes its
-// own outbox the holder with it (holdRow), and another process the holder - a takeover - with a
-// fresh holder.
+// database's clock, as this build's take writes it - the row names the build (build_holder =
+// holder) - and answers the write's error: a test makes its own outbox the holder with it
+// (holdRow), and another process of this build the holder - a takeover - with a fresh holder.
 func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.UUID) error {
 	_, err := database.Pool.Exec(ctx, `
-		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + interval '1 hour')
-		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
+		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now() + interval '1 hour', $2)
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at, build_holder = excluded.build_holder
 	`, publisherHold, holder)
 	return err
 }
@@ -1305,9 +1305,10 @@ func eventUpdates(t *testing.T, database *store.Store) int64 {
 	return count
 }
 
-// An event is written once, when its batch records it: reading the batch writes nothing, so however
-// many destinations it has, a published event costs its row exactly one update. Each event goes to
-// both of T-1's issue subjects first, then to its routes.
+// An event is written twice, when its batch records the form of its first topic send before the
+// window opens and when the batch records what its sends came to: reading the batch writes
+// nothing, so however many destinations it has, a published event costs its row exactly two
+// updates. Each event goes to both of T-1's issue subjects first, then to its routes.
 func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1369,9 +1370,9 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
 				}
 			}
-			if written := eventUpdates(t, database) - before; written != published {
-				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
-					published, tc.destinations, written, published)
+			if written := eventUpdates(t, database) - before; written != 2*published {
+				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: the form's write and the record's per event",
+					published, tc.destinations, written, 2*published)
 			}
 		})
 	}
@@ -1849,7 +1850,11 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher}))
-	// Another process holds the hold now.
+	// The rows' forms are recorded under the outbox's own hold first, so the scan's forms' write
+	// has nothing left to record and the scan reaches its record. Another process holds the hold
+	// now.
+	holdRow(t, database, outbox.instance)
+	recordFormsAs(t, outbox.deps, outbox.instance, database, done, failing, behind)
 	holdRow(t, database, uuid.New())
 
 	end := outbox.scan(ctx, unfenced{})

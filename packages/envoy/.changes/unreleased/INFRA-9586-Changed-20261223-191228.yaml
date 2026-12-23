@@ -15,6 +15,17 @@ body: |-
   `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 9, and the session listener's
   retention durable takes that generation's name, `keep-to-max-age-g9`, so a start deletes the
   one before.
+
+  Each topic send of an outbox event, and the stand-in of a refused one, goes under a
+  `Nats-Msg-Id` whose form is recorded on the event's row at its first topic send. Rows appended
+  after the fleet runs this build alone go under a private id, a SHA-256 of a random value stored
+  on the row and the subject, which no envelope, header or API read of events carries; every
+  other row keeps the id the bus derives. No step a person runs changes the form: a take-over of
+  the publisher hold from an earlier build restores the derived form on every unpublished row
+  before it sends, and a rollback sends again, under the derived form, a row the newer build sent
+  under the private id and had not marked published. The outbox now gives the publisher hold up
+  by letting it lapse, which keeps the row, rather than deleting it. The read-only database login
+  must not read `events.message_id_value`.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

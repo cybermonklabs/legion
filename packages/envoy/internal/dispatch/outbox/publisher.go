@@ -52,11 +52,14 @@ const (
 	// keeps or forwards the role's copy with whatever settled by then.
 	mentionPendingDelay = 2 * time.Second
 	// recordTimeout bounds the write of a batch's or a fallback pass's outcome (recordBatch,
-	// recordFallbackCopies), which a stopping process still makes after its context has ended: one
-	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
+	// recordFallbackCopies) and of a batch's forms (recordChainForms), which a stopping process
+	// still makes after its context has ended: one statement, or the forms' one transaction, and
+	// before a batch's record the read of the roles its mention receipts' sessions claimed
 	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
-	// takes longer is left undone, and the batch, or the row, is read again.
-	recordTimeout = 5 * time.Second
+	// takes longer is left undone, and the batch, or the row, is read again. It is half the outbox
+	// pool's bound on a transaction left idle (store.OutboxIdleTransactionTimeout), so that bound
+	// ends a forms' transaction only where its client vanished, never one this bound still waits on.
+	recordTimeout = store.OutboxIdleTransactionTimeout / 2
 	// claimTimeout bounds the fallback pass's claim (claimFallbackCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
 	// claim it took. It is one statement too, so it is given the bound its pass's write is given.
@@ -73,7 +76,7 @@ type Publisher interface {
 	WindowUntil(deadline func() time.Time) bus.Sender
 	// Connected reports whether the client has a live connection now. A standby takes the
 	// publisher hold only while it does, and a holder whose client has not for natsLossGrace
-	// releases the hold.
+	// gives the hold up (it lapses).
 	Connected() bool
 	// ConnectionChanged returns a channel closed at the client's next connection event
 	// (bus.Client.ConnectionChanged).
@@ -202,6 +205,12 @@ type Deps struct {
 	// takeover of the hold while a transaction holds that lock, which no test could time
 	// otherwise; it is unexported, and nil in cmd/dispatch.
 	holdLocked func()
+	// afterFormsWrite, when set, runs in publishBatch once recordForms has committed the forms of
+	// the batch's first topic sends and before the window's first send, and beforeFormsCommit in
+	// recordForms between its update and its commit. A test commits a cutoff, or takes the hold
+	// over, at a moment no other seam reaches; both are unexported, and nil in cmd/dispatch.
+	afterFormsWrite   func()
+	beforeFormsCommit func()
 	// lanes is what the batches of one scan share: the owners they hold in flight, the outbox
 	// pool's one statement at a time, and the wake a released owner gives the scan (Outbox.scan).
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
@@ -363,6 +372,10 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // readBatch's, a row that failed to scan and ended the read: the batch then defers no event past
 // an owner's window (deferPastWindow) and is reported blocked.
 //
+// Before the window opens, the batch records the forms of the rows it makes a topic send of
+// (recordChainForms), so no topic send goes with its row's form unset: a batch whose forms' write
+// finds the hold another's sends nothing and is fenced, as one whose record does.
+//
 // An owner is settled, recorded and released as soon as the last chain of its own has finished
 // (sendChains), so its next events and the owners this batch left behind are read while the rest
 // of the batch is still sending: a chain waiting for a role forward's acknowledgement then holds
@@ -421,7 +434,18 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		return batchResult{}, err
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
-	chains := planChains(events)
+	chains, mine, err := recordChainForms(ctx, deps, holder, events, planChains(events))
+	if err != nil {
+		return batchResult{}, err
+	}
+	if !mine {
+		slog.Error("dispatch outbox: the publisher hold is no longer this process's, so the batch sends nothing", "holder", holder)
+		result.fenced = true
+		return result, nil
+	}
+	if deps.afterFormsWrite != nil {
+		deps.afterFormsWrite()
+	}
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
@@ -542,10 +566,19 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			deps.lanes.releaseEarly(owner)
 		}
 	}
-	// An owner with no chain has no send to wait for, so it settles before the window opens.
+	// An owner with no chain has no send to wait for, so it settles before the window opens, save
+	// one whose forms another process recorded meanwhile: it is settled at the batch's end, which
+	// it blocks, so the scan stops and the next one reads the recorded forms.
 	sending := map[string]struct{}{}
 	for _, c := range chains {
 		sending[c.owner] = struct{}{}
+	}
+	formsUnrecorded := false
+	for _, event := range events {
+		if event.formsUnrecorded {
+			sending[event.owner] = struct{}{}
+			formsUnrecorded = true
+		}
 	}
 	for _, owner := range owners {
 		if _, ok := sending[owner]; !ok {
@@ -636,7 +669,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		lostHold = true
 	}
 	result.fenced = result.fenced || lostHold
-	result.blocked = stopped || done.released || releasedEarly
+	result.blocked = stopped || done.released || releasedEarly || formsUnrecorded
 	if recordErr != nil {
 		result.blocked = true
 		return result, recordErr
@@ -833,11 +866,17 @@ type refusedDestination struct {
 // with no attempt counted and nothing logged as a failure.
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
-// would without the mention.
+// would without the mention. An event of an owner whose forms another process recorded meanwhile
+// (batchEvent.formsUnrecorded) made no send, and is blocked with no delay, so the holder's retry
+// timer (nextRetry) has it read again at once, with its recorded form.
 func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
 		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
+	}
+	if event.formsUnrecorded {
+		result.state, result.delay = blocked, new(time.Duration(0))
+		return result
 	}
 	for subject := range event.directRefusals {
 		if event.refused[subject] != invalidDirectSubject {

@@ -251,6 +251,16 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts bu
 	return s.Sender.Request(subject, item, opts)
 }
 
+// PublishStoredAsync counts a topic send the outbox makes under its row's new-form id as
+// PublishAsync counts the rest; a kept copy goes uncounted.
+func (s countingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	if destinationKey(subject) == ownerTopicKey {
+		item.Topic = subject
+		s.counter.add(item)
+	}
+	return s.Sender.PublishStoredAsync(subject, item, msgID)
+}
+
 // A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // passed on as such, since the outbox reads that stop at once.
@@ -648,7 +658,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}
 		requireExclusive()
 	}
-	if got := len(firstSQL.matching("update duty_holds set expires_at")); got != 10 {
+	if got := len(firstSQL.matching("update duty_holds set expires_at = now() + make_interval")); got != 10 {
 		t.Fatalf("the holder sent %d renewals, want 10", got)
 	}
 }
@@ -1088,7 +1098,9 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 		})
 	}
 	publisher := &fenceAfterFirstSend{}
-	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, uuid.New())
+	holder := uuid.New()
+	holdRow(t, database, holder)
+	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, holder)
 	if err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -1215,25 +1227,30 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	t.Cleanup(func() { bustest.Close(t, client) })
 	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: client})
 	outbox.holdClock = renewals
+	// The outbox's own row names this build, so its take reverts nothing, and its event's form is
+	// recorded under its own hold before the hold goes to the other process: the pass then reaches
+	// its record rather than ending at the forms' fence.
+	holdRow(t, database, outbox.instance)
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	deadline := hold.Deadline()
-	other := uuid.New()
-	holdRow(t, database, other)
-	appendEvent(t, database, broker, model.Event{
+	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"},
 	})
+	recordFormsAs(t, outbox.deps, outbox.instance, database, event)
+	other := uuid.New()
+	holdRow(t, database, other)
 
 	began := renewals.Now()
 	if end := outbox.publish(ctx, hold); end != holdLost {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 	returned := renewals.Now()
-	if got := len(tracer.matching("update duty_holds set expires_at")); got != 0 {
+	if got := len(tracer.matching("update duty_holds set expires_at = now() + make_interval")); got != 0 {
 		t.Fatalf("%d renewals ran before the record found the hold another's, want none", got)
 	}
 	select {
@@ -1293,11 +1310,12 @@ func (c steppingClock) Now() time.Time {
 	return c.Fake.Now()
 }
 
-// heldRelease is a pgx tracer that holds the hold's release statement until the test lets it go,
-// so a row can read the log while the release is still running. Every other statement passes.
-// A row defers let: without it a t.Fatalf in the middle would leave the statement blocked, and
-// the pool's own close - a cleanup, which runs after every defer - would wait on it until the
-// package's timeout instead of the row failing.
+// heldRelease is a pgx tracer that holds the hold's lapse statement, which gives the hold up, until
+// the test lets it go, so a row can read the log while the lapse is still running. Every other
+// statement passes: the renewal, which a row needs to run, holds no "with lapsed as". A row defers
+// let: without it a t.Fatalf in the middle would leave the statement blocked, and the pool's own
+// close - a cleanup, which runs after every defer - would wait on it until the package's timeout
+// instead of the row failing.
 type heldRelease struct {
 	started   chan struct{}
 	goAhead   chan struct{}
@@ -1309,11 +1327,11 @@ func newHeldRelease() *heldRelease {
 	return &heldRelease{started: make(chan struct{}), goAhead: make(chan struct{})}
 }
 
-// let lets the release run, whether or not it has reached the tracer yet.
+// let lets the lapse run, whether or not it has reached the tracer yet.
 func (h *heldRelease) let() { h.onceGo.Do(func() { close(h.goAhead) }) }
 
 func (h *heldRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "delete from duty_holds") {
+	if strings.Contains(data.SQL, "with lapsed as") {
 		h.onceStart.Do(func() { close(h.started) })
 		<-h.goAhead
 	}
@@ -1372,8 +1390,8 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 
 // A holder whose row is taken from under it loses the hold at once: the deadline is pulled back
 // to that moment, and the line that ends the turn says so. The line is written before the
-// release, which is a database round trip the job this came from took a second over, so it is
-// already in the log while the release's own statement is still running, and its stopped
+// lapse, which is a database round trip the job this came from took a second over, so it is
+// already in the log while the lapse's own statement is still running, and its stopped
 // attribute names the moment the process stopped publishing rather than the moment it was
 // written.
 //
@@ -1390,6 +1408,8 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	fake := clocktest.New(time.Time{})
 	outbox.holdClock = fake
 	firstTick := fake.Now().Add(publisherHoldOptions.Renew)
+	// The outbox's own row names this build, so its take reverts nothing before the row goes.
+	holdRow(t, database, outbox.instance)
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
@@ -1405,12 +1425,12 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	crossDeadline(fake, firstTick, func() { requireHoldLive(t, hold, "before its first renewal") })
 	testwait.Receive(t, "the hold lost at its first renewal after its row went", hold.Lost())
 
-	testwait.Receive(t, "the holder running the release", held.started)
+	testwait.Receive(t, "the holder running the lapse", held.started)
 	if _, ok := timeIn(t, recorder, "lost the publisher hold", "stopped"); !ok {
-		t.Fatalf("the holder's release is running and it has not logged that it lost the hold yet; it logged %q", loggedMessages(recorder))
+		t.Fatalf("the holder's lapse is running and it has not logged that it lost the hold yet; it logged %q", loggedMessages(recorder))
 	}
 	held.let()
-	if end := testwait.Receive(t, "publish to end once the release was let go", ended); end != holdLost {
+	if end := testwait.Receive(t, "publish to end once the lapse was let go", ended); end != holdLost {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 

@@ -184,13 +184,15 @@ building or testing. Each figure is one run.
 real Postgres and JetStream, the stream set to allow fast batches, the outbox's client through a TCP
 proxy that adds a 10 ms round trip on the wall clock. One transaction commits N events of one issue,
 each bound for the issue's two subjects alone, so N events are 2N sends of one lane. T(N) runs from
-the commit's return to the arrival of the last answer covering the last event.
+the commit's return to the arrival of the last answer covering the last event. Each pass records its
+rows' message id forms in one transaction before its first send (`recordChainForms`), so that write
+is inside T(N).
 
 | Tree | T(1) | T(50) | T(200) | T(200) − T(50) | Batches |
 |---|---|---|---|---|---|
 | Before the lane window (`3c2f8889` with the test) | 34.7 ms | 1,197.8 ms | 4,783.1 ms | 3,585.3 ms | none |
-| The lane window, window 200 | 32.4 ms | 52.5 ms | 195.2 ms | 142.6 ms | 50: one of 100 sends; 200: two of 200, each covered |
-| The lane window, window 1 | 30.9 ms | 1,193.2 ms | 4,758.8 ms | 3,565.6 ms | none |
+| The lane window, window 200 | 39.9 ms | 60.4 ms | 138.7 ms | 78.3 ms | 50: one of 100 sends; 200: two of 200, each covered |
+| The lane window, window 1 | 34.9 ms | 1,188.0 ms | 4,770.9 ms | 3,582.9 ms | none |
 
 The test asserts T(200) at most 1 s and T(200) − T(50) under 750 ms, half of 150 round trips; with a
 window of 1 it fails both, as the tree before the change does: 400 sends cost a round trip each.

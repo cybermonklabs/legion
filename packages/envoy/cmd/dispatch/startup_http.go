@@ -10,12 +10,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -113,11 +116,22 @@ func (state *startupState) prepareServer() {
 	if natsClient != nil {
 		announcements = natsClient
 	}
+	cutRanks := api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit)
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:                    startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed:                   api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
+		Lists: startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
+		// Both writes are the agreement's, so they commit in the announcing transaction together.
+		Agreed: func(ctx context.Context, tx pgx.Tx) (func(), error) {
+			committed, err := cutRanks(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			if err := outbox.RecordMessageIDCutoff(ctx, tx); err != nil {
+				return nil, err
+			}
+			return committed, nil
+		},
 		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
 	})
 

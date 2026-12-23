@@ -463,9 +463,15 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The id the window's forms' write will record: no moment falls between that write and
+		// the window's first send.
+		forms, err := predictForms(t.Context(), scene.database.Pool, []int64{written[0].ID})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, subject := range laneSubjects() {
 			item.Topic = subject
-			if err := testwait.Receive(t, "the first event published first under its stored id", scene.client.WindowUntil(nil).PublishStoredAsync(subject, item, bus.StoredMsgID(item))); err != nil {
+			if err := testwait.Receive(t, "the first event published first under its stored id", scene.client.WindowUntil(nil).PublishStoredAsync(subject, item, topicSendID(forms[written[0].ID], item))); err != nil {
 				t.Fatal(err)
 			}
 		}

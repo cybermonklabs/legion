@@ -99,9 +99,16 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts bu
 	return w.Sender.Request(subject, item, opts)
 }
 
+// PublishStoredAsync hands a topic send the outbox makes under its row's new-form id to the
+// wrapped fake's PublishAsync, which records it as it records every other topic send: these fakes
+// keep no Nats-Msg-Id, and the tests on a real stream read the id.
 func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", bus.ErrWindowDeadline))
+	}
+	if destinationKey(subject) == ownerTopicKey {
+		item.Topic = subject
+		return w.Sender.PublishAsync(item)
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
