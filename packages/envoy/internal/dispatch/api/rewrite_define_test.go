@@ -3320,3 +3320,44 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 		t.Errorf("a page past the last = %+v, want no item, total 3, limit %d and offset 5", past, defaultListLimit)
 	}
 }
+
+func TestAnAnswerAfterAnAgentsEditIsStillRefused(t *testing.T) {
+	t.Parallel()
+	agentEdits := func(t *testing.T, rig *rewriteRig, id string) {
+		t.Helper()
+		if edit := agentRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+id, map[string]any{
+			"question": "Ship the reviewer?\nThe node is the test runner.", "actor": map[string]any{"kind": "session", "id": askWriter},
+		}, "agent-token"); edit.Code != http.StatusOK {
+			t.Fatalf("the agent's edit: %d %s", edit.Code, edit.Body.String())
+		}
+	}
+	t.Run("with no refine", func(t *testing.T) {
+		t.Parallel()
+		rig := newRewriteRig(t, []string{"steer"})
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		rig.waitRewrite(id, model.RewriteRewritten)
+		read := rig.editedAt(id)
+		agentEdits(t, rig, id)
+		if answer := rig.answerAs(id, read); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
+			t.Fatalf("an answer to the rewrite after the agent's edit: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
+		}
+	})
+	t.Run("after a refine", func(t *testing.T) {
+		t.Parallel()
+		rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		rig.waitRewrite(id, model.RewriteRewritten)
+		read := rig.editedAt(id)
+		rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
+		pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
+		refined := rig.editedAt(id)
+		agentEdits(t, rig, id)
+		for name, revision := range map[string]*string{"the rewrite": read, "the refine": refined} {
+			if answer := rig.answerAs(id, revision); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
+				t.Fatalf("an answer to %s after the agent's edit: %d %s, want 409 ASK_EDITED", name, answer.Code, answer.Body.String())
+			}
+		}
+	})
+}

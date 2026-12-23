@@ -862,3 +862,15 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 		}
 	})
 }
+
+func TestTheGrantsListAnswersFeatureOffWithNoBroker(t *testing.T) {
+	t.Parallel()
+	handler := newCredentialTestHandler(t, "")
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants", map[string]any{}, "alice")
+	answer := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, response)
+	if response.Code != http.StatusNotFound || answer.Code != "FEATURE_OFF" {
+		t.Fatalf("GET /api/v1/credential-grants with no broker: status=%d body=%s, want 404 FEATURE_OFF", response.Code, response.Body.String())
+	}
+}

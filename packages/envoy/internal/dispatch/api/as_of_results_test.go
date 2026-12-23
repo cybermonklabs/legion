@@ -147,6 +147,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		return response
 	}
 	before := countStoredRows(t, database)
+	beforeRows := storedRowContents(t, database)
 	github.shut.Store(true)
 	asked := github.asked.Load()
 
@@ -195,6 +196,9 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 				}
 			}
 		}
+	}
+	if rows := storedRowContents(t, database); rows != beforeRows {
+		t.Errorf("the read at the cut changed the stored rows of pull_request_heads, branch_commits or events:\nbefore:\n%s\nafter:\n%s", beforeRows, rows)
 	}
 	if stored := countStoredRows(t, database); stored != before {
 		t.Errorf("the read at the cut moved the stored rows from %+v to %+v, want none moved", before, stored)
@@ -540,4 +544,16 @@ func settledResultsCut(t *testing.T, database *store.Store, served *server) asof
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	return cut
+}
+
+func storedRowContents(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var contents string
+	if err := database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n--\n',
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from pull_request_heads r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from branch_commits r),
+		(select coalesce(string_agg(r::text, E'\n' order by r::text), '') from events r))`).Scan(&contents); err != nil {
+		t.Fatalf("read the stored rows: %v", err)
+	}
+	return contents
 }

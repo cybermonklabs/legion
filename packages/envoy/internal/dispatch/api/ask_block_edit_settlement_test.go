@@ -1012,3 +1012,22 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 			stored.Options, indexed)
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+func TestRepeatingABlockAskEditSucceeds(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockAskHandler(t)
+	_, askID := seedBlockAsk(t, handler, "Block ask repeat", "decision", transportAsk, "Which transport?")
+
+	for round := range 2 {
+		edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+			"question": "Which transport ships first?", "actor": sessionActor(),
+		})
+		if edited.Code != http.StatusOK {
+			t.Fatalf("round %d edit: status=%d body=%s", round, edited.Code, edited.Body.String())
+		}
+	}
+	if ask := readBlockAsk(t, handler, askID); ask.Question != "Which transport ships first?" {
+		t.Fatalf("question after two identical edits = %q", ask.Question)
+	}
+}
