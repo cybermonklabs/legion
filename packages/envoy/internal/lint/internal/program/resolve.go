@@ -190,10 +190,20 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	p.link()
-	p.storeResults()
-	// fill reads a constructor's arguments as link set them, so link again once the variables an
-	// argument names hold the call results stored in them.
-	p.link()
+	// A store's call can run through, or be handed, a variable another store fills, which holds
+	// that store's results only once link has run after it, so the stores are read and linked again
+	// until no stored set grows. A pass that grows adds a function of the program to the set of a
+	// store, so more passes than the stores times the functions mean a set that never stops growing.
+	stores := 0
+	for _, pkg := range packages {
+		stores += len(pkg.Stores)
+	}
+	for passes := 0; p.storeResults(); passes++ {
+		if passes > stores*len(p.Functions) {
+			panic(fmt.Sprintf("program: the stored sets still grow after %d passes, more than %d stores of %d functions can", passes, stores, len(p.Functions)))
+		}
+		p.link()
+	}
 	p.fill()
 	p.link()
 	return p
@@ -220,18 +230,26 @@ func (p *Program) link() {
 	}
 }
 
-func (p *Program) storeResults() {
+// storeResults adds to each store's set what each call stored in it returns, and is whether a set
+// grew.
+func (p *Program) storeResults() bool {
+	grew := false
 	for _, pkg := range p.Packages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
 			for _, ref := range store.Calls {
 				if site := p.site(pkg, ref); site != nil {
+					held := len(p.stored[key])
 					p.stored[key] = appendNew(p.stored[key], p.Returned(site)...)
-					site.Into = append(site.Into, key)
+					grew = grew || len(p.stored[key]) > held
+					if !slices.Contains(site.Into, key) {
+						site.Into = append(site.Into, key)
+					}
 				}
 			}
 		}
 	}
+	return grew
 }
 
 func (p *Program) fill() {
@@ -296,23 +314,36 @@ func (p *Program) site(pkg *Package, ref CallRef) *CallSite {
 }
 
 // Returned is each function a call returns: each function a return of a body the call runs gives
-// as a value, and what a call a return gives returns in turn, three calls deep.
+// as a value, what the call hands a parameter such a return gives (Argument), and what a call a
+// return gives returns in turn, three calls deep.
 func (p *Program) Returned(site *CallSite) []*Func {
-	return p.returnedFrom(slices.Collect(site.Runs()), 3)
+	return p.returnedFrom(site, 3, true)
 }
 
-func (p *Program) returnedFrom(bodies []*Func, depth int) []*Func {
+// ReturnedOwn is Returned without what the call hands a parameter: what the bodies it runs give of
+// their own. A variable holds every function written into it on any path, so a reader that takes
+// each function handed through a variable apart reads this, not what a parameter brings back.
+func (p *Program) ReturnedOwn(site *CallSite) []*Func {
+	return p.returnedFrom(site, 3, false)
+}
+
+func (p *Program) returnedFrom(site *CallSite, depth int, params bool) []*Func {
 	var returned []*Func
-	for _, body := range bodies {
+	for body := range site.Runs() {
 		for _, value := range body.Function.Returns {
 			returned = appendNew(returned, p.resolve(body.Package, value)...)
 		}
 		if depth == 0 {
 			continue
 		}
+		if params {
+			for _, param := range body.Function.ReturnParams {
+				returned = appendNew(returned, p.argumentFrom(site, param, depth-1, params)...)
+			}
+		}
 		for _, index := range body.Function.ReturnCalls {
 			if index < len(body.Calls) {
-				returned = appendNew(returned, p.returnedFrom(slices.Collect(body.Calls[index].Runs()), depth-1)...)
+				returned = appendNew(returned, p.returnedFrom(body.Calls[index], depth-1, params)...)
 			}
 		}
 	}
@@ -322,6 +353,12 @@ func (p *Program) returnedFrom(bodies []*Func, depth int) []*Func {
 // Argument is each function the call hands its argument at index: written in place or named,
 // held in a variable or field, or returned by a call the argument is.
 func (p *Program) Argument(site *CallSite, index int) []*Func {
+	return p.argumentFrom(site, index, 3, true)
+}
+
+// argumentFrom is Argument, with what a call the argument is returns read depth calls deep: with
+// what that call hands a parameter its callee returns only where params is.
+func (p *Program) argumentFrom(site *CallSite, index, depth int, params bool) []*Func {
 	var handed []*Func
 	for _, argument := range site.Arguments {
 		if argument.Index == index {
@@ -330,7 +367,7 @@ func (p *Program) Argument(site *CallSite, index int) []*Func {
 	}
 	for _, returning := range site.Call.Returning {
 		if returning.Arg == index && returning.Call < len(site.Func.Calls) {
-			handed = appendNew(handed, p.Returned(site.Func.Calls[returning.Call])...)
+			handed = appendNew(handed, p.returnedFrom(site.Func.Calls[returning.Call], depth, params)...)
 		}
 	}
 	return handed
@@ -557,8 +594,8 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // it runs>"; then "after <the calls that can come before it>", "passes <what it is passed>",
 // "hands <what the variables or fields it is handed hold>", "field <the receiver's field>", "go"
 // or "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
-// <argument> as <parameter>", where they apply. A call's Through, Returning and Contexts, and
-// where contexts come from (Origin), are no part of it.
+// <argument> as <parameter>", where they apply. A function's ReturnParams, a call's Through,
+// Returning and Contexts, and where contexts come from (Origin), are no part of it.
 func (p *Program) String() string {
 	parts := make([]string, 0, len(p.Packages))
 	for _, pkg := range p.Packages {

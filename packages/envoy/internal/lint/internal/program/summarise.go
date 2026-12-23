@@ -111,6 +111,7 @@ type node struct {
 	function                                Function
 	returns                                 []target
 	returnCalls                             []*call
+	returnParams                            []int
 	fills                                   []fillOf
 	fieldWrites                             []fieldWrite
 	contextResults                          []*origin
@@ -219,8 +220,8 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 func holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0 || len(fn.Returns) > 0 || len(fn.Fills) > 0 || len(fn.ContextResults) > 0 ||
-		len(fn.Begins) > 0 || len(fn.ContextFields) > 0
+		len(fn.DecisionChecks) > 0 || len(fn.Returns) > 0 || len(fn.ReturnParams) > 0 || len(fn.Fills) > 0 ||
+		len(fn.ContextResults) > 0 || len(fn.Begins) > 0 || len(fn.ContextFields) > 0
 }
 
 func (b *builder) declare() {

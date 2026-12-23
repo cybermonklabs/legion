@@ -137,7 +137,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/fencewrite",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary, whose tests read the daemon's client with fencewrite.ReadClient and hold its routes to fencewrite.DaemonWrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,

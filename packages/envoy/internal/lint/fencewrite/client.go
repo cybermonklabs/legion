@@ -12,12 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"golang.org/x/tools/go/analysis"
-
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // ClientDir is the Legion daemon's Dispatch client package, relative to the repository root, whose
@@ -54,63 +48,6 @@ func Shape(method, pattern string) string {
 	return method + " " + wildcard.ReplaceAllString(pattern, "{}")
 }
 
-// reportClient reports each write route the daemon's client calls that the walk does not reach
-// (walked holds each it does, by name), at the route's declaration, and each call of the client it
-// cannot read or match to one route of table, at api's package clause.
-func reportClient(pass *analysis.Pass, api *program.Package, table []routes.Route, walked map[string]bool) {
-	root, ok := repositoryRoot(pass)
-	if !ok {
-		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s: the pass names no file of the module", ClientDir)
-		return
-	}
-	calls, problems, err := ReadClient(root)
-	if err != nil {
-		program.Report(pass, api.Site(api.Clause), "the rule cannot read the Legion daemon's client %s, so cannot tell the write routes it calls: %v", ClientDir, err)
-		return
-	}
-	mounted := map[string][]routes.Route{}
-	for _, route := range table {
-		shape := Shape(route.Method, route.Pattern)
-		mounted[shape] = append(mounted[shape], route)
-	}
-	for _, call := range calls {
-		fitting := mounted[call.Method+" "+call.Pattern]
-		if len(fitting) != 1 {
-			var names []string
-			for _, route := range fitting {
-				names = append(names, route.Name())
-			}
-			problems = append(problems, fmt.Sprintf("%s:%d: %s's %s %s is served by the mounted routes %v, want one", call.File, call.Line, call.Transport, call.Method, call.Pattern, names))
-			continue
-		}
-		if route := fitting[0]; !walked[route.Name()] {
-			program.Report(pass, route.Declaration.Site, "the Legion daemon's client writes through %s (%s:%d), which the rule does not walk: "+
-				"a write route the daemon calls must be one its credential reaches the fence's wrapper on, its handler a method of package api", route.Name(), call.File, call.Line)
-		}
-	}
-	for _, problem := range problems {
-		program.Report(pass, api.Site(api.Clause), "the rule cannot read a write of the Legion daemon's client: %s", problem)
-	}
-}
-
-// repositoryRoot is the directory that holds packages/envoy, read off a file of the pass that the
-// module holds.
-func repositoryRoot(pass *analysis.Pass) (string, bool) {
-	for _, file := range pass.Files {
-		site, ok := report.SiteOf(pass, file.Package)
-		if !ok {
-			continue
-		}
-		name := filepath.ToSlash(pass.Fset.PositionFor(file.Package, false).Filename)
-		module, cut := strings.CutSuffix(name, "/"+site.Path)
-		if !cut {
-			continue
-		}
-		return filepath.Dir(filepath.Dir(filepath.FromSlash(module))), true
-	}
-	return "", false
-}
-
 // ReadClient is every write call the daemon's client makes, read from the source of each non-test
 // Go file under ClientDir, the directory of its package under root, the repository root, its
 // subdirectories included but testdata and those whose name starts with . or _, which the go
@@ -128,7 +65,9 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // through which a RoundTripper hands on a request; a method named like a transport on another type
 // than clientType or outside ClientDir's own package; a transport used other than as the function
 // of a call; and a dot import of net/http. It reads no route: a caller matches each call to the
-// route whose Shape is the call's method and pattern.
+// route whose Shape is the call's method and pattern. It reads no data flow either, so it trusts a
+// send in a transport's body to go to the method and path the transport's callers give, and a
+// RoundTrip method to hand on the request it is handed unchanged.
 func ReadClient(root string) ([]ClientCall, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(ClientDir))
 	// WalkDir takes a directory given through a symbolic link for a file, so the walk starts where
@@ -233,7 +172,7 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 		case spec.Name == nil:
 			httpNames["http"] = true
 		case spec.Name.Name == ".":
-			problems = append(problems, fmt.Sprintf("%s: a dot import of net/http, whose sends the rule cannot tell from other calls", at(spec)))
+			problems = append(problems, fmt.Sprintf("%s: a dot import of net/http, whose sends the reader cannot tell from other calls", at(spec)))
 		case spec.Name.Name != "_":
 			httpNames[spec.Name.Name] = true
 		}
@@ -259,7 +198,7 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 			case named && receiver == clientType && read.pkg == ".":
 				transport = true
 			case named:
-				problems = append(problems, fmt.Sprintf("%s: the method %s of %s is named like a transport of the client, which only %s of %s declares: the rule reads a call of that name as a call of the client's transport, and this method's body as no transport's", at(function), function.Name.Name, receiver, clientType, ClientDir))
+				problems = append(problems, fmt.Sprintf("%s: the method %s of %s is named like a transport of the client, which only %s of %s declares: the reader reads a call of that name as a call of the client's transport, and this method's body as no transport's", at(function), function.Name.Name, receiver, clientType, ClientDir))
 			}
 			roundTrip = function.Name.Name == "RoundTrip"
 		}
@@ -268,18 +207,18 @@ func readClientFile(fset *token.FileSet, read clientFile, helpers map[string]ast
 			case *ast.SelectorExpr:
 				if _, named := clientTransports[node.Sel.Name]; named {
 					if !called[node] {
-						problems = append(problems, fmt.Sprintf("%s: the transport %s is used other than as the function of a call, so the rule cannot read the method and path it sends", at(node), types.ExprString(node)))
+						problems = append(problems, fmt.Sprintf("%s: the transport %s is used other than as the function of a call, so the reader cannot read the method and path it sends", at(node), types.ExprString(node)))
 					}
 				} else if send, ok := sends(node, httpNames); ok && !transport && (!roundTrip || send != "RoundTrip") {
 					if called[node] {
-						problems = append(problems, fmt.Sprintf("%s: %s builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path", at(node), types.ExprString(node)))
+						problems = append(problems, fmt.Sprintf("%s: %s builds or sends a request outside the bodies of the client's transports (clientTransports), so the reader cannot read its method and path", at(node), types.ExprString(node)))
 					} else {
-						problems = append(problems, fmt.Sprintf("%s: the send %s is used other than as the function of a call, so the rule cannot read the method and path it sends", at(node), types.ExprString(node)))
+						problems = append(problems, fmt.Sprintf("%s: the send %s is used other than as the function of a call, so the reader cannot read the method and path it sends", at(node), types.ExprString(node)))
 					}
 				}
 			case *ast.CompositeLit:
 				if name, ok := packageFunction(node.Type, httpNames); ok && name == "Request" && !transport {
-					problems = append(problems, fmt.Sprintf("%s: an http.Request built outside the bodies of the client's transports, so the rule cannot read its method and path", at(node)))
+					problems = append(problems, fmt.Sprintf("%s: an http.Request built outside the bodies of the client's transports, so the reader cannot read its method and path", at(node)))
 				}
 			case *ast.CallExpr:
 				if !transport {
@@ -321,11 +260,11 @@ func packageFunction(expression ast.Expr, pkgNames map[string]bool) (string, boo
 // and httpNames the names its file imports net/http under: a function of net/http that builds or
 // sends a request (NewRequest, NewRequestWithContext, Get, Head, Post, PostForm), or a method that
 // sends one, on whatever receiver (Do, Post and PostForm of *http.Client, RoundTrip of an
-// http.RoundTripper). The rule reads no types, so a method of another type of one of those names,
-// sync.Once's Do among them, is taken for a send too: a false report fails the vet where a missed
-// send would pass it. The methods Get and Head of *http.Client are left out: they send no write,
-// and a method named Get is as often a read of a header or a query, which the rule could not tell
-// from them.
+// http.RoundTripper). The reader reads no types, so a method of another type of one of those
+// names, sync.Once's Do among them, is taken for a send too: a false problem fails its caller's
+// test where a missed send would pass it. The methods Get and Head of *http.Client are left out:
+// they send no write, and a method named Get is as often a read of a header or a query, which the
+// reader could not tell from them.
 func sends(function ast.Expr, httpNames map[string]bool) (string, bool) {
 	if name, ok := packageFunction(function, httpNames); ok {
 		switch name {
@@ -380,7 +319,7 @@ func readTransportCall(fset *token.FileSet, file *ast.File, source string, helpe
 	}
 	pattern, ok := pathPattern(expression)
 	if !ok {
-		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format whose every %% starts a verb the rule reads, one for each argument, that builds a path starting with /", where, method))
+		return calls, append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format whose every %% starts a verb the reader reads, one for each argument, that builds a path starting with /", where, method))
 	}
 	return append(calls, ClientCall{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern}), problems
 }

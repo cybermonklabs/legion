@@ -16,16 +16,14 @@
 // A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
 // package of the module exports a Summary of its own non-test files and of every package the
 // facts of its imports carry. A package fact reaches only the direct importers of its package, so
-// each package carries its whole closure forward. A summary keeps a function only where it holds
-// an effect a rule reads or a flow a rule follows (the functions it returns, the parameters it
-// stores in a field, and where each context it passes, returns or begins a transaction on comes
-// from), calls or returns a function a summary keeps, calls an interface method or a function
-// value, or serves a route, so it grows with what the rules read rather than with the
-// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
-// a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
-// names the literal. A file whose name ends _test.go adds nothing to a
-// summary, since the rules about the program judge non-test files alone, and a package of another
-// module has none.
+// each package carries its whole closure forward. A summary keeps a function only where a rule
+// can read something of it: an effect or a flow (holds, node.flows), a call or a returned
+// function the summary keeps (builder.keep), a route it serves, or a parameter that a kept
+// context comes from (readCallContexts), so it grows with what the rules read rather than with
+// the package. It also keeps the checks a rule names (api's blockBoundError, itemblocks.Check),
+// so a rule can tell one gone, and the declared function whose body holds a literal it keeps,
+// which names the literal. A file whose name ends _test.go adds nothing to a summary, since the
+// rules about the program judge non-test files alone, and a package of another module has none.
 //
 // The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
 // whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A
@@ -193,6 +191,7 @@ type Function struct {
 	Carries        []int
 	Returns        []Value
 	ReturnCalls    []int
+	ReturnParams   []int
 	Fills          []Fill
 	ContextResults []Origin
 	Begins         []Begin

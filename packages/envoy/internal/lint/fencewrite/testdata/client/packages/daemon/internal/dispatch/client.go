@@ -1,5 +1,5 @@
-// Package dispatch stands in for the Legion daemon's Dispatch client, which the rule parses and
-// never builds.
+// Package dispatch stands in for the Legion daemon's Dispatch client, which ReadClient parses and
+// nothing builds.
 package dispatch
 
 import (

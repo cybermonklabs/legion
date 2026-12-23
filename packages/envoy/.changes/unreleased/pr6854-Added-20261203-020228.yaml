@@ -52,12 +52,14 @@ body: |-
   stored when another revision stands (including when pairs match) and `400 INVALID_ROLE_HOLDER` if
   negative.
 
-  Two code rules under `internal/lint`, which `//packages/envoy:code_rules_vet` runs, hold the
-  fence: `fencewrite` reports each bare pool write and each shared-pool transaction begun on a
-  context that is not the request's on the path of a write route a Legion daemon reaches the fence
-  on (its handler, its Replay, the layers inside the fence and the work it leaves running), and each
-  write route the daemon's client (each non-test Go file of `packages/daemon/internal/dispatch`)
-  calls that it does not walk; `fencewriter` reports a write of `legion_fences` outside `legion.RaiseFence`'s file.
+  Two code rules under `internal/lint`, which each Go package's build runs (nogo) and
+  `//packages/envoy:code_rules_vet` reports, hold the fence: `fencewrite` reports each bare pool
+  write and each shared-pool transaction begun on a context that is not the request's on the path
+  of a write route a Legion daemon reaches the fence on (its handler, its Replay, the layers inside
+  the fence and the work it leaves running); `fencewriter` reports a write of `legion_fences`
+  outside `legion.RaiseFence`'s file. A test of package api holds each write route the daemon's
+  client (each non-test Go file of `packages/daemon/internal/dispatch`) calls to one `fencewrite`
+  walks, and fails on a send of the client it cannot read.
   `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
 time: 2026-12-03T02:02:28Z
 custom:

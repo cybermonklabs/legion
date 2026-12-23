@@ -7,18 +7,20 @@
 // The rule reads the server program as package program summarises it, in each root pass whose
 // closure holds package api, and api's route table (package routes). It walks, with keyedwrite's
 // walk (keyedwrite.Guard), each write route a Legion daemon's credential reaches the fence's
-// wrapper on: every route that is not a GET, but the raise of the fence (routeRow.RaisesFence),
-// whose one write is the fence's own, and the routes an outer layer refuses a daemon's credential
-// first, those whose OAuth scopes name a scope other than legion-status and those whose write
-// belongs to the deployment. From each route's handler it follows what keyedwrite follows and the
-// work a handler hands the server's background tracker too, which runs on for the same write; from
-// the Replay a route's declaration names, a method or what a call that builds one runs, is handed
-// and returns (replayRecovered(s, s.replayComment)), which answers a repeat that passed the first
-// check; and from each layer routeLayers puts inside fenceDaemonWrites, as innerLayers reads them.
-// A variable or field holds the functions written into it, what a call stored in it returns, and,
-// for a field a declared function writes from its parameter, what each call of that function by
-// name hands the parameter, through the callers' own parameters they hand on (in the rule's test
-// data, newMentionSender to newMentionSenderOn).
+// wrapper on (DaemonWrite): every route that is not a GET, but the raise of the fence
+// (routeRow.RaisesFence), whose one write is the fence's own, and the routes an outer layer
+// refuses a daemon's credential first (OuterRefusal). From each route's handler it follows what
+// keyedwrite follows and the work a handler hands the server's background tracker too, which runs
+// on for the same write; from the Replay a route's declaration names, a method or what a call that
+// builds one runs, is handed and returns (replayRecovered(s, s.replayComment)), which answers a
+// repeat that passed the first check; and from each layer routeLayers puts inside
+// fenceDaemonWrites, as innerLayers reads them.
+// A variable or field holds the functions written into it, what a call stored in it returns (what
+// the call hands a parameter its callee returns among it, and what a call through another such
+// variable returns, read again until no stored set grows) and, for a field a declared
+// function writes from its parameter, what each call of that function by name hands the
+// parameter, through the callers' own parameters they hand on (in the rule's test data,
+// newMentionSender to newMentionSenderOn).
 //
 // In every function it reaches it reports what keyedwrite reports (keyedwrite.Guard.Judge): a write
 // statement, or one whose SQL it cannot read, on the shared pool or on another pool or connection,
@@ -40,16 +42,16 @@
 // writes, and the contexts made in them, it leaves; it stops at keyedwrite.PoolStops too, the
 // shared pool's own statement methods, which it judges at their calls.
 //
-// It reads the write routes the Legion daemon's client calls from the client's source under its
-// package's directory, ClientDir, read from disk relative to the repository root (ReadClient, which
-// api's daemonClientWriteRoutes reads them with too), and reports each the walk does not reach, at
-// its route's declaration, and each send of the client whose method and path no call of its
-// transports shows, at api's package clause. The rule is held to what it must see, so it cannot
-// pass by seeing nothing: the functions of Reached are reached, a bare pool statement is seen, each
-// stop of Stops is met and each function of Allowed reached. An entry whose function is gone is
-// reported at its package's clause, and a route declaration whose method, pattern, handler, mounts,
-// scopes, write class, fence mark or Replay the route reader cannot read is reported at that
-// declaration or field.
+// The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
+// Reached are reached, a bare pool statement is seen, each stop of Stops is met and each function
+// of Allowed reached. An entry whose function is gone is reported at its package's clause, and a
+// route declaration whose method, pattern, handler, mounts, scopes, write class, fence mark or
+// Replay the route reader cannot read is reported at that declaration or field.
+//
+// The write routes the Legion daemon's client calls are held to the walk outside the rule, by api's
+// TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute: the client is the source of another module
+// (ClientDir), which no compile of this module takes as input, so that test reads it (ReadClient)
+// and holds the route each write call names to DaemonWrite, the choice of routes the walk makes.
 //
 // Its known limits, through none of which anyone has shown a write:
 //
@@ -64,12 +66,17 @@
 //     or another variable fills is not followed (in f := m.release; run(f) the walk reaches run but
 //     not what f holds); a field written from another field, or from a variable that is no
 //     parameter of a declared function, holds nothing; a multi-value assignment (acquired, err :=
-//     ...) fills nothing with functions; and a function returned through a variable is lost.
-//   - A parameter stored in a field is filled only by a declared function called by name, not by
-//     one called through a function value, and for an interface method by the interface's own
-//     parameters, not an implementation's.
-//   - A function returned through a longer chain of returned calls than program.Program.Returned
-//     follows.
+//     ...) fills nothing with functions; and a function returned through a variable is lost, but
+//     a parameter of the function that returns it (of b := wrap(a), where wrap returns its
+//     parameter, b holds what a holds).
+//   - A field a declared function writes from its parameter holds only what the calls that name
+//     that function hand it. A call through a function value hands it nothing. So does a call of
+//     an interface method: it hands the interface method's parameters, which no body stores, not
+//     the implementation's. A call stored in a variable or field that runs through, or is handed,
+//     a field that only such a parameter fills stores nothing of it, since those fields are filled
+//     after the stores are read.
+//   - A function returned through a longer chain of returned calls and parameters than
+//     program.Program.Returned follows.
 //   - A Replay is followed from a route's declaration only where the declaration names one; any
 //     other, a Replay function keyedReplays hands replayRecovered for a /api/v1 route file among
 //     them, is followed only where the walk reaches it otherwise, as the issue PATCH's KeyedFor
@@ -93,12 +100,10 @@
 //     refuses.
 //   - SQL that neither keyedwrite.WriteStatement nor a call of keyedwrite.WritingSQLFunctions reads
 //     as a write.
-//   - In the daemon's client, a send in a transport's body to another method or path than the
-//     transport's callers give, and a RoundTrip method that changes the request it hands on:
-//     ReadClient trusts both, as it reads no data flow.
 package fencewrite
 
 import (
+	"net/http"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -110,12 +115,11 @@ import (
 )
 
 // Analyzer reports, in each root pass whose closure holds package api, every write a Legion
-// daemon's write route reaches outside the transactions the fence's step runs in, each write route
-// the daemon's client calls that the rule does not walk, each send of the client it cannot read,
-// and every census entry the rule no longer sees as it says.
+// daemon's write route reaches outside the transactions the fence's step runs in, and every census
+// entry the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewrite",
-	Doc:      "reports each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; each write route the daemon's client calls that the rule does not walk; each send of the daemon's client it cannot read; and a stale entry of fencewrite's censuses",
+	Doc:      "reports each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction of the shared pool begun on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; and a stale entry of fencewrite's censuses",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
@@ -241,11 +245,10 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	program.ReportUnread(pass, result.Routes, "whether a Legion daemon's write reaches the route or what it runs", unreadFields...)
 	g := keyedwrite.NewGuard(p, slices.Concat(Stops, keyedwrite.PoolStops), Allowed, true)
-	walked := map[string]bool{}
 	replayed := map[*routes.Declaration]bool{}
 	for _, route := range result.Routes.Routes() {
 		declaration := route.Declaration
-		if !daemonWrite(route) || declaration.Unknown(routes.FieldHandler) {
+		if !DaemonWrite(routeOf(route)) || declaration.Unknown(routes.FieldHandler) {
 			continue
 		}
 		handler := p.Handler(declaration)
@@ -253,7 +256,6 @@ func run(pass *analysis.Pass) (any, error) {
 			program.Report(pass, declaration.Site, "the rule finds no handler %s for %s, a route a Legion daemon's write reaches", declaration.Handler, route.Name())
 			continue
 		}
-		walked[route.Name()] = true
 		g.Walk(handler)
 		if !replayed[declaration] {
 			replayed[declaration] = true
@@ -271,27 +273,62 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	reached := g.Judge(pass, refusal)
 	newContexts(p, g, reached).report(pass)
-	reportClient(pass, api, result.Routes.Routes(), walked)
 	reportCensus(pass, p, g)
 	return nil, nil
 }
 
-// daemonWrite is whether a Legion daemon's write reaches the fence's wrapper on route: a route
-// that is not a GET, not the raise, and not one an outer layer refuses a daemon's credential
-// first (outerRefusal).
-func daemonWrite(route routes.Route) bool {
-	return route.Method != "GET" && !route.Declaration.RaisesFence && !outerRefusal(route.Declaration)
+// Route is what of a mounted route decides whether the walk takes it (DaemonWrite): its method,
+// whether it is the raise of the fence, its OAuth scopes, whether it names the controller rule
+// (api's controllerRule, in routeRow.OAuthAlternative) and its write class (routeRow.Scope). The
+// rule reads them off the route's declaration (routeOf); api's tests off the row the server mounts.
+type Route struct {
+	Method         string
+	RaisesFence    bool
+	OAuthScopes    []string
+	ControllerRule bool
+	WriteClass     string
 }
 
-// outerRefusal is whether a layer outside the fence's wrapper refuses a Legion daemon's write to
-// declaration's route, as api's fenceOuterRefusal reads it: the scope gate refuses a route whose
-// OAuth scopes name any scope but legion-status, the one a daemon's token holds, but a route that
-// names the controller rule, whose own gate runs inside the wrapper and past which the scope gate
-// lets a credential that proves its session, as a daemon's does; and the project check refuses a
-// write that belongs to the deployment, since a daemon's token names its one project.
-func outerRefusal(declaration *routes.Declaration) bool {
-	scoped := slices.ContainsFunc(declaration.Scopes, func(scope string) bool { return scope != oauthwire.ScopeLegionStatus })
-	return (scoped && !declaration.ControllerRule) || declaration.Scope == deploymentScope
+// DaemonWrite is whether a Legion daemon's write reaches the fence's wrapper on route, so the walk
+// takes it: a route that is not a GET, not the raise, and not one an outer layer refuses a daemon's
+// credential first (OuterRefusal).
+func DaemonWrite(route Route) bool {
+	return route.Method != http.MethodGet && !route.RaisesFence && OuterRefusal(route) == ""
+}
+
+// Refusal is a layer outside the fence's wrapper that refuses a Legion daemon's write.
+type Refusal string
+
+const (
+	// ScopeGate refuses a route whose OAuth scopes name any scope but legion-status, the one a
+	// daemon's token holds, but a route that names the controller rule: the scope gate lets a
+	// credential that proves its session past it, as a daemon's does, and the controller rule's own
+	// gate (api's gateControllerRule) runs inside the wrapper.
+	ScopeGate Refusal = "the scope gate"
+	// ProjectCheck refuses a write that belongs to the deployment, since a daemon's token names its
+	// one project.
+	ProjectCheck Refusal = "the project check"
+)
+
+// OuterRefusal is the layer outside the fence's wrapper that refuses a Legion daemon's write to
+// route first, in the order the server runs them, and "" where none does.
+func OuterRefusal(route Route) Refusal {
+	switch {
+	case !route.ControllerRule && slices.ContainsFunc(route.OAuthScopes, func(scope string) bool { return scope != oauthwire.ScopeLegionStatus }):
+		return ScopeGate
+	case route.WriteClass == deploymentScope:
+		return ProjectCheck
+	}
+	return ""
+}
+
+// routeOf is route as DaemonWrite reads it, off its declaration.
+func routeOf(route routes.Route) Route {
+	declaration := route.Declaration
+	return Route{
+		Method: route.Method, RaisesFence: declaration.RaisesFence, OAuthScopes: declaration.Scopes,
+		ControllerRule: declaration.ControllerRule, WriteClass: declaration.Scope,
+	}
 }
 
 // replays is each function the Replay declaration names runs: the method it names, or, for a call
@@ -332,10 +369,11 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 // call whose result such a call is handed as an argument of a function type (program.Call's
 // Returning), and so on down, taken by the handler it returns alone: its body can hand a layer the
 // route's own handler, which the walk takes from the route table, where each route's refusals hold.
-// The handler variable a stored layer is handed is not followed: in the program the walk reads, it
-// holds every handler routeLayers stores in it, the fence's check and the layers outside it among
-// them; each layer inside is taken on its own. A layer runs for every route it wraps, so the walk
-// judges it once for all of them. None where routeLayers or its call of fenceDaemonWrites is gone.
+// The handler variable a stored layer is handed is not followed, nor is it where a layer hands it
+// back (program.Program.ReturnedOwn): in the program the walk reads, it holds every handler
+// routeLayers stores in it, the fence's check and the layers outside it among them; each layer
+// inside is taken on its own. A layer runs for every route it wraps, so the walk judges it once
+// for all of them. None where routeLayers or its call of fenceDaemonWrites is gone.
 func innerLayers(p *program.Program) []*program.Func {
 	layers := p.Func(routeLayers.Path, routeLayers.Name)
 	if layers == nil {
@@ -352,7 +390,7 @@ func innerLayers(p *program.Program) []*program.Func {
 		for _, argument := range site.Call.Returning {
 			if argument.Call < len(layers.Calls) {
 				nested := layers.Calls[argument.Call]
-				inner = append(inner, p.Returned(nested)...)
+				inner = append(inner, p.ReturnedOwn(nested)...)
 				handed(nested)
 			}
 		}
@@ -362,7 +400,7 @@ func innerLayers(p *program.Program) []*program.Func {
 			continue
 		}
 		inner = append(inner, slices.Collect(site.Runs())...)
-		inner = append(inner, p.Returned(site)...)
+		inner = append(inner, p.ReturnedOwn(site)...)
 		handed(site)
 	}
 	return inner

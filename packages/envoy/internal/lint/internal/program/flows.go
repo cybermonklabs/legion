@@ -4,15 +4,16 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
 // What the summary reads of where a function's functions and contexts flow: the functions a
-// return gives (Function.Returns), a parameter stored in a field (Function.Fills), a call's result
-// stored in a variable or field (Store.Calls), and where each context a call is handed, a return
-// gives, a field is written or a transaction of the shared pool is begun on comes from
-// (Origin).
+// return gives (Function.Returns) and the parameters it gives (Function.ReturnParams), a parameter
+// stored in a field (Function.Fills), a call's result stored in a variable or field (Store.Calls),
+// and where each context a call is handed, a return gives, a field is written or a transaction of
+// the shared pool is begun on comes from (Origin).
 
 // SharedPool is the shared pool's type: its transactions take the steps a request's context
 // carries (the Legion fence's, store.WithFenceStep, and the keyed layer's commit mark,
@@ -203,8 +204,10 @@ func (b *builder) writeField(n *node, field *types.Var, value ast.Expr) {
 	}
 }
 
-// readFlows reads n's own flows: the functions its returns give, where the contexts its returns
-// give, its field writes hold and its transactions of the shared pool begin on come from.
+// readFlows reads n's own flows: the functions, the calls of a function type and the parameters
+// of a function type that its returns give; where the contexts its field writes hold and its
+// shared-pool transactions begin on come from; and, for a declared function only, whose signature
+// says which results are contexts, where the contexts its returns give come from.
 func (b *builder) readFlows(n *node) {
 	for _, written := range n.fieldWrites {
 		n.contextFields = append(n.contextFields, contextFieldOf{field: written.field, origins: b.contextOrigins(n, written.value, map[*types.Var]bool{})})
@@ -232,6 +235,8 @@ func (b *builder) readFlows(n *node) {
 					if held := b.callOf[inner]; held != nil {
 						n.returnCalls = append(n.returnCalls, held)
 					}
+				} else if param, ok := b.returnedParam(n, result); ok && !slices.Contains(n.returnParams, param) {
+					n.returnParams = append(n.returnParams, param)
 				}
 			}
 			switch {
@@ -253,10 +258,25 @@ func (b *builder) readFlows(n *node) {
 	}
 }
 
-// flows is whether n holds a flow a rule follows: a parameter it stores in a field, a context it
-// returns or writes to a field, or a transaction of the shared pool it begins.
+// flows is whether n holds a flow a rule follows: a parameter it stores in a field or returns, a
+// context it returns or writes to a field, or a transaction of the shared pool it begins.
 func (n *node) flows() bool {
-	return len(n.fills) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0
+	return len(n.fills) > 0 || len(n.returnParams) > 0 || len(n.contextResults) > 0 || len(n.begins) > 0 || len(n.contextFields) > 0
+}
+
+// returnedParam is the index of n's parameter of a function type that result, a value one of its
+// returns gives, is.
+func (b *builder) returnedParam(n *node, result ast.Expr) (int, bool) {
+	ident, ok := ast.Unparen(result).(*ast.Ident)
+	if !ok {
+		return 0, false
+	}
+	v, ok := b.pass.TypesInfo.Uses[ident].(*types.Var)
+	if !ok || !isFunction(v.Type()) {
+		return 0, false
+	}
+	param, ok := b.params[v.Origin()]
+	return param.index, ok && param.node == n
 }
 
 // beginsOnSharedPool is the context of a call that begins a transaction of the shared pool: its
@@ -558,6 +578,7 @@ func (b *builder) recordFlows(n *node, fn *Function) {
 			fn.ReturnCalls = append(fn.ReturnCalls, c.index)
 		}
 	}
+	fn.ReturnParams = n.returnParams
 	for _, fill := range n.fills {
 		fn.Fills = append(fn.Fills, Fill{Param: fill.param, Var: b.str(b.varKey(fill.field))})
 	}

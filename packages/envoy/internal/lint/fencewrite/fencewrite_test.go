@@ -25,23 +25,6 @@ func census(line string) bool {
 	return strings.Contains(line, "a census of fencewrite names") || strings.Contains(line, "(fencewrite.")
 }
 
-// client is whether line is a report about the daemon's client.
-func client(line string) bool {
-	return strings.Contains(line, "the Legion daemon's client")
-}
-
-// clientRoute is whether line reports a write route the daemon's client calls that the walk does
-// not reach.
-func clientRoute(line string) bool {
-	return strings.Contains(line, "the Legion daemon's client writes through")
-}
-
-// unreadClient is whether line is a problem of the daemon's client the rule reports at api's
-// package clause: a write it cannot read, or a call it read that no one mounted route serves.
-func unreadClient(line string) bool {
-	return strings.Contains(line, "the rule cannot read a write of the Legion daemon's client")
-}
-
 // contextual is whether line reports a transaction begun on a context that is not the request's.
 func contextual(line string) bool {
 	return strings.Contains(line, "on a context that is not the request's")
@@ -63,18 +46,21 @@ func at(file string, line int, function, what string) string {
 // (going.Request's Search); in a function reached only through the field a constructor's
 // parameter fills, handed on from the constructor that names it (newMentionSender to
 // newMentionSenderOn); in one a helper returns into a variable that is handed to that constructor
-// (startStoredMentionSender) or to the one that hands it on (startForwardedMentionSender); and in
+// (startStoredMentionSender) or to the one that hands it on (startForwardedMentionSender), the
+// variable passed first through a function that returns its parameter (startWrappedMentionSender),
+// or a call through a variable that holds what a helper returns (startCalledMentionSender); and in
 // one handed on from one package's first function to another's (relay.Forward to lane.New). What
 // the rule leaves is not: a read; a GET; the raise; a route whose OAuth scopes the daemon lacks or
-// that belongs to the deployment; a layer outside the fence's check; the stops; the allowed
-// functions; the shared pool's transactions on the request's context; the Replay a declaration
-// names that writes in a transaction; a callback held in a variable of the same name that fills a
-// field no route runs (startMentionLog); and one handed to an interface method whose one
-// implementation stores it in the field a route runs (startLater), since a call of an interface
-// method fills no implementation's field.
+// that belongs to the deployment; a layer outside the fence's check, also where a layer inside it
+// hands back the handler it is handed (passReads); the stops; the allowed functions; the shared
+// pool's transactions on the request's context; the Replay a declaration names that writes in a
+// transaction; a callback held in a variable of the same name that fills a field no route runs
+// (startMentionLog); and one handed to an interface method whose one implementation stores it in
+// the field a route runs (startLater), since a call of an interface method fills no
+// implementation's field.
 func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
-	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !client(line) && !contextual(line) })
+	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !contextual(line) })
 	want := []string{
 		at("api/settings.go", 8, "api.server.putDefaultAssignee", "a bare write: update projects set default_assignee = $1"),
 		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
@@ -88,9 +74,11 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/mentions.go", 58, "api.server.releaseMentionClaims", "a bare write: update mention_attempts set claimed_at = null"),
 		at("api/mentions.go", 84, "api.server.sendStoredMention", "a bare write: update mention_attempts set stored = true"),
 		at("api/mentions.go", 95, "api.server.sendForwardedMention", "a bare write: update mention_attempts set forwarded = true"),
-		at("api/server.go", 46, "the function literal at internal/dispatch/api/server.go:44 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
-		at("api/server.go", 103, "the function literal at internal/dispatch/api/server.go:101 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
-		at("api/server.go", 110, "the function literal at internal/dispatch/api/server.go:108 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
+		at("api/mentions.go", 122, "api.server.sendWrappedMention", "a bare write: update mention_attempts set wrapped = true"),
+		at("api/mentions.go", 144, "api.server.sendCalledMention", "a bare write: update mention_attempts set called = true"),
+		at("api/server.go", 47, "the function literal at internal/dispatch/api/server.go:45 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
+		at("api/server.go", 104, "the function literal at internal/dispatch/api/server.go:102 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
+		at("api/server.go", 111, "the function literal at internal/dispatch/api/server.go:109 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
@@ -143,69 +131,5 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
 	}
 	slices.Sort(want)
-	linttest.Expect(t, got, want...)
-}
-
-// A write route the Legion daemon's client calls that the walk does not reach (the raise, and a
-// route whose OAuth scopes a daemon lacks) is reported at its declaration, naming the route and the
-// client's call, in any non-test file of the client and through any receiver, a variable or a
-// field, with a path a function of the client's package returns or a fmt.Sprintf of a literal
-// format builds, and through each of its six transports, the two that take an *http.Client before
-// the method (requestThrough, callThrough) among them; one the walk reaches, a GET and a call in a
-// test file of the client are not.
-func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
-	t.Parallel()
-	got := reported(t, analysistest.TestData(), clientRoute)
-	want := []string{
-		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:31), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:53), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:74), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:85), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/replies.go:24), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:36), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:57), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:79), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:16), which the rule does not walk",
-	}
-	linttest.Expect(t, got, want...)
-}
-
-// Each write of the daemon's client the rule cannot read is reported at api's package clause,
-// naming its file and line. So is each of these shapes of a send that no transport call shows: a
-// method named like a transport on another type than HTTPClient (retry's call), and the request it
-// builds and sends; a transport used as a value; a method of HTTPClient that builds and sends its
-// own request; a send through a method of *http.Client other than Do (Post); a send of *http.Client
-// or of net/http used as a value (client.Post and http.Post stored and called); a request a
-// RoundTripper builds as a literal, which its RoundTrip hands on (poster's); a send in a file of a
-// subdirectory of the client's package; a method value of a variable named http in a file that
-// imports no net/http, the variable declared in another file of its package (names/send.go); and a
-// request built through the first of two names a file imports net/http under (names/twice.go). A
-// transport call whose fmt.Sprintf path holds a % the rule cannot read as a verb (an [n] index) is
-// one it cannot read.
-// The sends in a transport's own body (callThrough's), a RoundTrip call in a RoundTrip method
-// (bearer's), a call in a transport's body, and a file under testdata, which the go command
-// ignores, are not.
-func TestAWriteOfTheClientTheRuleCannotReadIsReported(t *testing.T) {
-	t.Parallel()
-	got := reported(t, analysistest.TestData(), unreadClient)
-	want := []string{
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/client.go:89: c.request's POST path is no concatenation of string literals and operands, starting with a literal, nor a fmt.Sprintf of a literal format whose every % starts a verb the rule reads, one for each argument, that builds a path starting with /",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/names/send.go:4: the send http.Do is used other than as the function of a call, so the rule cannot read the method and path it sends",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/names/twice.go:10: g.NewRequestWithContext builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/names/twice.go:14: client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sender/sender.go:13: client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sender/sender.go:9: http.NewRequestWithContext builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:13: the method call of retry is named like a transport of the client, which only HTTPClient of packages/daemon/internal/dispatch declares: the rule reads a call of that name as a call of the client's transport, and this method's body as no transport's",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:14: http.NewRequestWithContext builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:18: r.client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:23: the transport c.requestKeyed is used other than as the function of a call, so the rule cannot read the method and path it sends",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:28: http.NewRequestWithContext builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:32: client.Do builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:41: client.Post builds or sends a request outside the bodies of the client's transports (clientTransports), so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:58: an http.Request built outside the bodies of the client's transports, so the rule cannot read its method and path",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:62: the send client.Post is used other than as the function of a call, so the rule cannot read the method and path it sends",
-		"cmd/tool: internal/dispatch/api/derived.go:1: fencewrite: the rule cannot read a write of the Legion daemon's client: packages/daemon/internal/dispatch/sends.go:68: the send http.Post is used other than as the function of a call, so the rule cannot read the method and path it sends",
-	}
 	linttest.Expect(t, got, want...)
 }

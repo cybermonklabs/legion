@@ -8,11 +8,13 @@ go_library(
         "fencewrite.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/fencewrite",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/lint/internal/program",
-        "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",
         "//packages/envoy/internal/lint/keyedwrite",
         "@org_golang_x_tools//go/analysis",
@@ -22,7 +24,10 @@ go_library(
 go_analysis_test(
     name = "fencewrite_test",
     size = "small",
-    srcs = ["fencewrite_test.go"],
+    srcs = [
+        "client_test.go",
+        "fencewrite_test.go",
+    ],
     data = glob(["testdata/**"]),
     deps = [
         ":fencewrite",

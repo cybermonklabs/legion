@@ -31,6 +31,7 @@ func (s *server) routeLayers(route routeRow) http.HandlerFunc {
 	handler := s.withinSeenDocument(s.reportsContextEnd(s.routeOwnHandler(route)))
 	handler = s.nameWriteRecipients(handler)
 	handler = s.keyedWrites(handler)
+	handler = s.passReads(route, handler)
 	handler = s.fenceDaemonWrites(handler)
 	handler = s.outerGate(handler)
 	return handler
@@ -109,4 +110,14 @@ func (s *server) reportsContextEnd(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 		_ = s.pool.Exec(r.Context(), "update context_ends set seen = true")
 	}
+}
+
+// passReads, a layer inside the fence's check, hands a read back the handler it is handed, which
+// holds every layer routeLayers stores in its variable, outerGate among them: the walk takes only
+// the literal it makes.
+func (s *server) passReads(route routeRow, next http.HandlerFunc) http.HandlerFunc {
+	if route.Method == http.MethodGet {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) { next(w, r) }
 }

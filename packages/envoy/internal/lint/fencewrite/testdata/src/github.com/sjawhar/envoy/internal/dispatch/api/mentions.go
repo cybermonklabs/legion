@@ -101,6 +101,50 @@ func (s *server) sendForwardedMention(ctx context.Context, item mentionSend) boo
 	return true
 }
 
+// startWrappedMentionSender hands the constructor that hands its parameter on a callback a helper
+// returns, held in a variable and passed through a function that returns its parameter.
+func (s *server) startWrappedMentionSender() *mentionSender {
+	send := s.wrappedMentionSendOf()
+	wrapped := wrapMentionSend(send)
+	return newMentionSender(s.lifetime, wrapped, s.releaseMentionClaims)
+}
+
+func (s *server) wrappedMentionSendOf() func(ctx context.Context, item mentionSend) bool {
+	return s.sendWrappedMention
+}
+
+func wrapMentionSend(send func(ctx context.Context, item mentionSend) bool) func(ctx context.Context, item mentionSend) bool {
+	return send
+}
+
+// sendWrappedMention is reached only through the field the wrapped parameter fills.
+func (s *server) sendWrappedMention(ctx context.Context, item mentionSend) bool {
+	_ = s.pool.Exec(ctx, "update mention_attempts set wrapped = true")
+	return true
+}
+
+// startCalledMentionSender hands the constructor that hands its parameter on what a call through a
+// variable returns, the variable holding what a helper returns.
+func (s *server) startCalledMentionSender() *mentionSender {
+	of := s.calledMentionSendOfOf()
+	send := of()
+	return newMentionSender(s.lifetime, send, s.releaseMentionClaims)
+}
+
+func (s *server) calledMentionSendOfOf() func() func(ctx context.Context, item mentionSend) bool {
+	return s.calledMentionSendOf
+}
+
+func (s *server) calledMentionSendOf() func(ctx context.Context, item mentionSend) bool {
+	return s.sendCalledMention
+}
+
+// sendCalledMention is reached only through the field the called parameter fills.
+func (s *server) sendCalledMention(ctx context.Context, item mentionSend) bool {
+	_ = s.pool.Exec(ctx, "update mention_attempts set called = true")
+	return true
+}
+
 // mentionLog holds a callback no route runs.
 type mentionLog struct {
 	write func(ctx context.Context, item mentionSend) bool
