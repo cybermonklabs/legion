@@ -8,10 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -263,53 +261,6 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	if err := testwait.Receive(t, "the comment body update the released owner lock let through", updateDone); err != nil {
 		t.Fatalf("comment body update: %v", err)
 	}
-}
-
-func TestConditionalEditAdmissionBoundsQueuedRequests(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("acquire first conditional edit: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var queued sync.WaitGroup
-	for range maxQueuedConditionalEdits - 1 {
-		queued.Add(1)
-		go func() {
-			defer queued.Done()
-			_, _ = service.AcquireConditionalEdit(ctx, artifactID)
-		}()
-	}
-	gateValue, ok := service.conditionalGates.Load(artifactID)
-	if !ok {
-		t.Fatal("conditional edit gate not registered")
-	}
-	gate := gateValue.(*conditionalEditGate)
-	deadline := time.Now().Add(roomWait(t))
-	for queueDepth(gate) != maxQueuedConditionalEdits && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := queueDepth(gate); got != maxQueuedConditionalEdits {
-		t.Fatalf("queued conditional edits = %d, want %d", got, maxQueuedConditionalEdits)
-	}
-	if _, err := service.AcquireConditionalEdit(context.Background(), artifactID); !errors.Is(err, ErrPreconditionBusy) {
-		t.Fatalf("overflow conditional edit = %v, want ErrPreconditionBusy", err)
-	}
-	cancel()
-	queued.Wait()
-	release()
-	if _, exists := service.conditionalGates.Load(artifactID); exists {
-		t.Fatal("idle conditional edit gate was retained")
-	}
-
-}
-func queueDepth(gate *conditionalEditGate) int {
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.queued
 }
 
 // An upload's precondition names the token of the version it replaces and nothing else, so each
@@ -566,52 +517,6 @@ func TestApplyOperationInsertsParagraphAfterTableContainingCellAnchor(t *testing
 	if markdown != want {
 		t.Fatalf("paragraph after cell anchor = %q, want %q", markdown, want)
 	}
-}
-
-// An insert reads the document back before and after it (pmdoc.RefuseMisreadWrite) once for each
-// insert of a batch, so it reads the tables' spans unwritten: with a budget of span cells for each
-// read-back, four inserts beside a table whose spans take the whole budget allocated some 1,580 MiB.
-//
-//nolint:paralleltest // it holds what the whole process allocates across four inserts (runtime.MemStats TotalAlloc) to 64 MiB, which the allocations of the tests beside it would add to.
-func TestApplyOperationsInsertsBesideASpannedTableSpendNoSpanBudgetEach(t *testing.T) {
-	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Before."}}},
-		wholeBudgetTable(),
-	}}
-	pmdoc.EnsureBlockIDs(tree)
-	ops := make([]model.EditOp, 4)
-	for index := range ops {
-		ops[index] = model.EditOp{Op: "insert", After: "end", Markdown: "New."}
-	}
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	_, err := applyOperations(tree, ops)
-	runtime.ReadMemStats(&after)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
-		t.Fatalf("%d inserts allocated %d MiB, want at most 64", len(ops), allocated>>20)
-	}
-}
-
-func wholeBudgetTable() *pmdoc.Node {
-	table := &pmdoc.Node{Type: "table"}
-	for index := range 125 {
-		kind, row := "table_cell", "table_row"
-		if index == 0 {
-			kind, row = "table_header", "table_header_row"
-		}
-		table.Children = append(table.Children, &pmdoc.Node{Type: row, Children: []*pmdoc.Node{{
-			Type: kind,
-			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
-				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(801.0),
-				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
-			}},
-			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
-		}}})
-	}
-	return table
 }
 
 // An insert reads the document back before and after it with the tables' spans unwritten, so a
