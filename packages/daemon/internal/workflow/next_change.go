@@ -14,16 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// MergerCompletionBound is how long a next change waits for the merger's completion of the
-// generation that merged before it starts without it (D7): the merger completes in the turn that
-// merged, so the bound is the fallback for a merger that never completes, and no change waits on
-// a worker that has gone for longer than an hour.
 const MergerCompletionBound = time.Hour
 
-// ChangePlace is where a next change of an issue stands when it starts (StartNextChange): the
-// tree it runs in, the parent it hangs under there, and since when its close waits. A reason
-// found after a merge starts the change where the issue already stands (ChangeInPlace); a
-// request for new work on a closed issue names the placement its own door decided (D17).
 type ChangePlace struct {
 	Tree       string
 	Parent     *string
@@ -31,58 +23,10 @@ type ChangePlace struct {
 	Request    *Request
 }
 
-// ChangeInPlace is the placement of a change that starts where the issue already stands: its own
-// tree and parent, carrying the wait its merge began.
 func ChangeInPlace(issue record.Issue) ChangePlace {
 	return ChangePlace{Tree: issue.Tree, Parent: issue.Parent}
 }
 
-// StartNextChange is the one transition of new work on an issue whose work merged (D7): the next
-// generation of that issue, at admitted with its gate kept, carrying reasons. Its callers are the
-// judge of the close (startChangeIfDue), for a reason found after the merge, which starts the
-// change where the issue stands (ChangeInPlace) once no run of the issue is open, and each door
-// of a request for new work, through StartRequestedChange, each of which decides place first.
-//
-// In order: each open production check of a run before the change is closed as not run
-// (closeOpenChecksBefore), with no claim retirement and no IssueSuspend, since the change's own
-// roles work in that pod. A closed check of the issue's merge that names no generation, as one that
-// closed under an older binary does, stays as it is: it counts for no generation
-// (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
-// check of the change's own generation (endChange). A carried commit still needs containment
-// evidence after a merge, so starting another change takes any such commit that is unproved.
-// The record takes its next generation in place, at admitted with the status todo, the
-// merge snapshot, the mark of the close on checks and the count of changes carried, and the merge
-// its branch starts from is written beside it (record.Store.PutNextChangeStart); the generation's
-// facts are cleared with the gate kept (record.Store.ClearChangeGeneration), so the change asks no
-// person to approve the design again, and that clear keeps the newest merge of the set as the
-// snapshot (D6), by its own rule at one merge time; the merge the change follows, by its repository
-// and its number (Issue.NextChangeFollowsRepo and NextChangeFollows), is the snapshot that clear
-// kept, read back after it and written in the same transaction (followKeptMerge); the read of each
-// link of the issue is queued, as after any clear of a generation (rereadLinks): the clear deleted
-// each pull request of the generation that is not open, a linked one's included, and the marks of
-// the links' reads; and the owning architect is told. An open retro of no phase of the run before,
-// after its close or beside its merge, ends stopped by the next change's start (EndOpenRetro,
-// with the cause record.RetroEndNextChange), as a todo that takes the issue into a new run ends it
-// (with the cause record.RetroEndTodo), before the clear: the change is new work of a new
-// generation, whose issue takes no task of that retro (record.RetroTaskHolds), so it does not stay
-// open beside the change until its bound. That end serves one case alone: a run_retros row open
-// with no open run of its step. A retro this release opens starts its step's run as it opens
-// (openRetroOn), the settle ends no retro's run while that retro is open, and the change starts
-// only once no run of the issue is open (startChangeIfDue), so such a retro has
-// ended before the start.
-//
-// It raises the issue's own generation and never its tree's, so a root's next change keeps each
-// member's queued idle release, its suspension and its design-news credits, and leaves the tree's
-// architect's run standing. It touches no other issue's record, phase row, pull request, gate or
-// claim.
-//
-// The one hard guard, which is no count: a next change never starts while another one of the same
-// issue is open (Issue.NextChange).
-//
-// It answers the record it started as its first write left it, nil where the guard started nothing.
-// The clear after that write can keep another merge of the set as the snapshot, and the merge the
-// change follows is written after the clear (followKeptMerge), so a caller that needs either reads
-// the record again.
 func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) (*record.Issue, error) {
 	if record.OnNextChange(issue) {
 		e.logOnCommit(ctx, "workflow: no next change starts while one of the issue is open", "issue", issue.Key,

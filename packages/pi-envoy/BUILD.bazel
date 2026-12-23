@@ -90,6 +90,9 @@ _OMP_PARTS = {
         "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
         "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
     },
+    "extensions/stale-asks-lifecycle-omp.test.ts": {
+        "resume": "[(]a[)] ",
+    },
 }
 
 bun_test(
@@ -193,6 +196,7 @@ bun_test(
     bun_args = _TIMEOUT,
     data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
     script = None,
+    tools = ["tar"],
 )
 
 bun_script_test(
@@ -201,6 +205,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -211,6 +216,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA + _PACKS,
+    tools = ["tar"],
 )
 
 _STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]

@@ -1,13 +1,10 @@
 package eval
 
-// IssueChip is the issue's status and title in the store.
 func (s *Store) IssueChip(key string) (string, string, bool) {
 	issue, found := s.Issues[key]
 	return issue.Status, issue.Title, found
 }
 
-// DocumentName is the name of the document or file of owner, an issue's key or a project's key,
-// with slug, in the store.
 func (s *Store) DocumentName(owner, slug string) (string, bool) {
 	for _, d := range s.Documents {
 		if d.Slug == slug && (d.Issue == owner || (d.Issue == "" && d.Project == owner)) {
@@ -17,8 +14,6 @@ func (s *Store) DocumentName(owner, slug string) (string, bool) {
 	return "", false
 }
 
-// ItemText is the question of the ask, or the text of the comment or of the message on issue,
-// stored under id.
 func (s *Store) ItemText(kind, issue, id string) (string, bool) {
 	switch kind {
 	case "ask":
@@ -34,13 +29,11 @@ func (s *Store) ItemText(kind, issue, id string) (string, bool) {
 	return "", false
 }
 
-// IssueChip is the seeded issue's status and title.
 func (s *Seed) IssueChip(key string) (string, string, bool) {
 	issue, found := s.Issue(key)
 	return issue.Status, issue.Title, found
 }
 
-// DocumentName is the name of the seeded document or file of owner with slug.
 func (s *Seed) DocumentName(owner, slug string) (string, bool) {
 	for _, a := range s.Artifacts {
 		if a.Owner == owner && a.Slug == slug {
@@ -50,9 +43,6 @@ func (s *Seed) DocumentName(owner, slug string) (string, bool) {
 	return "", false
 }
 
-// ItemText is the question of the seeded ask, or the text of the seeded comment or of the message
-// on issue, that Dispatch stores under id (ItemID), the comments WriteSeed writes for the seed's
-// links of kind relates included.
 func (s *Seed) ItemText(kind, issue, id string) (string, bool) {
 	switch kind {
 	case "ask":

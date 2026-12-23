@@ -1,62 +1,3 @@
-/** Two-process mode's origin (e2e/harness-processes.ts): the one listener on `DISPATCH_E2E_PORT`,
- *  in front of Dispatch A on `DISPATCH_E2E_PORT_A` and B on `DISPATCH_E2E_PORT_B`, as a load
- *  balancer stands in front of a deployment's two pods.
- *
- *  - Each HTTP request and each websocket upgrade goes to the other process from the last one of
- *    its kind, starting with A, so a page's document, its assets, its API calls and its sockets
- *    (its live socket among them) land on both. Its response streams back as it arrives, unless
- *    the answer capture below is armed, and its `Host` and `Origin` reach the process unchanged:
- *    both processes serve the proxy's origin as their dashboard origin (`DISPATCH_SERVER_URL`),
- *    which the dev sign-in host fence and the CSRF guard compare against.
- *  - A request carrying `X-Dispatch-E2E-Process: a|b` goes to that process; failing that, one
- *    carrying the cookie of its kind goes to the process it names: `dispatch-e2e-page=a|b` for a
- *    page request (a navigation outside `/api/`, `/auth/` and `/ws/`, `/index.html`, `/assets/*`)
- *    and `dispatch-e2e-api=a|b` for every other request (the API, its live socket and websockets,
- *    `/auth`), so a browser context runs one process's page against the other's server; failing
- *    that, one carrying the cookie `dispatch-e2e-process=a|b` does, which pins every request of a
- *    browser context, websocket upgrades included. The header wins. Any other value of any of
- *    them is refused (400), never read as no pin. A pinned request takes no turn from the
- *    alternation.
- *  - Server-wide `/_test/` hooks already fan out through the shared database. They enter A once,
- *    or the remaining process while A is stopped, so one keyed call cannot wait on its duplicate.
- *    An `as=interrupt` fixture must enter A: a frozen B cannot configure that answer. Other,
- *    process-local hooks still go to both processes, answering A's or the first non-2xx.
- *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
- *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
- *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
- *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
- *    `GET /_proxy/rum` every custom RUM action the receiver below took, as the SDK sent it, in the
- *    order it came, `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process
- *    stopped or serving again (while a process is stopped, every pinned or unpinned request and
- *    websocket upgrade that would go to it goes to the other, and logs name the process that
- *    answered), and `POST /_proxy/reset` empties the three lists and any retained bodies,
- *    disarms the answer capture below and starts both alternations over at A while leaving the
- *    stopped set, and whether bodies are retained, as they are.
- *  - `POST /_proxy/bodies/arm` with `{pattern, maxBytes}` retains, until `POST /_proxy/bodies/disarm`,
- *    the bytes of each GET whose path matches, as the upstream encoded them; `GET
- *    /_proxy/bodies/{id}` answers one by its response attribution id and deletes it. The browser
- *    still receives the upstream's own bytes, streamed unless the answer capture is armed.
- *  - `POST /_proxy/answers/start` arms the answer capture and empties it. From then on the proxy
- *    reads each HTTP answer an upstream gives whole before it answers with it, and records it:
- *    the upstream request no longer ends when its client leaves, so the record does not depend on
- *    the client reading the answer. `GET /_proxy/answers` lists them (`{answers, waiting}`:
- *    `answers` in the order the proxy finished reading them, each `{id, method, path, upstream,
- *    status, text, bytes}`, the body decoded from its content coding and from UTF-8 and its
- *    decoded length in bytes, or `{id, method, path, upstream, status, unread}` with why its body
- *    could not be read or decoded, `status` null where the upstream gave none; `waiting` the
- *    `{id, method, path, upstream}` of each request whose whole answer has not come yet, `id` the
- *    one `/_proxy/requests` and the answer's `responseAttributionHeader` give it), and refuses with
- *    409 while no capture is armed. `POST /_proxy/answers/stop` disarms it and drops what it held.
- *    A request records into the capture armed when it was forwarded. While armed, an answer
- *    reaches its client, encoded as the upstream sent it, only once the upstream has ended it, so
- *    an event stream does not stream, and an answer whose body broke off is answered 502. A
- *    websocket upgrade is not captured.
- *  - In the local RUM fixture, `POST /api/v2/rum` receives batches from Dispatch itself, and keeps
- *    each custom action of them (`e2e/inbox-open-press.multiprocess.e2e.ts` reads the page's own
- *    marks there).
- *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the lists'
- *  rows as `ProxiedRequest`, `ProxiedSocket` and `CapturedAnswers`, imported as types only:
- *  importing this file's values starts the listener. */
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
 import type { RumEvent } from "@datadog/browser-rum-slim";
@@ -82,7 +23,6 @@ import {
   upstreamUrl,
 } from "./http-relay";
 
-/** One HTTP request the proxy forwarded, as `GET /_proxy/requests` lists it. */
 export interface ProxiedRequest {
   readonly id: string;
   readonly path: string;
@@ -90,7 +30,6 @@ export interface ProxiedRequest {
   readonly upstream: DispatchProcess;
 }
 
-/** One websocket the proxy relayed, as `GET /_proxy/sockets` lists it. */
 export interface ProxiedSocket {
   readonly id: number;
   readonly path: string;
@@ -99,17 +38,11 @@ export interface ProxiedSocket {
   readonly openedAt: number;
 }
 
-/** One answer an upstream gave while the answer capture was armed, as `GET /_proxy/answers` lists
- *  it: its request, the upstream's status (null where the upstream gave none), and either the
- *  whole body, decoded from its content coding, as UTF-8 text with its decoded length in bytes,
- *  or why the proxy could not read or decode it. */
 export type CapturedAnswer = ProxiedRequest & { readonly status: number | null } & (
     | { readonly text: string; readonly bytes: number }
     | { readonly unread: string }
   );
 
-/** What `GET /_proxy/answers` answers: every answer captured since the capture was armed, in the
- *  order the proxy finished reading them, and every request still waiting for its whole answer. */
 export interface CapturedAnswers {
   readonly answers: readonly CapturedAnswer[];
   readonly waiting: readonly ProxiedRequest[];
@@ -122,15 +55,10 @@ interface AnswerCapture {
 
 interface RoundRobinSocket extends RelaySocket {
   readonly path: string;
-  /** The process it was sent to (`upstream` is the relay's socket to it). */
   readonly target: DispatchProcess;
-  /** Its row in the socket log, from the moment the browser's side opened. */
   record?: ProxiedSocket;
 }
 
-// DISPATCH_E2E_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads. A's and B's ports are set by then: the harness
-// holds them before it starts this proxy (`heldAhead` in e2e/harness-listeners.ts).
 const ports = harnessPorts();
 for (const upstream of [ports.dispatchA, ports.dispatchB]) {
   if (upstream.port === 0) {
@@ -151,9 +79,6 @@ let rumActions: RumEvent[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
 const stopped = new Set<DispatchProcess>();
-/** The answer capture `POST /_proxy/answers/start` armed, until it is disarmed. A request records
- *  into the capture armed when it was forwarded, so a capture armed or disarmed since then is not
- *  given its answer. */
 let capture: AnswerCapture | undefined;
 const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
 const BODY_WAIT_MS = 5_000;
@@ -190,8 +115,6 @@ function retainBody(
   maxBytes: number
 ): ReadableStream<Uint8Array<ArrayBuffer>> | null {
   if (response.body === null) return null;
-  // A clone keeps the relayed stream the upstream's own, so Bun still sends its Content-Length;
-  // a `tee()` branch is sent chunked instead.
   const retained = response.clone().body;
   if (retained === null) return response.body;
   const reader = retained.getReader();
@@ -246,7 +169,6 @@ async function answerBody(id: string): Promise<Response> {
     );
   }
   const { promise: waited, resolve } = Promise.withResolvers<void>();
-  // A retained branch may finish just after the browser's branch; this bounds that same-stream lag.
   const timer = setTimeout(resolve, BODY_WAIT_MS);
   await Promise.race([body.done, waited]);
   clearTimeout(timer);
@@ -313,8 +235,6 @@ function runningProcesses(): readonly DispatchProcess[] {
   return dispatchProcesses.filter((process) => !stopped.has(process));
 }
 
-/** The running process to send a request or websocket upgrade to, routing around a stopped
- *  process to the other. Returns undefined when both processes are stopped. */
 function chooseTarget(
   kind: keyof typeof turns,
   pin: DispatchProcess | undefined
@@ -333,8 +253,6 @@ function noProcessRunning(): Response {
   );
 }
 
-/** Whether `request` loads the page rather than talking to the server behind it: a navigation to
- *  an app route, `index.html`, or one of the build's `/assets/`. */
 function isPageRequest(request: Request, pathname: string): boolean {
   if (/^\/(api|auth|ws)\//.test(pathname)) return false;
   return (
@@ -344,10 +262,6 @@ function isPageRequest(request: Request, pathname: string): boolean {
   );
 }
 
-/** The process `request` is pinned to, undefined when it names none, or the refusal of a pin
- *  that names no process: the header, else the cookie of the request's kind, else the context's
- *  cookie. Every pin cookie is read, so one of the other kind that names no process is refused
- *  too. */
 function pinOf(request: Request, pathname: string): DispatchProcess | undefined | Response {
   const refuse = (source: string, value: string) =>
     Response.json(
@@ -405,8 +319,6 @@ async function forward(
   }
 }
 
-/** The body the client is answered with for `response`: the upstream's own stream, of which a GET
- *  whose path the armed body retention matches keeps a copy under its request log id `id`. */
 function relayedBody(
   request: Request,
   url: URL,
@@ -422,8 +334,6 @@ function relayedBody(
     : response.body;
 }
 
-/** `response` with `body` in place of its own, naming in `responseAttributionHeader` the request
- *  log entry `forwarded` and the upstream that answered it. */
 function attributed(
   response: Response,
   body: BodyInit | null,
@@ -441,10 +351,6 @@ function attributed(
   return new Response(body, { headers, status: response.status, statusText: response.statusText });
 }
 
-/** Forwards `request` as `forward` does, but reads the upstream's whole answer before answering
- *  with it, and records it in `into`. The upstream request does not end with the client's, so the
- *  record is whole whatever the client does: the GitHub link's relay page, for one, leaves as soon
- *  as it has the completion's headers. */
 async function forwardWhole(
   request: Request,
   forwarded: ProxiedRequest,
@@ -463,8 +369,6 @@ async function forwardWhole(
       into.answers.push({ ...forwarded, bytes: 0, status, text: "" });
       return attributed(response, null, forwarded);
     }
-    // The client's copy is the upstream's body as relayHttp would hand it on, held until the
-    // record's copy has been read to its end.
     const [relayed, recorded] = stream.tee();
     const wire = Buffer.from(await new Response(recorded).arrayBuffer());
     into.answers.push({
@@ -488,9 +392,6 @@ async function forwardWhole(
   }
 }
 
-/** The decoders of the content codings Dispatch answers in, which `relayHttp` hands on as the
- *  upstream encoded them: gzip for its JSON answers
- *  (packages/envoy/internal/dispatch/api/response_compression.go), and br as well for its assets. */
 const contentDecoders: Readonly<Record<string, (wire: Buffer) => Buffer>> = {
   br: (wire) => brotliDecompressSync(wire),
   deflate: (wire) => inflateSync(wire),
@@ -499,9 +400,6 @@ const contentDecoders: Readonly<Record<string, (wire: Buffer) => Buffer>> = {
   "x-gzip": (wire) => gunzipSync(wire),
 };
 
-/** A captured answer's body as its client reads it: `wire` decoded from `encoding`, its
- *  `Content-Encoding`, and then from UTF-8, with its decoded length in bytes; or why it could not
- *  be decoded. */
 function capturedBody(
   wire: Buffer,
   encoding: string | null
@@ -636,8 +534,6 @@ function answerOwn(request: Request, path: string): Response | Promise<Response>
   return route.answer(request);
 }
 
-// A status only this receiver returns for the SDK's app-created Inbox view. That status travels
-// back through Dispatch's forward and tells the walk that the beacon arrived.
 async function receiveRum(request: Request): Promise<Response> {
   if (request.method !== "POST") {
     return new Response(null, { headers: { Allow: "POST" }, status: 405 });
@@ -665,8 +561,6 @@ async function receiveRum(request: Request): Promise<Response> {
 
 const listener = Bun.serve<RoundRobinSocket>({
   hostname: "127.0.0.1",
-  // A request the server under test is slow to answer sends nothing while it waits, and Bun's
-  // default 10 s idle timeout would cut it; the browser and the server keep their own deadlines.
   idleTimeout: 0,
   port: ports.dispatch.port,
   async fetch(request, server) {

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
+import { heldChoice } from "../../components/held-press";
 import { InboxOpenWordsBox } from "../../components/InboxOpenWordsBox";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
@@ -95,6 +96,7 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
+  held = false,
   hotkey = false,
   multiple,
   name,
@@ -106,6 +108,7 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
+  held?: boolean;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -123,11 +126,11 @@ export function AskChoiceRow({
       {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
     >
       <input
+        {...heldChoice(held, onChange)}
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
         name={name}
-        onChange={onChange}
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />

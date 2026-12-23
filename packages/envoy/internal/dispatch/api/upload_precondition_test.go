@@ -102,7 +102,6 @@ func seedUploadedDocument(t *testing.T, handler http.Handler, issueKey, name, ma
 	}](t, created).Artifact.ID
 }
 
-// A token that matches the live document is taken, and the version is written.
 func TestUploadReplacingADocumentTakesTheBaseItNames(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -131,9 +130,6 @@ func TestUploadReplacingADocumentTakesTheBaseItNames(t *testing.T) {
 	}
 }
 
-// A multipart upload names the token of the version it replaces in the form field
-// `precondition`, and one whose field is not the JSON object that token is written as is refused
-// naming the field.
 func TestMultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -162,10 +158,6 @@ func TestMultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 	}
 }
 
-// A member neither shape declares is ignored by both, as every Dispatch route reads a body since
-// #2461, so one build of a fleet takes an upload another build's member rides in. What a
-// misspelled key cannot do is pass as the key it misspells: a precondition left naming nothing is
-// refused by its own shape, in a form field as in a body, and that upload writes nothing.
 func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -220,11 +212,6 @@ func TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused(
 	}
 }
 
-// A token the document has moved past is refused, and the refusal says where the document stands
-// and how to read its token again. It names the field the token goes in and no flag of a command,
-// since the caller may have sent its token straight to the route from a `dispatch` whose
-// `artifact` has no flag for one (INFRA-4980). This is the control of the no-token replacement
-// below: a token that is named is still checked, inside the write's lock, and refused 409.
 func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -304,14 +291,6 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 	return response
 }
 
-// INFRA-4980: a replacement that names no token is taken, as every replacement was before #3000,
-// because no deployed `dispatch` client can name a token on `dispatch artifact`; #3000 refused it
-// 400 PRECONDITION_REQUIRED and wrote nothing, which refused every agent's replacement of a
-// document. Both shapes a client uploads in are driven, the inline body and the multipart form.
-// Each one stored is counted on /metrics and logged with the document it replaced, so the refusal
-// can come back once no client sends one without a token. A replacement
-// naming the live token is checked and taken and is not counted, and a first upload replaces
-// nothing and is not counted either.
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -355,7 +334,6 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 	}
 }
 
-// A first upload replaces no version, so it names no token.
 func TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -377,9 +355,6 @@ func TestFirstUploadOfANameNoArtifactHoldsNeedsNoToken(t *testing.T) {
 	}
 }
 
-// A first upload replaces nothing, so a token names a version the owner does not hold: the
-// caller's belief about what it is replacing is false, which is a failed precondition, and
-// nothing is written.
 func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -415,7 +390,6 @@ func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
-// A file replaced naming no token is taken unchecked, as a document replaced naming none is.
 func TestFileUploadNeedsNoBase(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)
@@ -438,9 +412,6 @@ func TestFileUploadNeedsNoBase(t *testing.T) {
 	}
 }
 
-// A document whose stored tree is outside the Proof schema renders no markdown and has no token,
-// so no caller could name one for it, and the upload is the only way to repair it: it is taken
-// as it is.
 func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
@@ -462,9 +433,6 @@ func TestRepairingUploadNeedsNoToken(t *testing.T) {
 	}
 }
 
-// A document outside the Proof schema has no token for anybody to name, so an upload naming one
-// on it has named a token the document has never had: it is refused with a sentence of its own,
-// nothing is written, and the repair that names none is taken after it.
 // If this test fails because it is brittle, delete it.
 func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	t.Parallel()
@@ -503,8 +471,6 @@ func TestRepairingUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
-// An upload replaces the whole document, so a blocks precondition says nothing about what it
-// replaces and is refused.
 func TestUploadNamingBlocksAsItsBaseIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -529,10 +495,6 @@ func TestUploadNamingBlocksAsItsBaseIsRefused(t *testing.T) {
 	}
 }
 
-// A repeat of an upload under the key its first call used is answered by that call's own stored
-// answer, 201 and all, and writes nothing more. That is right even though the token the body
-// names is behind the document by then: the version the client named is the one its own call
-// replaced, and the repeat is that same call, not a second one.
 func TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall(t *testing.T) {
 	t.Parallel()
 	handler, database := uploadBaseHandler(t)
@@ -573,11 +535,6 @@ func projectUploadBaseHandler(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-// A project document is replaced through a route of its own, and the token holds there as it
-// holds on the issue route, in the JSON body and in the multipart form alike: one that matches
-// the live document is taken, and one the document has moved past is refused 409
-// PRECONDITION_FAILED naming the token and the version number the document stands at, with
-// nothing written.
 func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v1/projects/TEST/artifacts"
@@ -652,14 +609,6 @@ func TestUploadReplacingAProjectDocumentHoldsTheBaseItNames(t *testing.T) {
 	}
 }
 
-// Two uploads of one project document read the same token, and both are in the server at once:
-// the first is held inside its transactional append, after its own check and before it
-// commits, while the second reaches the handler and queues on the project's document lock the
-// first holds. Releasing the first commits it, and the second then runs against the document the
-// first wrote and is refused 409, though the token it named was live when it was sent and when it
-// entered the handler. That is what places the check inside the write's own lock: a check made
-// before the lock would have read the document as it stood while the first upload was still
-// uncommitted, found the token live, and taken the second upload, losing the first's text.
 func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) {
 	t.Parallel()
 	f := newUploadRaceFixture(t)

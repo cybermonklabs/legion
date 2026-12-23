@@ -76,14 +76,6 @@ func currencyIs(
 	}
 }
 
-// Each result answers `currency` beside `commit_stands`, in the words a client before the
-// results contract change (#3530) printed: `current` where the result's commit stands at a
-// basis, under the check's words as they stand now, with no retraction against it, and `older`
-// where its commit stands at another commit or the check's words moved after it. Where neither
-// word is true the key is left out, and that client prints "unknown": a retracted result at
-// its basis, a commit Dispatch could not place, and every result of a read pinned to a commit,
-// which no such client makes and where `current` would mean "the commit the reader named"
-// rather than the work as it stands.
 // If this test fails because it is brittle, delete it.
 func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *testing.T) {
 	t.Parallel()
@@ -147,10 +139,6 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 		"a result at another commit than the one the reader named", model.CommitOtherCommit, false, true, "")
 }
 
-// A commit Dispatch cannot place answers no currency, as the server before the results
-// contract change answered unknown for it, whether or not the check's words moved since. An
-// issue that resolves to no repository has nothing to compare with, and its results stand at
-// another commit: older.
 func TestAResultDispatchCannotPlaceAnswersNoCurrency(t *testing.T) {
 	t.Parallel()
 	handler, _ := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -173,9 +161,6 @@ func TestAResultDispatchCannotPlaceAnswersNoCurrency(t *testing.T) {
 		"a result of an issue with no repository", model.CommitOtherCommit, false, false, "older")
 }
 
-// The gate and the compatibility field share the same standing rule for all 60 combinations,
-// including fields absent from a result's own POST answer. A fail has the same currency as a
-// pass but cannot make the gate answer yes.
 func TestCurrencyAndTheGateAgreeOnEveryResultState(t *testing.T) {
 	t.Parallel()
 	unmoved, moved := false, true

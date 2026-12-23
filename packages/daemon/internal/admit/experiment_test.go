@@ -26,12 +26,6 @@ var planLength = config.Experiment{
 	Variants: []config.Variant{{Name: "short", Weight: 1}, {Name: "long", Weight: 1}},
 }
 
-// A root is an issue like any other, so the issue-unit experiments the project declares are drawn
-// for it where the daemon first records it (putNewRoot), against its own key — not at the opening
-// of its tree, which is where the tree-unit experiments are drawn. Both answers stand on the root
-// here, each naming the unit its draw covered, because a root is both an issue and the key its
-// tree is read by. A root the daemon already holds a record of is never drawn again: the
-// observations that follow write what Dispatch says and no answer at all.
 func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -233,10 +227,6 @@ func planningExperiment(mode config.ExperimentMode) config.Experiment {
 		}}
 }
 
-// The draw of an experiment that sets how an issue is done records, beside the arm, the plan of
-// that arm, so the issue keeps that word for its life: a root recorded at mode on is drawn `b`
-// and holds the plan `default`. At mode off the root is drawn into no arm and holds no plan. The
-// fault caught is a draw that drops the plan of its arm.
 func TestADrawRecordsThePlanOfItsArm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

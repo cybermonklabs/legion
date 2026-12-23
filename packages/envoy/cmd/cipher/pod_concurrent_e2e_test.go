@@ -1,18 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_concurrent_e2e_test.go
-//
-// Two pods of one ServiceAccount enrolling themselves at the same time, against the real broker
-// (ciphertest.NewRig: real handlers, real Postgres). It skips without BROKER_TEST_DATABASE_URL,
-// as every rig test does.
-//
-// `enroll --pod` makes a launcher key of its own on every run, and the enrol.lock it takes is one
-// directory's: two pods have two directories and never meet on it, which is right — no lock
-// between separate pods could be taken anyway. So the pods are safe together only if the broker
-// gives each pod a launcher credential of its own. A broker that keeps one live credential per
-// ServiceAccount cannot: the second pod's login moves that one credential onto its own key, and
-// the first pod's enrollment, signed with the key the credential no longer holds, is refused
-// `401 LAUNCHER_INVALID`.
 package main
 
 import (

@@ -1,4 +1,4 @@
-import { thePageLeftItThere, whereThePageLeftIt } from "./readers-offset";
+import { thePageLeftItAtThisTop, whereThePageLeftIt } from "./readers-offset";
 
 /** What moved a column at one of its scrolls other than the page's own write: how far down
  *  (`by`), and whether that was the browser putting it up to an end now short of where it stood
@@ -11,7 +11,7 @@ export interface ColumnMove {
 /**
  * Reads `column`'s scrolls, one call for each scroll heard, in order: what moved it other than the
  * page, or nothing where it stands where it stood at its last scroll or where the page's own last
- * write left it (`moveTheBox`, `thePageLeftItThere`). It starts from where the column stands now,
+ * write left it (`moveTheBox`, `thePageLeftItAtThisTop`). It starts from where the column stands now,
  * or from `at` for a column first heard of at a scroll. The Inbox's section hold reads the column
  * so (`holdsOn`, `features/inbox/pane-placement.ts`), and so does the open's timing, which names a
  * move of the column that nobody on the page wrote as the reader's (`inbox-open-reader-watch.ts`).
@@ -31,7 +31,7 @@ export function columnMoves(
     const before = record !== undefined && record !== left ? record : stood;
     stood = top;
     left = record;
-    if (top === before || thePageLeftItThere(column)) {
+    if (top === before || thePageLeftItAtThisTop(column)) {
       return undefined;
     }
     // Clamped: put up to an end that is now short of where the column stood. Whole pixels, as

@@ -21,10 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// GCPSecretManager is the --store value of Google Cloud Secret Manager.
 const GCPSecretManager = "gcp-secret-manager"
 
-// GCP is the store type --store gcp-secret-manager names.
 var GCP = StoreType{
 	Open:      OpenGCP,
 	CheckName: gcpName,
@@ -44,17 +42,6 @@ var gcpConfigEnv = []string{
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN", "GCE_METADATA_HOST", "SECRET_MANAGER_ENDPOINT",
 }
 
-// OpenGCP opens Secret Manager under Application Default Credentials, or under the access token in
-// GOOGLE_OAUTH_ACCESS_TOKEN when that is set, at the endpoint SECRET_MANAGER_ENDPOINT names when it is
-// set. It refuses --region and --expect-account, which are Secrets Manager's: a Secret Manager
-// secret is global, and its name names its project.
-//
-// A variable of gcpConfigEnv whose value holds an nkey seed (bus.HoldsSeed: any type, either case,
-// whole, inside a longer value such as a path, a token or a host, split by '.', '-', '_' or
-// whitespace, or percent-encoded) is refused first, naming the variable and never the value, as the
-// AWS store refuses a seed in its configuration. The check covers SECRET_MANAGER_ENDPOINT's whole
-// value, its host, path and query included, so it comes before the endpoint's form, whose refusal
-// quotes nothing either.
 func OpenGCP(ctx context.Context, region, account string) (Store, error) {
 	if account != "" {
 		return nil, refuse("--expect-account is not accepted with --store %s: it checks an AWS account, and the secret's name names its project", GCPSecretManager)
@@ -115,13 +102,8 @@ func gcpConfigSeed(source string) error {
 
 type gcpStore struct{ client *secretmanager.Client }
 
-// Label is latest.
 func (s *gcpStore) Label() string { return gcpLatest }
 
-// Describe reads GetSecret, then GetSecretVersion on versions/latest for the newest version's number
-// and state: metadata alone. A secret with an expire_time is scheduled for deletion: Secret Manager
-// deletes it, with every version, when that time comes. The newest version is the default, with its
-// state unless it is ENABLED, the one state AccessSecretVersion reads.
 func (s *gcpStore) Describe(ctx context.Context, name string) (Description, error) {
 	if err := gcpName(name); err != nil {
 		return Description{}, err
@@ -164,14 +146,6 @@ func gcpDefault(call, resource string, v *secretmanagerpb.SecretVersion) (Versio
 	return Version{ID: number, State: v.GetState().String()}, nil
 }
 
-// Versions counts every version ListSecretVersions lists with no filter, in every state, destroyed
-// ones included, across every page: a destroyed version held a seed a client may have read. It
-// pages by hand with InternalFetch, which secretmanager v1.22.0 marks outside its stable interface
-// (apiv1/auxiliary.go), since the library's iterator follows a repeated page token forever.
-//
-// The listing, like versions/latest, is eventually consistent with an add, but an access by version
-// number is not, and every version is numbered from 1: so when the listing shows none, Versions
-// counts 1 when versions/1 exists in any state.
 func (s *gcpStore) Versions(ctx context.Context, name string) (int, error) {
 	if err := gcpName(name); err != nil {
 		return 0, err
@@ -209,15 +183,6 @@ func (s *gcpStore) holds(ctx context.Context, name, number string) (bool, error)
 	return false, failed("access-secret-version", version, err)
 }
 
-// Put adds value as the secret's first version with AddSecretVersion. AddSecretVersion takes no
-// request id and no precondition, so Put first reads version 1 by number, the one read Secret
-// Manager keeps strongly consistent with an add, and refuses with ErrRefused, writing nothing, when
-// version 1 exists in any state: another generate wrote this secret's first version after this
-// one's checks. The library does not retry AddSecretVersion, so a lost answer leaves the write
-// unknown rather than doubled. The added version must be version 1, since Secret Manager numbers a
-// secret's versions from 1, one more for each (resources.proto, SecretVersion.name): any other
-// number is another generate's version that landed between the read and the add, the window
-// gcpOvertaken describes. It must be ENABLED, and read back by its number as value.
 func (s *gcpStore) Put(ctx context.Context, name string, value []byte) (string, error) {
 	if err := gcpName(name); err != nil {
 		return "", err
@@ -283,11 +248,6 @@ func gcpOvertaken(name, number string) error {
 		name, number, first, mine, GCPSecretManager)
 }
 
-// Current reads versions/latest with AccessSecretVersion. Secret Manager answers NOT_FOUND when
-// latest names no version, as just after a first write it may: an access through latest is
-// eventually consistent with the write. It answers FAILED_PRECONDITION when latest names a version
-// that is not ENABLED, as one disabled after Describe read it is; one GetSecretVersion then names
-// that version in an *Unserved.
 func (s *gcpStore) Current(ctx context.Context, name string) (string, []byte, error) {
 	if err := gcpName(name); err != nil {
 		return "", nil, err

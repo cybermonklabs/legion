@@ -36,8 +36,6 @@ const emojiTable = "| session | id | title |\n| --- | --- | --- |\n" +
 	"| s5 | a5 | 🗂️ REPOS: repo layout |\n" +
 	"| s6 | a6 | 📈 TREND: trends |\n"
 
-// Rows deleted and rows inserted in one batch are written over each other in place, cell by cell,
-// so a cell that held one title now holds another.
 func TestDocumentEditsKeepEmojiWhenRowsAreReplacedInPlace(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -63,9 +61,6 @@ func TestDocumentEditsKeepEmojiWhenRowsAreReplacedInPlace(t *testing.T) {
 	)
 }
 
-// A row no operation names is written too when the rows around it change count: deleting the
-// first body row and adding one after the last moves every other row up a place, so each of their
-// titles is diffed against the title of the row above it (📊 against 🚰, 🚰 against 🔍, and on).
 func TestDocumentEditsKeepEmojiInRowsNoOperationNames(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -88,8 +83,6 @@ func TestDocumentEditsKeepEmojiInRowsNoOperationNames(t *testing.T) {
 	)
 }
 
-// One emoji replaced by another that shares its high surrogate (the prefix of the two texts ends
-// inside the pair) or its low surrogate (the suffix starts inside it), with text around both.
 func TestDocumentEditsKeepEmojiWhenOneReplacesAnotherSharingASurrogate(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ was, now string }{

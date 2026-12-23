@@ -11,14 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// LateCountLine is the message the daemon logs when it writes onto a step's record the calls it
-// counted from a launch's final totals kept after that step's end (CountLateFinal).
 const LateCountLine = "workflow: a step's record counts the final totals of a launch kept after its end"
 
-// LateCountDroppedLine is the warning for a stale count still missing final totals at its drop.
 const LateCountDroppedLine = "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls"
 
-// LateCountUncountableLine is the warning for a stale count whose kept totals cannot be counted.
 const LateCountUncountableLine = "workflow: a step's late count is dropped, its kept totals cannot be counted, so its record does not know its calls"
 
 func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
@@ -160,9 +156,6 @@ func keepingPointless(spans []launchSpan) bool {
 	return answers == nil
 }
 
-// CountLateFinal settles this project's pending counts from final totals the store holds, after a
-// launch's final was kept. Each pass also recovers counts whose earlier transaction failed
-// (CountStoredFinals), and first resolves stale counts (dropStaleLateCounts).
 func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx) error {
 	if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 		return err
@@ -170,9 +163,6 @@ func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx) error {
 	return e.CountStoredFinals(ctx, tx)
 }
 
-// CountStoredFinals settles each of the project's pending late counts that has at least one final
-// already in the store (settleCount): a count whose awaited launches all have their final totals
-// kept is written, and one partly resolved keeps those ends. It runs at boot and on each count pass.
 func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
 	counts, err := e.store.PendingLateCounts(ctx, tx, e.cfg.Project)
 	if err != nil {

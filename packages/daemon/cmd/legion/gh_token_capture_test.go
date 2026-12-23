@@ -45,30 +45,6 @@ func sentWithoutCredentials(requests []capturedRequest) string {
 }
 
 // If this test fails because it is brittle, delete it.
-// Through the real gh and the real git, against a capture proxy standing in for GitHub: every
-// request `legion gh` and `legion git-credential` let through goes to GitHub alone and carries the
-// token of the owner of the repository it targets — -R before the command, a selector after `--`,
-// an option's value read as that option's from the leaf command's own help, GH_REPO under an
-// explicit endpoint, -R under GH_REPO, --help=false, a name in --repos under --org, -R after an
-// optional-value shorthand, every argument of a plural slot, a placeholder gh fills from GH_REPO,
-// the working directory's own repository as gh reads its remotes whatever their scheme, origin's
-// alone in a fork's checkout whose origin carries gh's default marker, `remote.origin.gh-resolved
-// base`, for a command of a group gh resolves through that marker — the issue owner's token only
-// for the issue owner's repository and for a command naming none run where only that owner's
-// remotes are or where that marker makes the issue owner's origin the repository gh acts on, each
-// other owner's own token for that owner's, and the git gh runs itself asking the wrapper for the
-// owner in its path. A command the wrapper cannot read for certain (a gh alias or an extension,
-// run, as `gh help`'s target or after --version, a command gh's own help does not list, `gh
-// extension exec`, a search qualifier it cannot read, GH_HOST naming another host, an argument a
-// later gh's usage names otherwise), one naming two owners — an option or another repository
-// naming one owner while gh takes the command's own from the working directory or GH_REPO, or a
-// workspace whose remotes name two, every one but that marked checkout: a group that never reads
-// the marker, repo set-default reading every remote's network, a second marker line gh reads, a
-// marker that is not origin's `base`, an origin URL gh may read otherwise — and one naming an owner
-// the bundle does not hold are refused with exit 2 and send nothing, but a read naming only such
-// owners where no remote names a github.com repository for it, which carries GH_CONFIG_DIR's token
-// (R4 of dispatch://INFRA-3399); no alias or extension runs, none is installed, and gh's own help
-// and version answer.
 func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	t.Parallel()
 	candidates, named := realGHCandidates()

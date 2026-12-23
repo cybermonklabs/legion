@@ -29,8 +29,19 @@ export function whereTheReaderIs(scroller: HTMLElement | null): number {
  *  scroll the page asks of another package is the exception: a landing's focus, which the Proof
  *  editor scrolls itself (`focusBlock` and `focusMark`), and which the landing correction that
  *  asked for it records after it (`refocusWhenSettled`). */
-let thePageLeftBoxesAt = new WeakMap<HTMLElement, number>();
-let thePageLeftTheWindowAt: number | undefined;
+let thePageLeftBoxesAt = new WeakMap<HTMLElement, PageLeft>();
+let thePageLeftTheWindowAt: PageLeft | undefined;
+let pageScrollsRecorded = 0;
+
+interface PageLeft {
+  readonly across: number;
+  readonly count: number;
+  readonly top: number;
+}
+
+export function acrossTheBox(scroller: HTMLElement | null): number {
+  return scroller === null ? window.scrollX : scroller.scrollLeft;
+}
 
 /** Forgets where the page's own place-keeping left every box and the page itself: the unit-test
  *  preload, between tests. The record outlives the render that wrote it, and a test whose own
@@ -46,14 +57,49 @@ export function resetWhereThePageLeftIt(): void {
  *  standing where it stands now. A box the page moved and somebody else then moved stands
  *  somewhere else, and reads false. */
 export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
+  return thePageLeftItThereSince(scroller, 0);
+}
+
+/** Whether the page's own place-keeping is what left `scroller` - the page itself where null -
+ *  on the line it stands on now, wherever across it stands. The Inbox code that asks this
+ *  compares it with a top it kept, and a move across the box is a scroll of its own for that
+ *  code to read. */
+export function thePageLeftItAtThisTop(scroller: HTMLElement | null): boolean {
   const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
-  return left !== undefined && left === whereTheReaderIs(scroller);
+  return left !== undefined && left.top === whereTheReaderIs(scroller);
+}
+
+export function thePagesOwnScrollCount(): number {
+  return pageScrollsRecorded;
+}
+
+export function thePageLeftItThereSince(scroller: HTMLElement | null, mark: number): boolean {
+  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
+  return (
+    left !== undefined &&
+    left.count > mark &&
+    left.top === whereTheReaderIs(scroller) &&
+    left.across === acrossTheBox(scroller)
+  );
 }
 
 /** Where the page's own place-keeping last left `scroller`, whether or not it still stands there;
  *  undefined where the page has never moved it. */
 export function whereThePageLeftIt(scroller: HTMLElement): number | undefined {
-  return thePageLeftBoxesAt.get(scroller);
+  return thePageLeftBoxesAt.get(scroller)?.top;
+}
+
+const pageScrollReaders = new Set<(scroller: HTMLElement | null) => void>();
+
+export function watchPageScroll(read: (scroller: HTMLElement | null) => void): () => void {
+  pageScrollReaders.add(read);
+  return () => {
+    pageScrollReaders.delete(read);
+  };
+}
+
+export function thePageWillScroll(scroller: HTMLElement | null): void {
+  for (const read of pageScrollReaders) read(scroller);
 }
 
 /** Records that the page's own place-keeping has just left `scroller` - the page itself where
@@ -62,9 +108,16 @@ export function whereThePageLeftIt(scroller: HTMLElement): number | undefined {
  *  box clamped the write to is what is recorded; and so does the landing correction, after the
  *  editor's own focus scroll has moved the box (`refocusWhenSettled`). */
 export function thePageLeftIt(scroller: HTMLElement | null): void {
+  pageScrollsRecorded += 1;
+  const left: PageLeft = {
+    across: acrossTheBox(scroller),
+    count: pageScrollsRecorded,
+    top: whereTheReaderIs(scroller),
+  };
   if (scroller === null) {
-    thePageLeftTheWindowAt = whereTheReaderIs(null);
-    return;
+    thePageLeftTheWindowAt = left;
+  } else {
+    thePageLeftBoxesAt.set(scroller, left);
   }
-  thePageLeftBoxesAt.set(scroller, whereTheReaderIs(scroller));
+  for (const read of pageScrollReaders) read(scroller);
 }

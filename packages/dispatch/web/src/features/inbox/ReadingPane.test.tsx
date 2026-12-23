@@ -23,6 +23,7 @@ import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
@@ -77,6 +78,7 @@ import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "..
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { agentStatesQuery } from "../refs/agent-registry";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -99,6 +101,7 @@ import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { artifactQueryOptions, EARLY_READ_GRACE_MS, FIRST_DRAW_WAIT_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
+import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 
@@ -501,6 +504,69 @@ const EARLIER_APPROVAL = {
   carries_version: null,
   version: 3,
 } satisfies NonNullable<NonNullable<InboxRow["approval"]>["approved"]>;
+
+test("Approve hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const ask = approvalAsk();
+  const artifact = document({
+    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  });
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
+  const client = createQueryClient();
+  seedDocument(client, artifact);
+  const tree = (selected: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        {/* The head reads the Inbox's Snooze and Assign to me writes for the ask. */}
+        <SnoozeWrites>
+          <AskAssignWritesProvider>
+            <main>
+              <button type="button">Resize reading pane</button>
+              {selected ? (
+                <ReadingPaneHead
+                  artifact={artifact}
+                  ask={ask}
+                  onAnswered={onAnswered}
+                  onNextChange={undefined}
+                  onSkipToAnswer={undefined}
+                  sectionBlockId={undefined}
+                  viewer="alice"
+                />
+              ) : null}
+            </main>
+          </AskAssignWritesProvider>
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const onAnswered = (id: string) => {
+    expect(id).toBe(ask.id);
+    view.rerender(tree(false));
+  };
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(tree(true));
+  try {
+    const button = await screen.findByRole("button", { name: "Approve" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveFocus();
+    await act(async () => answer.resolve({} as Ask));
+    await afterFrameAndTasks();
+    expect(button).not.toBeInTheDocument();
+    expect(globalThis.document.activeElement).toBe(
+      screen.getByRole("button", { name: "Resize reading pane" })
+    );
+  } finally {
+    await act(async () => answer.resolve({} as Ask));
+    view.unmount();
+    stopFixup();
+    answerAsk.mockRestore();
+  }
+});
 
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({
@@ -5034,6 +5100,7 @@ for (const { decision, kind, drawn } of [
       await waitFor(() => expect(drawn(pane.blockOf(decision.ask.block_id ?? ""))).toBe(true));
       watched = watchedOpen();
       await pane.select(decision.ask, watched.open);
+      await afterFrameAndTasks();
       const tagged = await taggedInView(decision.ask);
       const paintedAt = performance.now();
       act(() => watched?.paint(tagged.map((element) => elementPaint(element, paintedAt))));

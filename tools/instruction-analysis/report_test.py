@@ -427,8 +427,8 @@ class ReportTest(unittest.TestCase):
                         for i, e in enumerate(records)))
             worker = Thread(target=gateway.serve_forever, daemon=True)
             worker.start()
-            # Without page labels, the finish reads no review-batch receipts, even where the
-            # environment names a missing receipt store.
+
+
             environment = {**os.environ, 'ANALYSIS_GATEWAY_URL': f'http://127.0.0.1:{gateway.server_port}',
                            'ANALYSIS_GATEWAY_IDENTITY_URL': '', 'ANALYSIS_GATEWAY_TOKEN_FILE': '',
                            'ANALYSIS_GATEWAY_TOKEN': 'fixture', 'ANALYSIS_PAGE_LABELS': '',

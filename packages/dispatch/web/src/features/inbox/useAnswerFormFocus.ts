@@ -1,10 +1,19 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { focusLost, movePageFocus } from "../../components/focus-place";
+import {
+  causedByReader,
+  focusLost,
+  movePageFocus,
+  pressMadeIn,
+  pressOfWrite,
+} from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
+import { pressStillReaders } from "../writes/write-store";
 import { useSendFormRef } from "./own-send-landing";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+
+export const InboxItemFocusContext = createContext(false);
 
 function focusableAroundCard(form: HTMLElement): HTMLElement | null {
   const card = form.closest("[data-ask-card]") ?? form.closest("[data-ask-body]") ?? form;
@@ -19,9 +28,12 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost)) return;
-  const place = byReader ? focusableAroundCard(form) : handOffPlace(form);
+  const own =
+    byReader ||
+    (handOffPlace(form) === null && causedByReader(lost) && pressStillReaders(pressOfWrite()));
+  const place = own ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
-  if (byReader || !place.matches(PANE_SCROLLER_SELECTOR)) {
+  if (own || !place.matches(PANE_SCROLLER_SELECTOR)) {
     place.focus({ preventScroll: true });
     return;
   }
@@ -45,7 +57,7 @@ interface AnswerFormFocusOptions {
   formRefusal: ApiError | null;
   onFormAttached: (form: HTMLFormElement) => void;
   pending: boolean;
-  takeFormRefusalFocus: (root: Element | null) => boolean;
+  takeFormRefusalFocus: (root: Element | null, restoreDisabled: boolean) => boolean;
 }
 
 export function useAnswerFormFocus({
@@ -55,9 +67,14 @@ export function useAnswerFormFocus({
   pending,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
+  const inboxOwnsItemFocus = useContext(InboxItemFocusContext);
   const [formRef, trackForm] = useSendFormRef({
     onAttach: onFormAttached,
-    onOtherRemoval: (form) => handOffFocus(form, closedByReader.current),
+    onOtherRemoval: (form) => {
+      if (!inboxOwnsItemFocus || !pressMadeIn(form)) {
+        handOffFocus(form, closedByReader.current);
+      }
+    },
   });
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -72,7 +89,7 @@ export function useAnswerFormFocus({
     if (pending) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
-    if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;
+    if (formRefusal === null || !takeFormRefusalFocus(formRef.current, pressed !== null)) return;
     if (pressed === null && formRef.current?.contains(document.activeElement) === true) return;
     const control =
       pressed?.isConnected === true

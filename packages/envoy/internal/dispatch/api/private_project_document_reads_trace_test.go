@@ -1,5 +1,3 @@
-// private_project_document_reads_trace_test.go holds a hidden document whose id the document
-// check's mark cannot read to never reaching the handler at all.
 package api
 
 import (
@@ -213,15 +211,6 @@ func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTables
 	})
 }
 
-// TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne: on each route whose handler
-// reads the document its path names by its id (readsDocumentByID), a request the document check
-// hands to the hidden document's answer (hiddenDocumentAnswer) with an {id} Postgres reads as no
-// uuid (postgresUUID) does not reach the handler and is answered 404, as that route answers a
-// missing document (missingDocumentAnswer). The check fails closed rather than hand the handler a
-// mark that names no id (markedByID), whose read by id would then find the document. The
-// by-id text read answers 404 ARTIFACT_TEXT_NOT_FOUND in a removed document's words, never the
-// ARTIFACT_NOT_FOUND on which a page of the release before deletes its saved edits, and GET
-// /api/v1/artifacts/{id} keeps its own ARTIFACT_NOT_FOUND.
 // If this test fails because it is brittle, delete it.
 func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()

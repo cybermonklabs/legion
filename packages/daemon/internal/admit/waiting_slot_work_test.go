@@ -37,23 +37,6 @@ func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands
 	return token
 }
 
-// Giving an admission slot back for a wait stops no work. The row says how many issues Legion is
-// working on, and nothing else: the issue's worker keeps the session and the state it was in, no
-// suspension is asked of it, its phase stands where it stood, and Dispatch is told nothing — a
-// person reading the issue in Dispatch sees the same issue, because nothing about it changed.
-//
-// What the row does decide keeps its meaning, and this reads the four rules that ask it. The
-// repair of a slot whose worker has no task walks the rows (resumeSlottedWorkers), so while an
-// issue waits its lost worker is not started again, and the row's return is what starts it: the
-// repair's reach is the issues the daemon is working on, which a waiting issue is not. A phase
-// that ends while the wait stands owes its next worker a start held for the issue's own row
-// (record.SuperviseRequest.NeedsSlot), which is the mark every phase start of a slot-holding
-// phase carries, so the work resumes with the row and never before it. And the two rules that
-// ask the row about a root both answer of a root whose design gate has never opened — its
-// architect writing the design, the whole of that tree's work — that it holds its row: it may
-// hand its work to a person (record.CanWaitOnPerson), and it is no root waiting for its tree to
-// be opened with no architect running (record.WaitsForSlot), so a person's decision on it
-// reaches that architect rather than being kept for a start that is never queued.
 func TestReturningASlotStopsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("the work of a waiting issue is untouched", func(t *testing.T) {
@@ -316,12 +299,6 @@ func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// R9 of dispatch://INFRA-2746, the tick's half. A started issue blocked by a Dispatch link gives
-// its slot back for the wait, and its quiet phase worker is judged against
-// workflow.WaitSilenceBound in place of `worker_silence_minutes` (workflow.SilenceBound), as the
-// silence handler judges it: the tick's silent list leaves it out while its quiet is under a day
-// and names it past the day. The control is a worker of an issue that waits on nothing, quiet as
-// long, which the list names at the configured bound in both ticks.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t *testing.T) {
 	t.Parallel()
 	const (
@@ -374,11 +351,6 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	}
 }
 
-// R9 of dispatch://INFRA-2746, the end of the wait. A started issue blocked by a Dispatch link
-// gives its slot back, and the silence fact of its quiet worker writes nothing while it waits,
-// leaving the fact unspent. The blocker's event to done is the admission pass that gives the
-// issue its slot back and clears the mark, and the first application of the same fact after it
-// writes the start row and the architect's notice.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsSentItsTaskOnceItsBlockerIsDone(t *testing.T) {
 	t.Parallel()
 	const (

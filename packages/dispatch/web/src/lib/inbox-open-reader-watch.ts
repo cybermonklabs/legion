@@ -1,5 +1,5 @@
 import { type ColumnMove, columnMoves } from "./column-moves";
-import { thePageLeftItThere } from "./readers-offset";
+import { thePageLeftItAtThisTop } from "./readers-offset";
 import { takesText } from "./text-entry";
 import { INBOX_AMBIGUOUS_SCROLL, type InboxAmbiguousScrollLimit } from "./timing-contract";
 
@@ -362,7 +362,7 @@ export function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch
     for (const [column, watched] of columns) {
       if (!column.isConnected) continue;
       const top = column.scrollTop;
-      if (top !== watched.top && !thePageLeftItThere(column)) continue;
+      if (top !== watched.top && !thePageLeftItAtThisTop(column)) continue;
       watched.shown = shownIn(column);
       watched.top = top;
     }

@@ -36,10 +36,6 @@ func (c *cancelAtPoll) Err() error {
 	return c.Context.Err()
 }
 
-// A refusal of more findings than its body holds names the command that lists the first
-// specFormFindingsHeld of them, and that command's read route answers those and counts them all.
-// Control: the refusal of fewer findings names the command that lists them all
-// (TestTheRefusalListsTwentyAndCountsTheRest).
 func TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
