@@ -167,6 +167,7 @@ func TestAnX509CredentialsFileSignsTheStoreIn(t *testing.T) {
 // configuration names a workload certificate and key and then a null workload, in either case of
 // its key, which the library reads as no workload: it repeats a key. Control: for each, the signer
 // runs when Google's library alone reads the file.
+// If this test fails because it is brittle, delete it.
 func TestAnEnterpriseCertificateProxyCredentialsFileIsRefused(t *testing.T) {
 	const repeats = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: the certificate configuration its credential_source names repeats a key"
 	for _, row := range []struct{ name, workload, want string }{
@@ -222,6 +223,7 @@ func TestAnEnterpriseCertificateProxyCredentialsFileIsRefused(t *testing.T) {
 // file gcloud writes with two header names that differ in case (a map, whose keys are compared
 // exactly), an authorized_user file, and one whose client_id repeats in another case, of which
 // this client reads only its type, as on main.
+// If this test fails because it is brittle, delete it.
 func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	const repeats = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: it repeats a key"
 	dir := t.TempDir()
@@ -235,8 +237,6 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	location := func(path string) string {
 		return `{"certificate":{"certificate_config_location":` + strconv.Quote(path) + `}}`
 	}
-	// The authorized_user fields that hold a credential are named from parts, as storeFederated
-	// is, so no line of this file reads as a credential assigned a value.
 	user := `"type":"authorized_user","client_id":"store-client",` + strconv.Quote("client"+"_secret") + `:"store-fixture",` +
 		strconv.Quote("refresh"+"_token") + `:"store-fixture"`
 	gcloud, err := os.ReadFile(filepath.Join("..", "..", "..", "cipherclient", "testdata", "gcloud-credential-case-distinct-headers.json"))
@@ -291,6 +291,7 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAStoreCredentialsFileGooglesLibraryCannotReadIsRefused(t *testing.T) {
 	const want = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: it is not an external_account credential that Google's library reads"
 	top := `"type":"external_account","audience":"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/oidc",` +

@@ -16,7 +16,6 @@ func blockLinksRequest(t *testing.T, handler http.Handler, query url.Values) *ht
 	return dispatchRequest(t, handler, http.MethodGet, "/api/v1/block-links?"+query.Encode(), nil, "alice")
 }
 
-// readBlockLinks is GET /api/v1/block-links from the document from to the document to.
 func readBlockLinks(t *testing.T, handler http.Handler, from, to string) model.BlockLinks {
 	t.Helper()
 	response := blockLinksRequest(t, handler, url.Values{"from": {from}, "to": {to}})
@@ -26,8 +25,6 @@ func readBlockLinks(t *testing.T, handler http.Handler, from, to string) model.B
 	return decodeBody[model.BlockLinks](t, response)
 }
 
-// issueDocumentUpload uploads markdown as the issue document name, naming the token of the
-// version it replaces where the issue already holds that name, and returns the response.
 func issueDocumentUpload(t *testing.T, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
 	owner := "/api/v1/issues/" + key + "/artifacts"
@@ -38,8 +35,6 @@ func issueDocumentUpload(t *testing.T, handler http.Handler, key, name, markdown
 	return multipartRequest(t, handler, owner, fields, name, "text/markdown", []byte(markdown), "alice")
 }
 
-// uploadIssueDocument uploads markdown as the issue document name (issueDocumentUpload) and
-// returns it.
 func uploadIssueDocument(t *testing.T, handler http.Handler, key, name, markdown string) model.Artifact {
 	t.Helper()
 	response := issueDocumentUpload(t, handler, key, name, markdown)
@@ -51,8 +46,6 @@ func uploadIssueDocument(t *testing.T, handler http.Handler, key, name, markdown
 	}](t, response).Artifact
 }
 
-// blockLink is a link as a test compares it: its kind, both blocks, and when and in which version
-// its source block first held it.
 type blockLink struct {
 	Kind                   string
 	FromKind, ToKind       string
@@ -63,7 +56,6 @@ type blockLink struct {
 	CreatedAt              time.Time
 }
 
-// compareBlockLinks fails unless got is want, in order.
 func compareBlockLinks(t *testing.T, stage string, got []model.BlockLink, want []blockLink) {
 	t.Helper()
 	if len(got) != len(want) {

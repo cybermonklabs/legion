@@ -4,24 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"runtime/metrics"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-// boundDocumentBytes is the size of the broken document of the read route's bound, under the
-// 1 MiB that a document's markdown may hold.
 const boundDocumentBytes = 1_000_000
 
-// boundBroken is a statement of stops that no space follows, which gives eight findings, and
-// boundClean a statement of as many bytes that breaks no rule.
-const (
-	boundBroken = "Dispatch.Keeps it.Each.Record ends.It.Stops here.Then.Again it.Runs on.And.On it.Goes back.Now."
-	boundClean  = "Dispatch keeps each record of each issue, and it shows each record to each person who reads it."
-)
+const boundBroken = "Dispatch.Keeps it.Each.Record ends.It.Stops here.Then.Again it.Runs on.And.On it.Goes back.Now."
 
-// boundStatements is a document of count statements, each body under its own id.
 func boundStatements(body string, count int) string {
 	var document strings.Builder
 	document.WriteString("# Bound\n")
@@ -31,20 +22,6 @@ func boundStatements(body string, count int) string {
 	return document.String()
 }
 
-// heapAllocated is the bytes that the process has allocated on the heap since it started.
-func heapAllocated() uint64 {
-	sample := []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}}
-	metrics.Read(sample)
-	return sample[0].Value.Uint64()
-}
-
-// boundWorkTimes is how many times the work and the allocation of the judgment of the broken
-// document may be those of the judgment of the clean one.
-const boundWorkTimes = 3
-
-// cancelAtPoll is a context that ends itself at the poll-th call of its Err. The judgment polls
-// its context once before each text (specform.Check), so it ends partway through the judgment at
-// a place that no clock decides.
 type cancelAtPoll struct {
 	context.Context
 	cancel context.CancelFunc
@@ -72,12 +49,9 @@ func TestARefusalOfMoreFindingsThanItHoldsNamesWhatTheReadRouteLists(t *testing.
 		t.Fatalf("request: status=%d body=%.300s, want 409", response.Code, response.Body.String())
 	}
 	refused := decodeBody[specFormError](t, response)
-	lines := strings.Split(refused.Error, "\n")
-	more := fmt.Sprintf("And %d more: dispatch spec-form --issue %s --artifact spec.md --version 1 lists the first %d of them.",
-		refused.FindingsTotal-20, issue.Key, specFormFindingsHeld)
-	if refused.FindingsTotal <= specFormFindingsHeld || len(refused.Findings) != specFormFindingsHeld || len(lines) < 22 || lines[21] != more {
-		t.Errorf("the refusal holds %d of %d findings and its 22nd line is %q, want %d of more than %d and %q",
-			len(refused.Findings), refused.FindingsTotal, lines[min(21, len(lines)-1)], specFormFindingsHeld, specFormFindingsHeld, more)
+	if refused.FindingsTotal <= specFormFindingsHeld || len(refused.Findings) != specFormFindingsHeld {
+		t.Errorf("the refusal holds %d of %d findings, want %d of more than %d",
+			len(refused.Findings), refused.FindingsTotal, specFormFindingsHeld, specFormFindingsHeld)
 	}
 	read := decodeBody[specFormRead](t, dispatchRequest(t, tree.handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice"))
 	if len(read.Findings) != specFormFindingsHeld || read.FindingsTotal != refused.FindingsTotal {

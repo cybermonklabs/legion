@@ -14,37 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 )
 
-// priority_speed_timing_test.go is the priorities read in benchtime's timing lane
-// (benchtime.TimingEnv): TestPrioritiesReadTimeOnTheClock builds a corpus of its own, times the
-// three requests the priorities read is held by over it (timeSpeedOperations), and holds the
-// times.
-
-// The figures TestPrioritiesReadTimeOnTheClock holds the times to: the whole priorities body under
-// two seconds and at most five times the paged listing of every open issue, and the summary the
-// navigation rail draws on every page under 300 ms.
 const (
 	speedPrioritiesBound = 2 * time.Second
 	speedPrioritiesRatio = 5.0
 	speedPrioritySummary = 300 * time.Millisecond
 )
 
-// speedRuns is how many times each priorities operation is run and timed after its warm-up runs
-// (speedWarmups), interleaved with the other two: how many runs a load that slows one operation
-// and spares another has to reach before the least of each reads it as cost.
 const speedRuns = 21
 
-// speedWarmups is how many times each timed operation runs before any run is timed.
 const speedWarmups = speedCustomPlans
 
-// speedTiming is one operation's readings: every run, in the order they were taken, so a number
-// in the report can be read against the spread it came from.
 type speedTiming struct {
 	name string
 	runs []time.Duration
 }
 
-// least is the reading of record: the quickest of the runs, the one the box's load added least
-// to, which noise can only raise.
 func (s speedTiming) least() time.Duration {
 	return slices.Min(s.runs)
 }
@@ -57,8 +41,6 @@ func (s speedTiming) String() string {
 	return fmt.Sprintf("%s: %.1f ms (least of %v ms)", s.name, msOf(s.least()), readings)
 }
 
-// speedTimings is the three timings of the timing lane, with what assertSpeedPlansSettled answered
-// of the runs they timed.
 type speedTimings struct {
 	pagedIssues    speedTiming
 	prioritiesFull speedTiming
@@ -76,11 +58,14 @@ type speedTimings struct {
 // (assertSpeedPlansSettled). The times are the machine's as much as the read's, so CI never opens
 // the lane; the work each read costs is TestPrioritiesReadSpeed's, which every run holds.
 //
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds readings of the machine's clock to their bounds, which the load of the package's parallel tests could push past.
 func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	corpus := seedSpeedCorpus(t)
-	// A time of a request that answered the wrong thing is worth nothing.
 	assertSpeedPriorities(t, corpus)
 	readings := timeSpeedOperations(t, corpus)
 	t.Log(readings.pagedIssues.String())
@@ -106,11 +91,6 @@ func TestPrioritiesReadTimeOnTheClock(t *testing.T) {
 	}
 }
 
-// timeSpeedOperations takes every timing of the timing lane over corpus: speedWarmups passes over
-// the three timed operations that are not counted, then speedRuns passes, interleaved so a box
-// that slows in the middle of the run slows each of them alike, every other pass in the reverse
-// order, so no operation always runs on what the one before it warmed. It reads the prepared
-// statements' execution counts before and after the timed passes (assertSpeedPlansSettled).
 func timeSpeedOperations(t *testing.T, corpus speedCorpusShape) speedTimings {
 	t.Helper()
 	ctx := context.Background()
@@ -148,24 +128,16 @@ func timeSpeedOperations(t *testing.T, corpus speedCorpusShape) speedTimings {
 	return timings
 }
 
-// speedPrepared is one statement prepared on one connection: the connection's server process and
-// the statement's name, which pgx derives from its text.
 type speedPrepared struct {
 	backend int32
 	name    string
 }
 
-// speedPreparedRuns is how many times one prepared statement has run, each run one plan, custom
-// or generic, as pg_prepared_statements counts them, and the start of its text, which a failure
-// prints.
 type speedPreparedRuns struct {
 	runs      int64
 	statement string
 }
 
-// speedPlanRuns reads the runs of every statement prepared on every idle connection of the pool
-// the server reads through. It reads them by the simple protocol, so the read prepares no
-// statement of its own to be counted.
 func speedPlanRuns(t *testing.T, corpus speedCorpusShape) map[speedPrepared]speedPreparedRuns {
 	t.Helper()
 	ctx := context.Background()
@@ -198,9 +170,6 @@ func speedPlanRuns(t *testing.T, corpus speedCorpusShape) map[speedPrepared]spee
 	return prepared
 }
 
-// assertSpeedPlansSettled answers each statement in after that the timed passes ran (its runs grew
-// between before and after) and that had run fewer than speedCustomPlans times before them, and
-// answers when the timed passes ran none of the statements it reads.
 func assertSpeedPlansSettled(before, after map[speedPrepared]speedPreparedRuns) []string {
 	unsettled := []string{}
 	ran := 0

@@ -106,22 +106,14 @@ import (
 // Fake is a clock.Clock that moves only by Advance and Set. Its zero value is not ready; New and
 // Held make one.
 type Fake struct {
-	mu sync.Mutex
-	// held is whether Now reads the wall clock plus added (Held) rather than now (New), and wall
-	// is that wall clock: time.Now, or the one a test of this package names (HeldOn).
-	held  bool
-	wall  func() time.Time
-	now   time.Time
-	added time.Duration
-	// stepped is every step StepWall has made, which Now reads on top of the fake's moment and the
-	// timers do not.
+	mu      sync.Mutex
+	held    bool
+	wall    func() time.Time
+	now     time.Time
+	added   time.Duration
 	stepped time.Duration
-	// arms counts every arm, so the timers due together fire in the order they were armed.
 	arms    uint64
 	pending []*timer
-	// changed is closed by the next change of what is armed, or the next move of the fake
-	// (changedLocked), which the waits on what is armed wait for; nil until such a wait reads it
-	// (armedReading), and cleared by the change that closes it.
 	changed chan struct{}
 }
 
@@ -145,7 +137,6 @@ func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
 }
 
-// nowFrom is WithNow's clock: c's waits, with Now read from now.
 type nowFrom struct {
 	clock.Clock
 	now func() time.Time
@@ -285,12 +276,6 @@ func (c *Fake) moveTo(target time.Time) {
 	c.moveLocked(target, true, sharedWait)
 }
 
-// moveLocked is moveTo begun under the hold of the lock its caller took: each later pass takes
-// the lock again (the loop's post statement), and the last lets it go. back is whether the move
-// may end before the fake's present, as a Set may; a move that may not ends at target only when
-// target is ahead, since another move can take the fake past it while a timer of this one fires.
-// wait waits for done, which closes once the AfterFunc's function what names has returned: a move
-// on the test goroutine passes sharedWait, and the move StartMove started passes its waitFor.
 func (c *Fake) moveLocked(target time.Time, back bool, wait func(what string, done <-chan struct{})) {
 	for ; ; c.mu.Lock() {
 		next := c.dueLocked(target)
@@ -306,8 +291,6 @@ func (c *Fake) moveLocked(target time.Time, back bool, wait func(what string, do
 			c.setLocked(next.at)
 		}
 		if next.c != nil {
-			// Under the lock, so a Stop or Reset that returned before it never leaves this value
-			// behind for a later receive.
 			select {
 			case next.c <- next.at.Add(c.stepped):
 			default:
@@ -315,7 +298,6 @@ func (c *Fake) moveLocked(target time.Time, back bool, wait func(what string, do
 			c.mu.Unlock()
 			continue
 		}
-		// The deadline is read under the lock: the function may Reset its own timer once it runs.
 		f, own, due := next.f, next.own, next.at
 		c.mu.Unlock()
 		if !own {
@@ -333,8 +315,6 @@ func (c *Fake) moveLocked(target time.Time, back bool, wait func(what string, do
 	}
 }
 
-// sharedWait waits for done, which closes once the function what names has returned, through the
-// wait the tests share (testwait.ReceiveInHelper), and panics with that wait's text at its give-up.
 func sharedWait(what string, done <-chan struct{}) {
 	if _, err := testwait.ReceiveInHelper("clocktest", what, done); err != nil {
 		panic(err)
@@ -380,8 +360,6 @@ func (c *Fake) StartMove(what string, target time.Time) (join func(t testing.TB)
 	}
 }
 
-// startedMove is a move StartMove started, as its join reads it: returned closes once the move has
-// returned, and waiting is the wait for a timer's function the move is in, empty between two.
 type startedMove struct {
 	returned chan struct{}
 
@@ -389,9 +367,6 @@ type startedMove struct {
 	waiting string
 }
 
-// waitFor waits for done, which closes once the function what names has returned, with no bound of
-// its own: the join's wait on the test goroutine is the one bound, and reads what while the move
-// waits here.
 func (m *startedMove) waitFor(what string, done <-chan struct{}) {
 	m.mu.Lock()
 	m.waiting = what
@@ -402,7 +377,6 @@ func (m *startedMove) waitFor(what string, done <-chan struct{}) {
 	m.mu.Unlock()
 }
 
-// reading is the join's last reading of the move: the wait for a timer's function it is in.
 func (m *startedMove) reading() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -412,8 +386,6 @@ func (m *startedMove) reading() string {
 	return "the move waits for " + m.waiting
 }
 
-// dueLocked is the pending timer due earliest by target, the earliest armed among those due
-// together, or nil.
 func (c *Fake) dueLocked(target time.Time) *timer {
 	var next *timer
 	for _, t := range c.pending {
@@ -447,7 +419,6 @@ func (c *Fake) Armed() []time.Time {
 func (c *Fake) armedLocked() []time.Time {
 	pending := make([]*timer, len(c.pending))
 	for i, t := range c.pending {
-		// A copy, so the sort below leaves the fake's own list as it stands.
 		pending[i] = &timer{at: t.at, seq: t.seq}
 	}
 	slices.SortFunc(pending, func(a, b *timer) int {
@@ -511,10 +482,6 @@ func (c *Fake) AwaitArmedWhere(t testing.TB, what string, holds func(armed []tim
 	return c.awaitArmed(t, what, holds)
 }
 
-// awaitArmed is the wait of AwaitArmed, AwaitArmedAt, AwaitArmedCountAt and AwaitArmedWhere: it
-// waits until holds reports true of the deadline of every pending timer, earliest first, and
-// returns the reading that held. It reads them again at each change of what is armed
-// (testwait.UntilChanged), and a failure prints what with what the last reading saw (armedReading).
 func (c *Fake) awaitArmed(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
 	t.Helper()
 	var held []time.Time
@@ -529,11 +496,6 @@ func (c *Fake) awaitArmed(t testing.TB, what string, holds func(armed []time.Tim
 	return held
 }
 
-// armedReading is one reading of what is armed, for the waits on it: the deadline of every pending
-// timer, earliest first, what a wait that gives up prints of them (no timer armed, or how many are
-// and their deadlines, and the fake's moment then), and the channel the next change closes
-// (changed). All three are read under one hold of the lock, so a change that comes after the
-// reading, before the wait waits, closes the channel the wait then waits on.
 func (c *Fake) armedReading() ([]time.Time, string, <-chan struct{}) {
 	c.mu.Lock()
 	if c.changed == nil {
@@ -547,11 +509,6 @@ func (c *Fake) armedReading() ([]time.Time, string, <-chan struct{}) {
 	return armed, fmt.Sprintf("%d timers armed, due at %v, the fake at %v", len(armed), armed, now), changed
 }
 
-// changedLocked signals a change of what is armed, or a move of the fake, to the waits on what is
-// armed: it closes the channel they wait on, and the next reading makes another. Every arm
-// (placeLocked), every disarm, which a Stop, a Reset and a firing make (disarmLocked), and every
-// move (setLocked) calls it under the lock. A held fake's wall clock moves with no call, and so
-// with no signal: it arms, fires and stops nothing, and the waits ask only of the deadlines.
 func (c *Fake) changedLocked() {
 	if c.changed != nil {
 		close(c.changed)
@@ -608,12 +565,9 @@ func (c *Fake) WithTimeoutCause(ctx context.Context, d time.Duration, cause erro
 }
 
 func (c *Fake) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
-	// at is as Now reads it; arm calls due holding c.mu, so the steps taken off it are read there.
 	return c.withDeadline(ctx, func(time.Time) time.Time { return at.Add(-c.stepped) }, context.DeadlineExceeded)
 }
 
-// arm places t at the deadline due gives for the fake's present, read under the same hold of the
-// lock, so no move lands between the two.
 func (c *Fake) arm(t *timer, due func(now time.Time) time.Time) {
 	c.mu.Lock()
 	fire := c.placeLocked(t, due(c.nowLocked()))
@@ -621,11 +575,6 @@ func (c *Fake) arm(t *timer, due func(now time.Time) time.Time) {
 	fire()
 }
 
-// placeLocked arms t for at, or, when the fake has already reached at, fires it at once as the real
-// clock fires a wait of zero or less: a channel timer's send, of the fake's present plus the steps,
-// the moment it was armed, is made here, under the lock, and the function it answers, which the
-// caller runs once it has let the lock go, starts an AfterFunc's function on a goroutine of its
-// own, not waited for, or ends a deadline context.
 func (c *Fake) placeLocked(t *timer, at time.Time) func() {
 	c.changedLocked()
 	c.arms++
@@ -658,8 +607,6 @@ func (c *Fake) disarmLocked(t *timer) {
 	}
 }
 
-// timer is one arm on a Fake: a channel timer when c is set, otherwise f, run on a goroutine of
-// its own when own is set (AfterFunc) and inline when not (a deadline context's end).
 type timer struct {
 	fake  *Fake
 	at    time.Time
@@ -703,10 +650,6 @@ func (t *timer) ResetAt(at time.Time) bool {
 	return t.resetLocked(at.Add(-c.stepped))
 }
 
-// resetLocked is Reset and ResetAt begun under the hold of the lock its caller took, which it lets
-// go: it disarms t when armed, takes a value t sent and nobody received (drainLocked), places t at
-// at, a moment of the fake's own (placeLocked), and once it has let the lock go runs what that
-// placing answers. It reports whether t was armed.
 func (t *timer) resetLocked(at time.Time) bool {
 	c := t.fake
 	was := t.armed
@@ -720,8 +663,6 @@ func (t *timer) resetLocked(at time.Time) bool {
 	return was
 }
 
-// drainLocked takes a value the timer sent and nobody received, so no receive after a Stop or a
-// Reset reads a firing from before it, as time.Timer promises since Go 1.23.
 func (t *timer) drainLocked() {
 	if t.c == nil {
 		return
@@ -732,15 +673,11 @@ func (t *timer) drainLocked() {
 	}
 }
 
-// withDeadline is a deadline context on the fake at the moment due names, which ends there with
-// context.DeadlineExceeded as its error and cause as its cause.
 func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time.Time, cause error) (context.Context, context.CancelFunc) {
 	inner, cancelInner := context.WithCancelCause(parent)
 	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, done: make(chan struct{})}
 	ctx.timer = &timer{fake: c, f: func() { ctx.end(context.DeadlineExceeded, cause) }}
 	cancel := func() { ctx.end(context.Canceled, context.Canceled) }
-	// A parent already ended ends the context with its own error, before a deadline already
-	// reached could, as context.WithDeadline orders the two.
 	if err := inner.Err(); err != nil {
 		ctx.end(err, context.Cause(inner))
 		return ctx, cancel
@@ -750,15 +687,6 @@ func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time
 	return ctx, cancel
 }
 
-// deadlineContext is a context that ends at a deadline on a Fake. inner, the embedded context,
-// answers Deadline (its parent's), Value, and so the cause context.Cause reads; Done and Err are
-// its own, so a context derived from it, which cannot take it for one of the context package's
-// own, is ended by the context package's watch of Done with the error Err gives.
-//
-// A parent's end cancels inner at once, and Done and Err read inner before they answer, so a
-// caller that looks after the parent's cancel returned sees this context ended too, as it would
-// a context.WithDeadline's: the end context.AfterFunc runs comes on a goroutine of its own, and
-// a publish that read Err before that goroutine ran would send what its cancel meant to stop.
 type deadlineContext struct {
 	context.Context
 	cancelInner context.CancelCauseFunc
@@ -782,16 +710,12 @@ func (ctx *deadlineContext) Err() error {
 	return ctx.err
 }
 
-// endWithParent ends the context with its parent's error once the parent has ended.
 func (ctx *deadlineContext) endWithParent() {
 	if err := ctx.Context.Err(); err != nil {
 		ctx.end(err, context.Cause(ctx.Context))
 	}
 }
 
-// end ends the context once, with err as its error and cause as its cause: the cause is set on
-// inner before Done closes, so whoever sees Done closed reads both. A second end waits for the
-// first to close Done, so an Err that ended the context itself never answers before it is ended.
 func (ctx *deadlineContext) end(err, cause error) {
 	ctx.mu.Lock()
 	if ctx.ending {

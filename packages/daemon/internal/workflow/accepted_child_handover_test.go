@@ -27,11 +27,9 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro",
 		Rank: "U", LastDispatchSeq: 1}, phase.Merging)
-	// The child between them finished, as a tree's children do before their root is accepted.
 	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 7,
 		Status: "done", Rank: "V1", LastDispatchSeq: 1}, phase.Done)
-	// A person set the grandchild to todo while the root was merging.
 	seedIssue(t, pool, record.Issue{Key: grandchild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &childKey, Project: "LEGION", Title: "unstarted grandchild", Phase: phase.Admitted, Generation: 7,
 		Status: "todo", Rank: "V2", LastDispatchSeq: 1})
@@ -56,8 +54,6 @@ func TestAnUnstartedGrandchildIsHandedOverAfterItsMergedRootCloses(t *testing.T)
 	if at := issueAt(t, pool, root); at != phase.Done {
 		t.Fatalf("%s stands at %s after a person closed it, want done", root, at)
 	}
-	// Admission, which runs after the workflow handler, is what records the status a person's move
-	// shows (its recordObservation); this test runs the engine alone.
 	if _, err := pool.Exec(t.Context(), "update issues set status = 'done', dispatch_status = 'done' where key = $1", root); err != nil {
 		t.Fatalf("record the status the person's close shows: %v", err)
 	}
@@ -89,12 +85,9 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Project: "LEGION", Title: "root", Phase: standing.Phase, Hold: standing.Hold, Generation: 7,
 				Status: "retro", DispatchStatus: "retro", Rank: "U", LastDispatchSeq: 1}, standing.Phase)
-			// A person set the child to todo before closing the root; it has not started.
 			seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "unstarted child", Phase: phase.Admitted, Generation: 7,
 				Status: "todo", Rank: "V2", LastDispatchSeq: 1})
-			// The root's own head was approved and accepted, and never merged: nothing of its pull
-			// request says it was accepted.
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root, Repo: "sjawhar/legion", Number: 43,
 				Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 
@@ -105,8 +98,6 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 			if err := pool.QueryRow(ctx, "select linger_until is not null from issues where key = $1", root).Scan(&lingering); err != nil || !lingering {
 				t.Fatalf("the hand-closed root lingers = %v, %v; want its tree lingering", lingering, err)
 			}
-			// Admission, which runs after the workflow handler, is what records the status a person's
-			// move shows (its recordObservation); this test runs the engine alone.
 			if _, err := pool.Exec(ctx, "update issues set status = 'done', dispatch_status = 'done' where key = $1", root); err != nil {
 				t.Fatalf("record the status the person's close shows: %v", err)
 			}
@@ -118,9 +109,6 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 	}
 }
 
-// assertHandedOver is the hand-over of key the linger of tree at generation made: the durable
-// fence it is held under, and the one Dispatch write that puts the issue todo with the legion
-// label under that fence, which is what makes it a root of its own.
 func assertHandedOver(t *testing.T, pool *pgxpool.Pool, key, tree string, generation uint64) {
 	t.Helper()
 	handover := handoverOf(t, pool, key)
@@ -136,7 +124,6 @@ func assertHandedOver(t *testing.T, pool *pgxpool.Pool, key, tree string, genera
 	}
 }
 
-// handoverOf is the durable hand-over fence recorded for key, nil for none.
 func handoverOf(t *testing.T, pool *pgxpool.Pool, key string) *record.Handover {
 	t.Helper()
 	var handover *record.Handover

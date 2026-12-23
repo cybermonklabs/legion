@@ -16,21 +16,12 @@ import (
 // StopConditions are what StopIf compares the presence of an ended client process against: the
 // entry ReadSession answered for that process, and the moment the process ended.
 type StopConditions struct {
-	// ClientInstanceID is the process's client instance id, empty for a process that sent none,
-	// which InstanceMissing then says: together they name the process's key (native.PresenceKey).
 	ClientInstanceID string
 	InstanceMissing  bool
-	// Revision is the revision of the process's entry that the read answered, the one revision
-	// the stop deletes.
-	Revision uint64
-	// EndedAt is the moment the process ended: an entry the server stored after it is a later
-	// registration's, which the stop keeps.
-	EndedAt time.Time
+	Revision         uint64
+	EndedAt          time.Time
 }
 
-// key is the presence key of session sid that c names, or the reason c names none: an id and an
-// InstanceMissing that disagree, no revision, whose delete would be a delete at any revision, or
-// no moment, after which every entry would be stored.
 func (c StopConditions) key(sid string) (string, error) {
 	switch {
 	case c.InstanceMissing != (c.ClientInstanceID == ""):

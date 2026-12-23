@@ -34,7 +34,6 @@ import (
 	"time"
 )
 
-// timestampLayout is how an identifier past the numbered series reads as a UTC instant.
 const timestampLayout = "20060102150405"
 
 // NarrowerThanATimestamp is the first identifier too wide to be one of a set's numbers: a
@@ -42,8 +41,6 @@ const timestampLayout = "20060102150405"
 // as a timestamp.
 const NarrowerThanATimestamp = 10_000_000_000_000
 
-// closings records, once per runner, the file its numbered series ended at and that file's
-// number. Each runner and each file appears once; TestEachSeriesClosesOnce holds it to that.
 var closings = []struct {
 	series   string
 	file     string
@@ -125,9 +122,6 @@ func CheckClosedAt(versions map[int]string, closedAt int) error {
 	slices.Sort(timestamps)
 
 	var problems []error
-	// The numbers split where the series closed: below the closing number they are the sequence,
-	// and each one above it is a file to rename, so every one of those is named. A branch holding
-	// one is no reason to leave the next unreported.
 	split := slices.IndexFunc(numbers, func(version int) bool { return version > closedAt })
 	if split < 0 {
 		split = len(numbers)
@@ -138,7 +132,6 @@ func CheckClosedAt(versions map[int]string, closedAt int) error {
 			"migration %s takes version %d: the numbered migrations ended at %d, and every migration added since is named for the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%%Y%%m%%d%%H%%M%%S), so two branches open at once cannot take one version",
 			versions[version], version, closedAt))
 	}
-	// The rest are the sequence 1 to closedAt, each taken once.
 	for i := range closedAt {
 		if i < len(numbered) && numbered[i] == i+1 {
 			continue
@@ -165,9 +158,6 @@ func CheckClosedAt(versions map[int]string, closedAt int) error {
 	return errors.Join(problems...)
 }
 
-// isUTCTimestamp answers whether version is 14 digits of a UTC instant that exists: a month 13 or
-// a 31st of February parses into neither, and anything shorter or longer is not a timestamp at
-// all.
 func isUTCTimestamp(version int) bool {
 	digits := strconv.Itoa(version)
 	if len(digits) != len(timestampLayout) {

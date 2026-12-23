@@ -86,8 +86,6 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 		}
 	})
 
-	// idle true: caughtUp regardless of target, so Reconcile applies this summary immediately
-	// rather than deferring it.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-757", ResolvedRepo: "acme/widgets", Title: "park2", Status: "done", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)
@@ -128,8 +126,6 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 		Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1,
 	})
-	// The child closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the listing's todo re-enters it as today.
 	confirmNeverMerged(t, pool, "LEGION-CHILD")
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
@@ -162,14 +158,10 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 		if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}); err != nil {
 			t.Fatalf("seed slot: %v", err)
 		}
-		// The tree's lifecycle is what says it runs (record.TreeLive); a root at a running
-		// status in no live tree is one the INFRA-129 net takes out of the workflow.
 		seedLifecycleTx(t, tx, "LEGION-AGENT")
 	})
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
-	// The boot listing shows the agent's own out-of-workflow write, no newer than what the daemon
-	// already recorded (its own reassert already landed at this same sequence).
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-AGENT", ResolvedRepo: "acme/widgets", Title: "agent", Status: "done", Rank: "A", HandedOver: true, LastSeq: 5},
 	}, 10, 10, true)
@@ -261,8 +253,6 @@ func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LATE", Index: 0, AdmittedAt: fixedNow}})
 
-	// An older event, already superseded by the summary that created this record, arrives late —
-	// a nak's redelivery, or the outbox's own publish backoff finally catching up.
 	apply(t, pool, admission, "older-late-event", intake.DispatchIssue{Key: "LEGION-LATE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "late", Rank: "A", HandedOver: false}, engineStub{})
 	if got := issue(t, pool, "LEGION-LATE"); !got.HandedOver {
 		t.Fatalf("LEGION-LATE after an older late event = %#v, want HandedOver still true: the event is older than what created the record", got)
@@ -303,11 +293,8 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 		Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done",
 		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
-	// The root closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the listing's todo re-admits it as today rather than waiting for its merge read.
 	confirmNeverMerged(t, pool, "LEGION-CLOSED")
 
-	// Dispatch showed the close before this newer todo, so the workflow leaves its re-admission to admission.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)

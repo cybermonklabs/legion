@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// readTermsAnswer is a counted read with each term only a read gives: an unpassed check, an open
-// Dispatch child outside the workflow, and a check reworded since its approval.
 func readTermsAnswer() record.CheckReadAnswer {
 	answer := answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, noResult("c-after", waitRootMerge))
 	answer.Approval = &record.CheckApproval{Version: 1,
@@ -24,9 +22,6 @@ func readTermsAnswer() record.CheckReadAnswer {
 	return answer
 }
 
-// failRead applies a failed read begun a minute and 500 ns after the clock stood, beyond the
-// store's microsecond precision. Its fact can be judged again under a new fact id without changing
-// when the read began.
 func (r *waitRig) failRead() intake.CloseChecksRead {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute + 500*time.Nanosecond)
@@ -36,8 +31,6 @@ func (r *waitRig) failRead() intake.CloseChecksRead {
 	return fact
 }
 
-// keptReadTerms holds the shown terms, their states and their since to the counted read, with
-// no Unread term in their place.
 func keptReadTerms(t *testing.T, got, want record.StoredWait) {
 	t.Helper()
 	if got.Unread != nil || !reflect.DeepEqual(got.Checks, want.Checks) ||

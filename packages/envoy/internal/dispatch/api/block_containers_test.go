@@ -46,41 +46,12 @@ func TestAContainersPrefixIsWhatItsLeadWritesBeforeEachLaterLine(t *testing.T) {
 	}
 }
 
-// placedPrefix is what the containers of a document's block write before each of its lines after
-// the first, and whether the block is ambiguous, where outer is the stored text of the block's
-// outermost container, the block at the document's top level that holds it, and text is the
-// block's own stored text: text placed in the placement index of outer made for text alone
-// (newContainerIndex), with a budget no placement passes, so that containerIndex.place never stops
-// for its budget and never answers unplaced. It is "" and not ambiguous where text holds one line,
-// which has no later line, and where no place's bytes are text's.
-//
-// The block is ambiguous where its bytes stand at two or more starts that container syntax allows
-// in outer, each up to where a line of outer ends, and two of those starts write different
-// prefixes, before its own or after it: outer alone cannot tell which start is the block's, since
-// the container can hold the block's bytes after another lead too, as in the code of a code block,
-// and prefix is then the first start's, which the block's read replaces with the one its
-// document's parse gives it (calledFootnotes, rangedPrefix). The block's own start is one of them,
-// so where every start writes one prefix, that prefix is the block's, the only one the parse could
-// answer, and the block is not ambiguous.
 func placedPrefix(outer, text string) (prefix string, ambiguous bool) {
 	unlimited := math.MaxInt
 	prefix, ambiguous, _ = newContainerIndex(outer).place(text, &unlimited)
 	return prefix, ambiguous
 }
 
-// listWhoseLinesRepeatItsBlock is a top-level list whose lines repeat the text of the block it
-// places, and that block, the list's second item. The first item is `xA\` and then 2r - 2 lines,
-// and the second is `zA\` and then r - 1 lines, each of those lines two spaces, run `z` and `A`.
-// Every line but the second item's last ends with a backslash: a hard break inside its item's one
-// paragraph, and on the first item's last line, where that paragraph ends, the backslash itself.
-// The list is the block's one container, and the block's bytes stand in it r - 1 times before its
-// own occurrence, each from the last `z` of one of the first item's lines, after a lead of two
-// spaces and run - 1 `z`, which no container writes. Its own occurrence follows the second item's
-// marker `- `, whose prefix is the item's two columns.
-//
-// As an upload measures the list (pmdoc.MeasureDocument), with r = 1,000 and a run of 30 it is
-// 104,905 bytes and 12,005 elements, and with r = 5,000 and a run of 63 it is 1,019,806 bytes and
-// 60,005 elements.
 func listWhoseLinesRepeatItsBlock(r, run int) (list, block string) {
 	line := "\n  " + strings.Repeat("z", run) + "A"
 	block = "zA\\" + strings.Repeat(line+"\\", r-2) + line
@@ -175,20 +146,6 @@ func BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText(b *testing
 	}
 }
 
-// mebibyteListOfParagraphs is the shape of review 6098707764's thread on placedPrefix: one
-// top-level list of 256 items, each item one paragraph of two lines, and the stored texts of the
-// 256 paragraphs, each as the block index stores it, from the first byte after its item's marker
-// `- ` to its last, so that its second line carries the two spaces the item writes before it. Each
-// line of the paragraph of item n, counted from 0, is `No.`, a space, n in three digits and then
-// 406 words of four letters, each after a space, 2,037 bytes in all. The first line ends with a
-// backslash, a hard break, so the renderer writes the paragraph as those two lines. Each paragraph
-// is 4,078 bytes and each item 4,080, and no paragraph's bytes stand in the list but after its own
-// item's marker: every other item's lines carry another number, and from the start of its own
-// second line, which holds its first line's bytes, the list holds a newline, or ends, where the
-// paragraph holds its backslash.
-//
-// As an upload measures the list (pmdoc.MeasureDocument), it is 1,044,735 bytes and 3,331
-// elements.
 func mebibyteListOfParagraphs() (list string, texts []string) {
 	words := strings.Fields("this item says once more what each line says")
 	items := make([]string, 256)
@@ -206,13 +163,6 @@ func mebibyteListOfParagraphs() (list string, texts []string) {
 	return strings.Join(items, "\n"), texts
 }
 
-// requestPlacements is the placement of each of texts, the stored texts of document blocks one
-// request of the batched reference read names, where outer is the stored text of their one
-// outermost container, as blockTrees places them before it reads any document: the blocks named
-// in the answer refs.OutermostContainers gives, each held by that one container, are placed in the
-// order of texts, with one budget for the request, by the placement blockTrees makes
-// (containerPlacements). It holds that answer and that call and nothing more, so that it stands for
-// how a request places its blocks, and a change to that placement changes no line of it.
 func requestPlacements(outer string, texts []string) []blockPlacement {
 	holder := refs.DocumentBlock{ArtifactID: "document", BlockID: "list"}
 	outermost := refs.Outermost{
@@ -354,18 +304,6 @@ func BenchmarkARequestPlacing256BlocksOfAMebibyteList(b *testing.B) {
 	}
 }
 
-// listWithManyCopies is the shape `copies` of review 6099364022's thread on containerIndex.place:
-// a top-level list whose first item is a fenced code block of 110,000 copies of a paragraph's
-// text, each the code lines `a\` and `b`, which the item writes two columns in, followed by 256
-// items, each the paragraph `a\` and `  b`, and the stored texts of those 256 paragraphs, each as
-// the block index stores it, from the first byte after its item's marker `- ` to its last. Each
-// copy stands after the code block's two columns, which write the prefix the paragraphs' own items
-// write, and ends where its second line ends, so each copy is a place of every paragraph's bytes
-// whose lead writes the paragraph's own prefix: a placement that tests each of them finds no place
-// that writes another prefix before the list's last line, for every paragraph.
-//
-// As an upload measures the list's document (pmdoc.MeasureDocument), the list and the newline the
-// renderer writes after a document's last line, it is 992,316 bytes and 2,828 elements.
 func listWithManyCopies() (list string, texts []string) {
 	texts = make([]string, 256)
 	for index := range texts {
@@ -374,22 +312,6 @@ func listWithManyCopies() (list string, texts []string) {
 	return "- ```\n" + strings.Repeat("  a\\\n  b\n", 110_000) + "  ```" + strings.Repeat("\n- a\\\n  b", len(texts)), texts
 }
 
-// listWithSharedEnds is the shape `shared-ends` of review 6099364022's thread on
-// containerIndex.place: a top-level list whose first item is a fenced code block of 40,254 lines
-// of code, each `the back front of xyz\`, which the item writes two columns in, followed by 256
-// items, the item n, counted from 0, the paragraph `front of `, n in three digits and `\`, and
-// then `  the back`, and the stored texts of those 256 paragraphs, each as the block index stores
-// it, from the first byte after its item's marker `- ` to its last. The paragraphs are distinct
-// and share the length of their first line, their length, their first 8 bytes and their last 8.
-// Each line of code but the last ends in `front of xyz\` and the next starts with `the back` after
-// the item's two columns, so on each line of code but the last the window of a paragraph's length
-// from where its first line would start, which is past the line's two columns, starts with the
-// paragraphs' first 8 bytes and ends with their last 8, though `xyz` is no paragraph's number: a
-// placement that compares the bytes at a window's ends before the rest finds them the same at
-// each of those 40,253 lines for every paragraph, and no copy of any paragraph there.
-//
-// As an upload measures the list's document (pmdoc.MeasureDocument), the list and the newline the
-// renderer writes after a document's last line, it is 1,013,274 bytes and 3,340 elements.
 func listWithSharedEnds() (list string, texts []string) {
 	texts = make([]string, 256)
 	var items strings.Builder
@@ -400,20 +322,6 @@ func listWithSharedEnds() (list string, texts []string) {
 	return "- ```\n" + strings.Repeat("  the back front of xyz\\\n", 40_254) + "  ```" + items.String(), texts
 }
 
-// listWithDistinctCopies is the shape `distinct-copies` of check c-placed-crafted-cost: a
-// top-level list whose first item is a fenced code block of 82,944 copies of the texts of 256
-// distinct paragraphs, 324 of each, in turn, each the code lines `aNNN\` and `b`, which the item
-// writes two columns in, where NNN runs from 001 to 256, followed by 256 items, the item of NNN
-// the paragraph `aNNN\` and `  b`, and the stored texts of those 256 paragraphs, each as the block
-// index stores it, from the first byte after its item's marker `- ` to its last. Each copy stands
-// after the code block's two columns, which write the prefix the paragraphs' own items write, and
-// ends where its second line ends. The later line of each copy and of each paragraph is `  b`, so
-// a placement that tests a window's later lines before its first finds them agree at every copy
-// for every paragraph, and only the first line, `aNNN\`, tells the copies of one paragraph from
-// those of the others.
-//
-// As an upload measures the list's document (pmdoc.MeasureDocument), the list and the newline the
-// renderer writes after a document's last line, it is 998,412 bytes and 2,828 elements.
 func listWithDistinctCopies() (list string, texts []string) {
 	texts = make([]string, 256)
 	var copies, items strings.Builder
@@ -427,29 +335,6 @@ func listWithDistinctCopies() (list string, texts []string) {
 	return "- ```\n" + copies.String() + "  ```" + items.String(), texts
 }
 
-// listWithDistinctQuotedCopies is the shape distinct-copies of check c-placed-crafted-cost
-// (listWithDistinctCopies) with each paragraph in a quote inside its item: a top-level list whose
-// first item is a fenced code block of 62,208 copies of the texts of 256 distinct paragraphs, 243
-// of each, in turn, each the code lines `> aNNN\` and `> b`, which the item writes two columns
-// in, where NNN runs from 001 to 256, followed by 256 items, the item of NNN a quote of the
-// paragraph `aNNN\` and `b`, written `- > aNNN\` and `  > b`, and the stored texts of those 256
-// paragraphs, each as the block index stores it, from the first byte after its item's `- > ` to
-// its last: `aNNN\` and `  > b`. Each copy stands after the lead `  > `, the code block's two
-// columns and the copy's own `> `, which writes the prefix `  > ` that each paragraph's item and
-// quote write, and ends where its second line ends. The later line of each copy and of each
-// paragraph is `  > b`, so each copy of every paragraph is a place whose hashes agree with each
-// paragraph's later line, which a placement tests and charges to its request's placementWorkMax
-// (containerIndex.place), and every place's lead writes the one prefix `  > `, so no placement
-// is ambiguous.
-//
-// The quote is what makes a paragraph's prefix tell in its tree. In a list item alone, a
-// paragraph's later line drops its leading spaces in the parse, so `aNNN\` and `  b` read as
-// `aNNN\` and `b` do. Here a paragraph's text with no prefix taken off reads as a paragraph
-// `aNNN\` and then a quote of `b`, and with `  > ` taken off as one paragraph of `aNNN`, a hard
-// break and `b`.
-//
-// As an upload measures the list's document (pmdoc.MeasureDocument), the list and the newline the
-// renderer writes after a document's last line, it is 999,436 bytes and 4,364 elements.
 func listWithDistinctQuotedCopies() (list string, texts []string) {
 	texts = make([]string, 256)
 	var copies, items strings.Builder
@@ -463,17 +348,6 @@ func listWithDistinctQuotedCopies() (list string, texts []string) {
 	return "- ```\n" + copies.String() + "  ```" + items.String(), texts
 }
 
-// placeRequestAsDocument is the prefix each of texts takes where one request of the batched
-// reference read names their blocks, where markdown is their document's markdown and outer the
-// stored text of their one outermost container: the prefix one request places each at
-// (requestPlacements), and, for each that the placement leaves to its document's parse, an
-// ambiguous block or one whose placement passed the request's budget, the prefix of the first
-// nested block of that parse whose bytes are its text where one is (rangedPrefix), as blockTrees
-// resolves it through calledFootnotes, which parses the document once, with its nested blocks'
-// ranges, for all of them (footnoteParseOf). A text the parse gives no range keeps the
-// placement's prefix. It holds that resolution and nothing more, so that it stands for how the
-// batched read resolves a request's blocks: a change to which blocks the placement leaves to the
-// parse changes its body alone, and no case that calls it.
 func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 	placed := requestPlacements(outer, texts)
 	prefixes := make([]string, len(texts))

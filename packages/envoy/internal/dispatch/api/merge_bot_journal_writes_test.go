@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// journalRepo is the repository of the journal rows the bot's own writes make below.
 const journalRepo = "acme/widgets"
 
-// landingStaging writes a staging of journalRepo that passed and whose landing is in flight, with
-// members #5, #6 and #7 at head-5, head-6 and head-7, so the bot's journal takes a merge of each.
 func landingStaging(t *testing.T, db *store.Store) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
@@ -30,8 +27,6 @@ func landingStaging(t *testing.T, db *store.Store) uuid.UUID {
 	return id
 }
 
-// intendMerge journals the bot's merge of member number of staging, as the landing does before it
-// posts merge-bot success on the member's head, and answers the row's id.
 func intendMerge(t *testing.T, bot *mergebotstore.Store, staging uuid.UUID, number int) int64 {
 	t.Helper()
 	id, err := bot.IntendMerge(t.Context(), journalRepo, staging, []mergebot.Member{{Number: number, Head: fmt.Sprintf("head-%d", number)}}, "main-1")
@@ -41,16 +36,11 @@ func intendMerge(t *testing.T, bot *mergebotstore.Store, staging uuid.UUID, numb
 	return id
 }
 
-// writtenDaysAgo moves the write of journal row id two days back, so no time the row held before
-// names the day the test reads.
 func writtenDaysAgo(t *testing.T, db *store.Store, id int64) {
 	t.Helper()
 	seedExec(t, db, "an earlier write", `update merge_bot_merges set intended_at=intended_at - interval '2 days' where id=$1`, id)
 }
 
-// journalEntry is the journal route's entry of staging's row whose bottom layer is number, read on
-// each UTC day from that of before to that of after, the clock readings around the write the test
-// looks for: the row must be in that day's answer.
 func journalEntry(t *testing.T, handler http.Handler, staging uuid.UUID, number int, before, after time.Time) map[string]any {
 	t.Helper()
 	days := []string{before.UTC().Format(time.DateOnly)}
@@ -66,8 +56,6 @@ func journalEntry(t *testing.T, handler http.Handler, staging uuid.UUID, number 
 	return nil
 }
 
-// dayEntry is the journal route's entry, on UTC day day, of staging's row whose bottom layer is
-// number, or nil where that day's answer holds none.
 func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID, number int) map[string]any {
 	t.Helper()
 	for _, entry := range dayEntries(t, handler, day) {
@@ -82,7 +70,6 @@ func dayEntry(t *testing.T, handler http.Handler, day string, staging uuid.UUID,
 	return nil
 }
 
-// dayEntries is every entry of the journal route's answer for journalRepo on UTC day day.
 func dayEntries(t *testing.T, handler http.Handler, day string) []map[string]any {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/journal?repo="+journalRepo+"&day="+day, nil, "alice")
@@ -100,7 +87,6 @@ func dayEntries(t *testing.T, handler http.Handler, day string) []map[string]any
 	return answer.Entries
 }
 
-// entryTime is the time entry answers as key, which must lie from before to after.
 func entryTime(t *testing.T, entry map[string]any, key string, before, after time.Time) time.Time {
 	t.Helper()
 	text, ok := entry[key].(string)
@@ -144,8 +130,6 @@ func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// #5's row is written the day its failure goes out; #6's two days before, so no time of its
-	// write names the day: the row is on it as a row open at its start.
 	today, earlier := intendMerge(t, bot, staging, 5), intendMerge(t, bot, staging, 6)
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)
