@@ -515,13 +515,22 @@ case $verb in
     fi
     ;;
   apply)
-    # FAKE_APPLY_FAIL=NAME: an apply of manifests/NAME (its first line is `# NAME: ...`) fails with
-    # the first line left in FAKE_DIR/apply-errors, which it uses up. Each apply that goes through
-    # adds its first line to FAKE_DIR/applies-ok.log.
     input=$(cat)
     printf '%s\n' "$input" >>"$FAKE_DIR/applied.yaml"
     printf -- '---\n' >>"$FAKE_DIR/applied.yaml"
-    head -n1 <<<"$input" >>"$FAKE_DIR/applies-ok.log"
+    if [[ $input == \{* ]]; then
+      objects=$(jq -r '[if .kind == "List" then .items[] else . end | "\(.kind)/\(.metadata.name)"] | join(" ")' <<<"$input")
+    else
+      objects=$(awk '
+        function emit() { if (kind && name) { printf "%s%s/%s", sep, kind, name; sep = " " } }
+        /^---$/ { emit(); kind = name = ""; metadata = 0; next }
+        /^kind: / { kind = $2 }
+        /^metadata:$/ { metadata = 1; next }
+        metadata && /^  name: / { name = $2 }
+        /^[^[:space:]#]/ { metadata = 0 }
+        END { emit(); print "" }' <<<"$input")
+    fi
+    printf '%s\n' "$objects" >>"$FAKE_DIR/applies-ok.log"
     ;;
   delete)
     if [[ " $* " == *" delete job migrate-"* ]]; then
@@ -2170,9 +2179,9 @@ grep -qxF '  ENVOY_ACCOUNT_TOKEN: fake-jose-header.fake-mint-claims.fake-mint-si
 ! grep -q serviceAccountToken "$fake/applied.yaml" || fail "a manifest still projects the cluster's ServiceAccount token, whose issuer no pod of the copy can reach"
 grep -A5 -- '- name: envoy-listener-token$' "$fake/applied.yaml" | tr -d ' \n' | grep -qF -- '-name:envoy-listener-tokensecret:secretName:dispatch-credentialsitems:-key:ENVOY_ACCOUNT_TOKENpath:token' ||
   fail "Dispatch's envoy-listener-token volume is not the run's Secret's ENVOY_ACCOUNT_TOKEN as file token"
-issuer_at=$(grep -n -m1 '^# oidc-issuer.yaml:' "$fake/applied.yaml" | cut -d: -f1)
-listener_at=$(grep -n -m1 '^# listener.yaml:' "$fake/applied.yaml" | cut -d: -f1)
-[ -n "$issuer_at" ] && [ -n "$listener_at" ] && ((issuer_at < listener_at)) || fail "up did not apply manifests/oidc-issuer.yaml before manifests/listener.yaml"
+issuer_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/oidc-issuer") { print NR; exit } }' "$fake/applies-ok.log")
+listener_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/listener") { print NR; exit } }' "$fake/applies-ok.log")
+[ -n "$issuer_at" ] && [ -n "$listener_at" ] && ((issuer_at < listener_at)) || fail "up did not apply Service oidc-issuer before Service listener"
 rollout_at=$(grep -n -m1 -- 'rollout status deployment/oidc-issuer' "$fake/kubectl.log" | cut -d: -f1)
 scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 probe_at=$(grep -n -m1 -- 'printf "Authorization: Bearer' "$fake/kubectl.log" | cut -d: -f1)
@@ -3296,9 +3305,8 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-awk '/^# dispatch.yaml:/ { d = 1 } d && /^kind: Deployment$/ { dep = 1 }
-  dep && /type: RollingUpdate/ { ru = 1 } dep && /maxSurge: 1/ { ms = 1 } dep && /maxUnavailable: 0/ { mu = 1 }
-  END { exit !(ru && ms && mu) }' "$fake/applied.yaml" ||
+awk '/^    type: RollingUpdate$/ { ru = 1 } /^      maxSurge: 1$/ { ms = 1 } /^      maxUnavailable: 0$/ { mu = 1 }
+  END { exit !(ru && ms && mu) }' <<<"$(doc_of Deployment dispatch)" ||
   fail "up's dispatch Deployment is not RollingUpdate maxSurge 1 maxUnavailable 0"
 
 base=$(wc -l <"$fake/kubectl.log")
@@ -3406,7 +3414,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 
-! grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "up --database cloudsql applied the Postgres StatefulSet"
+[ -z "$(doc_of StatefulSet postgres)" ] || fail "up --database cloudsql applied the Postgres StatefulSet"
 [ -s "$fake/guard-runs" ] || fail "up --database cloudsql ran no target guard in the runner"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "the guard call is not loadgen copy -check-target -target cloudsql: $(cat "$fake/guard-runs")"
 grep -q -- "-prod-address $cloudsql_prod_addr -instance-prefix $cloudsql_prefix" "$fake/guard-runs" ||
@@ -3416,8 +3424,7 @@ grep -qF -- '-instance "$DSN_INSTANCE"' "$fake/guard-runs" || fail "the guard ca
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
   fail "up --database cloudsql scaled Dispatch above 0: $(grep -- 'scale deployment dispatch' "$fake/kubectl.log")"
 
-awk '/^# dispatch.yaml:/ { d = 1 } d && /^kind: Deployment$/ { dep = 1 }
-  dep && /replicas: 0/ { r = 1 } END { exit !(dep && r) }' "$fake/applied.yaml" ||
+grep -qxF '  replicas: 0' <<<"$(doc_of Deployment dispatch)" ||
   fail "up did not apply the Dispatch Deployment at 0 replicas"
 grep -q 'command: \[/bin/sh, -ec\]' "$fake/applied.yaml" || fail "the Dispatch container does not compose DATABASE_URL in its own command"
 grep -q 'exec /usr/local/bin/envoy-dispatch' "$fake/applied.yaml" || fail "the Dispatch command does not exec envoy-dispatch after composing the DSN"
@@ -3466,7 +3473,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 ((RC == 0)) || fail "up --github-fake sample exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-dispatch=$(awk '/^# dispatch.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# dispatch.yaml:/ { d = 0 } d' "$fake/applied.yaml")
+dispatch=$(doc_of Deployment dispatch)
 grep -A1 -- '- name: DISPATCH_GITHUB_API_BASE' <<<"$dispatch" | grep -q "value: http://github-fake.$ns.svc:9022" ||
   fail "the copy's Dispatch names no DISPATCH_GITHUB_API_BASE of the fake's Service"
 for key in DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64; do
@@ -3478,7 +3485,7 @@ base64 -d <<<"$pem" | openssl pkey -noout -text 2>/dev/null | grep -q 'Private-K
   fail "the run's Secret holds no 2048-bit RSA key as DISPATCH_APP_PEM_B64"
 [ "$(jq -r '.github_fake.latency + " " + .github_fake.image + " " + (.github_fake.ci_revisions_seed | tostring)' "$run_dir/state.json")" = "sample $fake_image true" ] ||
   fail "state.json does not record the fake: $(jq -c .github_fake "$run_dir/state.json")"
-listener=$(awk '/^# listener.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# listener.yaml:/ { d = 0 } d' "$fake/applied.yaml")
+listener=$(doc_of Deployment listener)
 for want in 'name: ENVOY_WEBHOOKS' 'value: github' 'name: ENVOY_CI_VERIFY' 'name: ENVOY_CI_LANE' 'key: ENVOY_GITHUB_WEBHOOK_SECRET' 'name: ENVOY_MERGE_WINDOW_APP_ID'; do
   grep -qF -- "$want" <<<"$listener" || fail "the copy's listener under --github-fake lacks '$want': $(grep -n 'ENVOY_' <<<"$listener")"
 done
@@ -3521,7 +3528,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-nodispatch
 FAKE_GUARD=broker run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
 ((RC == 1)) || fail "up --database cloudsql with a refusing guard exited $RC, not 1: $(cat "$tmp/out")"
-! grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "a refused target applied the Postgres StatefulSet"
+[ -z "$(doc_of StatefulSet postgres)" ] || fail "a refused target applied the Postgres StatefulSet"
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
   fail "a refused target scaled Dispatch above 0: $(grep -- 'scale deployment dispatch' "$fake/kubectl.log")"
 ! grep -q -- 'scale deployment/dispatch' "$fake/kubectl.log" ||
@@ -3582,9 +3589,9 @@ grep -q '/work/loadgen copy -make-rank-copy -target cloudsql' "$fake/runner-star
   fail "copy did not make the ranking copy with loadgen copy -make-rank-copy: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -q '/work/loadgen copy -drop-rank-copy -target cloudsql' "$fake/runner-starts" ||
   fail "copy did not drop the ranking copy with loadgen copy -drop-rank-copy: $(grep -- /work/loadgen "$fake/runner-starts")"
-grep -q '^# dispatch.yaml:' "$fake/applied.yaml" || fail "copy applied no dispatch.yaml render for the ranking Dispatch"
+[ -n "$(doc_of Deployment dispatch-rank)" ] || fail "copy applied no ranking Deployment dispatch-rank"
 for n in dispatch-rank dispatch-rank-pprof; do
-  grep -qE "^  name: $n\$" "$fake/applied.yaml" || fail "the ranking render has no object named $n: $(grep -E '^  name:' "$fake/applied.yaml")"
+  [ -n "$(doc_of Service "$n")" ] || fail "the ranking render has no Service $n"
 done
 grep -qE 'dispatch-loadtest/role: dispatch-rank$' "$fake/applied.yaml" || fail "the ranking render's role label is not dispatch-rank"
 grep -q 'dbname=dispatch_rank sslmode=require' "$fake/applied.yaml" || fail "the ranking render does not read the database dispatch_rank"
@@ -4439,9 +4446,8 @@ fake_args=(--github-fake sample --github-fake-image "$fimg"
   --merge-window-no-record "the test's merge window worker has no record of the day"
   --webhook-no-record "the test's day holds no delivery")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${mix_args[@]}"
-{ ((RC != 0)) && grep -qF -- "tenfold: production's data needs --github-fake" "$tmp/out" &&
-  grep -qF "Section 8 of the plan requires a stand-in for every outside service production calls, including GitHub" "$tmp/out"; } ||
-  fail "tenfold on production's data without --github-fake did not refuse naming the stand-in rule: exit $RC: $(cat "$tmp/out")"
+{ ((RC != 0)) && grep -qF -- "--github-fake" "$tmp/out"; } ||
+  fail "tenfold on production's data without --github-fake did not refuse naming --github-fake: exit $RC: $(cat "$tmp/out")"
 { [ ! -s "$fake/kubectl.log" ] && [ ! -s "$fake/gh.log" ] && [ ! -e "$LOADTEST_CLUSTER_ROOT" ]; } ||
   fail "tenfold on production's data without --github-fake reached Kubernetes, GitHub or created its run directory"
 for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
@@ -4474,7 +4480,7 @@ no_create || fail "tenfold created something before refusing hub claims the quot
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
-grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "tenfold's up applied no Postgres StatefulSet"
+[ -n "$(doc_of StatefulSet postgres)" ] || fail "tenfold's up applied no Postgres StatefulSet"
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not take the hub claims' floor, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -qF " sh /dump $restore_prefix 4" "$fake/restore-runs" || fail "tenfold's restore did not load the dump: $(cat "$fake/restore-runs" 2>/dev/null)"
@@ -4763,7 +4769,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --reuse-copy "$reuse_file" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tfr
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
-grep -q '^# dispatch.yaml:' "$fake/applied.yaml" || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
+[ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
 grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"

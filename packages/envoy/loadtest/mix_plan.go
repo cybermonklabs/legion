@@ -82,7 +82,11 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
 	ids := s.sessionIDs()
-	out.Messages = len(mixMessageSessions(ids))
+	if s.opt.phaseCopies > 0 {
+		out.Sessions, out.PollsPerSecond = 0, 0
+	} else {
+		out.Messages = len(mixMessageSessions(ids))
+	}
 	var marker int64
 	d := newMixDrawer(s, ids, 0, func() int64 { marker++; return marker })
 	offered := map[string]int{}
@@ -92,10 +96,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	}
 	holes := map[string][]*holeTally{}
 	perSession := map[string]int{}
-	start := time.Unix(0, 0).UTC()
-	plan := []rateSegment{{from: start, rate: s.totalPerSecond()}}
-	openLoopPlan(s.opt.rngSeed, stream, plan, start, start.Add(duration), func(r *rand.Rand, _ time.Time, in bool) bool {
-		req := d.draw(r)
+	count := func(req mixRequest) {
 		e := req.entry
 		offered[e.Name]++
 		if e.poll {
@@ -115,11 +116,26 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			holes[e.Name][i].draws++
 			holes[e.Name][i].counts[src]++
 		}
-		if req.target != "" {
+		target := req.target
+		if target == "" && s.opt.phaseCopies > 0 {
+			target = req.path
+		}
+		if target != "" {
 			if out.Targets[e.Name] == nil {
 				out.Targets[e.Name] = map[string]int{}
 			}
-			out.Targets[e.Name][req.target]++
+			out.Targets[e.Name][target]++
+		}
+	}
+	start := time.Unix(0, 0).UTC()
+	plan := []rateSegment{{from: start, rate: s.drawnPerSecond()}}
+	openLoopPlan(s.opt.rngSeed, stream, plan, start, start.Add(duration), func(r *rand.Rand, _ time.Time, in bool) bool {
+		if s.opt.phaseCopies > 0 {
+			for _, req := range d.drawCopies(r.Uint64()) {
+				count(req)
+			}
+		} else {
+			count(d.draw(r))
 		}
 		return true
 	})
@@ -132,7 +148,14 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		})
 	}
 	for _, e := range s.recorded() {
-		out.Entries = append(out.Entries, mixPlanEntry{Name: e.Name, PerSecond: e.total, Offered: offered[e.Name]})
+		rate := e.total
+		if s.opt.phaseCopies > 0 {
+			rate = 0
+			if s.drawn(e) {
+				rate = e.total * float64(s.opt.phaseCopies)
+			}
+		}
+		out.Entries = append(out.Entries, mixPlanEntry{Name: e.Name, PerSecond: rate, Offered: offered[e.Name]})
 		for i, h := range s.holes[e.Name] {
 			ph := mixPlanHole{Entry: e.Name, Hole: h.hole}
 			if t := holes[e.Name]; t != nil {

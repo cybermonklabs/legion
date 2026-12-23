@@ -1225,7 +1225,7 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// Each replica's version rows were inserted with every trigger on, which gives a delta row a
 	// null vector; its chain reads whole once checkReplicaDeltaVersions has passed.
-	if err := rebuildDeltaSearch(ctx, tx, "t.search is null"); err != nil {
+	if err := rebuildDeltaSearch(ctx, tx, versions.SearchOf("t")+" is null"); err != nil {
 		return fmt.Errorf("replicas: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {

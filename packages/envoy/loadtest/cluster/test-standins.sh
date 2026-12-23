@@ -254,7 +254,7 @@ pass "a stand-in that never serves stops up before the copy's Dispatch starts; a
 
 part_sign_in() {
 
-local sample=$tmp/identity-sample.json big=$tmp/identity-sample-big.json start secret dispatch runner_doc want stub_at scale_at aliased bad flags
+local sample=$tmp/identity-sample.json big=$tmp/identity-sample-big.json start secret dispatch runner_doc want stub_at dispatch_at scale_at aliased bad flags
 local up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${other_stand_in_args[@]}" "${file_store_no_record[@]}")
 printf '%s\n' '{"day": "2026-12-01", "source": "Cloud Logging, Dispatch'"'"'s container", "lines": [' \
   '"time=2026-12-01T10:00:00Z level=INFO msg=\"dispatch: request\" method=GET route=/auth/callback path=/auth/callback caller_kind=user caller=a@example.com status=302 elapsed_ms=300 bytes=0"]}' >"$sample"
@@ -305,8 +305,10 @@ for want in "- name: LOADTEST_SIGN_IN_ISSUER|  value: https://127.0.0.1:8445" '-
   grep -A1 -xF -- "            ${want%%|*}" <<<"$runner_doc" | grep -qxF -- "            ${want#*|}" ||
     fail "the runner does not sign its people in with ${want%%|*} ${want#*|}: $(grep -A1 LOADTEST_SIGN_IN <<<"$runner_doc")"
 done
-[ "$(grep -n -m1 '^# stub-identity.yaml:' "$fake/applies-ok.log" | cut -d: -f1)" -lt "$(grep -n -m1 '^# dispatch.yaml:' "$fake/applies-ok.log" | cut -d: -f1)" ] ||
-  fail "up applied a Dispatch render before Service stub-identity: $(cat "$fake/applies-ok.log")"
+stub_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i == "Service/stub-identity") { print NR; exit } }' "$fake/applies-ok.log")
+dispatch_at=$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^(Service|Deployment)\/dispatch(-[^ ]+)?$/) { print NR; exit } }' "$fake/applies-ok.log")
+{ [ -n "$stub_at" ] && [ -n "$dispatch_at" ] && ((stub_at < dispatch_at)); } ||
+  fail "up applied a Dispatch object before a separate apply of Service stub-identity: $(cat "$fake/applies-ok.log")"
 stub_at=$(grep -n -m1 'cat /work/stub-identity/cert.pem' "$fake/kubectl.log" | cut -d: -f1)
 scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 { [ -n "$stub_at" ] && [ -n "$scale_at" ] && ((stub_at < scale_at)); } ||
@@ -341,7 +343,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-sign-in-no-ip
 FAKE_STUB_IDENTITY_IP=None run_cluster up "${up_args[@]}" "${identity_no_record[@]}" --dispatch-commit "$commit_ok"
 { ((RC != 0)) && grep -qF "Service stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: 'None'" "$tmp/out"; } ||
   fail "up went on, or stopped otherwise, with Service stub-identity holding no cluster IP: exit $RC: $(tail -n 3 "$tmp/out")"
-! grep -q '^# dispatch.yaml:' "$fake/applies-ok.log" 2>/dev/null || fail "up rendered the copy's Dispatch with no cluster IP for Google's host"
+! grep -qE '(^| )(Service|Deployment)/dispatch(-[^ ]+)?( |$)' "$fake/applies-ok.log" 2>/dev/null || fail "up rendered the copy's Dispatch with no cluster IP for Google's host"
 pass "up places Service stub-identity before any Dispatch render and keeps its cluster IP, which each Dispatch Deployment's pods alone resolve accounts.google.com to; it starts loadgen stub-identity in the runner for the copy's client and domain with the run's client secret by file, before the copy's Dispatch, its certificate in ConfigMap stub-identity-cert beside stub-chat's in SSL_CERT_DIR; the copy's Dispatch takes production's DISPATCH_SIGNIN_* settings and no header identity, the runner signs its people in through the stand-in, the stand-in answers on --identity-sample or, with --identity-no-record, after loadgen's fallback for its words; neither or both, a sample over 1 MiB or refused by loadgen, and a Service with no cluster IP, are refused"
 }
 

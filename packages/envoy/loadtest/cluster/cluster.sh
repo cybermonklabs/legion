@@ -608,7 +608,7 @@
 #       -floors tenfold, in the issue pod, reads that log and gives the verdict. Any exit after up
 #       runs down.
 #       A run on production's data (without --seed) requires --github-fake before anything is created.
-#       Section 8 of the plan requires a stand-in for every outside service production calls, including GitHub.
+#       Each outside service production calls, including GitHub, uses a stand-in in the copy.
 #       --merges-per-day is optional for production's data. --seed requires both --github-fake and --merges-per-day.
 #       --seed is the source that copies nothing of production: in place of the restore, the
 #       harness's seed in the copy's Postgres pod (what cluster.sh seed does: loadgen seed, seed-refs
@@ -7242,7 +7242,7 @@ cmd_tenfold() {
       *) die "tenfold: --database '$database' is not incluster (the copy's Postgres pod, the default) or cloudsql (a database outside the pod)" ;;
     esac
     [ -n "${OPT[github-fake]:-}" ] ||
-      die "tenfold: production's data needs --github-fake. Section 8 of the plan requires a stand-in for every outside service production calls, including GitHub. Nothing was created."
+      die "tenfold: production's data needs --github-fake. Each outside service production calls, including GitHub, must use a stand-in in the copy. Nothing was created."
   fi
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"

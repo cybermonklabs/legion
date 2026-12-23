@@ -421,6 +421,7 @@ func reducedScrapeSeries(series map[string]float64) map[string]float64 {
 func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.Duration) windowSeries {
 	out := windowSeries{Delta: map[string]float64{}}
 	for _, p := range procs {
+		out.Unstamped += p.Unstamped
 		var good []processScrape
 		for _, s := range p.Scrapes {
 			if s.Series != nil {
@@ -484,7 +485,6 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 		for key, v := range last {
 			out.Delta[key] += v - first[key]
 		}
-		out.Unstamped += p.Unstamped
 	}
 	return out
 }

@@ -314,6 +314,9 @@ func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
+	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
+		t.Fatalf("truncateNonKeptTables: %v", err)
+	}
 	ids, err := scrubPrivateIDs(ctx, database, []string{"PRIVH"}, nil, 7)
 	if err != nil {
 		t.Fatalf("scrubPrivateIDs: %v", err)

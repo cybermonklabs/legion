@@ -394,6 +394,7 @@ go_test(
         "merges_e2e_test.go",
         "merges_tell_test.go",
         "merges_test.go",
+        "metrics_window_test.go",
         "mix_conditional_test.go",
         "mix_credentials_mint_test.go",
         "mix_credentials_test.go",
