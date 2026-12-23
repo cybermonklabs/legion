@@ -512,9 +512,7 @@ test("table menu: a tap and a drag that start on the first cell's text reach the
   await expect(firstText).toBeVisible();
   await expect(lastCell).toBeVisible();
   await table(page).evaluate((element) => element.scrollIntoView({ block: "center" }));
-  // The paragraph was waited for above, so it has a box at the start of its text.
   const start = await firstText.boundingBox();
-  // The destination cell was waited for above too, so it has a box at its centre.
   const end = await lastCell.boundingBox();
   if (!start || !end) throw new Error("the cells have no layout");
   const x = start.x + 5;

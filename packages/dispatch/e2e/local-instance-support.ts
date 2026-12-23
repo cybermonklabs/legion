@@ -238,13 +238,10 @@ export function startCheck(
   const deadline = Date.now() + boundMs;
   return async (before, toDo) => {
     if (child.exitCode !== null || child.signalCode !== null) {
-      // The last lines are the reason; let the output reach the tail first.
       await Promise.race([watched.drained, sleep(1000)]);
       throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
     }
     if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
-    // A starter's pause before it reads the output of the process it launched again, which the
-    // deadline above bounds and no row of the suite spends.
     await supervisor.untilInterrupted(sleep(100));
   };
 }
@@ -401,8 +398,6 @@ export async function awaitFact<T>(wait: FactWait<T>): Promise<FactHeld<T>> {
     }
     const left = deadline - Date.now();
     if (left > 0) {
-      // The interval between two reads while the fact is on its way, cut to the deadline, so
-      // the wait ends at the deadline rather than one interval past it.
       await untilAborted(sleep(Math.min(intervalMs, left), undefined, { signal }), signal);
     }
     if (Date.now() >= deadline) {

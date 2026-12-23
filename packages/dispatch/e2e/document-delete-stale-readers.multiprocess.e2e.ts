@@ -231,7 +231,6 @@ async function readsOnAUntilStaleRoomCloses(
   while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
     reads.push(await readDocumentOnA(open, part));
     closes = await roomClosesOnA(open);
-    // A quarter second between two reads while the room is open: a sampling interval.
     if (closes === stale.closesBefore) await sleep(250);
   }
   expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);

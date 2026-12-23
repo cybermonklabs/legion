@@ -536,12 +536,6 @@ func TestAnUnansweredRevalidationKeepsTheStoredAnswer(t *testing.T) {
 	ghRelayWantTotals(t, run.lines(t), 0, 1)
 }
 
-// The relay stores an answer only after it has streamed the whole body to gh, under the
-// request's context. gh disables keep-alives, so it closes its connection at the last byte of a
-// Content-Length answer (GitHub sends one: measured on a page of pulls), net/http then cancels
-// that context, and the call's end cancels it too. A complete answer must still be stored: a
-// store that waits for the pod-wide cache lock, or starts after gh hung up, otherwise drops it,
-// and the next read carries no validator and is charged again.
 func TestACompleteAnswerIsStoredAfterGhHangsUp(t *testing.T) {
 	t.Parallel()
 	for _, contended := range []bool{false, true} {
@@ -616,11 +610,6 @@ func TestConcurrentCacheStoresKeepTheirRecordedTotalAndBound(t *testing.T) {
 	ghCacheBoundaryTotal(t, cache)
 }
 
-// A lookup tells a miss from a refused entry by its open's answer alone. Another call of the pod
-// may publish the key just after that open. The lookup must not count an absent key as a cache
-// error, and must not remove the entry published after its open, whether the open found the key
-// absent or refused what was there. The cache's openEntry publishes it right after the real open
-// answers: no timing decides.
 func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 	t.Parallel()
 	for _, found := range []string{"absent", "refused"} {
@@ -679,10 +668,6 @@ func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 	}
 }
 
-// A lookup that opens an entry another call then replaces, renaming its own answer over the key
-// before the open's check reads the path, is a miss: it counts no cache error and leaves the new
-// answer at the key, as for a key another call publishes after the open found it absent.
-//
 //nolint:paralleltest // it replaces ghOpenAt to rename another answer over the entry it opens.
 func TestALookupMissesAnEntryReplacedAfterItsOpen(t *testing.T) {
 	const uri = "/repos/acme/widgets/pulls"

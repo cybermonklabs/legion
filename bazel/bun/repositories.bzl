@@ -76,7 +76,6 @@ def _bun_toolchain_impl(rctx):
     fail("bun_toolchain: neither source of the row %s could be downloaded: %s" % (name, ", ".join(failures)))
 
 def _export_bun(rctx):
-    # Bun selects its package runner when invoked under the name bunx.
     rctx.symlink("bun", "bunx")
     rctx.file("BUILD.bazel", _TOOLCHAIN_BUILD)
 

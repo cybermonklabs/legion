@@ -113,10 +113,6 @@ func suspendAgainst(t *testing.T, port, wait string, extra ...string) (int, stri
 	return claimsAgainst(t, port, "suspend", append([]string{"--claim", string(architectClaim), "--wait", wait}, extra...)...)
 }
 
-// A suspend the daemon holds for the agent's turn (202) is waited out: the command polls the
-// claim until it is suspended and prints it so, exiting 0. Each poll asks for the claim's own
-// token (`token=`) and keeps that claim alone from the answer, so a daemon before the parameter,
-// which answers the whole list, here with a claim of another issue beside it, is read the same.
 func TestClaimsSuspendWaitsForASuspensionHeldForTheTurn(t *testing.T) {
 	t.Parallel()
 	port, polls := heldSuspendServer(t, heldWorking, heldWorking, suspended)
@@ -134,8 +130,6 @@ func TestClaimsSuspendWaitsForASuspensionHeldForTheTurn(t *testing.T) {
 	}
 }
 
-// Under --json the claim a held suspension ended with prints as one JSON line, as every other
-// --json answer does.
 func TestClaimsSuspendJSONPrintsTheSuspendedClaimAsOneLine(t *testing.T) {
 	t.Parallel()
 	port, _ := heldSuspendDaemon(t, heldWorking, suspended)
@@ -151,9 +145,6 @@ func TestClaimsSuspendJSONPrintsTheSuspendedClaimAsOneLine(t *testing.T) {
 	}
 }
 
-// Every other end stops the poll at once, exiting 1 and saying what happened: the claim failed or
-// retired, or the daemon holds its suspension no longer — a start dropped it — rather than waiting
-// out --wait.
 func TestClaimsSuspendStopsAtEveryOtherEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

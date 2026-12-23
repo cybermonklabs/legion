@@ -1,11 +1,7 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -72,11 +68,7 @@ func (g *otherRepositoryGitHub) reads(repo, sha string) (commits, runs int) {
 
 func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	readable := map[string]bool{"acme/app": true, "acme/infra": true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {

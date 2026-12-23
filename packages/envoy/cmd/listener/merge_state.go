@@ -33,8 +33,6 @@ func (s *mergeStateSubscribers) set(registry *store.Registry) {
 	s.registry.Store(registry)
 }
 
-// Sessions lists the sessions whose interest names p by its number and matches its merge-state
-// topic (mergestate.NamesPullRequest), sorted.
 func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 	registry := s.registry.Load()
 	if registry == nil {
@@ -65,8 +63,6 @@ func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 	return slices.Compact(sessions)
 }
 
-// Subscriptions lists every pull request a session's interest names by its number, with its
-// sessions, in the order of the first interest that names each.
 func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, error) {
 	registry := s.registry.Load()
 	if registry == nil {
@@ -108,7 +104,6 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 	return out, nil
 }
 
-// MovedRepository maps a persisted canonical former name, not a case-sensitive NATS subject.
 func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (mergestate.PullRequest, bool) {
 	for _, pair := range s.renames.Pairs() {
 		if strings.EqualFold(pair.Former, p.Owner+"/"+p.Repo) {

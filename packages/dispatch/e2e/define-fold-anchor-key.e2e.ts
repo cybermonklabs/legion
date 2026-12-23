@@ -62,7 +62,6 @@ test("Define anchors a hidden selection endpoint at its fold and reads no hidden
     const popover = page.locator("[data-define-popover]");
     await expect(popover).toBeVisible();
     await expect(popover).toContainText("A stand-in definition.");
-    // The popover is visible and holds its answer, so a missing box is a failure.
     const rect = await popover.boundingBox();
     if (!rect) throw new Error("Define has no drawn popover");
     return rect;
@@ -115,7 +114,6 @@ test("Define anchors a hidden selection endpoint at its fold and reads no hidden
   const reads = await page.evaluate(() =>
     (window as unknown as { defineHiddenBoxReads: string[] }).defineHiddenBoxReads.splice(0)
   );
-  // The outer hidden block is the fold's drawn anchor; measuring that element is allowed.
   const anchor = await editor.locator("[data-outline-hidden]").first().boundingBox();
   if (!anchor) throw new Error("The fold has no drawn anchor");
   await page.keyboard.press("Escape");

@@ -22,7 +22,6 @@ import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function keys(page: Page) {
-  // The context's user agent is fixed at creation; document loading cannot change this platform.
   const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
   return {
     move: mac ? "Meta+Shift" : "Alt+Shift",
@@ -62,7 +61,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
   const start = await settledValue("source handle geometry", () => handle.boundingBox());
   const end = await settledValue("destination block geometry", () => target.boundingBox());
   if (!start || !end) throw new Error("Missing visible drag endpoints");
-  // This context's pointer capabilities are fixed at creation; document layout cannot change them.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   expect(start.x).toBeGreaterThanOrEqual(0);
   expect(start.width).toBe(24);

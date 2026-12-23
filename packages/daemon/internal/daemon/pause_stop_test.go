@@ -28,19 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// pauseIssue is the one issue of the pause rigs: LEGION-208, its own tree's root, in implementing
-// at generation 1, so its implementer is the open phase's worker and its tester is not.
 const pauseIssue = "LEGION-208"
 
-// pauseOperator is the operator, who pauses and resumes in these tests.
 var pauseOperator = store.PauseActor{Kind: store.PauseByOperator}
 
-// pauseRig is project LEGION on a database of its own as a pause's stop finds it: LEGION-208
-// recorded in implementing, a claim of each role the test names live on it, and the daemon's half
-// of the pause over that store (projectPause) with an hour's backstop, on the wall clock, writing
-// a JSON log the tests read. Its pause service has no Effects: these tests make the stops the
-// machines would make by hand. The release rows of the idle backstop
-// (idle_release_backstop_test.go) use its store and records with no pause.
 type pauseRig struct {
 	t      *testing.T
 	ctx    context.Context
@@ -76,8 +67,6 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 	return r
 }
 
-// claim is role's claim of LEGION-208 in state, as the machine writes it; a suspended one carries
-// the source a pause's stop suspends with.
 func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.Claim {
 	c := supervise.Claim{Token: mustClaimToken(r.t, pauseIssue, role), Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
 		Role: role, Generation: 1, ServingGeneration: 1, State: state, Session: "ses-" + string(role)}
@@ -87,8 +76,6 @@ func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.
 	return c
 }
 
-// standAt moves the rig's issue to at, as the workflow's moves leave it there (putOutboxIssue):
-// its task at the place of at, with the runs of its places before and the open run there.
 func (r *pauseRig) standAt(at phase.Phase) {
 	r.t.Helper()
 	issue := podIssueRecord()
@@ -96,9 +83,6 @@ func (r *pauseRig) standAt(at phase.Phase) {
 	putOutboxIssue(r.t, r.pool, record.NewStore(), issue)
 }
 
-// pauseLegion pauses LEGION through the store's own transaction with the pause service's stop
-// rows, as the service's Pause does, sets the service's flag from it as the outbox's sweep does
-// (pause.Service.Refresh), and answers the pause.
 func (r *pauseRig) pauseLegion() store.Pause {
 	r.t.Helper()
 	held, _, err := r.st.Pause(r.ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
@@ -112,9 +96,6 @@ func (r *pauseRig) pauseLegion() store.Pause {
 	return held
 }
 
-// supervisor is an outbox's supervisor whose machines read the rig's pause flag
-// (supervise.Deps.Paused), as the daemon's own read the pause service's: a `pause_stop` row's stop
-// is decided against the pause that stands when the machine decides it.
 func (r *pauseRig) supervisor() (*supervisor, *fake.Runtime) {
 	r.t.Helper()
 	sup, rt := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
@@ -122,7 +103,6 @@ func (r *pauseRig) supervisor() (*supervisor, *fake.Runtime) {
 	return sup, rt
 }
 
-// resume ends LEGION's pause through the pause service, which logs each row the pause held.
 func (r *pauseRig) resume() store.Pause {
 	r.t.Helper()
 	ended, _, err := r.pauses.service.Resume(r.ctx, pauseOperator)
@@ -132,7 +112,6 @@ func (r *pauseRig) resume() store.Pause {
 	return ended
 }
 
-// mustStop runs the stop transaction for c, as the machine's write of a pause's suspension does.
 func (r *pauseRig) mustStop(c supervise.Claim, stop supervise.PauseStop) {
 	r.t.Helper()
 	if err := r.pauses.stopped(r.ctx, c, stop); err != nil {
@@ -140,7 +119,6 @@ func (r *pauseRig) mustStop(c supervise.Claim, stop supervise.PauseStop) {
 	}
 }
 
-// count is the one number sql counts.
 func (r *pauseRig) count(sql string, args ...any) int {
 	r.t.Helper()
 	var n int
@@ -150,19 +128,16 @@ func (r *pauseRig) count(sql string, args ...any) int {
 	return n
 }
 
-// pauseStopRecord is one stop row of a pause.
 type pauseStopRecord struct {
 	end  store.PauseStopEnd
 	owed bool
 }
 
-// stops is every stop row pause holds of role's claim, oldest first.
 func (r *pauseRig) stops(pause int64, role claim.Role) []pauseStopRecord {
 	r.t.Helper()
 	return r.stopsOf(pause, mustClaimToken(r.t, pauseIssue, role))
 }
 
-// stopsOf is every stop row pause holds of the claim token, oldest first.
 func (r *pauseRig) stopsOf(pause int64, token claim.Token) []pauseStopRecord {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select coalesce(ended_as, ''), launch_owed from project_pause_stops
@@ -187,7 +162,6 @@ func (r *pauseRig) stopsOf(pause int64, token claim.Token) []pauseStopRecord {
 	return stops
 }
 
-// heldStart is one start row of a role of LEGION-208, with the wake and the pause it names.
 type heldStart struct {
 	id    int64
 	wake  string
@@ -195,7 +169,6 @@ type heldStart struct {
 	task  string
 }
 
-// starts is every start row of role, oldest first.
 func (r *pauseRig) starts(role claim.Role) []heldStart {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, coalesce(payload->>'wakeKind', ''), coalesce((payload->>'pause')::bigint, 0),
@@ -219,8 +192,6 @@ func (r *pauseRig) starts(role claim.Role) []heldStart {
 	return starts
 }
 
-// heldWakes counts role's resumes a pause holds (pod_resumes.pause_id), and open the ones of them
-// no first turn stamped and nothing closed.
 func (r *pauseRig) heldWakes(pause int64, role claim.Role) (all, open int) {
 	r.t.Helper()
 	all = r.count(`select count(*) from pod_resumes where issue = $1 and role = $2 and pause_id = $3`, pauseIssue, string(role), pause)
@@ -229,13 +200,11 @@ func (r *pauseRig) heldWakes(pause int64, role claim.Role) (all, open int) {
 	return all, open
 }
 
-// releasedLines is every `pause: a held row released` line the rig's log holds, decoded.
 func (r *pauseRig) releasedLines() []map[string]any {
 	r.t.Helper()
 	return r.lines(pause.HeldRowReleasedMessage)
 }
 
-// lines is every line of the rig's log whose message is msg, decoded.
 func (r *pauseRig) lines(msg string) []map[string]any {
 	r.t.Helper()
 	var lines []map[string]any
@@ -254,7 +223,6 @@ func (r *pauseRig) lines(msg string) []map[string]any {
 	return lines
 }
 
-// wantReleasedOnce fails unless the log names start row as released once, by pause.
 func (r *pauseRig) wantReleasedOnce(row, pause int64) {
 	r.t.Helper()
 	lines := r.releasedLines()
@@ -335,8 +303,6 @@ func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer)
 	held := r.pauseLegion()
-	// The implementer's step is worked by a numbered agent `…-implementer-2`: its open run is that
-	// claim's, whose start ended the run the issue's seed opened on the role's own claim.
 	numbered := secondAgentToken(t, pauseIssue, claim.RoleImplementer)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -360,7 +326,6 @@ func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start the implementer's step on the numbered agent: %v", err)
 	}
-	// A stop of the role's own claim, which is not the step's worker, arms no backstop.
 	r.mustStop(r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID})
 	if got := r.count(`select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer'`, pauseIssue); got != 0 {
 		t.Fatalf("the own claim's stop armed %d implementer backstops, want none: the worker is the numbered agent", got)
@@ -541,8 +506,6 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	}
 }
 
-// pauseLockWaiters is how many backends wait for issue's pause lock (store.LockIssueForPause),
-// read by its two keys in pg_locks.
 func pauseLockWaiters(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var waiting int
@@ -555,9 +518,6 @@ func pauseLockWaiters(t *testing.T, pool *store.Pool, issue string) int {
 	return waiting
 }
 
-// waitingOnARowLock is whether a backend of this database waits for a lock another transaction
-// holds, as a resume does on the pause's row a stop transaction holds for share, read from
-// pg_locks (lockwaittest.Waiting, whose package comment says why not from the wait event).
 func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
 	var waiting bool
@@ -568,11 +528,6 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	return waiting
 }
 
-// underWay runs op, a pause operation a case overlaps with a transaction of its own, under a
-// context of its own, and answers op's result on a channel the case reads once. The case's end
-// cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
-// under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
-// rollback, releases the lock Resume waits on.
 func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -1000,7 +955,6 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	// The pause wrote the keyed claim's stop row through StopRow; run that row, not one built here.
 	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
 	if err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise'
 		and payload->>'op' = 'pause_stop' and payload->>'claim' = $1`, string(checker)).Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
@@ -1017,9 +971,6 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	}
 }
 
-// pauseReadThenResumed is the store as the `pause_stop` executor meets it when the resume commits
-// right after the executor has read its pause open (PauseByID): resumed runs there, before the
-// executor asks the claim's machine to stop.
 type pauseReadThenResumed struct {
 	outboxTrees
 	resumed func()
@@ -1339,10 +1290,7 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
-		name string
-		// released is whether the worker's pod was released before the pause, so that
-		// stop is the cancel of that release: the claim suspended as `released` under the
-		// release's mark.
+		name     string
 		released bool
 		stop     func(r *pauseRig, held store.Pause, worker supervise.Claim)
 	}{
@@ -1357,31 +1305,16 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 		}},
 	} {
 		for _, c := range []struct {
-			name string
-			// served is the entry the implementer last served, and rowEntry and completed its
-			// phases row: the entry the row stands on and whether it records the completion.
-			// task is the entry of the task the implementer was handed and holds unconfirmed,
-			// its send failed before any turn (undeliveredTask), and 0 for none.
+			name                   string
 			served, rowEntry, task int64
 			completed              bool
-			// noEntryTask is whether the implementer holds, unconfirmed in the same way, a task
-			// of no entry (entry 0) of the issue's run and phase in place of a task of an entry:
-			// a ready worker's resume task (workflow.Engine.ResumeTask), which gives the claim no
-			// entry.
-			noEntryTask bool
-			// news is the task of news alone (supervise.Delivery.NewsOnly, newsTask) the
-			// implementer holds in place of any other, nil for none.
-			news *supervise.Delivery
-			// role, where set, is the worker of the phase at the pause stops, in place of the
-			// implementer in implementing, and ask the daemon's ask to merge the base forward onto
-			// the head LEGION-208's open pull request stands at (mergeForwardAskOf), nil for no
-			// pull request.
-			role claim.Role
-			at   phase.Phase
-			ask  *record.MergeForward
-			// backstop is whether the stop arms the worker's backstop, and why says why.
-			backstop bool
-			why      string
+			noEntryTask            bool
+			news                   *supervise.Delivery
+			role                   claim.Role
+			at                     phase.Phase
+			ask                    *record.MergeForward
+			backstop               bool
+			why                    string
 		}{
 			{name: "its role's completion is recorded", served: 1, rowEntry: 1, completed: true,
 				why: "its completion stands, so it owes nothing a wake could bring back"},
@@ -1463,10 +1396,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 	}
 }
 
-// putPhaseRow writes role's phases row now of the rig's issue (recordtest.RowNow), with its completion
-// recorded where completed is set (the handoff record a completion names, as the workflow records
-// it), stands role on entry (0 for none) where the role keeps it — the architect on that row, a
-// phase worker on the run of its step (seedEntryRun) — and leaves the issue in its phase.
 func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1493,10 +1422,6 @@ func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 	}
 }
 
-// markReleased leaves c, a suspended claim of LEGION-208, as an idle release that has not
-// finished leaves it: suspended as `released`, with the task it holds where it holds one, and
-// named among the claims the issue's release mark suspended, the set a cancel of that release
-// stops for a pause (store.CancelIssueRelease).
 func (r *pauseRig) markReleased(c supervise.Claim) {
 	r.t.Helper()
 	r.putClaim(c)
@@ -1507,8 +1432,6 @@ func (r *pauseRig) markReleased(c supervise.Claim) {
 	}
 }
 
-// putClaim writes c with the pending delivery it holds, where it holds one, in one transaction,
-// as the machine writes a claim that holds a task (store.PutClaimAndDelivery).
 func (r *pauseRig) putClaim(c supervise.Claim) {
 	r.t.Helper()
 	var err error
@@ -1522,10 +1445,6 @@ func (r *pauseRig) putClaim(c supervise.Claim) {
 	}
 }
 
-// undeliveredTask is a task of LEGION-208's phase at, at entry and generation 1, as a send that
-// failed before any turn leaves it on its claim: queued and prompted, and neither read nor
-// confirmed, with the failed send recorded (supervise's refused in table.go). The delivery waits
-// for the claim to come back (supervise.Delivery.SendFailures).
 func undeliveredTask(at phase.Phase, entry int64) *supervise.Delivery {
 	queued := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 	return &supervise.Delivery{ID: "outbox:42", Task: "the phase's next step", Generation: 1, Entry: entry, Phase: at,
@@ -1533,11 +1452,6 @@ func undeliveredTask(at phase.Phase, entry int64) *supervise.Delivery {
 		LastSendError: "the connection to the agent closed before the prompt was read"}
 }
 
-// newsTask is a task of news of the approved design alone (supervise.Delivery.NewsOnly) of
-// LEGION-208's phase at and run generation, which carries no entry, as the daemon's news-only
-// start queues it for a claim level with its row's entry (record.NewsClaimTakes): left as a send that
-// failed before any turn leaves it (undeliveredTask), or, where confirmed is set, confirmed by the
-// turn a later send started.
 func newsTask(at phase.Phase, generation uint64, confirmed bool) *supervise.Delivery {
 	d := undeliveredTask(at, 0)
 	d.Task, d.Generation, d.NewsOnly = "The approved design of LEGION-208 changed.", generation, true
@@ -1548,8 +1462,6 @@ func newsTask(at phase.Phase, generation uint64, confirmed bool) *supervise.Deli
 	return d
 }
 
-// cancelRelease cancels LEGION-208's release through the outbox's own cancel, with the rig's
-// backstop, as a release the project's pause overtook does (store.ReleaseCausePaused, releaseHold).
 func (r *pauseRig) cancelRelease() {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: r.pauses.backstop,
@@ -1560,10 +1472,6 @@ func (r *pauseRig) cancelRelease() {
 	}
 }
 
-// declineRelease declines LEGION-208's release through the outbox's own decline, with the rig's
-// backstop, as a workspace check that read the workspace through role and found a commit no branch
-// or tag on origin holds does (idleRigUnpushed), and fails unless the decline was recorded. The
-// runner's supervisor has no runtime, so the decline names no pod (checkRead).
 func (r *pauseRig) declineRelease(role claim.Role) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",

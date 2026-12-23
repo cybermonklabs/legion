@@ -554,7 +554,6 @@ test("the Verification view draws a check's links, its agent's role and a child'
       const more = rowMore(statementA);
       await statementA.scrollIntoViewIfNeeded();
       await expect(more, `statement A draws no "more" at ${width} px`).toHaveText(cut);
-      // The line has just matched its cut words above, so one reading of it is settled.
       const heldBack = Number(/[\d,]+/u.exec(await more.innerText())?.[0]?.replace(/,/g, ""));
       expect(
         heldBack,
@@ -1033,7 +1032,6 @@ test("the Verification view says nothing of a check's statements before the Veri
           probe.observe(document.documentElement);
           return update.promise;
         });
-        // One instant on purpose: the row keeps every contradiction any reading of the window shows.
         const served = await readServed(page, ids);
         for (const one of contradictions(truth, served)) seen.add(one);
         await page.clock.runFor(100);
@@ -1155,10 +1153,8 @@ test("the Verification view gives no tab stop to a link its cut statement hides"
     let reached = false;
     for (let pressed = 0; pressed < 20 && !reached; pressed += 1) {
       await page.keyboard.press("Tab");
-      // Tab moves the focus within the press itself, so the focus read just after it is settled.
       const held = await focusHidden();
       if (held !== null) hidden.push(held);
-      // Tab moves the focus within the press itself, so this one reading of it is settled.
       reached = await more.evaluate((element) => element === document.activeElement);
     }
     expect(hidden, "Tab puts the focus on a link the cut statement hides").toEqual([]);

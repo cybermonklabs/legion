@@ -650,8 +650,6 @@ export async function checkDefineEnds(
     await clock.calibrate();
     const pressedReal = Date.now();
     await page.keyboard.press("d");
-    // The page's record is append-only, filled by its MutationObserver, keydown listener and
-    // fetch wrapper, so each read is a copy of the complete log so far.
     ui = await pageEvidence(page);
     timeline.pressedAt = ui.presses[0];
     if (timeline.pressedAt === undefined) throw new Error("the page recorded no Define keydown");
@@ -661,8 +659,6 @@ export async function checkDefineEnds(
     let answerSeen: number | undefined;
     let lastFaultJson = "";
     for (;;) {
-      // The page's record is append-only, filled by its MutationObserver, keydown listener and
-      // fetch wrapper, so each read is a copy of the complete log so far.
       ui = await pageEvidence(page);
       if (answered === undefined) {
         answered = ui.ui.find(
@@ -735,9 +731,6 @@ export async function checkDefineEnds(
       }
       if (Date.now() >= pressedReal + RELEASE_BY_MS)
         throw new Error(`the trigger did not release within ${RELEASE_BY_MS / 1000} seconds`);
-      // The 250 ms pause paces the reads of the page's record and, where the case has one, the
-      // trigger's, while the page answers at its own pace or Dispatch still holds a statement:
-      // each read is the observation itself, so there is no state to wait for instead.
       await delay(POLL_MS);
     }
     if (answerSeen !== undefined) {
@@ -747,7 +740,6 @@ export async function checkDefineEnds(
         type: "define-answer-after-real-ms",
       });
     }
-    // Settled, so every answer body the page was reading is read before a check reads one.
     ui = await pageEvidence(page, true);
     calls = await defineCalls();
     const beforeCount = fault === undefined ? undefined : await fault.record();
@@ -968,9 +960,6 @@ export async function checkDefineEnds(
       expect(calls, "the stand-in received one Define call").toHaveLength(1);
   } finally {
     try {
-      // The page's record is append-only, filled by its MutationObserver, keydown listener and
-      // fetch wrapper, so each read is a copy of the complete log so far; settled, every answer
-      // body it was reading is read.
       ui = await pageEvidence(page, true);
       calls = await defineCalls();
       if (fault !== undefined) lastFault = await fault.record();

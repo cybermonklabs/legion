@@ -67,11 +67,6 @@ func holdForTheStop(t *testing.T, h *harness, key string) {
 	})
 }
 
-// The completion of an issue with plan rows names the task of its plan in its key, and its pass is
-// that task's count of returns, never the implementer's phases row's: a new task at pass 0 takes no
-// key an earlier task of the issue used. The task is the plan's one task whatever its state
-// (record.StoredPlan.Task), a stopped one among them, whose issue is held for the stop. Each case
-// writes its plan rows first and seeds the issue over them (recordtest.SeedAt).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 	t.Parallel()
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

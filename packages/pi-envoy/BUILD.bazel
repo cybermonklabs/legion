@@ -90,6 +90,9 @@ _OMP_PARTS = {
         "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
         "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
     },
+    "extensions/stale-asks-lifecycle-omp.test.ts": {
+        "resume": "[(]a[)] ",
+    },
 }
 
 bun_test(

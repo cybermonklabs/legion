@@ -328,8 +328,6 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
         `the bar of ${task} starts before the bar of ${needed}, which it needs, has ended`
       ).toBeGreaterThanOrEqual((theirs?.left ?? 0) + (theirs?.width ?? 1e6) - 1);
     }
-    // Today's model holds no size, so each bar is one unit long and its row says so: a
-    // dashed border in the step's colour around the step's plain tint, which is no hatch.
     const layouts = await stepLayouts(page);
     expect(
       layouts.map((layout) => layout.id),
@@ -1023,7 +1021,6 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       "the chart draws a curve at 390 px"
     ).toHaveCount(0);
 
-    // The cards are settled here: their count and their order are each awaited just above.
     for (const card of await stepLayouts(page)) {
       const at = `the card of ${card.id}`;
       expect(card.row.borderLeftWidth, `${at} has no 4 px left edge`).toBe("4px");

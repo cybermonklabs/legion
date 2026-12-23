@@ -886,8 +886,6 @@ test.describe("page names its build", () => {
 });
 
 // SLOW(>=2s): unpacks and serves the pinned historical web bundle, primes a real
-// question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
-// automatic reloads or post-refusal question-map reads.
 test("old bundle keeps unsent work when its upgrade is refused", async ({
   context: alice,
 }, testInfo) => {

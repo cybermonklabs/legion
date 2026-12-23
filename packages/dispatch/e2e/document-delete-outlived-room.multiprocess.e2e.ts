@@ -75,8 +75,6 @@ test("keystrokes typed into a room whose process slept through its document's re
       ),
       "rows of the removed document the database holds"
     ).toBe("0");
-    // Nothing on the page says a held append landed, so the store is read again and again for
-    // WATCH_MS; a quarter second between reads keeps the read from flooding the database.
     await sleep(250);
   }
   await expect(

@@ -23,10 +23,6 @@ import (
 
 type syncBuffer = testlog.Buffer
 
-// An issue pod's one container runs `legion launcher --roles-dir <dir> --role <r>…`, the command
-// the daemon's pod builder renders: one connection per role, each with the token in that role's
-// own directory, the pod's uid from POD_UID as the single-role launcher always took it, and a
-// log whose lines each name their role.
 func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	rolesDir := t.TempDir()
@@ -100,10 +96,6 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	}
 }
 
-// The two forms do not mix: a roles directory holds every role's own token and private
-// directory, and the controller pod's single form names one role. Each mixture is a usage error
-// before anything is dialled.
-//
 //nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandRefusesAMixOfItsTwoForms(t *testing.T) {
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
@@ -131,9 +123,6 @@ func TestTheLauncherCommandRefusesAMixOfItsTwoForms(t *testing.T) {
 	}
 }
 
-// A word under `legion launcher` names a command of its or is a usage error naming the word, even
-// when a flag the launcher does not have follows it: `launcher role-inix --generation 1` is a
-// mistyped role-init, and naming --generation would send the reader to the wrong word.
 func TestTheLauncherCommandRefusesAWordItDoesNotKnowByTheWord(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
@@ -152,23 +141,6 @@ func TestTheLauncherCommandRefusesAWordItDoesNotKnowByTheWord(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A flag that means nothing without another is refused before anything is dialled or listened
-// on, with exit 1 and a message naming what it lacks, which proves each flag reaches the
-// launcher: one it did not know would exit 2 on its usage, and one it dropped would change the
-// refusal or dial the unreachable daemon until the context ends and exit 0.
-//
-// The metadata endpoint is a microVM pod's alone, in either of the launcher's forms, and named
-// whole: both of its flags, with --microvm, and each other mixture is refused. The controller's
-// form without --microvm is refused as an issue pod's is, so the metadata flags reach that form
-// too. Its acceptance with --microvm is TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart's
-// (internal/launcher), through the configuration's own check: an accepted run here would start
-// the launcher, which listens on the endpoint's fixed address and names it in this process's
-// environment.
-//
-// --test-postgres-disk tells the launcher that the test database's directory is a disk of its
-// own, which means nothing without the test database: in either form, an issue pod's or the
-// controller's, the flag without --test-postgres is refused. That refusal is launcher.Config's,
-// read from the field the flag sets.
 //
 //nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandRefusesAFlagWithoutTheOneItNeeds(t *testing.T) {
@@ -209,16 +181,6 @@ func TestTheLauncherCommandRefusesAFlagWithoutTheOneItNeeds(t *testing.T) {
 	}
 }
 
-// `legion launcher role-init` is the launcher's own, hidden from its usage, and refuses to run
-// anywhere but as the first process of a role's new namespaces: run by hand it would otherwise
-// mount a role's private view over the caller's own. Its help is read on stdout, where cobra prints
-// it (newRoot), and on stderr. Every refusal, its usage's included, is a failure before the shim
-// started, so it exits launcher.RoleInitSetupFailedExit, the one status the launcher reports as a
-// setup failure, never the 2 a panic exits with. Run by hand in a gVisor pod's form it is no init
-// of a PID namespace; with --microvm, a microVM pod's, it has no PID namespace of its own to be
-// the init of, and this test process's user namespace maps no single uid as the launcher's clone
-// does (0 0 4294967295 on a CI runner, 1000 0 1 in a role of an issue pod), so it refuses naming
-// the launcher.
 func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -245,10 +207,6 @@ func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 	}
 }
 
-// role-init's own lines pass the URL rule, though the stderr it is handed goes to the role's shim
-// as it is (newRoleInitCommand): a flag's value it cannot read, quoted in its refusal, is quoted as
-// the URL rule writes it (redact.URLCredentials, read from the rule, never written out here), so a
-// URL with a token in its userinfo or its query reaches the launcher's log with neither.
 func TestRoleInitsOwnLinesPrintNoCredentialAURLCarries(t *testing.T) {
 	t.Parallel()
 	const token = "FAKEtok3nZQ9x"
@@ -275,17 +233,6 @@ func TestRoleInitsOwnLinesPrintNoCredentialAURLCarries(t *testing.T) {
 	}
 }
 
-// The command line the launcher runs its deleter with is read by `legion launcher
-// volume-trim-delete` whole: every flag the trimmer writes for the pod's cover and, in a microVM
-// pod, --microvm (launcher.VolumeTrimDeleteArgv, which answers what trimDeleteLaunch builds) is
-// one cobra reads for that command, so the words after `launcher volume-trim-delete` reach the
-// refusal of a process run by hand, exit 1: a gVisor pod's deleter is not the init of a PID
-// namespace of its own, and a microVM pod's refuses naming the launcher, which it does only once
-// it has read --microvm. A flag the command does not register would end it with its usage and exit
-// 2, and every sweep of the pod would then delete nothing. The launcher package reads the same
-// command line back with RoleCoverFlags on a flag.FlagSet
-// (TestTheDeletersCommandLineNamesEveryDirectoryItCovers); this case reads it through the command
-// itself.
 func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testing.T) {
 	t.Parallel()
 	cover := launcher.RoleCover{
@@ -317,15 +264,6 @@ func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testi
 	}
 }
 
-// The command line the launcher runs a generation's role-init with (launcher.RoleInitArgv, which
-// answers what roleInitLaunch builds) is read by `legion launcher role-init` back to the very
-// configuration it was written from, in a microVM pod, with --microvm and a virtual-mode pod's
-// vwsd admin directory, as in a gVisor pod, without either: the cover, the role, the generation,
-// the status descriptor, the shim's argv after `--` and the sandbox. A flag the writer drops or the
-// command does not register would start every role of the pod in the other sandbox's namespaces,
-// or end it with role-init's usage. The command is the one `legion launcher role-init` runs,
-// handed a stand-in for launcher.RoleInit that records what it is given and sets nothing up
-// (newRoleInitCommandRunning).
 func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 	t.Parallel()
 	for _, microVM := range []bool{false, true} {
@@ -369,11 +307,6 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 	}
 }
 
-// `legion launcher --workspace <dir>`, which the roles container of a pod that mounts a virtual
-// workspace runs, hands the launcher that workspace as Config.Workspace, which it reads in place of
-// its working directory, /legion. The control is the same command line without the flag, which
-// hands it none. The command is the one `legion launcher` runs, handed a stand-in for
-// launcher.Run that records what it is given (newLauncherCommandRunning).
 func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	t.Parallel()
 	const workspace = "/vws/workspaces/acme/widgets/legion-208"
@@ -406,16 +339,6 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	}
 }
 
-// The command line the launcher runs its workspace read with is read by `legion launcher
-// workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
-// builds): the cover, in a microVM pod --microvm, the all-head scope, each merged head the read
-// leaves out, the issue, the workspace and the budget all reach the refusal of a process run by
-// hand, exit 1: a gVisor pod's read is not the init of a PID namespace of its own, and a microVM
-// pod's refuses naming the launcher, which it does only once it has read --microvm. A flag the
-// command did not register would end it with its usage. `legion launcher --help` does not offer it.
-// The control is a workspace given as a relative path, a budget of none and a merged head that is
-// no commit id, each refused by name before that check, so the flags are read and not merely
-// parsed past.
 func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -470,17 +393,6 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 	}
 }
 
-// The command line the launcher runs its pack's init with is read by `legion launcher pack-refs`
-// whole (launcher.PackRefsArgv, which answers what packLaunch builds): the cover, the reviews
-// directory, the clone, the status descriptor and git's argv after -- all reach the refusal of a
-// process that is not the init of a PID namespace of its own, where a flag the command did not
-// register would end it with its usage, and a microVM pod's, with --microvm, reaches the refusal
-// naming the launcher, which it makes only once it has read --microvm. Every refusal is a failure
-// before git started, so each exits launcher.PackRefsSetupFailedExit, the one status the launcher
-// reads as a pack that did not start. `legion launcher --help` does not offer it. The controls are
-// the launcher's own command lines for a reviews directory or a clone given as a relative path, a
-// status descriptor of none and no git argv, each refused by name before that check, so every flag
-// and the argv are read and not merely parsed past.
 func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -525,16 +437,6 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 	}
 }
 
-// The command line the launcher runs its watchman's init with is read by `legion launcher watchman`
-// whole (launcher.WatchmanArgv, which answers what watchmanLaunch builds): the cover, the workspace
-// and the state directory all reach the refusal of a process that is not the init of a PID
-// namespace of its own, where a flag the command did not register would end it with its usage, and
-// a microVM pod's, with --microvm, reaches the refusal naming the launcher, which it makes only once
-// it has read --microvm. Every refusal is a failure before watchman started, so each exits
-// launcher.WatchmanSetupFailedExit, a word after the flags and an omitted state directory among
-// them, never the 2 of a usage error. `legion launcher --help` does not offer it. The controls are
-// the launcher's own command lines for a workspace or a state directory given as a relative path,
-// each refused by name before that check, so every flag is read and not merely parsed past.
 func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -593,14 +495,6 @@ func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
 	}
 }
 
-// Every line the launcher writes passes the URL rule. A far side at --connect that is no daemon
-// answers the hello with a line that is no frame, which the launcher quotes in the line that says
-// the connection failed: in the controller pod's container on the launcher's own stderr, in an
-// issue pod's behind the role's name. There the test database's script also writes a DSN with a
-// user name and a query, which the launcher copies into the container's log behind the script's
-// name. And a --token-file the launcher cannot read is quoted in its refusal. Each line is the
-// line as the URL rule writes it (redact.URLCredentials, read from the rule, never written out
-// here), and no user name or query reaches the container's log.
 func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	const farSide = "moved to https://legion-reader@d.example/launch?token=planted-query-token-4"
@@ -692,11 +586,6 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 	}
 }
 
-// A line the launcher quotes is cut to 80 runes (shimwire.Decode's refusal of a line that is no
-// frame). A cut made before the URL rule would stop inside a URL's userinfo, before its "@", where
-// the rule finds no userinfo in what is left and keeps the start of the user name and the password
-// as the URL's host. The launcher writes no part of either.
-//
 //nolint:paralleltest // it runs `legion launcher` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"

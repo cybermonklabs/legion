@@ -71,8 +71,6 @@ async function unparked(
 async function storedTextStays(id: string, text: string, why: string): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
     expect((await getArtifactText(id)).markdown, why).toBe(text);
-    // A change of the stored text shows nowhere on the page, so it is read again and again for
-    // WATCH_MS; a quarter second between reads keeps the server's load light.
     await sleep(250);
   }
 }

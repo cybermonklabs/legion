@@ -1,18 +1,5 @@
 package daemon
 
-// A merge forward asked of a role stays that role's work until it lands, whatever ends the role's
-// claim on the way. The workflow hears no fact of two of those ends: an operator's stop and the
-// agent's report of its own exit each retire the claim (supervise's stop and exit), and a row of
-// the ask queued for a retired claim ends undelivered (deliverHeld). So the ask is sent again at
-// the ready of the role's next launch, a launch later than the one a row of it was last delivered
-// to (record.MergeForward.SentLaunch). These tests end the implementer's claim by each cause through
-// its supervise machine, as the daemon does, and relaunch it through the operator's retry.
-//
-// The ready sends nothing while a row of the ask is still queued, and leaves the ask to that row.
-// The row's executor decides its end from reads made before the end lands, and the role can be
-// relaunched, and the new launch come ready, in between. The last tests drive each such order and
-// hold that the new launch is told the ask once all the same.
-
 import (
 	"context"
 	"fmt"
@@ -37,14 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// owedAskHead is the head of the pull request these tests hold an ask of.
 const owedAskHead = "sha-1"
 
-// newOwedAskRig is freshSessionRig's issue moved on into testing while the implementer's session
-// of its first launch still runs: its pull request #86 is open at owedAskHead onto main, and the
-// record holds the implementer's ask, made in testing, to merge main forward onto it, so the
-// tester is held. The ask's row was delivered to that launch, which the record keeps, and left the
-// outbox, as a delivered row does.
 func newOwedAskRig(t *testing.T) *freshSessionRig {
 	t.Helper()
 	rig := newFreshSessionRig(t)
@@ -52,8 +33,6 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: time.Now(), SentLaunch: rig.machine.Claim().Generation}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// Name the pull request on the still-open implementation run before testing ends it.
-		// An ended run keeps the pull request it named while it was open.
 		if err := rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rig.issue.Key,
 			Repo: "acme/widgets", Number: 86, Branch: "legion/" + rig.issue.Key, HeadSHA: owedAskHead, HeadUpdatedAt: time.Now(),
 			Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}); err != nil {
@@ -67,15 +46,9 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 	return rig
 }
 
-// owedAsk is the implementer's ask of owedAskHead on #86 in testing, as the act queues it.
 var owedAsk = record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: owedAskHead, Base: "main",
 	Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 
-// wokenByTheAsk is mergeForwardRunner's LEGION-208 in testing with the implementer's ask of
-// owedAskHead owed and its row queued, the implementer's claim as an idle release left it, and the
-// workflow behind the supervisor, so each launch's ready is applied as the daemon applies it
-// (workflowRuntime.terminal). The ask's first attempt has run: it woke the implementer, whose new
-// launch is coming up, and published nothing, since no session holds the role yet.
 func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *supervise.Machine) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -88,8 +61,6 @@ func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *super
 	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
 	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	// The listener resolves the role to the session the claim records, as it does once that
-	// session claimed its role.
 	publisher.holdBy(func() string { return machine.View().Claim.Session })
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", owedAsk, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the ask's first attempt")
@@ -100,8 +71,6 @@ func wokenByTheAsk(t *testing.T) (*outbox, *store.Pool, *holderPublisher, *super
 	return runner, pool, publisher, machine
 }
 
-// comesUp drives machine's current launch through its shim's hello and its agent's registration,
-// and its ready too where ready is set.
 func comesUp(t *testing.T, machine *supervise.Machine, ready bool) {
 	t.Helper()
 	if err := launchComesUp(t, machine, ready); err != nil {
@@ -109,9 +78,6 @@ func comesUp(t *testing.T, machine *supervise.Machine, ready bool) {
 	}
 }
 
-// launchComesUp is comesUp's body, which answers what failed rather than failing the test, for an
-// act that runs where the test may not stop: inside an executor's run, or on a goroutine of its
-// own.
 func launchComesUp(t *testing.T, machine *supervise.Machine, ready bool) error {
 	c := machine.Claim()
 	events := []supervise.Event{
@@ -129,9 +95,6 @@ func launchComesUp(t *testing.T, machine *supervise.Machine, ready bool) error {
 	return decisionsEnded(t, machine)
 }
 
-// decisionsEnded waits for machine's decisions in flight to end as testwait.Returns waits for its
-// call, under testwait.Context, and answers an error rather than failing the test where they have
-// not ended by that context's end, for an act that runs where the test may not stop.
 func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
 	bound := testwait.Context(t)
 	ended := make(chan struct{})
@@ -147,9 +110,6 @@ func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
 	}
 }
 
-// relaunched is the operator's retry of machine's claim, which failed or retired, and its new
-// launch brought up through its ready (launchComesUp), so the ready is applied as the daemon
-// applies it.
 func relaunched(t *testing.T, machine *supervise.Machine) error {
 	ended := machine.Claim()
 	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.SuspendedByOperator}); err != nil {
@@ -165,9 +125,6 @@ func relaunched(t *testing.T, machine *supervise.Machine) error {
 	return launchComesUp(t, machine, true)
 }
 
-// askToldOnce fails the test unless ask's role was told ask once in all, the outbox holds no
-// merge-forward row of LEGION-208 any more, and the record's ask keeps launch as the one it was
-// told to.
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
@@ -182,8 +139,6 @@ func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask
 	}
 }
 
-// recordedSentLaunch is the launch the record's ask of LEGION-208 keeps as the one it was told to
-// (record.MergeForward.SentLaunch), 0 for none.
 func recordedSentLaunch(t *testing.T, pool *store.Pool) uint64 {
 	t.Helper()
 	var sent uint64
@@ -331,17 +286,11 @@ func TestASecondAskOfTheSameHeadChangesNothingTheDaemonHolds(t *testing.T) {
 	}
 }
 
-// implementersAsk is the record's ask of owedAskHead to the implementer, made in testing, as the
-// act writes it.
 func implementersAsk() record.MergeForward {
 	return record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 }
 
-// failedWithTheAsk is mergeForwardRunnerAt's LEGION-208 standing in at, its pull request #86 open
-// at owedAskHead with asked as the record's merge forward, the claim of ask's role as a failure of
-// its first launch left it, the workflow behind the supervisor as wokenByTheAsk has it, and ask's
-// row queued. The listener takes every publish.
 func failedWithTheAsk(t *testing.T, at phase.Phase, asked record.MergeForward, ask record.MergeForwardMessage) (*outbox, *store.Pool, *holderPublisher, *supervise.Machine) {
 	t.Helper()
 	publisher := &holderPublisher{}
@@ -410,11 +359,6 @@ func TestAnAskRowSentPastTheLaunchLastToldTellsOnlyALaterLaunch(t *testing.T) {
 	}
 }
 
-// relaunchBeforeTheEnd runs the row failedWithTheAsk queued with the operator's retry of the failed
-// claim, and the ready of its new launch, made between the executor's read that ends the row and
-// that end (beforeUndeliveredEnd), after between where it is set; then it runs what is still due.
-// It fails the test unless that came in between once, and the ready left the row queued and wrote
-// no second one: the ready left the ask to the row.
 func relaunchBeforeTheEnd(t *testing.T, runner *outbox, pool *store.Pool, machine *supervise.Machine, between func() error) {
 	t.Helper()
 	came := 0
@@ -457,10 +401,6 @@ func TestAnAskWhoseFailedClaimIsRetriedBeforeItsRowEndsReachesTheNewLaunch(t *te
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
 
-// retriedIntoAFreshSession is the operator's retry of machine's failed claim into launch 2, whose
-// resume of the session the claim records the runtime refuses (runtime.ErrSessionFileMissing), so
-// launch 2 forgets that session and starts a fresh one in the same launch (supervise's startFresh).
-// It fails the test unless launch 2 is launching with no session recorded.
 func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.Machine) {
 	t.Helper()
 	failed := machine.Claim()
@@ -476,9 +416,6 @@ func retriedIntoAFreshSession(t *testing.T, runner *outbox, machine *supervise.M
 	}
 }
 
-// freshSessionTold brings machine's launch 2 up on fresh, a session its claim never recorded,
-// which registers and comes ready; runs the row's attempts while the session of launch 1 still
-// holds the role, then once fresh holds it; and answers how many times fresh was told want.
 func freshSessionTold(t *testing.T, runner *outbox, publisher *holderPublisher, machine *supervise.Machine, fresh, want string) int {
 	t.Helper()
 	token := machine.Claim().Token
@@ -596,11 +533,6 @@ func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 	askToldOnce(t, pool, publisher, ask, machine.Claim().Generation)
 }
 
-// endHeld is a record.Store that runs before once, inside the transaction that ends an outbox row,
-// after every read that end makes and before it commits: at the first read of an issue in the
-// transaction that finished the row under its lease, which is the last read of a merge-forward
-// ask's end (endMergeForwardAsk, after the claim's, and workflow.MergeForwardAskEnded), or at a
-// plain finish, a row's settle, which reads nothing after it.
 type endHeld struct {
 	record.Store
 	before func()
@@ -634,10 +566,6 @@ func (s *endHeld) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return s.Store.FinishOutbox(ctx, tx, id, leaseToken)
 }
 
-// factLockWaitedOn is whether a write of pool's waits behind another now: for the pool's fact gate
-// (store.Pool.FactGateWaiting), which a write of the same pool waits for before it asks for a
-// connection, or, on a connection of the database, for an advisory lock, the project barrier
-// being the one such lock the rig's facts and its outbox take.
 func factLockWaitedOn(pool *store.Pool) bool {
 	if pool.FactGateWaiting() > 0 {
 		return true
@@ -684,9 +612,6 @@ func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }
 
-// publishedThen is holderPublisher with then run once, inside the first publish the listener takes,
-// after it took it and before the publish returns: what the test makes come between a delivery and
-// what the executor reads after it.
 type publishedThen struct {
 	*holderPublisher
 	then func()
@@ -701,9 +626,6 @@ func (p *publishedThen) Publish(ctx context.Context, topic, message string, payl
 	return holder, err
 }
 
-// endedAndRetried is an operator's stop of machine's live claim, which retires it, and the
-// operator's retry, which relaunches it; with ready, the new launch is brought up through its
-// ready too.
 func endedAndRetried(t *testing.T, machine *supervise.Machine, ready bool) error {
 	told := machine.Claim()
 	if err := machine.Handle(context.Background(), supervise.RequestStop{Claim: told.Token, By: supervise.SuspendedByOperator}); err != nil {
@@ -721,9 +643,6 @@ func endedAndRetried(t *testing.T, machine *supervise.Machine, ready bool) error
 	return relaunched(t, machine)
 }
 
-// toldAtTwoLaunches fails the test unless the implementer was told the ask twice in all, once at
-// each of its launches the publish of the ask's first row straddled, the outbox holds no
-// merge-forward row of LEGION-208 any more, and the record's ask keeps the later launch.
 func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublisher, first, second uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
@@ -818,11 +737,6 @@ func TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch(t *testing.T) {
 	rig.relaunchSendsTheOwedAskOnce("the implementer's exit")
 }
 
-// relaunchSendsTheOwedAskOnce is what follows an end of the implementer's claim, named by ended,
-// while the ask is owed: the claim is retired and the end queued no ask, the issue is still in
-// testing and the tester still held; then the operator's retry relaunches the implementer, the
-// ready of its new launch queues the ask once, carrying that launch, and leaves the record's ask
-// told the launch before until the row's delivery, and the tester is still held.
 func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 	r.t.Helper()
 	retired := r.machine.Claim()
@@ -861,8 +775,6 @@ func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 	r.testerHeld("after the relaunch")
 }
 
-// queuedMergeForwards is every merge-forward message the outbox holds for the rig's issue, oldest
-// first, each as the outbox decodes it.
 func (r *freshSessionRig) queuedMergeForwards() []record.MergeForwardMessage {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -889,7 +801,6 @@ func (r *freshSessionRig) queuedMergeForwards() []record.MergeForwardMessage {
 	return messages
 }
 
-// recordedAsk is the merge forward the record holds for the rig's issue's pull request.
 func (r *freshSessionRig) recordedAsk() record.MergeForward {
 	r.t.Helper()
 	var pr *record.PullRequest
@@ -905,9 +816,6 @@ func (r *freshSessionRig) recordedAsk() record.MergeForward {
 	return *pr.MergeForward
 }
 
-// testerHeld fails the test unless the merge of owedAskHead is still owed where the issue stands,
-// at when: the tester's hold is still one the executor delivers (workflow.MergeForwardAt, the rule
-// it reads at each attempt of a row), and the record's ask has neither landed nor been withdrawn.
 func (r *freshSessionRig) testerHeld(when string) {
 	r.t.Helper()
 	var left string

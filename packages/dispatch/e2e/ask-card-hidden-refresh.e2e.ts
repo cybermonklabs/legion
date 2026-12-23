@@ -175,8 +175,6 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       const record = window as unknown as { __show: () => void };
       record.__show();
     });
-    // The reads the show starts must not exceed the cards near the screen: the refresh it owes
-    // starts at once and the browser reports each card a frame later, so 5 s holds every read of it.
     await sleep(Math.max(0, shownAt + 5_000 - Date.now()));
     collecting = false;
     const geometry = await cards.evaluateAll((elements) =>

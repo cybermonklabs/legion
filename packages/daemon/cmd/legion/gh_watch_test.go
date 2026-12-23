@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// A `run watch` that `legion gh` runs polls at most once a minute (ghRunWatchFloor). With no
-// interval, or with a last one under 60 seconds in any of pflag's spellings and wherever it
-// stands, the real gh gets `--interval 60` added last (before a `--`) and every argument the
-// caller gave as given, and standard error gets one line naming the interval and the limit it
-// spares, and nothing else. A last interval of 60 seconds or more, and any other command
-// (`run view`), reach gh untouched, with nothing on standard error.
 func TestLegionGhRunWatchIntervalFloor(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -68,10 +62,6 @@ func TestLegionGhRunWatchIntervalFloor(t *testing.T) {
 	}
 }
 
-// ghRunWatchArgs reads an interval as pflag reads an int, so it raises every interval under 60
-// seconds: 0 and a negative one, at which gh's watch does not sleep between polls, and one written
-// in another base. A value pflag refuses, an empty one and a flag with no value after it get
-// nothing added, and gh refuses them itself.
 func TestGhRunWatchArgsReadsTheIntervalAsPflagDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -762,7 +762,6 @@ test.describe("with touch on, as on a phone", () => {
     await activityTab.click();
     await expect(activityTab).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "Show margin" }).click();
-    // The count of eleven above settled the tabs, so one read lists them all.
     for (const tab of await tabs.all()) {
       await wholeInTablist(tab);
     }
@@ -847,8 +846,6 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
   await expect(rows).toHaveCount(2);
   await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
 
-  // Every row shows its whole detail line: it wraps where it must rather than truncating on a
-  // row with room beside it. The count of two above waited for both rows, so one read lists them.
   for (const row of await rows.all()) {
     const details = row.locator("p").first();
     await expect(details).toContainText("Updated");
@@ -1000,8 +997,6 @@ test("an edit typed while the socket was down survives a text refetch the server
       { intervals: [50, 50, 100, 200, 500] }
     )
     .toBeGreaterThanOrEqual(3);
-  // The third answer fails the read; nothing on a page that keeps its editor marks that moment, so
-  // the page is given a moment of real time to render the failure before what it shows is read.
   await sleep(250);
   await expect(documentEditor(page)).toBeVisible();
   await expect(documentEditor(page)).toContainText("offline edit");
