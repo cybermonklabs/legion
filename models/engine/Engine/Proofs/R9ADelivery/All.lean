@@ -14,3 +14,4 @@ import Engine.Proofs.R9ADelivery.AuthorityExit
 import Engine.Proofs.R9ADelivery.FirstFence
 import Engine.Proofs.R9ADelivery.LateSource
 import Engine.Proofs.R9ADelivery.RunWindow
+import Engine.Proofs.R9ADelivery.DrainAlignment
