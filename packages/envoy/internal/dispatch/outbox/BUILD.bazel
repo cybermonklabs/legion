@@ -1,9 +1,12 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+# gazelle:build_tags natslive
 
 # The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestABatchCutOffInFlightKeepsItsOrder",
+    "TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond",
     "TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal",
     "TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites",
     "TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce",
@@ -278,4 +281,17 @@ go_test_part(
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
     shared = True,
+)
+
+# keep
+go_tagged_test(
+    name = "outbox_natslive_test",
+    size = "small",
+    of = "outbox_test",
+    deadline = 60,
+    services = ["postgres"],
+    tag = "natslive",
+    timeout = "short",
+    tags = [],
+    tools = ["nats_servers"],
 )

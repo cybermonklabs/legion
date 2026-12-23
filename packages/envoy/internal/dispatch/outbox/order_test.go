@@ -790,8 +790,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 }
 
 // In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
-// sends (chainSend.after). The first event goes to both issue subjects in order. The second
-// event's topic and session sends wait until NATS has answered both first-event sends.
+// sends (chainSend.after), there the fast batch that carries both events' topic sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -813,34 +812,21 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
-	publisher.waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
-	if got := publisher.sent()[0]; got != topic {
-		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
+	publisher.waitFor(t, "the topic family's batch", func() bool { return len(publisher.batched()) == 1 })
+	if got, want := publisher.batched()[0], []string{topic, projectTopic, topic, projectTopic}; !slices.Equal(got, want) {
+		t.Fatalf("the batch holds %v, want both events' topic sends in order %v", got, want)
+	}
+	publisher.cover(0)
+	publisher.waitFor(t, "the second event's session send", func() bool { return len(publisher.sent()) >= 1 })
+	if got, after := publisher.sent(), publisher.answeredBefore(); !slices.Equal(got, []string{session}) || after[0] != 4 {
+		t.Fatalf("sent %v with %v answers before each, want the second event's session send after the batch's four answers", got, after)
 	}
 	publisher.accept(0, 1)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
-	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
-		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
-	}
-	publisher.accept(1, 2)
-	publisher.waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
-	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
-		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
-	}
-	if got := publisher.sent()[2:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
-		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
-	}
-	publisher.accept(2, 4)
-	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
-	if got := publisher.sent()[4]; got != projectTopic {
-		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
-	}
-	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
-	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("the batch sent %v, want the five destinations once each", got)
+	if got := publisher.sent(); len(got) != 1 {
+		t.Fatalf("sent %v beside the batch, want the session send once", got)
 	}
 	if again := publisher.sentAgain(); len(again) > 0 {
 		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)

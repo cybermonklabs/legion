@@ -251,6 +251,27 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts bu
 	return s.Sender.Request(subject, item, opts)
 }
 
+// A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
+// none, and the outbox then sends them one at a time. An outcome answered as the call returns is
+// passed on as such, since the outbox reads that stop at once.
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	outcome := s.Sender.PublishBatchAsync(ctx, items)
+	counted := make(chan bus.BatchOutcome, 1)
+	count := func(answered bus.BatchOutcome) {
+		for _, item := range items[:min(answered.Sent, len(items))] {
+			s.counter.add(item.Item)
+		}
+		counted <- answered
+	}
+	select {
+	case answered := <-outcome:
+		count(answered)
+	default:
+		go func() { count(<-outcome) }()
+	}
+	return counted
+}
+
 // startProcess runs an outbox on database's own outbox pool, publishing through a client of its own
 // connected to url, until the test ends or stop is called.
 func startProcess(t *testing.T, name string, database *store.Store, url string, counter *sendCounter) *process {

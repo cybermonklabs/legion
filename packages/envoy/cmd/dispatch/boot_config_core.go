@@ -103,6 +103,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
 	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.OutboxLaneWindow, err = outboxLaneWindow(env)
+	problems.invalid(outboxLaneWindowSetting, err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
 	if problems.stop() {

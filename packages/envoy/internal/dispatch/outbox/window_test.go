@@ -34,6 +34,12 @@ type heldPublisher struct {
 	answered int
 	after    []int
 	again    []string
+	batches  []heldBatch
+}
+
+type heldBatch struct {
+	topics []string
+	answer chan bus.BatchOutcome
 }
 
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -69,6 +75,53 @@ func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	return answer
 }
 
+func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	answer := make(chan bus.BatchOutcome, 1)
+	topics := make([]string, len(items))
+	for i, item := range items {
+		topics[i] = item.Item.Topic
+	}
+	if p.batch == 0 {
+		p.batch = window
+	}
+	if window != p.batch {
+		p.again = append(p.again, topics...)
+		answer <- bus.BatchOutcome{Sent: len(items), Stored: len(items)}
+		return answer
+	}
+	held := make(chan bus.BatchOutcome, 1)
+	p.batches = append(p.batches, heldBatch{topics: topics, answer: held})
+	go func() {
+		select {
+		case outcome := <-held:
+			answer <- outcome
+		case <-ctx.Done():
+			answer <- bus.BatchOutcome{Sent: len(items), Err: ctx.Err()}
+		}
+	}()
+	return answer
+}
+
+func (p *heldPublisher) batched() [][]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	topics := make([][]string, len(p.batches))
+	for i, batch := range p.batches {
+		topics[i] = slices.Clone(batch.topics)
+	}
+	return topics
+}
+
+func (p *heldPublisher) cover(index int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := len(p.batches[index].topics)
+	p.batches[index].answer <- bus.BatchOutcome{Sent: n, Stored: n}
+	p.answered += n
+}
+
 type heldWindow struct {
 	publishOnly
 	publisher *heldPublisher
@@ -81,6 +134,10 @@ func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
 
 func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return w.publisher.send(w.window, item)
+}
+
+func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	return w.publisher.sendBatch(ctx, w.window, items)
 }
 
 func (p *heldPublisher) sent() []string {
@@ -141,7 +198,9 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
-	stop := run(t, database, publisher, broker)
+	box := outboxOn(database, publisher, broker)
+	box.deps.LaneWindow = 1
+	stop := runOn(t, box)
 	defer stop()
 
 	firstTopics := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
@@ -208,12 +267,20 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	publisher := &heldPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
-	publisher.waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
-	publisher.accept(0, 3)
-	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
-	publisher.accept(3, 4)
-	publisher.waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
-	publisher.waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
+	publisher.waitFor(t, "the topic family's batch and the first event's other sends", func() bool {
+		return len(publisher.batched()) == 1 && len(publisher.sent()) == 2
+	})
+	wantBatch := []string{
+		"notifications.dispatch.issue.T-1.comment.created", contracts.DispatchIssueSubject("TT", "T-1", first.Type),
+		"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", second.Type),
+	}
+	if got := publisher.batched()[0]; !slices.Equal(got, wantBatch) {
+		t.Fatalf("the batch holds %v, want both events' topic sends in order %v", got, wantBatch)
+	}
+	publisher.cover(0)
+	publisher.accept(0, 2)
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) == 3 })
+	publisher.waitFor(t, "the first event's answers read", func() bool { return publisher.taken(0, 2) })
 	stop()
 
 	if publishedAt(t, database, first.ID) == nil {
@@ -498,6 +565,11 @@ func (s freezeFirstSender) Request(subject string, item contracts.Envelope, opts
 func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
 	s.publisher.once.Do(s.publisher.freeze)
 	return s.Sender.PublishStoredAsync(subject, item, msgID)
+}
+
+func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	s.publisher.once.Do(s.publisher.freeze)
+	return s.Sender.PublishBatchAsync(ctx, items)
 }
 
 func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {

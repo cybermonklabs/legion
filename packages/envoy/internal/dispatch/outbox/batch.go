@@ -279,6 +279,7 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+	run           *batchRun
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -324,17 +325,20 @@ func (s *chainSend) heldByHolder() *roleForward {
 }
 
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
-// made only once the one before it reached its destination or was refused for good, and once the
-// earlier event's topic send it waits for (chainSend.after) reached the topic family or was
-// refused for good; an intent's relay may start before that, launched ahead, and makes its
-// listener send only once the intent before it handed its turn on (chainRelayWindow,
-// sendChains). next is the send the loop reads next. owner is whose lane the chain runs in: a
-// batch settles and releases an owner once every chain of that owner has finished (sendChains,
-// publishBatch).
+// made only once the one before it reached its destination or was refused for good - a run of the
+// owner's topic family goes as one fast batch, which the stream stores in order and never past a
+// missing message (laneRun) - and once the earlier event's topic send it waits for
+// (chainSend.after) reached the topic family or was refused for good; an intent's relay may start
+// before that, launched ahead, and makes its listener send only once the intent before it handed
+// its turn on (chainRelayWindow, sendChains). next is the send the loop reads next. owner is whose
+// lane the chain runs in: a batch settles and releases an owner once every chain of that owner has
+// finished (sendChains, publishBatch). Up to alone the chain's sends go one at a time: a stopped
+// batch's rest, which goes again before the lane's next run, and a run its refusals cut short.
 type chain struct {
 	owner string
 	sends []*chainSend
 	next  int
+	alone int
 }
 
 // planChains orders each owner's sends. An owner's events are walked in id order, and each
@@ -343,14 +347,16 @@ type chain struct {
 // family neither reached nor refused for good (below), an earlier event whose list is incomplete
 // may still owe that key (below), or an earlier event's own copy for that key waits on a mention
 // (below), in which case the event is held back from it (batchEvent.held). Every destination key of
-// every owner is a chain of its own, and a chain's sends reach their destination one at a time
-// (sendChains) - the listener sends of its intents too, while up to chainRelayWindow of those
-// intents relay side by side, each one's work before and after its send overlapping the sends
-// beside it - so the order holds per (owner, destination key): event N+1 of an owner reaches a
-// destination only after every earlier unpublished event of that owner bound for it has. A
-// destination that stalls - its send failed, its event is waiting out a back-off with that
-// destination unreached, or its copy waits on a mention - holds back that destination's later
-// events of that owner, and nothing else unless it is the owner's topic family.
+// every owner is a chain of its own, and a chain's sends reach their destination in order
+// (sendChains): one at a time, but for a run of the owner's topic family, which goes as one fast
+// batch the stream stores in order and never past a missing message - the listener sends of its
+// intents one at a time too, while up to chainRelayWindow of those intents relay side by side,
+// each one's work before and after its send overlapping the sends beside it - so the order holds
+// per (owner, destination key): event N+1 of an owner reaches a destination only after every
+// earlier unpublished event of that owner bound for it has. A destination that stalls - its send
+// failed, its event is waiting out a back-off with that destination unreached, or its copy waits on
+// a mention - holds back that destination's later events of that owner, and nothing else unless it
+// is the owner's topic family.
 //
 // The owner's topic family holds back every key. Each session that follows the owner receives on
 // that family beside its own agent subject, and its relay hands it both in stream order, so a later
@@ -572,6 +578,16 @@ func planChains(events []*batchEvent) []*chain {
 // that stops before the stand-in goes leaves the send lost, so the next scan sends the event
 // again, and its stand-in after it.
 //
+// The topic family's chain sends its run of plain publishes from its next send as one fast batch of
+// the window (laneRun, issueRun, Deps.LaneWindow), and its next run only once every send of the run
+// before it is answered: one batch in flight per lane. The sends the batch's answers cover settle
+// as reached, in the chain's order. Where the batch stopped (bus.ErrBatchStopped), the rest goes
+// again at once, one at a time, before the lane's next run (chain.alone), and the stop counts
+// nothing; any other outcome settles the first send it does not cover as a single send's answer
+// settles. A run's outcome reaches its sends through a goroutine of its own, which holds no lane
+// and writes no state of the batch's (launchRun), and sendChains waits for each run before it
+// returns, so no batch of a lane outlives the pass that sent it.
+//
 // The intent sends of a chain relay side by side, up to chainRelayWindow of them, and their
 // listener sends still go one at a time and in the chain's order. Behind a chain's intent send in
 // flight, each following send of the chain is launched ahead while it is an intent's, its after
@@ -602,6 +618,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// parked are the chains whose next send waits for a topic send that has no answer yet
 	// (chainSend.after).
 	var parked []*chain
+	var runs []*batchRun
+	window := deps.laneWindow()
 	left := map[string]int{}
 	for _, c := range chains {
 		left[c.owner]++
@@ -643,8 +661,95 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.launchedAhead = true
 		}
 	}
+	// A refused envelope needs its stand-in in the same place, or the batch would have a gap.
+	issueRun := func(c *chain) bool {
+		if c.next < c.alone {
+			return false
+		}
+		run := laneRun(c, window)
+		if len(run) < minLaneBatch {
+			return false
+		}
+		items := make([]bus.BatchItem, len(run))
+		for i, send := range run {
+			items[i] = bus.BatchItem{Item: routedEnvelope(send)}
+		}
+		cut := len(run)
+		var standIns []int
+		for i, err := range sender.BatchRefusals(items) {
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, bus.ErrRefused) || run[i].standIn != nil {
+				cut = i
+				break
+			}
+			deps.countPublishFailure("refused")
+			slog.Error("dispatch outbox: destination refused", "event_id", run[i].event.event.ID, "topic", run[i].dest.subject, "error", err)
+			standIn := standInEnvelope(run[i].event.item)
+			run[i].standIn = &standIn
+			items[i].Item = routedEnvelope(run[i])
+			standIns = append(standIns, i)
+		}
+		if len(standIns) > 0 {
+			checked := make([]bus.BatchItem, len(standIns))
+			for j, i := range standIns {
+				checked[j] = items[i]
+			}
+			for j, err := range sender.BatchRefusals(checked) {
+				if err != nil {
+					cut = min(cut, standIns[j])
+				}
+			}
+		}
+		if cut < len(run) {
+			c.alone = c.next + cut + 1
+		}
+		if cut < minLaneBatch {
+			return false
+		}
+		outcome := sender.PublishBatchAsync(ctx, items[:cut])
+		var completed bus.BatchOutcome
+		available := false
+		// A batch refused before it sent anything, answered as the call returns, sends its run one
+		// at a time from here at once, as single sends: read in turn instead, another chain's lost
+		// connection could stop the pass first and leave the run unsent.
+		select {
+		case completed = <-outcome:
+			answered := completed
+			if answered.Sent == 0 && errors.Is(answered.Err, bus.ErrBatchStopped) {
+				deps.countWindow(answered)
+				deps.noteBatches(answered.Err)
+				c.alone = max(c.alone, c.next+cut)
+				return false
+			}
+			available = true
+		default:
+		}
+		runs = append(runs, launchRun(run[:cut], func() (int, error) {
+			answered := completed
+			if !available {
+				answered = <-outcome
+			}
+			deps.countWindow(answered)
+			deps.noteBatches(answered.Err)
+			return answered.Stored, answered.Err
+		}))
+		inflight = append(inflight, c)
+		return true
+	}
 	issue := func(c *chain) {
 		send := c.sends[c.next]
+		// A send handed to a batch was made already: while ctx lasts the loop reads its answer, the
+		// batch having stopped or not.
+		if send.run != nil {
+			if ctx.Err() != nil {
+				finish(c)
+				return
+			}
+			inflight = append(inflight, c)
+			return
+		}
 		// A batch that stopped makes no further send, but a send launched ahead was made before the
 		// stop: while ctx lasts, the chain takes it on as its next, so the loop reads and settles its
 		// answer as any other send's rather than the end of sendChains reading and dropping it.
@@ -667,13 +772,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		routed := send.event.item
-		if send.standIn != nil {
-			routed = *send.standIn
-		}
-		routed.Topic = send.dest.subject
-		if send.dest.dedupeKey != "" {
-			routed.DedupeKey = send.dest.dedupeKey
+		if issueRun(c) {
+			return
 		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
@@ -698,9 +798,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 		}
-		if send.intentKey != "" {
-			routed.DedupeKey = send.intentKey
-		}
+		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
@@ -749,6 +847,19 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send := c.sends[c.next]
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		if send.run != nil && errors.Is(err, bus.ErrBatchStopped) {
+			// The batch stored its run up to this send and nothing past it, so the rest goes
+			// again at once, one at a time, before the lane's next run. The stop counts no
+			// failure and no attempt.
+			run, end := send.run, c.next
+			for end < len(c.sends) && c.sends[end].run == run {
+				c.sends[end].run = nil
+				end++
+			}
+			c.alone = max(c.alone, end)
+			issue(c)
+			return
+		}
 		switch {
 		case send.state == skipped, send.state == waiting:
 			// D4 decided this copy before any send was made: skipped, the mention having
@@ -895,6 +1006,55 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.err = <-send.answer
 				send.launchedAhead = false
 			}
+		}
+	}
+	// A run's batch the loop never read the outcome of - ctx ended - may still be sending, so it is
+	// waited for here, and no batch of a lane outlives the pass that sent it.
+	for _, run := range runs {
+		<-run.done
+	}
+}
+
+func routedEnvelope(send *chainSend) contracts.Envelope {
+	routed := send.event.item
+	if send.standIn != nil {
+		routed = *send.standIn
+	}
+	routed.Topic = send.dest.subject
+	if send.dest.dedupeKey != "" {
+		routed.DedupeKey = send.dest.dedupeKey
+	}
+	if send.intentKey != "" {
+		routed.DedupeKey = send.intentKey
+	}
+	return routed
+}
+
+func (d Deps) countWindow(outcome bus.BatchOutcome) {
+	switch {
+	case outcome.Err == nil:
+		d.Windows.Inc([2]string{"outcome", "batch"})
+	case outcome.Sent > 0:
+		d.Windows.Inc([2]string{"outcome", "stopped"})
+	default:
+		d.Windows.Inc([2]string{"outcome", "one_at_a_time"})
+	}
+}
+
+// The refusal is for logging only: a later window must ask the bus again.
+func (d Deps) noteBatches(err error) {
+	if d.batchesRefused == nil {
+		return
+	}
+	var stop *bus.BatchStopError
+	switch {
+	case errors.As(err, &stop) && stop.BatchesNotAllowed():
+		if d.batchesRefused.CompareAndSwap(false, true) {
+			slog.Warn("dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time")
+		}
+	case err == nil:
+		if d.batchesRefused.CompareAndSwap(true, false) {
+			slog.Warn("dispatch outbox: the stream takes fast batches again")
 		}
 	}
 }

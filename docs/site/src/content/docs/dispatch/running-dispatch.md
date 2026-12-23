@@ -708,7 +708,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It serves counters and gauges in the Prometheus text format.
+It serves counters, gauges and histograms in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
@@ -729,6 +729,15 @@ here rather than with the failures above, and its event's back-off is logged at 
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
+
+`envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged send of the outbox's NATS client to its answer: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
+Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
+`envoy_dispatch_outbox_windows_total` counts each run of one issue's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
+`DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
+`1` sends one publish at a time and hands nothing to a batch; a value outside the permitted range refuses startup.
+A stopped run's rest goes again at once, one publish at a time.
+`one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
+When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,7 +66,9 @@ type Publisher interface {
 	// WindowUntil starts one batch's sends: each is sent without waiting for NATS's answer, all on
 	// one connection or not at all, in no order of its own, and none written at or past deadline,
 	// which a send past it answers bus.ErrWindowDeadline (bus.Client.WindowUntil); sendChains keeps
-	// the order per owner and destination. A nil deadline is none.
+	// the order per owner and destination, and sends a lane's run of topic publishes as one fast
+	// batch of the window, which the stream stores in order and never past a missing message. A
+	// nil deadline is none.
 	WindowUntil(deadline func() time.Time) bus.Sender
 	// Connected reports whether the client has a live connection now. A standby takes the
 	// publisher hold only while it does, and a holder whose client has not for natsLossGrace
@@ -141,6 +144,12 @@ type Deps struct {
 	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
+	// LaneWindow is how many of one lane's topic publishes go in one fast batch; 0 is
+	// defaultLaneWindow, and 1 sends each one at a time.
+	LaneWindow int
+	// Windows counts each run handed to a fast batch by how it went, label outcome: batch,
+	// stopped or one_at_a_time.
+	Windows *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
@@ -173,6 +182,8 @@ type Deps struct {
 	// model.MentionCopyHeldWarnAfter. New makes it; a pass run with none - one by itself, as
 	// this package's tests run it - counts and reports nothing.
 	held *heldCopies
+
+	batchesRefused *atomic.Bool
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
@@ -292,9 +303,9 @@ func lostToContextEnd(ctx context.Context, err error) bool {
 // destinations with the batch's followers, authors, recipients and mention deliveries read
 // in at most eight statements (loadLookups) and its role routes' holders read once per role
 // (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
-// chains: the sends of one owner's events to one destination key go one at a time, in id order,
-// each once the one before it reached its destination or was refused for good, and each send of
-// the owner to a key other than its topic family once the owner's earlier topic sends reached that
+// chains: the sends of one owner's events to one destination key reach it in id order; a topic
+// run is stream-ordered as one fast batch, and other sends wait for the preceding send's outcome.
+// A send to a key other than its owner's topic family waits until the owner's earlier topic sends reached that
 // family or were refused for good, while the chains of different owners and destination keys
 // proceed side by side (planChains, sendChains). That is the order a receiver needs and the only
 // one the batch keeps: a session takes an owner's events in id order across its own subject and

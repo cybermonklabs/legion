@@ -3,11 +3,20 @@ package main
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 )
+
+var outboxSendBuckets = func() []float64 {
+	var bounds []float64
+	for bound := 0.001; bound < 0.05; bound *= 1.25 {
+		bounds = append(bounds, bound)
+	}
+	return append(bounds, 0.05, 0.075, 0.1, 0.25, 0.5, 1, 2.5, 5)
+}()
 
 // Open the pools before starting the intakes, so a pool failure takes no intake hold.
 func (startup *startupState) openOutboxPools() *store.Pool {
@@ -44,12 +53,17 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxWindows := met.NewCounter(
+		"envoy_dispatch_outbox_windows_total",
+		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
+	)
 	// The relay runs in both arms; the intent pass and its claim renewal run on the relay's own
 	// pool, where the relay writes (store.OnRelayPool): the outbox's own holds two connections,
 	// the publisher hold's renewal and the scan's one statement at a time (store outboxPoolSize).
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
+	deps.LaneWindow = startup.boot.OutboxLaneWindow
 	if natsClient != nil {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
@@ -57,6 +71,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
+		deps.Windows = outboxWindows
+		sends := met.NewHistogram("envoy_dispatch_outbox_send_seconds",
+			"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
+		natsClient.ObserveAcknowledgedSends(func(d time.Duration) { sends.Observe(d.Seconds()) })
 	}
 	running := outbox.New(deps)
 	if natsClient != nil {

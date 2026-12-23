@@ -70,6 +70,15 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	if w.passed() {
+		answer := make(chan bus.BatchOutcome, 1)
+		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", bus.ErrWindowDeadline)}
+		return answer
+	}
+	return w.Sender.PublishBatchAsync(ctx, items)
+}
+
 func (w deadlineWindow) passed() bool {
 	return w.deadline != nil && !defaultHoldClock().Now().Before(w.deadline())
 }

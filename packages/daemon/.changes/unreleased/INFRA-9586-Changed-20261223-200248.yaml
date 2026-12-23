@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Synchronize the daemon's Go dependency graph with Envoy's fast-batch publisher dependency and
+  remove requirements left unused after the shared module's test-container callers were removed.
+time: 2026-12-23T20:02:48Z
+custom:
+  Issue: INFRA-9586

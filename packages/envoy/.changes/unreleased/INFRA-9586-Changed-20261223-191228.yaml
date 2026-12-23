@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Dispatch's outbox sends a lane's run of topic publishes (one owner's events to its topic
+  family) as one JetStream fast batch where `ENVOY_NOTIFICATIONS` allows fast batches and the
+  server is nats-server 2.14 or later, so a commit of many events of one owner reaches the bus in
+  a few round trips rather than one round trip per publish. The stream stores a batch in order and
+  never past a missing message; a batch that stops part-way has its rest sent again at once, one
+  at a time, before the lane's next run. `DISPATCH_OUTBOX_LANE_WINDOW` (default `200`, from 1 to
+  1000) sets how many publishes go in one batch, and `1` restores one publish at a time. The
+  outbox writes a Warn line when it first finds the stream or its server refusing fast batches
+  ("the stream takes no fast batch, so each lane sends one publish at a time") and one when they
+  are taken again. New metrics: `envoy_dispatch_outbox_send_seconds`, a histogram of each
+  acknowledged send's round trip, and `envoy_dispatch_outbox_windows_total{outcome}`, the runs
+  handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`). The listener keeps
+  `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 9, and the session listener's
+  retention durable takes that generation's name, `keep-to-max-age-g9`, so a start deletes the
+  one before.
+time: 2026-12-23T19:12:28Z
+custom:
+    Issue: INFRA-9586

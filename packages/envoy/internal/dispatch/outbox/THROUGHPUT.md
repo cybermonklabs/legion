@@ -151,16 +151,92 @@ were as fast or faster on head, although each comment reached two or three desti
 of one, and the `messages` load was the same within the spread of the runs. Not re-measured
 against main with #2225.
 
+## The lane window: a lane's topic publishes as one fast batch
+
+The send rule. A lane's chain to the owner's topic family sends its run of plain publishes from its
+next send as one JetStream fast batch (`laneRun`, `sendChains`): each send of the run goes to the
+topic family, is no forward, intent relay or copy decided at send time, and has no earlier topic
+send left to wait for. The run is cut at `Deps.LaneWindow` (`DISPATCH_OUTBOX_LANE_WINDOW`, 200 by
+default, one batch of the outbox's 100 events with two topic subjects each) and before the first
+send that is none of those. A run of fewer than 3 sends goes one at a time, since a fast batch costs
+two round trips, its first message's answer and its commit's. Before the batch goes, the bus is
+asked once for the run's refusals: an envelope past the max payload goes in its place as its
+stand-in, counted and logged as a refusal, and any other refusal ends the run before that send,
+which then goes alone. A lane has one batch in flight: its next run goes only once every send of the
+run before it is answered, a stopped batch's rest included. A window of 1 is the base's send, one
+publish at a time.
+
+The outcome rule. The sends the batch's answers cover settle as reached, in the chain's order. Of
+the rest: a stop (`bus.ErrBatchStopped`) sends them again at once, one at a time, in the same pass,
+and counts no failure and no attempt; a denial settles the first as denied and holds the rest behind
+it; a lost connection, a passed deadline or the pass's end settles them lost, and the event is
+released; no answer (`bus.ErrNotAcknowledged`) settles the first as an unanswered send, backed off
+with its attempt counted, and holds the rest behind it, and the next attempt's batch is skipped by the
+stream for each message whose id it holds. A pass that ends waits for each batch it sent, so no
+batch of a lane outlives it. `envoy_dispatch_outbox_windows_total{outcome}` counts each run handed
+to a batch: `batch`, `stopped` and `one_at_a_time`.
+
+### Readings, 2026-12-23
+
+This Legion issue pod: gVisor (`linux 4.19.0-gvisor`), 2 CPUs, AMD EPYC 7B13, nothing else
+building or testing. Each figure is one run.
+
+`TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond` (`lane_window_test.go`, in `ALONE`):
+real Postgres and JetStream, the stream set to allow fast batches, the outbox's client through a TCP
+proxy that adds a 10 ms round trip on the wall clock. One transaction commits N events of one issue,
+each bound for the issue's two subjects alone, so N events are 2N sends of one lane. T(N) runs from
+the commit's return to the arrival of the last answer covering the last event.
+
+| Tree | T(1) | T(50) | T(200) | T(200) − T(50) | Batches |
+|---|---|---|---|---|---|
+| Before the lane window (`3c2f8889` with the test) | 34.7 ms | 1,197.8 ms | 4,783.1 ms | 3,585.3 ms | none |
+| The lane window, window 200 | 32.4 ms | 52.5 ms | 195.2 ms | 142.6 ms | 50: one of 100 sends; 200: two of 200, each covered |
+| The lane window, window 1 | 30.9 ms | 1,193.2 ms | 4,758.8 ms | 3,565.6 ms | none |
+
+The test asserts T(200) at most 1 s and T(200) − T(50) under 750 ms, half of 150 round trips; with a
+window of 1 it fails both, as the tree before the change does: 400 sends cost a round trip each.
+
+Stopped windows sent again one at a time, from the `lost` case of
+`TestALaneWindowKeepsItsOrderThroughAFailedSend` (the 5th of 20 events lost on the way, its batch
+stopped at the gap) and `TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches` (the same in
+runs of 20 sends):
+
+| Run | Sends in the stopped batch | Sent | Covered | Sent again one at a time | Later batches |
+|---|---|---|---|---|---|
+| Window 200 | 40 | 40 | 8 | 32 | 0 |
+| Window 20 | 20 | 20 | 8 | 12 | 1, covered |
+
+The c-burst run stopped no window (`stopped` 0).
+
+The bus's own cost of a send, measured before the batch send by task w-measure and again after it by
+task w-batch (`BenchmarkAWindowSendBesideConcurrentPublishes`, `internal/bus`, eight publishers
+beside the timed sends, 5,000 sends a round, six rounds, medians in ns per send):
+
+| Run | The window's send | Without the max-payload read | The read alone | Difference of medians |
+|---|---|---|---|---|
+| Before (the read on each send) | 26,110.5 | 11,140.5 | 2,444 | 14,970 |
+| After (the window keeps its first read) | 12,729 | 11,952 | 2,077.5 | 777 |
+
+The initial decision used the median of the six per-round differences, 14,137.5 ns.
+
+The difference after is inside the spread of the rounds without the read (9,252 ns), so a send's
+size check is no longer measurable beside the rest of the send.
+
 ## Order and crash safety
 
-| Test | Old design | One window per batch | Chains |
-|---|---|---|---|
-| `TestABacklogPublishedAcrossANATSOutageKeepsItsOrder` (NATS down before the scan, then back) | Fails: an issue's subject held `[3 5 7 … 19 1]`, because event 1 was backed off | Passes: in id order, 0.5-0.7 s after NATS came back | Passes: each issue's events in id order on each destination |
-| `TestABatchCutOffInFlightKeepsItsOrder` (connection cut with acknowledgements in flight at 150 ms round trip) | Fails on the first pipelined build: 100 events backed off, then reordered | Passes: every event released, no attempt counted, stream in id order with no duplicates | Passes: every event released, no attempt counted, each destination in id order, no duplicates |
-| `TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates` | Passes | Passes: republished once the claim lapses, the stream's MsgId drops every repeat | Passes: republished once the dead holder's hold lapses, the stream's MsgId drops every repeat |
-| `TestABackedOffEventHoldsBackOnlyItsDestination` (one session's subject fails for an event; or the session holds the issue's role and the stream does not acknowledge the forward of that event) | n/a | Fails: the session takes the later events first, `[2 3 1]` | Passes: the topic family takes the later events at once, the session all three in order; the role variant fails before the role forward, since the holder then receives nothing from the outbox |
-| `TestAnIssuesEventsGoToEachDestinationOneAtATime` | n/a | n/a | Passes: nothing of an owner is marked or backed off until every answer of that owner is in |
-| `TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest` | n/a | Passes; fails if the outcome write uses the cancelled context | Passes |
+| Test | Old design | One window per batch | Chains | Lane batches (2026-12-23) |
+|---|---|---|---|---|
+| `TestABacklogPublishedAcrossANATSOutageKeepsItsOrder` (NATS down before the scan, then back) | Fails: an issue's subject held `[3 5 7 … 19 1]`, because event 1 was backed off | Passes: in id order, 0.5-0.7 s after NATS came back | Passes: each issue's events in id order on each destination | Passes |
+| `TestABatchCutOffInFlightKeepsItsOrder` (connection cut with acknowledgements in flight at 150 ms round trip) | Fails on the first pipelined build: 100 events backed off, then reordered | Passes: every event released, no attempt counted, stream in id order with no duplicates | Passes: every event released, no attempt counted, each destination in id order, no duplicates | Passes: the first batch's answers frozen, then cut; every event released, no attempt counted, each destination in id order, no duplicates |
+| `TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates` | Passes | Passes: republished once the claim lapses, the stream's MsgId drops every repeat | Passes: republished once the dead holder's hold lapses, the stream's MsgId drops every repeat | Passes |
+| `TestABackedOffEventHoldsBackOnlyItsDestination` (one session's subject fails for an event; or the session holds the issue's role and the stream does not acknowledge the forward of that event) | n/a | Fails: the session takes the later events first, `[2 3 1]` | Passes: the topic family takes the later events at once, the session all three in order; the role variant fails before the role forward, since the holder then receives nothing from the outbox | Passes, both variants |
+| `TestAnIssuesEventsGoToEachDestinationOneAtATime` | n/a | n/a | Passes: nothing of an owner is marked or backed off until every answer of that owner is in | Passes with a window of 1, which the row states |
+| `TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest` | n/a | Passes; fails if the outcome write uses the cancelled context | Passes | Passes: the topic family's batch covered and the second event's role forward unanswered at the stop; the first event marked, the second released, no attempt counted |
+| `TestALaneWindowKeepsItsOrderThroughAFailedSend` (20 events in one window: the 5th lost on the way, the commit's answer lost, the 1st stored already, the 5th past the max payload, the 5th refused by the stream's max message size, a role forward after the 10th) | n/a | n/a | n/a | Passes: no event stored past a missing one, the stopped batch's rest sent again in the same pass, each event once and in order on each subject |
+| `TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches` | n/a | n/a | n/a | Passes: the next run goes as a batch only once the stopped batch's rest is answered |
+| `TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem` | n/a | n/a | n/a | Passes: one at a time with no attempt counted, then one batch, one Warn line each |
+| `TestAnOldServerGetsNoFastBatch` (version read 2.13.9) | n/a | n/a | n/a | Passes: every batch a stop with nothing sent, the lost 5th backed off, then each event once and in order |
+| `TestAnOldServerGetsNoFastBatchOnThe210Image` (`natslive`, nats-server 2.10.29) | n/a | n/a | n/a | Passes: the stream reports no `allow_batched`, every batch a stop with nothing sent, the lost 5th backed off, then each event once and in order |
 
 ## What order consumers rely on
 

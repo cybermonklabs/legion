@@ -424,6 +424,19 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return answer
 }
 
+func (w passingWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) <-chan bus.BatchOutcome {
+	outcome := w.Sender.PublishBatchAsync(ctx, items)
+	relayed := make(chan bus.BatchOutcome, 1)
+	go func() {
+		answered := <-outcome
+		if w.hold.written.Add(int64(len(items))) >= w.hold.sends {
+			w.hold.passed.Store(true)
+		}
+		relayed <- answered
+	}()
+	return relayed
+}
+
 func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))

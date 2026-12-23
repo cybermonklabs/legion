@@ -275,6 +275,17 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
+// envoy_dispatch_outbox_send_seconds is a histogram, with no label, of each acknowledged send of
+// the outbox's client, from its hand-off to NATS to its answer; a fast batch counts two sends, its
+// first message and its commit. Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one
+// below, and are coarser above.
+//
+// envoy_dispatch_outbox_windows_total{outcome} counts each run of one lane's topic publishes the
+// outbox handed to a JetStream fast batch (DISPATCH_OUTBOX_LANE_WINDOW). batch means the batch
+// covered the run whole. stopped means it stopped or went unanswered part-way with some of it sent;
+// a stopped run's rest goes again one at a time. one_at_a_time means none of it was sent,
+// whether a gate or a pre-send refusal stopped the run.
+//
 // envoy_dispatch_outbox_fallback_copies_held and
 // envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
 // fallback copies behind an earlier event. These

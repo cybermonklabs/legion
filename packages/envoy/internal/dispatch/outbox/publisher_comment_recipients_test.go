@@ -1009,8 +1009,9 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 
 		publisher := &heldPublisher{}
 		stop := run(t, database, publisher, broker)
-		publisher.waitFor(t, "the comment sent", func() bool {
-			return slices.Contains(publisher.sent(), "notifications.dispatch.issue.T-1.comment.created")
+		publisher.waitFor(t, "the comment sent in the topic family's batch", func() bool {
+			batches := publisher.batched()
+			return len(batches) == 1 && slices.Contains(batches[0], "notifications.dispatch.issue.T-1.comment.created")
 		})
 		stop()
 		assertReleased(t, database, commented, message)

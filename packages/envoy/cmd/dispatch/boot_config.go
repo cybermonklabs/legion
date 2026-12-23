@@ -450,6 +450,8 @@ type bootConfig struct {
 	// is the service's own default.
 	MaxLiveRooms      int
 	MaxDocConnections int
+
+	OutboxLaneWindow int
 	// DevSignIn (DISPATCH_DEV_SIGNIN=1) mounts GET /auth/_dev/signin behind the dev sign-in
 	// fence; the signing key is then per process, or derived from DevSignInSharedKey.
 	DevSignIn bool
