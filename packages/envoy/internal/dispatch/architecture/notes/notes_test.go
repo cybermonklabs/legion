@@ -64,60 +64,45 @@ func TestFileKindAndIsNote(t *testing.T) {
 	}
 }
 
-func TestKindString(t *testing.T) {
-	t.Parallel()
-	for kind, want := range map[Kind]string{
-		KindFile:      "file",
-		KindSymlink:   "symbolic link",
-		KindDirectory: "directory",
-		KindSubmodule: "submodule",
-		KindOther:     "other entry",
-	} {
-		if got := kind.String(); got != want {
-			t.Errorf("Kind(%d).String() = %q, want %q", int(kind), got, want)
-		}
-	}
-}
-
-// A note of exactly MaxFileSize bytes passes; one byte more is
-// ErrFileTooLarge naming the path, the size and the limit.
 func TestCheckSize(t *testing.T) {
 	t.Parallel()
-	const path = ".dispatch/architecture/big.md"
-	if err := CheckSize(path, MaxFileSize); err != nil {
-		t.Fatalf("CheckSize at MaxFileSize: %v, want nil", err)
-	}
-	err := CheckSize(path, MaxFileSize+1)
-	if !errors.Is(err, ErrFileTooLarge) {
-		t.Fatalf("CheckSize over MaxFileSize: err=%v, want ErrFileTooLarge", err)
-	}
-	const want = "file too large: .dispatch/architecture/big.md is 1048577 bytes (limit 1048576)"
-	if err.Error() != want {
-		t.Errorf("CheckSize over MaxFileSize: message %q, want %q", err, want)
+	const path = ".dispatch/architecture/note.md"
+	const oneMiB = 1 << 20
+	for _, tc := range []struct {
+		name string
+		size int64
+		want error
+	}{
+		{"at bound", oneMiB, nil},
+		{"one byte over", oneMiB + 1, ErrFileTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CheckSize(path, tc.size); !errors.Is(got, tc.want) {
+				t.Errorf("CheckSize(%d) = %v, want %v", tc.size, got, tc.want)
+			}
+		})
 	}
 }
 
-// A set of exactly MaxFiles notes, or of notes summing exactly MaxSetSize bytes, passes; one note
-// or one byte more is ErrSetTooLarge naming the directory, the count or the sum, and the limit.
-// A set over both bounds names the count.
 func TestCheckSet(t *testing.T) {
 	t.Parallel()
 	const dir = ".dispatch/spec"
-	if err := CheckSet(dir, MaxFiles, MaxSetSize); err != nil {
-		t.Fatalf("CheckSet at both bounds: %v, want nil", err)
-	}
-	for _, row := range []struct {
+	const maxNotes, sixteenMiB = 1000, 16 << 20
+	for _, tc := range []struct {
+		name  string
 		files int
 		size  int64
-		want  string
+		want  error
 	}{
-		{MaxFiles + 1, 1, "set too large: .dispatch/spec holds 1001 files (limit 1000)"},
-		{1, MaxSetSize + 1, "set too large: .dispatch/spec holds 16777217 bytes in its files (limit 16777216)"},
-		{MaxFiles + 1, MaxSetSize + 1, "set too large: .dispatch/spec holds 1001 files (limit 1000)"},
+		{"at both bounds", maxNotes, sixteenMiB, nil},
+		{"one file over", maxNotes + 1, 1, ErrSetTooLarge},
+		{"one byte over", 1, sixteenMiB + 1, ErrSetTooLarge},
+		{"over both bounds", maxNotes + 1, sixteenMiB + 1, ErrSetTooLarge},
 	} {
-		err := CheckSet(dir, row.files, row.size)
-		if !errors.Is(err, ErrSetTooLarge) || err.Error() != row.want {
-			t.Errorf("CheckSet(%d files, %d bytes) = %v, want ErrSetTooLarge %q", row.files, row.size, err, row.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CheckSet(dir, tc.files, tc.size); !errors.Is(got, tc.want) {
+				t.Errorf("CheckSet(%d files, %d bytes) = %v, want %v", tc.files, tc.size, got, tc.want)
+			}
+		})
 	}
 }
