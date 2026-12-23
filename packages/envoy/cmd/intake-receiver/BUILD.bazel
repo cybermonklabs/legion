@@ -94,6 +94,7 @@ go_test(
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/serviceboot",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
