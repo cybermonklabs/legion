@@ -895,7 +895,7 @@ func TestAReadmissionCopiesNoEarlierPlanOfTwoTasksThatNoTaskNeeds(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			reviewer, err := claim.NewToken(project, pathsRoot, claim.RoleReviewer)
+			reviewer, err := claim.NewToken(project, pathsChild, claim.RoleReviewer)
 			if err != nil {
 				t.Fatal(err)
 			}
