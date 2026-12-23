@@ -695,6 +695,10 @@ declares and in the variable of its own name where that name is a shell name. An
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
 
+A GitHub App profile with a sealing key requires `--seal-for NONCE:REQUEST_SHA256` and
+one `--target ACCOUNT/REPOSITORY`. The command receives only the sealed value, not a
+token or a proxy placeholder.
+
 From your own shell (outside every agent session), under this machine's login:
 
 ```sh

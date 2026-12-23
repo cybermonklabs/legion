@@ -510,6 +510,48 @@ func TestAReleaseMintsTheTargetsScope(t *testing.T) {
 	}
 }
 
+func TestSealedReleaseRequiresIntentAndOneRepository(t *testing.T) {
+	sealed := &policy.Profile{GitHub: &policy.GitHubBlock{SealPublicKey: "configured"}}
+	ordinary := &policy.Profile{GitHub: &policy.GitHubBlock{}}
+	one := record.Target{Account: "ada", Repositories: []string{"one"}}
+	account := record.Target{Account: "ada"}
+	two := record.Target{Account: "ada", Repositories: []string{"one", "two"}}
+	intent := releaseRead{sealFor: &record.SealFor{
+		Nonce: strings.Repeat("a", 32), RequestSHA256: strings.Repeat("b", 64),
+	}}
+	for _, tc := range []struct {
+		name    string
+		profile *policy.Profile
+		target  record.Target
+		request releaseRead
+		refuse  bool
+	}{
+		{"missing intent", sealed, one, releaseRead{}, true},
+		{"account-wide without intent", sealed, account, releaseRead{}, true},
+		{"account-wide with intent", sealed, account, intent, true},
+		{"multiple repositories with intent", sealed, two, intent, true},
+		{"proxy refresh", sealed, one, releaseRead{airlockOnly: true}, true},
+		{"invalid intent", sealed, one, releaseRead{sealFor: &record.SealFor{}}, true},
+		{"valid intent", sealed, one, intent, false},
+		{"ordinary account-wide release", ordinary, account, releaseRead{}, false},
+		{"ordinary profile asked to seal", ordinary, one, intent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkSealedRelease(tc.profile, tc.target, true, tc.request)
+			if tc.refuse {
+				if !errors.Is(err, ErrSealedRelease) {
+					t.Fatalf("release = %v, want a sealed-release refusal", err)
+				}
+				if tc.request.sealFor == nil && !strings.Contains(err.Error(), "valid seal intent") {
+					t.Fatalf("refusal does not explain the seal requirement: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("release = %v, want allowed", err)
+			}
+		})
+	}
+}
+
 func TestSealedReleaseOnlyReturnsCiphertextForOneAllowedRepository(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 4096)
 	if err != nil {
@@ -552,6 +594,11 @@ func TestSealedReleaseOnlyReturnsCiphertextForOneAllowedRepository(t *testing.T)
 	single, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada/one"), "")
 	if err != nil || single.GrantID == nil {
 		t.Fatalf("request for the allowed repository: %v", err)
+	}
+	for _, grant := range []string{*single.GrantID, *wide.GrantID} {
+		if _, err := m.Values(t.Context(), grant, enrollmentID, ReleaseCall{}); !errors.Is(err, ErrSealedRelease) {
+			t.Fatalf("release without seal intent = %v; want refused", err)
+		}
 	}
 	for _, invalid := range []record.SealFor{
 		{Nonce: strings.Repeat("f", 31), RequestSHA256: intent.RequestSHA256},

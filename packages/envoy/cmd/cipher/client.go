@@ -38,8 +38,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -644,13 +644,15 @@ type AirlockName struct {
 // broker records, so no command takes the body past the broker's 1 MiB cap and fails a release
 // that would have succeeded without it.
 type releaseCall struct {
-	Command []string `json:"command,omitempty"`
-	Reason  string   `json:"reason,omitempty"`
+	Command []string        `json:"command,omitempty"`
+	Reason  string          `json:"reason,omitempty"`
 	SealFor *record.SealFor `json:"seal_for,omitempty"`
 }
 
 // says reports whether call names anything, which is what puts it in a release's body.
-func (call releaseCall) says() bool { return len(call.Command) > 0 || call.Reason != "" || call.SealFor != nil }
+func (call releaseCall) says() bool {
+	return len(call.Command) > 0 || call.Reason != "" || call.SealFor != nil
+}
 
 // GrantValues releases grantID's values, naming what call says of the release; when it says
 // nothing it sends no body, the release as the grant holds it. A broker from before the command

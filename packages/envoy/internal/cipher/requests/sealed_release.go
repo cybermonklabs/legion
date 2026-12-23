@@ -10,16 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-var ErrSealedRelease = errors.New("a sealed release requires one proxied read-token profile and one repository target")
+var ErrSealedRelease = errors.New("a sealed release requires valid seal intent, one proxied read-token profile and one repository target")
 
-// checkSealedRelease runs before the mint. A sealed profile's ordinary release remains behind
-// the proxy; the legacy github_app field may not release its token outside that proxy.
+// checkSealedRelease runs before the mint. A sealed profile never releases through the proxy
+// or the legacy github_app field.
 func checkSealedRelease(profile *policy.Profile, target record.Target, proxied bool, want releaseRead) error {
 	sealed := profile != nil && profile.GitHub != nil && profile.GitHub.SealPublicKey != ""
-	if sealed && (!proxied || want.narrowing != nil) {
+	if sealed && want.sealFor == nil {
 		return ErrSealedRelease
 	}
-	if want.sealFor != nil && (!sealed || !proxied || want.narrowing != nil || target.Account == "" || len(target.Repositories) != 1) {
+	if want.sealFor != nil && (!sealed || !want.sealFor.Valid() || !proxied || want.airlockOnly || want.narrowing != nil ||
+		target.Account == "" || len(target.Repositories) != 1 || target.Repositories[0] == "") {
 		return ErrSealedRelease
 	}
 	return nil

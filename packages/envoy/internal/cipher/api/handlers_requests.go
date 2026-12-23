@@ -483,7 +483,7 @@ type grantValuesBody struct {
 	// BROKER_GITHUB_APP_FIELD=off, and for a grant of another shape, it is refused 400
 	// GITHUB_APP_FIELD_REMOVED, and nothing is released.
 	GitHubApp json.RawMessage `json:"github_app"`
-	SealFor *record.SealFor `json:"seal_for"`
+	SealFor   *record.SealFor `json:"seal_for"`
 }
 
 // grantValuesResponse is POST /v1/grants/{id}/values's answer.

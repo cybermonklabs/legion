@@ -231,7 +231,7 @@ type releaseRead struct {
 	// narrowing is a release body's github_app field (ValuesNarrowed), nil for none: each name is
 	// minted as narrowedServed hands it over, and none is held back by the airlock.
 	narrowing *GitHubAppNarrowing
-	sealFor *record.SealFor
+	sealFor   *record.SealFor
 }
 
 // releasedName is one granted name as a release read it.
