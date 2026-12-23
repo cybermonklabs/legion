@@ -197,7 +197,7 @@ const (
 	// controller replaced or cleared before the write commits is refused the same way and nothing
 	// is written (recheckAdmittedController).
 	callerSettingsOrController
-	// callerBoxSession admits a session's own box sign-in token (boxSessionPerson): a credential
+	// callerBoxSession admits a session's own box sign-in token (provesBoxSession): a credential
 	// that proves the session it names, minted on a box for that session's person, holding person,
 	// neither delegated nor a person's pod's token. It refuses every other credential 403 NOT_AUTHOR
 	// in the late part (lateRefuses). It is the rule of the reservation of a session's move.
@@ -389,13 +389,13 @@ func (kind callerKind) facts() callerKindFacts {
 				return !readsExclusionRoster(actor, s.deps.ExclusionRosterReaders[r.PathValue(exclusionRosterPath)])
 			}}
 	case callerBoxSession:
-		return callerKindFacts{name: "callerBoxSession", auth: "any", code: apicode.NotAuthor, browserLate: true,
+		return callerKindFacts{name: "callerBoxSession", auth: "any", code: apicode.NotAuthor,
 			message: "only a session's own box sign-in token may reserve the move of its id",
 			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
-				return boxSessionPerson(actor) == ""
+				return !provesBoxSession(actor)
 			}}
 	case callerSessionMoveConsumer:
-		return callerKindFacts{name: "callerSessionMoveConsumer", auth: "any", code: apicode.SessionMoveConsumerRequired, browserLate: true,
+		return callerKindFacts{name: "callerSessionMoveConsumer", auth: "any", code: apicode.SessionMoveConsumerRequired,
 			message: "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment",
 			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.SessionMoveConsumers)
@@ -668,14 +668,19 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	scopes, alternative := facts.scopes, facts.alternative
 	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, _, _ := admittedCallerOf(r)
+		timed := authTimeOf(r.Context())
+		timed.start()
+		lacked := -1
 		if !(alternative == controllerRule && provesControllerSession(actor)) {
-			if lacked := slices.IndexFunc(scopes, func(scope string) bool {
+			lacked = slices.IndexFunc(scopes, func(scope string) bool {
 				return !actor.Credential.Holds(scope)
-			}); lacked >= 0 {
-				refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-					"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
-				return
-			}
+			})
+		}
+		timed.stop()
+		if lacked >= 0 {
+			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			return
 		}
 		next(w, r)
 	})

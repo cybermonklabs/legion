@@ -938,9 +938,8 @@ issue's records, when its body names the daemon session of the issue's project,
 `DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,
 Dispatch checks the subject against no list, so the audience is the whole of the bound; while a
 list names any, Dispatch answers every subject no list names 401 on every route, and a listed one
-401 on every route but those its list is for: the read of a project's repositories and the two
-access answers. Beside named entries, Dispatch admits a token only as an entry of a subject list,
-so with none listed it admits no token of them.
+401 on every route but those its list is for. Beside named entries, Dispatch admits a token only
+as an entry of a subject list, so with none listed it admits no token of them.
 Pick an audience no other workload of the cluster asks the kubelet for, and leave `oidcAudience`
 unset where no caller needs it, which is the default: neither variable renders and no token is
 verified.

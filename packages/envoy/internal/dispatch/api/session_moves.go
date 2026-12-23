@@ -92,14 +92,11 @@ var (
 	sessionMoveStaleRefusal    = apicode.Refusal{Condition: apicode.SessionMoveStale, Code: apicode.AlreadyActioned}
 )
 
-func boxSessionPerson(actor model.Actor) string {
-	if actor.Kind != "session" || !actor.Proven || actor.Owner == nil || actor.Credential == nil ||
-		actor.ID == "" || actor.Credential.Session != actor.ID || actor.Credential.Delegated ||
-		actor.Credential.PersonPod || actor.Credential.BoxMachine == "" ||
-		!actor.Credential.Holds(model.ScopePerson) {
-		return ""
-	}
-	return model.CanonicalLogin(*actor.Owner)
+func provesBoxSession(actor model.Actor) bool {
+	return actor.Kind == "session" && actor.Proven && actor.Owner != nil && actor.Credential != nil &&
+		actor.ID != "" && actor.Credential.Session == actor.ID && !actor.Credential.Delegated &&
+		!actor.Credential.PersonPod && actor.Credential.BoxMachine != "" &&
+		actor.Credential.Holds(model.ScopePerson)
 }
 
 func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +105,7 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	person := boxSessionPerson(actor)
+	person := model.CanonicalLogin(*actor.Owner)
 	if len(s.deps.SessionMoveConsumers) == 0 {
 		writeError(w, r, apicode.NotAuthor, "session move reservations are disabled until a consumer is configured")
 		return

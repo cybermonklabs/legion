@@ -88,7 +88,7 @@ import (
 //     member on their own sign-in, as the viewer the sight gate read names them
 //     (refusesAllButAnAdmin), 403 ADMIN_REQUIRED, reading no body (lateRefuses).
 //   - callerBoxSession refuses every credential but a session's own box sign-in token
-//     (boxSessionPerson) 403 NOT_AUTHOR, and callerSessionMoveConsumer every credential but a
+//     (provesBoxSession) 403 NOT_AUTHOR, and callerSessionMoveConsumer every credential but a
 //     verified service-account token that acts for no person and whose subject and issuer an entry
 //     of Deps.SessionMoveConsumers names (listsServiceAccount) 403 SESSION_MOVE_CONSUMER_REQUIRED,
 //     each reading no body (lateRefuses).
