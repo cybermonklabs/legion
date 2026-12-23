@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -354,7 +355,7 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 	}
 	stamps := clocktest.New(time.Now())
 	other := openEpochListenerStore(t, rig.client, store.WithClock(stamps.Now))
-	if _, err := other.Upsert(store.Interest{SessionID: holder, MachineID: "test-machine"}, nil); err != nil {
+	if _, err := other.UpsertWithin(testwait.Context(t), store.Interest{SessionID: holder, MachineID: "test-machine"}, nil, nil); err != nil {
 		t.Fatalf("store %s's interest row: %v", holder, err)
 	}
 
@@ -923,7 +924,7 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 	lane := contracts.RoleTopicPrefix + role
 	rig := newEpochAnswerRig(t)
 	ahead := openEpochListenerStore(t, rig.client, store.WithEpochClock(func() time.Time { return time.Now().Add(time.Hour) }))
-	if _, err := ahead.Upsert(store.Interest{SessionID: former, MachineID: "test-machine"}, nil); err != nil {
+	if _, err := ahead.UpsertWithin(testwait.Context(t), store.Interest{SessionID: former, MachineID: "test-machine"}, nil, nil); err != nil {
 		t.Fatalf("store %s's interest row: %v", former, err)
 	}
 	before := mustGrantEpochRole(t, ahead, former, holdingProcess, role)
