@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -107,7 +108,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 	ctx := context.Background()
 	reader := func(h *harness, naming Naming) *Names {
 		cfg := naming.names().cfg
-		cfg.Store, cfg.Server, cfg.Owner, cfg.Now, cfg.CreateBound = h.store, h.server, "reader", h.clock.Now, testCreateBound
+		cfg.Store, cfg.Server, cfg.Owner, cfg.CreateBound = h.store, h.server, "reader", testCreateBound
 		cfg.Floor = func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream }
 		cfg.StreamID = func(context.Context) (string, error) { return "stream-1", nil }
 		return New(cfg)
@@ -120,7 +121,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 		if _, err := h.server.create(key)(ctx, fixed, Start{Seq: 3}); err != nil {
 			t.Fatal(err)
 		}
-		h.store.put(key, Record{Key: key, Start: 3, Op: &Op{Kind: OpReplace, Old: fixed, Candidate: fixed + "~C", Owner: "planter", ReservedAt: h.clock.Now().Add(-time.Hour)}})
+		h.store.put(key, Record{Key: key, Start: 3, Op: &Op{Kind: OpReplace, Old: fixed, Candidate: fixed + "~C", Owner: "planter", ReservedAt: time.Now().Add(-time.Hour)}})
 		return h
 	}
 	for _, c := range []struct {
@@ -139,32 +140,38 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 				}
 			}
 			t.Run("a Names built from the planted key", func(t *testing.T) {
-				h := plant(t, c.planted, c.plantedFixed)
-				naming, err := FamilyNaming(c.family, c.planted)
-				if err == nil {
-					_, err = reader(h, naming).Cleanup(ctx, c.planted)
-				}
-				refused(t, h, err)
+				synctest.Test(t, func(t *testing.T) {
+					h := plant(t, c.planted, c.plantedFixed)
+					naming, err := FamilyNaming(c.family, c.planted)
+					if err == nil {
+						_, err = reader(h, naming).Cleanup(ctx, c.planted)
+					}
+					refused(t, h, err)
+				})
 			})
 			t.Run("a Names built from the reader's own key", func(t *testing.T) {
-				h := plant(t, c.planted, c.plantedFixed)
-				naming, err := FamilyNaming(c.family, c.own)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = reader(h, naming).Cleanup(ctx, c.planted)
-				refused(t, h, err)
+				synctest.Test(t, func(t *testing.T) {
+					h := plant(t, c.planted, c.plantedFixed)
+					naming, err := FamilyNaming(c.family, c.own)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = reader(h, naming).Cleanup(ctx, c.planted)
+					refused(t, h, err)
+				})
 			})
 			t.Run("control: the reader's own key", func(t *testing.T) {
-				h := plant(t, c.own, c.ownFixed)
-				naming, err := FamilyNaming(c.family, c.own)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := reader(h, naming).Cleanup(ctx, c.own); err != nil || !slices.Equal(h.server.deletes, []string{c.ownFixed}) || h.server.holds(c.ownFixed) {
-					t.Fatalf("control: the reader's Cleanup of its own %s = %v; deletes sent %v, the server still holds %s: %t; want %s deleted",
-						c.own, err, h.server.deletes, c.ownFixed, h.server.holds(c.ownFixed), c.ownFixed)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					h := plant(t, c.own, c.ownFixed)
+					naming, err := FamilyNaming(c.family, c.own)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := reader(h, naming).Cleanup(ctx, c.own); err != nil || !slices.Equal(h.server.deletes, []string{c.ownFixed}) || h.server.holds(c.ownFixed) {
+						t.Fatalf("control: the reader's Cleanup of its own %s = %v; deletes sent %v, the server still holds %s: %t; want %s deleted",
+							c.own, err, h.server.deletes, c.ownFixed, h.server.holds(c.ownFixed), c.ownFixed)
+					}
+				})
 			})
 		})
 	}

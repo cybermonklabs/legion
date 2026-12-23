@@ -8,7 +8,7 @@
 // 429.
 
 import { expect, test } from "bun:test";
-import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
 import { REFUSAL_TEXT_WITHHELD } from "../refusal-text";
 import { BrokerTokenClient } from "../token-client";
@@ -28,20 +28,17 @@ const DIRECTORY_HELD =
 
 /** The retry loop's waits, which end when the row says, so it trades again only then. */
 function gatedSleep() {
-  const waiting: (() => void)[] = [];
+  const waiting = Promise.withResolvers<() => void>();
   return {
     sleep: (_ms: number, signal?: AbortSignal): Promise<void> => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      waiting.push(resolve);
       signal?.addEventListener("abort", () => resolve(), { once: true });
+      waiting.resolve(resolve);
       return promise;
     },
-    /** Ends the loop's wait once it is waiting, so the next trade is the release's. Waits on turns
-     *  of the event loop for the loop to ask for its wait, and fails naming it at the row's
-     *  deadline (`turnsUntil`), so a loaded machine delays the row and never fails it. */
     async wake(): Promise<void> {
-      await turnsUntil("waiting before its next trade", () => waiting.length > 0);
-      for (const resolve of waiting.splice(0)) resolve();
+      const resume = await settled("the wait before the next broker trade", waiting.promise);
+      resume();
     },
   };
 }
@@ -59,7 +56,6 @@ async function clientOf(
       read: async () => ({ token: "subject", tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES }),
       describe: () => "a scripted identity",
     },
-    renewBeforeMs: 60_000,
     log: () => {},
     sleep,
     ...(clock === undefined ? {} : { now: () => clock.now }),

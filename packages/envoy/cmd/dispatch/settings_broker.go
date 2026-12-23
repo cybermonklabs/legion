@@ -29,12 +29,14 @@ var _ = declareSettingGroup(settingGroup{
 var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}
 
 // mergeBotBroker is the three broker settings as the boot takes them: none set is no broker, and
-// all three set the broker whose profiles the merge bot writes with. A partial set refuses the
-// start naming each one unset; a URL that is no absolute http(s) URL, or carries a credential, and
-// a certificate file that cannot be read or holds no certificate, each refuse it naming the setting
-// and never its value. Under the test hooks, DISPATCH_TEST_BROKER_IAM_URL names where the broker's
-// identity token is minted; beside no broker it would configure nothing, and is refused.
-func mergeBotBroker(env settingValues, testHooksEnabled bool) (brokertokens.Config, error) {
+// all three set the broker whose profiles the merge bot writes with. A partial set is refused under
+// each setting left unset; a URL that is no absolute http(s) URL, or carries a credential, and a
+// certificate file that cannot be read or holds no certificate, are each refused under their own
+// setting and never print its value. Under the test hooks, DISPATCH_TEST_BROKER_IAM_URL names where
+// the broker's identity token is minted; beside no broker it would configure nothing, and is
+// refused. Each broker setting that is set, and DISPATCH_TEST_BROKER_IAM_URL beside any of them, is
+// judged on its own, in a partial set as well, so config check names every one that is wrong.
+func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingProblems) brokertokens.Config {
 	values := make([]string, len(brokerSettings))
 	var unset []string
 	for i, name := range brokerSettings {
@@ -46,41 +48,73 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool) (brokertokens.Conf
 	switch len(unset) {
 	case len(brokerSettings):
 		if strings.TrimSpace(env.get("DISPATCH_TEST_BROKER_IAM_URL")) != "" {
-			return brokertokens.Config{}, errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL")
+			problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL"))
 		}
-		return brokertokens.Config{}, nil
+		return brokertokens.Config{}
 	case 0:
 	default:
-		return brokertokens.Config{}, fmt.Errorf("DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: %s %s unset",
+		err := fmt.Errorf("DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE are set together or not at all: %s %s unset",
 			strings.Join(unset, " and "), pluralIs(len(unset)))
+		for _, name := range unset {
+			problems.invalid(name, err)
+		}
+		if values[0] != "" {
+			_, brokerErr := brokerURLSetting(values[0])
+			problems.invalid("DISPATCH_BROKER_URL", brokerErr)
+		}
+		if values[1] != "" {
+			_, proxyErr := httpURLSetting("DISPATCH_BROKER_PROXY_URL", "the airlock proxy's URL", values[1])
+			problems.invalid("DISPATCH_BROKER_PROXY_URL", proxyErr)
+		}
+		if values[2] != "" {
+			problems.invalid("DISPATCH_BROKER_CA_FILE", brokerCAFileRefusal(values[2]))
+		}
+		var iam string
+		problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &iam))
+		return brokertokens.Config{}
 	}
-	broker, err := httpURLSetting("DISPATCH_BROKER_URL", "the secrets broker's URL", values[0])
+	broker, brokerErr := brokerURLSetting(values[0])
+	problems.invalid("DISPATCH_BROKER_URL", brokerErr)
+	proxy, proxyErr := httpURLSetting("DISPATCH_BROKER_PROXY_URL", "the airlock proxy's URL", values[1])
+	problems.invalid("DISPATCH_BROKER_PROXY_URL", proxyErr)
+	caErr := brokerCAFileRefusal(values[2])
+	problems.invalid("DISPATCH_BROKER_CA_FILE", caErr)
+	cfg := brokertokens.Config{BrokerURL: broker, ProxyURL: proxy, CAFile: values[2]}
+	iamErr := testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &cfg.IAMCredentialsURL)
+	problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", iamErr)
+	if brokerErr != nil || proxyErr != nil || caErr != nil || iamErr != nil {
+		return brokertokens.Config{}
+	}
+	return cfg
+}
+
+// brokerURLSetting is DISPATCH_BROKER_URL's value as the broker session takes it, or why it is
+// refused.
+func brokerURLSetting(raw string) (string, error) {
+	broker, err := httpURLSetting("DISPATCH_BROKER_URL", "the secrets broker's URL", raw)
 	if err != nil {
-		return brokertokens.Config{}, err
+		return "", err
 	}
 	if !cipherclient.TrustedBrokerURL(broker) {
-		return brokertokens.Config{}, errors.New("DISPATCH_BROKER_URL must be an https URL, or http on a loopback host: Dispatch sends its identity token there")
+		return "", errors.New("DISPATCH_BROKER_URL must be an https URL, or http on a loopback host: Dispatch sends its identity token there")
 	}
 	// The session builds every broker route, and the audience its identity token is minted for, on
 	// this URL, so a path would break every request.
 	if parsed, err := url.Parse(broker); err != nil || parsed.Path != "" {
-		return brokertokens.Config{}, fmt.Errorf("DISPATCH_BROKER_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(broker))
+		return "", fmt.Errorf("DISPATCH_BROKER_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(broker))
 	}
-	proxy, err := httpURLSetting("DISPATCH_BROKER_PROXY_URL", "the airlock proxy's URL", values[1])
-	if err != nil {
-		return brokertokens.Config{}, err
-	}
-	if _, _, err := brokertokens.ReadCertificates(values[2]); err != nil {
+	return broker, nil
+}
+
+// brokerCAFileRefusal is why DISPATCH_BROKER_CA_FILE's file is refused, or nil, naming no path.
+func brokerCAFileRefusal(path string) error {
+	if _, _, err := brokertokens.ReadCertificates(path); err != nil {
 		if errors.Is(err, brokertokens.ErrNoCertificate) {
-			return brokertokens.Config{}, errors.New("DISPATCH_BROKER_CA_FILE holds no PEM certificate")
+			return errors.New("DISPATCH_BROKER_CA_FILE holds no PEM certificate")
 		}
-		return brokertokens.Config{}, errors.New("DISPATCH_BROKER_CA_FILE cannot be read")
+		return errors.New("DISPATCH_BROKER_CA_FILE cannot be read")
 	}
-	cfg := brokertokens.Config{BrokerURL: broker, ProxyURL: proxy, CAFile: values[2]}
-	if err := testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &cfg.IAMCredentialsURL); err != nil {
-		return brokertokens.Config{}, err
-	}
-	return cfg, nil
+	return nil
 }
 
 func pluralIs(n int) string {

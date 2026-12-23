@@ -16,6 +16,120 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func init() { addTourSteps("steps", stepsTourSteps) }
+
+// stepsTourSteps are the route tour's steps of an issue's step records, their rating, their
+// experiment and their commits: the read of the runs of an issue, the end of a run its start has
+// made, as the issue's daemon writes it, the rating of a retro its start has made, the experiment
+// and the variant of a run its start has made, and the commits of a run its start has made. A
+// run's {id} names a stored record only to a write that cannot make one, so the write's missing
+// step is a write that names no identity, the end, the rating, the experiment or the commits, sent
+// to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
+// whatever id it names, so its {id} names no missing object, and the read of a project's finished
+// issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
+// plan of two tasks, b needing a, a run of a, and b unrun. Last, an issue's attestations: the
+// daemon's write of one, which makes it whatever key it names, so only its {key} names a missing
+// object, and the read of an issue's attestations, one written.
+func stepsTourSteps() []tourStep {
+	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeTwoTasks(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				run := uuid.NewString()
+				tour.writeStep(t, issue, run, tourStepStart())
+				return stepWriteOf(issue, run, tourStepEnd())
+			},
+			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				run := uuid.NewString()
+				tour.writeStep(t, issue, run, tourRetroStart())
+				return stepWriteOf(issue, run, tourRating())
+			},
+			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/experiment", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				run := uuid.NewString()
+				tour.writeStep(t, issue, run, tourStepStart())
+				return stepWriteOf(issue, run, tourExperiment())
+			},
+			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				run := uuid.NewString()
+				tour.writeStep(t, issue, run, tourStepStart())
+				return stepWriteOf(issue, run, tourCommits())
+			},
+			Missing: []tourMissing{issueMissing, {Param: "id", Value: uuid.NewString(), Code: apicode.StepNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return stepWriteOf(tour.issue(t), uuid.NewString(), tourDefaultPlan())
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writePlan(t, issue, uuid.NewString(), tourDefaultPlan())
+				closeIssue(t, tour.handler, issue.Key)
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, issue)}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return attestationWriteOf(tour.issue(t))
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"})
+				if written := tour.send(t, route, attestationWriteOf(issue), ""); written.Code != http.StatusOK {
+					t.Fatalf("write an attestation of %s: %d %s", issue.Key, written.Code, written.Body.String())
+				}
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: tourPerson("alice")}
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+	}
+}
+
 // attestationWriteOf is the issue's daemon's write of the attestation step 3 of task default gives
 // on that task's work in the issue's first run, on the shared token naming the daemon's session.
 func attestationWriteOf(issue tourIssue) tourRequest {

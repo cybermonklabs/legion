@@ -28,6 +28,11 @@ import (
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
+// requestTimeout bounds each GitHub and Dispatch request, from its send to the end of its body,
+// except an artifact download, which artifactDeadline bounds. It is a variable only so a test can
+// lower it.
+var requestTimeout = 2 * time.Minute
+
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
@@ -96,7 +101,7 @@ var subcommands = []subcommand{
 	newSubcommand("required-set", `Checks the cutover's required checks, bypass list, merge settings and absent merge queue in ruleset 12331919 and in the rules GitHub applies to main, main's classic branch protection, and the triggers of ci.yaml on main.
 The ruleset is active, lets only the repository Admin role bypass it, through a pull request, and requires ci-ok and pr-title from App 15368 and merge-bot from App 5341240. It also accepts Dispatch verification from App 5341305 (DISPATCH_APP_ID in production). It fails any other required check, including private-names. It also fails a required check that names the wrong App or no App.
 The ruleset must require one approving review with or without Dispatch verification, or zero approving reviews with Dispatch verification. With zero approving reviews, both the ruleset and the rules GitHub applies to main must require Dispatch verification from App 5341305.
-The ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone. A missing pull_request rule fails, and a record without the policy, the merge methods or the review count is UNKNOWN.
+The ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, a required_linear_history rule, and a pull_request rule whose allowed_merge_methods is squash alone. The pull_request rule must set require_code_owner_review to true even when it requires zero approving reviews. A missing pull_request rule or an explicit false fails. A record without the policy, the merge methods, the review count or the code-owner review setting is UNKNOWN.
 The bypass list passes empty or with only RepositoryRole 5 entries (actor_type RepositoryRole, actor_id 5) in bypass_mode pull_request; any other actor type, id or mode fails, and a null or missing list is UNKNOWN.
 main's rules hold the same required checks; a required check from any other ruleset, a merge_queue rule or a workflows rule from any ruleset fails.
 main's classic branch protection must require no status check; a 404 "Branch not protected" or a disabled protection is none, and any other answer but a 200 is UNKNOWN.
@@ -271,7 +276,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 	} else {
-		client := &apiClient{http: &http.Client{Timeout: 2 * time.Minute}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
+		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
 		if err := command.collect(ctx, client, o, data); err != nil {
 			collection.ReadError = err.Error()
 		}

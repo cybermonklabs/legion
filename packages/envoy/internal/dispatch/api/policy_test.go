@@ -34,7 +34,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
-		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true,
+		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true,
 	}
@@ -129,10 +129,10 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := registerRefusalOf(t, withDefaults(Policy{
-		Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Auth: authAny, Sight: sightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
 	}))
-	for _, field := range []string{"Auth", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
+	for _, field := range []string{"Auth", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}

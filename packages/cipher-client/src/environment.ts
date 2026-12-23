@@ -40,6 +40,7 @@ import {
 } from "./signins";
 import type { TokenSource } from "./source";
 import { BrokerTokenClient, sleep } from "./token-client";
+import { TOKEN_FILE_VAR, TokenFileClient } from "./token-file";
 import { SCOPE_READ } from "./wire";
 
 /** Names the secrets broker, as it does for every other form of `agent-secrets`. */
@@ -47,6 +48,8 @@ export const BROKER_URL_VAR = "AGENT_SECRETS_URL";
 /** Says which identity this machine proves. Unset, this machine has none and nothing trades,
  *  which is every deployment that has not turned the exchange on. */
 export const IDENTITY_VAR = "AGENT_SECRETS_MACHINE_IDENTITY";
+export const IDENTITY_TOKEN_FILE = "token-file";
+export { TOKEN_FILE_VAR, type TokenFileClient };
 /** The projected Kubernetes service-account token file, which {@link IDENTITY_KUBERNETES} reads
  *  and {@link IDENTITY_POOL} federates. */
 export const MACHINE_TOKEN_FILE_VAR = "AGENT_SECRETS_MACHINE_TOKEN_FILE";
@@ -114,6 +117,7 @@ export const IDENTITY_DEVICE_LOGIN = "device-login";
 export const BROKER_VARIABLES = [
   BROKER_URL_VAR,
   IDENTITY_VAR,
+  TOKEN_FILE_VAR,
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
   ENROLL_WAIT_VAR,
@@ -268,6 +272,26 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
  *  goes (Go's `MachineKey` names it the same way). */
 const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names`;
 
+export function usesTokenFile(env: BrokerEnvironment): boolean {
+  return value(env, IDENTITY_VAR) === IDENTITY_TOKEN_FILE;
+}
+
+/** A file is a final access token, not a subject of a broker exchange. */
+export async function tokenFileClient(
+  env: BrokerEnvironment,
+  own = "",
+  read?: ReadTrade
+): Promise<TokenFileClient> {
+  const path = required(env, TOKEN_FILE_VAR, IDENTITY_TOKEN_FILE);
+  const session = required(env, SESSION_VAR, IDENTITY_TOKEN_FILE);
+  if (own.trim() !== "" && own.trim() !== session) {
+    throw new Error(`token file ${TOKEN_FILE_VAR} cannot serve a different session`);
+  }
+  const dir = required(env, KEY_DIR_VAR, IDENTITY_TOKEN_FILE);
+  const pem = await readRequiredRoleKeyPem(dir);
+  return new TokenFileClient(path, await importDpopKey(pem, ROLE_KEY_NAMED), session, read);
+}
+
 /**
  * The key a machine trade proves: for the two identities a session's agent-secrets directory
  * belongs to, the key in the {@link ROLE_KEY_FILE} of the directory {@link KEY_DIR_VAR} names,
@@ -300,7 +324,7 @@ async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const pem =
     identity === IDENTITY_METADATA
       ? await launcherKey(dir, enrollWaitMs(env))
-      : await readKeyFile(dir).then((read) => read ?? missingKey());
+      : await readRequiredRoleKeyPem(dir);
   return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
 }
 
@@ -425,6 +449,10 @@ async function readKeyFile(dir: string): Promise<string | undefined> {
   }
 }
 
+function readRequiredRoleKeyPem(dir: string): Promise<string> {
+  return readKeyFile(dir).then((pem) => pem ?? missingKey());
+}
+
 /** A pod role's missing key, which its registration names, refused as any unreadable one is. */
 function missingKey(): never {
   throw new Error(`read ${ROLE_KEY_NAMED}: ENOENT`);
@@ -463,8 +491,9 @@ export interface ReadTrade {
  * actor; and the proof is signed with the sign-in's box key, because the broker binds the sign-in
  * to that key's thumbprint and a trade with any other key would be a new sign-in, which a revoke
  * of this one does not reach. It trades under `own`, else under {@link signInSessionName}, and
- * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and the broker holds a
- * name for one identity, so it would refuse the person. Go's own person trades ask under
+ * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and while the broker
+ * admits a person signed in on the machine under a name the machine holds, a person's trade there
+ * first would hold the name for that person and refuse the machine its own. Go's own person trades ask under
  * `SessionFor` alone; this client asks under the caller's own session where it has one, since
  * the Envoy listener holds a session's writes to the session its token names
  * (`packages/envoy/cmd/listener/brokerauth.go`, `sessionNotBound`). It leaves

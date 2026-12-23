@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -166,6 +168,18 @@ func taskDrift(t *testing.T, database *store.Store, key string) bool {
 	return drifted
 }
 
+// taskTreeOf is markdown's rendering (pmdoc.ParseRendering), the tree a read of a version
+// stored as that markdown renders, for a test that writes a version row itself and records the
+// count of its tree as the seed hook does.
+func taskTreeOf(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("render %q: %v", markdown, err)
+	}
+	return tree
+}
+
 // requireCounted fails unless issue key's stored count is done of total at version, stamped with
 // that version and TaskProgressRule, and so not drift.
 func requireCounted(t *testing.T, database *store.Store, key string, done, total, version int) {
@@ -250,11 +264,17 @@ func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *
 	t.Helper()
 	counter := &storetest.StatementCounter{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	service, fake := newTaskProgressServiceOn(t, traced)
+	return service, counter, fake
+}
+
+func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
+	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	return service, counter, fake
+	return service, fake
 }
 
 // taskProgressLoop is a service's reconciliation (RunTaskProgressReconciliation), run as a server
@@ -363,82 +383,80 @@ func TestTaskProgressRecountsAnAlreadyCountedVersion(t *testing.T) {
 	}
 }
 
-// perMinuteTaskProgressTick is the period of the round main ran every minute after the boot round
-// before this build, which does not run it: main's reconciliation ticked on a time.NewTicker of a
-// minute, created as it started, on the real clock and not on Deps.Clock.
-const perMinuteTaskProgressTick = time.Minute
-
-// The reconciliation runs its boot round and then no round, however much time passes. Once the
-// boot round has counted the issue there is, two counts are made drift that main's per-minute
-// round would count again and no writer of this build stamps: an earlier build's late count, of a
-// version 2 written with no count, which stamps nothing, so the stamp still names version 1; and
-// a second issue's count with no stamp, as an earlier build's boot pass or the offline seed on an
-// older schema writes one. The service's clock (Deps.Clock) then moves ten minutes on, past any
-// wait the reconciliation could arm on it, and the test holds the real clock past the first tick
-// main's ticker would make, a minute after the reconciliation started, and a margin. Over all of
-// that the reconciliation makes no statement and ends no second round, both counts stay drift as
-// they were written, and the worker names the boot round as its last and no maintenance period.
-//
-// Negative control: with RunTaskProgressReconciliation ticking every perMinuteTaskProgressTick
-// after its boot round, as main's did, the first tick's round counts both issues again inside the
-// span, and this test fails on its statements, its rounds and both counts.
+// The reconciliation counts on boot. Drift written after that must survive both a ten-minute
+// jump on the injected clock and the first minute of Go time: the old worker used a real
+// time.NewTicker and would recount both issues. Run the worker inside synctest so that ticker
+// would still fire, without waiting a minute on the wall clock.
 func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	late := seedUncountedIssue(t, database, 1, oneOfTwo)
-	service, counter, fake := tracedTaskProgressService(t, database)
+	counter := &storetest.StatementCounter{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 
-	started := time.Now()
-	loop := runTaskProgressLoop(t, service)
-	loop.awaitRounds(t, 1, "the reconciliation to end its boot round")
-	requireCounted(t, database, late, 1, 2, 1)
-
-	appendSpecVersion(t, database, late, 2, headingBox)
-	storeCount(t, database, late, 2, 3, 2)
-	unstamped := seedUncountedIssue(t, database, 2, headingBox)
-	storeCount(t, database, unstamped, 2, 3, 1)
-	for _, key := range []string{late, unstamped} {
-		if !taskDrift(t, database, key) {
-			t.Fatalf("%s's count, which no stamp of this rule vouches for, is not drift", key)
-		}
+	// Open the first traced connection outside the bubble. The pool lazily initializes its
+	// cancellation channel on the first connection, and its cleanup closes it outside.
+	if conn, err := traced.Pool.Acquire(context.Background()); err != nil {
+		t.Fatalf("open the traced connection: %v", err)
+	} else {
+		conn.Release()
 	}
 
-	before := counter.Count()
-	fake.Advance(10 * time.Minute)
-	testwait.Span(t, time.Until(started.Add(perMinuteTaskProgressTick+5*time.Second)),
-		"no round leaves a state to wait on; main's ticker ran on the real clock, which neither "+
-			"Deps.Clock nor synctest.Wait reaches, the reconciliation talking to Postgres; and no later "+
-			"action of the test shows a round that was not run")
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("the reconciliation made %d statements after its boot round, over ten minutes of its clock and %v of the real one, want none",
-			made, time.Since(started).Round(time.Second))
-	}
-	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
-		t.Errorf("after the span the worker reads %s, want %s: a round ran after the boot round", got, want)
-	}
-	if maintenance := readWorker(t, service).Maintenance; maintenance != "" {
-		t.Errorf("the worker names maintenance period %q, want none", maintenance)
-	}
-	for _, count := range []struct {
-		key                  string
-		done, total, version int
-	}{{late, 2, 3, 2}, {unstamped, 2, 3, 1}} {
-		if done, total, version := taskCount(t, database, count.key); [3]int{done, total, version} != [3]int{count.done, count.total, count.version} {
-			t.Errorf("%s counted %d/%d at version %d after the span, want the drift as written, %d/%d at version %d",
-				count.key, done, total, version, count.done, count.total, count.version)
+	synctest.Test(t, func(t *testing.T) {
+		service, fake := newTaskProgressServiceOn(t, traced)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go service.RunTaskProgressReconciliation(ctx)
+		synctest.Wait()
+		requireCounted(t, database, late, 1, 2, 1)
+
+		appendSpecVersion(t, database, late, 2, headingBox)
+		storeCount(t, database, late, 2, 3, 2)
+		unstamped := seedUncountedIssue(t, database, 2, headingBox)
+		storeCount(t, database, unstamped, 2, 3, 1)
+		for _, key := range []string{late, unstamped} {
+			if !taskDrift(t, database, key) {
+				t.Fatalf("%s's count, which no stamp of this rule vouches for, is not drift", key)
+			}
 		}
-		if !taskDrift(t, database, count.key) {
-			t.Errorf("%s is no longer drift after the span: a round counted it again", count.key)
+
+		before := counter.Count()
+		fake.Advance(10 * time.Minute)
+		// This sleep advances only synctest's clock. Wait again so a round woken by
+		// a stray ticker has finished its writes before we check the stored counts.
+		time.Sleep(time.Minute + 5*time.Second)
+		synctest.Wait()
+		if made := counter.Count() - before; made != 0 {
+			t.Errorf("the reconciliation made %d statements after its boot round, want none", made)
 		}
-	}
+		if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
+			t.Errorf("after the span the worker reads %s, want %s: a round ran after the boot round", got, want)
+		}
+		if maintenance := readWorker(t, service).Maintenance; maintenance != "" {
+			t.Errorf("the worker names maintenance period %q, want none", maintenance)
+		}
+		for _, count := range []struct {
+			key                  string
+			done, total, version int
+		}{{late, 2, 3, 2}, {unstamped, 2, 3, 1}} {
+			if done, total, version := taskCount(t, database, count.key); [3]int{done, total, version} != [3]int{count.done, count.total, count.version} {
+				t.Errorf("%s counted %d/%d at version %d after the span, want the drift as written, %d/%d at version %d",
+					count.key, done, total, version, count.done, count.total, count.version)
+			}
+			if !taskDrift(t, database, count.key) {
+				t.Errorf("%s is no longer drift after the span: a round counted it again", count.key)
+			}
+		}
+	})
 }
 
 // Every production writer of a count writes its stamp in the same statement, so the version, the
 // count and the stamp commit together, and a transaction that rolls back commits none of them: an
 // upload's or a create's write of a document's text, queued after its version (WriteDocumentText,
-// RecordWrittenTaskProgress); a settlement's version (writeVersionTx, RecordTaskProgress); and the
-// count a caller records in a transaction of its own after inserting the version row itself
-// (RecordTaskProgressMarkdown). A document that is no issue's primary records nothing.
+// RecordTaskProgress of the tree it stored); a settlement's version (writeVersionTx,
+// RecordTaskProgress); and the count a caller records in a transaction of its own after inserting
+// the version row itself (RecordTaskProgress of that version's tree, as the seed hook records it).
+// A document that is no issue's primary records nothing.
 func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -525,8 +543,8 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	requireCounted(t, database, "DOC-1", 3, 5, latest())
 
-	// A caller that inserts the version row itself and records the count from its markdown, in
-	// one transaction under the issue's owner lock: rolled back, then committed.
+	// A caller that inserts the version row itself and records the count of its tree, in one
+	// transaction under the issue's owner lock: rolled back, then committed.
 	key := seedUncountedIssue(t, database, 1, noneOfOne)
 	spec := primaryDocumentOf(t, database, key)
 	record := func(commit bool) {
@@ -542,7 +560,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')`, spec, threeOfAll); err != nil {
 			t.Fatalf("write version 2 of %s: %v", key, err)
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, threeOfAll); err != nil {
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, threeOfAll)); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		var inside string
@@ -576,7 +594,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordTaskProgressMarkdown(ctx, tx, other, threeOfAll); err != nil {
+	if err := RecordTaskProgress(ctx, tx, other, taskTreeOf(t, threeOfAll)); err != nil {
 		t.Fatalf("record the count of a document that is no spec: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -725,7 +743,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 				t.Fatalf("write version %d of %s: %v", version, key, err)
 			}
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, markdown); err != nil {
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, markdown)); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

@@ -23,6 +23,7 @@ import {
   holdingTarget,
   lineFor,
   locales,
+  originProbe,
   probingRow,
   reachFixtures,
   untilExists,
@@ -48,10 +49,9 @@ describe.concurrent("outside-path-reach.sh", () => {
           OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`,
           OUTSIDE_PATH_TARGETS: await list(),
         });
-        // Bun.serve holds the probe's connection, so curl ends at --max-time with 28: the control
-        // reads REACHED from time_connect, not from a clean exit.
+        // The origin's probe reads /healthz, so it ends at the fake's answer, with exit 0.
         expect(lineFor(run, "origin")).toMatch(
-          new RegExp(`^control origin 127\\.0\\.0\\.1:${origin.port} REACHED; curl exit 28, `)
+          new RegExp(`^control origin 127\\.0\\.0\\.1:${origin.port} REACHED; curl exit 0, `)
         );
         expect(lineFor(run, "closed-a")).toContain(" unreachable; curl exit 7,");
         expect(lineFor(run, "closed-b")).toContain(" unreachable; curl exit 7,");
@@ -61,6 +61,7 @@ describe.concurrent("outside-path-reach.sh", () => {
         expect(await origin.seen()).toEqual([
           { method: "GET", path: "/healthz", credential: null },
           { method: "GET", path: "/api/v1/projects", credential: null },
+          ...Array(5).fill({ method: "GET", path: "/healthz", credential: null }),
         ]);
       } finally {
         await origin.stop();
@@ -88,7 +89,7 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // Two holding targets beside the holding origin and two closed targets. Each probe of any of the
+  // Two holding targets beside the origin and two closed targets. Each probe of any of the
   // five waits, before it connects, until the probe of every other one in the same round has begun
   // and, in each round but the last, until the sleep after that round has begun. A round that probes
   // its hosts at once, and sleeps while they run, goes on at once. A round that probes any of them
@@ -174,11 +175,11 @@ describe.concurrent("outside-path-reach.sh", () => {
     async () => {
       const origin = await fakeDispatch();
       try {
-        // A curl that answers HTTP as the host's does but whose probe of the origin's own port is
-        // refused, as behind a proxy that carries the HTTP requests while the device's own connects
-        // go nowhere: every round of every target then proves nothing, and reads `uncounted`.
+        // A curl that reads the origin as the host's does but whose probe of it in each round is
+        // refused, as when the origin stops answering after the two reads: every round of every
+        // target then proves nothing, and reads `uncounted`.
         const path = pathWithCurl(
-          `case "$*" in *telnet://127.0.0.1:${origin.port}*) printf '0.000010 0.000000'; exit 7 ;; esac`
+          `case "$*" in ${originProbe(`http://127.0.0.1:${origin.port}`)}) printf '0.000010 0.000000'; exit 7 ;; esac`
         );
         const run = await drive(
           { OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`, OUTSIDE_PATH_TARGETS: await list() },
@@ -224,14 +225,14 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   });
 
-  // The two reads of the origin take their bounds from OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and
-  // OUTSIDE_PATH_ORIGIN_READ_SECONDS, and from the script's own 3 s and 10 s when both are unset,
-  // as on a device that sets neither, or empty. Every run here sets both, so the unset run has bash
-  // unset them before the script starts, through BASH_ENV, which bash reads first. The row's own
-  // curl answers the origin as Dispatch and logs what each read asked of curl, so no stand-in's
-  // speed decides the row.
+  // The reads of the origin, its two answers and its probe in each round, take their bounds from
+  // OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and OUTSIDE_PATH_ORIGIN_READ_SECONDS, and from the
+  // script's own 3 s and 10 s when both are unset, as on a device that sets neither, or empty.
+  // Every run here sets both, so the unset run has bash unset them before the script starts,
+  // through BASH_ENV, which bash reads first. The row's own curl answers the origin as Dispatch and
+  // logs what each read asked of curl, so no stand-in's speed decides the row.
   probingRow(withoutTools)(
-    "bounds each read of the origin by its two settings, and by 3 s to connect and 10 s in all when neither is set",
+    "bounds each read of the origin, its probe in each round included, by its two settings, and by 3 s to connect and 10 s in all when neither is set",
     async () => {
       const port = await closedPort();
       const origin = `127.0.0.1:${port}`;
@@ -257,9 +258,9 @@ describe.concurrent("outside-path-reach.sh", () => {
                 `  *http://${origin}/*) printf '%s\\n' "$*" >>${shellQuote(log)} ;;\n` +
                 "esac\n" +
                 'case "$*" in\n' +
+                `  ${originProbe(`http://${origin}`)}) printf '0.000010 0.000100'; exit 0 ;;\n` +
                 `  *http://${origin}/healthz) printf 200; exit 0 ;;\n` +
                 `  *http://${origin}/api/v1/projects) printf '%s401' '{"code":"NO_IDENTITY"}'; exit 0 ;;\n` +
-                `  *telnet://${origin}) printf '0.000010 0.000100'; exit 28 ;;\n` +
                 "esac"
             ),
           }
@@ -270,6 +271,7 @@ describe.concurrent("outside-path-reach.sh", () => {
           .map((call) => {
             const words = call.split(" ");
             return {
+              what: call.includes("%{time_connect}") ? "probe" : "read",
               path: (words.at(-1) ?? "").replace(`http://${origin}`, ""),
               connect: words[words.indexOf("--connect-timeout") + 1],
               read: words[words.indexOf("--max-time") + 1],
@@ -277,24 +279,23 @@ describe.concurrent("outside-path-reach.sh", () => {
           });
         return { reads, verdict: verdict(run), code: run.code };
       };
+      const bounded = (connect: string, read: string) => [
+        { what: "read", path: "/healthz", connect, read },
+        { what: "read", path: "/api/v1/projects", connect, read },
+        ...Array(5).fill({ what: "probe", path: "/healthz", connect, read }),
+      ];
       const [unset, empty, given] = await Promise.all([
         answered("870", "870", true),
         answered("", ""),
         answered("7", "2"),
       ]);
       expect(unset).toEqual({
-        reads: [
-          { path: "/healthz", connect: "3", read: "10" },
-          { path: "/api/v1/projects", connect: "3", read: "10" },
-        ],
+        reads: bounded("3", "10"),
         verdict: `PASS: every target is unreachable from this device, and http://${origin} answered as Dispatch`,
         code: 0,
       });
       expect(empty).toEqual(unset);
-      expect(given.reads).toEqual([
-        { path: "/healthz", connect: "7", read: "2" },
-        { path: "/api/v1/projects", connect: "7", read: "2" },
-      ]);
+      expect(given.reads).toEqual(bounded("7", "2"));
       expect(given.code).toBe(0);
     }
   );
@@ -696,7 +697,7 @@ describe.concurrent("outside-path-reach.sh", () => {
             { ...env, OUTSIDE_PATH_TARGETS: await list(`hub 127.0.0.1 ${hub.port}`) },
             {
               path: pathWithCurl(
-                `case "$*" in *telnet://127.0.0.1:${origin.port}*) printf '0.000010 0.000000'; exit 7 ;; esac`
+                `case "$*" in ${originProbe(`http://127.0.0.1:${origin.port}`)}) printf '0.000010 0.000000'; exit 7 ;; esac`
               ),
             }
           ),
@@ -792,14 +793,14 @@ describe.concurrent("outside-path-reach.sh", () => {
   probingRow(withoutTools)(
     "takes an https origin on its default port or an IPv6 origin, and an IPv6 target, in brackets",
     async () => {
-      // A curl that answers as Dispatch at each of these origins, reaches each one's own port,
-      // and is refused by the IPv6 target; every other call goes to the host's curl.
+      // A curl that answers as Dispatch at each of these origins, reaches each one's own port in
+      // its probe, and is refused by the IPv6 target; every other call goes to the host's curl.
       const path = pathWithCurl(
         'case "$*" in\n' +
+          `  ${["https://dispatch-outside.example", "https://[fd00::1]", "https://[fd00::1]:8443"].map(originProbe).join(" | ")})\n` +
+          "    printf '0.000010 0.000100'; exit 0 ;;\n" +
           "  */healthz*) printf 200; exit 0 ;;\n" +
           `  */api/v1/projects*) printf '%s401' '{"code":"NO_IDENTITY"}'; exit 0 ;;\n` +
-          "  *'telnet://dispatch-outside.example:443'* | *'telnet://[fd00::1]:443'* | *'telnet://[fd00::1]:8443'*)\n" +
-          "    printf '0.000010 0.000100'; exit 28 ;;\n" +
           "  *'telnet://[::1]:4222'*) printf '0.000010 0.000000'; exit 7 ;;\n" +
           "esac"
       );

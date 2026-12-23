@@ -57,7 +57,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   changeIssueStatus: (client) =>
-    client.changeIssueStatus("DSP-1", { status: "in_progress", include_parent: true, actor }),
+    client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
   dryRunStatusChange: (client) =>
     client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),
@@ -74,8 +74,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
   sendRoute: (client) => client.sendRoute("POST", "/api/v1/issues/DSP-1/comments", "{}"),
-  inbox: (client) => client.inbox("me", AT),
-  myReplies: (client) => client.myReplies(),
+  myInbox: (client) => client.myInbox(AT),
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),
   listProjects: (client) => client.listProjects(),

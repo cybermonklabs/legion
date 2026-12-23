@@ -72,6 +72,9 @@ func (r *seedRun) report(ctx context.Context) error {
 		if err := r.reportExpertPressCounts(counts); err != nil {
 			return err
 		}
+		if err := r.reportInboxReader(ctx); err != nil {
+			return err
+		}
 	}
 
 	fmt.Fprintln(r.out, "\ndistributions")
@@ -136,9 +139,9 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	}{
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
-		{"asks", s.Asks},
-		{"comments", s.Comments},
-		{"messages", s.Messages},
+		{"asks", s.Asks + readerRows(s, inboxReaderAsks)},
+		{"comments", s.Comments + readerRows(s, inboxReaderComments)},
+		{"messages", s.Messages + readerRows(s, inboxReaderMessages)},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},
@@ -259,8 +262,9 @@ func (r *seedRun) distributionReadings() []reading {
 		{"versions per document", `select 'min=' || ` + orNone(`min(versions)`) + ` || ' max=' || ` + orNone(`max(versions)`) +
 			` || ' mean=' || ` + orNone(`round(avg(versions), 2)`) + `
 			from (select artifact_id, count(*) as versions from artifact_versions group by artifact_id) v`},
+		// The size is the latest version's text's (versions.Form.TextOf), counted in characters.
 		{"latest version size bands", `with latest as (
-			select distinct on (artifact_id) artifact_id, length(markdown) as bytes
+			select distinct on (artifact_id) artifact_id, length(` + r.form.TextOf("") + `) as bytes
 			from artifact_versions order by artifact_id, number desc
 		), banded as (
 			select case when bytes >= 100*1024 then '100-660 KB'
@@ -392,7 +396,8 @@ var wordRanks = []int{1, 5, 20, 100, 400, 1_500, 4_000, 7_000, 10_000, 13_000, 1
 // reportWords measures how many documents each candidate word is in, at their latest version,
 // and prints a rare word (fewer hits than api/search.go's per-arm limit, contracts.SearchKindDepth),
 // a medium one and a common one. The counts are measured rather than assumed: the English
-// stemmer, not the draw, decides what a tsvector finally holds.
+// stemmer, not the draw, decides what a tsvector finally holds. Each version's vector is read
+// through the accessor for the database's form (versions.Form.SearchOf).
 func (r *seedRun) reportWords(ctx context.Context) error {
 	words := make([]string, len(wordRanks))
 	for index, rank := range wordRanks {
@@ -400,7 +405,7 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 	}
 	rows, err := r.database.Pool.Query(ctx, `
 		with latest as (
-			select distinct on (artifact_id) artifact_id, search
+			select distinct on (artifact_id) artifact_id, `+r.form.SearchOf("")+` as search
 			from artifact_versions order by artifact_id, number desc
 		)
 		select w.word, (select count(*) from latest where latest.search @@ plainto_tsquery('english', w.word))

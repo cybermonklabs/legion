@@ -2,7 +2,8 @@
  *  `c-outside-path-reach`, which measures which of our listed addresses a machine reaches over the
  *  path we give a person from outside.
  *  Four files use them: `outside-path-reach-input.test.ts` (the inputs the script refuses, the
- *  origin's two answers and its classifier, none of which reaches a probe),
+ *  origin's two answers, its classifier and on which libcurl the probe of the origin asks for its
+ *  count of TCP connects, none of which reaches a network or waits out a round),
  *  `outside-path-reach.test.ts` (runs that probe), `outside-path-reach-blackhole.test.ts` (the
  *  two runs that need a network dropping TEST-NET-1) and `outside-path-reach-tmout.test.ts` (a
  *  list on a pipe under an inherited TMOUT). The tests of the sibling HTTPS check
@@ -66,16 +67,18 @@ const mkdir = hostTool("mkdir") ?? "mkdir";
 const hostEnv = hostTool("env") ?? "env";
 
 /** What every curl a run is given answers `curl -q --version` with: a version line the script
- *  takes, 7.40.0 being the oldest it takes. The script reads only its second word. A row that
- *  needs another version answers `--version` itself first, as the too-old rows do. The stand-in
- *  echoes it in single quotes, so it holds none. */
+ *  takes, 7.40.0 being the oldest it takes for the tool and for its libcurl. The script reads only
+ *  its second word, the tool's version, and its `libcurl/` token. A row that needs other versions
+ *  answers `--version` itself first, as the too-old rows do. The stand-in echoes it in single
+ *  quotes, so it holds none. */
 export const CURL_VERSION_LINE =
   "curl 7.40.0 (a stand-in for the curl of this host) libcurl/7.40.0";
 
-/** The timeout of a row that stops before the probes. It only stops a run that hangs: each such row
- *  is decided by the verdicts and exit codes its runs print, and its work is counted (one runner
- *  per row, 16 for the byte row; 56 `Bun.spawn` calls in one run of the input file, 55 where zsh
- *  is absent, each row's fake Dispatch host included).
+/** The timeout of a row that stops before the probes, or whose curl and sleep are stand-ins that
+ *  answer at once. It only stops a run that hangs: each such row is decided by the verdicts and
+ *  exit codes its runs print, and its work is counted (one runner per row, 16 for the byte row; 58
+ *  `Bun.spawn` calls in one run of the input file, 57 where zsh is absent, each row's fake Dispatch
+ *  host included).
  *  A hang guard is at least twice the longest correct run, read on the machines that run it. The
  *  slowest such row measured, the byte row (then 64 runners of 12 runs of the script), took 54.5 s
  *  on two CPUs shared with eight busy loops and five other runs of the file (378 row results, none
@@ -86,15 +89,15 @@ export const CURL_VERSION_LINE =
  *  1.4 to 1.5 s. */
 const rowTimeout = 109_000;
 
-/** One row that stops before the probes: `test.skipIf(skip)` with `rowTimeout`. */
+/** One row of `rowTimeout`'s kind: `test.skipIf(skip)` with `rowTimeout`. */
 export function row(skip: boolean) {
   return (name: string, body: () => Promise<void>) => test.skipIf(skip)(name, body, rowTimeout);
 }
 
 /** The timeout of a row that reaches the probes. It only stops a run that hangs: no row reads how
  *  long a run took. A run takes about 29 s (five rounds 6 s apart, the last up to curl's 5 s), and
- *  the script's own timers, at their defaults, allow it 49 s (two reads of the origin of up to 10 s
- *  each, four sleeps of 6 s and a last probe of 5 s). A hang guard is at least twice the longest
+ *  the script's own timers, at their defaults, allow it 54 s (two reads of the origin of up to 10 s
+ *  each, four sleeps of 6 s, a last probe up to 10 s). A hang guard is at least twice the longest
  *  correct run, read on the machines that run it. In CI's dispatch-ui job on 2026-11-17, the one
  *  run of these rows took 29.7 s for the holding-targets row and at most 33.1 s for any such row (a
  *  TMOUT=3 row), so twice that is 66.2 s, past the package's 60 s; 14 runs of the rows they
@@ -110,13 +113,23 @@ export function probingRow(skip: boolean) {
     test.skipIf(skip)(name, body, probingRowTimeout);
 }
 
-/** The bound every run here gives each of the script's two reads of its origin, to connect and in
- *  all (`OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` and `OUTSIDE_PATH_ORIGIN_READ_SECONDS`): twice the
- *  longest row's timeout. The fake Dispatch answers from a process of its own, which a loaded host
- *  can keep off the CPU past the script's own 3 s and 10 s; under this bound such a read is late,
- *  and only the row's own timeout ends a run whose fake never answers. A row that reads the
- *  script's own defaults sets both empty. */
+/** The bound every run here gives each of the script's reads of its origin, its probe in each
+ *  round included, to connect and in all (`OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` and
+ *  `OUTSIDE_PATH_ORIGIN_READ_SECONDS`): twice the longest row's timeout. The fake Dispatch answers
+ *  from a process of its own, which a loaded host can keep off the CPU past the script's own 3 s
+ *  and 10 s; under this bound such a read is late, and only the row's own timeout ends a run whose
+ *  fake never answers. A row that reads the script's own defaults sets both empty. */
 const originSeconds = String((2 * probingRowTimeout) / 1000);
+
+/** A bash `case` pattern for the script's probe of `origin` (as `OUTSIDE_ORIGIN` names it, with no
+ *  trailing slash), a read of `/healthz` whose `-w` asks for the lookup and connect times and,
+ *  where the run's libcurl is 7.70 or later, the count of TCP connects after them; and for neither
+ *  of its two reads, whose `-w` asks for the status alone. An arm that answers the read of
+ *  `/healthz` by its URL alone, as `*http://<host:port>/healthz` does, matches the probe too: only
+ *  an order that puts this pattern's arm first keeps the probe out of it. */
+export function originProbe(origin: string): string {
+  return `*'%{time_connect}'*' ${origin}/healthz'`;
+}
 
 /** A bash loop that waits until `file` exists, with no limit but this test process's life: once
  *  this process has gone it ends the waiting shell with status 70, so no waiter outlives this test
@@ -424,8 +437,8 @@ export function reachFixtures() {
   /** The environment every run of the script starts with, whether `drive` or `driveEach` starts
    *  it: HOME `home`, PATH the host's with the curl stand-in first unless `path` names another,
    *  TMPDIR this process's, the flag that lets the script take the harness's http origin, and
-   *  `originSeconds` for the two reads of the origin. A change to how a run is started goes here,
-   *  so the two helpers cannot drift apart. */
+   *  `originSeconds` for the reads of the origin. A change to how a run is started goes here, so
+   *  the two helpers cannot drift apart. */
   function runEnvironment(home: string, path: string | undefined): Record<string, string> {
     writeCurlStandIn();
     return {
@@ -627,16 +640,25 @@ export function reachFixtures() {
     return path;
   }
 
+  /** Puts a `sleep` in the PATH directory `path` that runs `body` (bash), in place of the symlink
+   *  to the host's sleep that `pathOf` put there, which a write would follow. */
+  function standInSleep(path: string, body: string): void {
+    const sleep = join(path, "sleep");
+    unlinkSync(sleep);
+    writeFileSync(sleep, `#!${bash}\n${body}\n`, { mode: 0o755 });
+  }
+
   /** A PATH directory, and the log it writes, for a run whose rounds a row tells apart. `paced`
-   *  names targets, each by the `host:port` its probe's URL ends with. Its `curl` takes each probe
-   *  of a paced target as that target's next round: it sets `$target` to the target's name and
-   *  `$round` to the round, counted from 1, claims the directory `$rounds/<target>-<round>`, and
-   *  logs `probe <target> <round>`. Then it runs `answers` (bash, which may answer and exit) and
-   *  hands the call to the host's curl, as `pathWithCurl`'s does. Its `sleep` waits until each
-   *  paced target's probe of the round before it is logged, then runs the host's sleep and logs
-   *  `slept` and its arguments. The script starts a round only once the sleep before it has
-   *  returned, so a paced target's n-th probe is its probe of round n, and the log reads in the
-   *  order the run went, however late this host runs any of the processes. */
+   *  names hosts, each by its `host:port`: a target's probe is `telnet://host:port`, and the
+   *  origin's is a read of `http://host:port/healthz` (`originProbe`). Its `curl` takes each probe
+   *  of a paced host as that host's next round: it sets `$target` to the host's name and `$round`
+   *  to the round, counted from 1, claims the directory `$rounds/<target>-<round>`, and logs
+   *  `probe <target> <round>`. Then it runs `answers` (bash, which may answer and exit) and hands
+   *  the call to the host's curl, as `pathWithCurl`'s does. Its `sleep` waits until each paced
+   *  host's probe of the round before it is logged, then runs the host's sleep and logs `slept`
+   *  and its arguments. The script starts a round only once the sleep before it has returned, so a
+   *  paced host's n-th probe is its probe of round n, and the log reads in the order the run went,
+   *  however late this host runs any of the processes. */
   function pathRounds(
     paced: Record<string, string>,
     answers: string
@@ -653,7 +675,9 @@ export function reachFixtures() {
       [
         `rounds=${shellQuote(rounds)} log=${shellQuote(log)} target= round=`,
         'case "$*" in',
-        ...Object.entries(paced).map(([name, at]) => `  *telnet://${at}) target=${name} ;;`),
+        ...Object.entries(paced).map(
+          ([name, at]) => `  *telnet://${at} | ${originProbe(`http://${at}`)}) target=${name} ;;`
+        ),
         "esac",
         'if [ -n "$target" ]; then',
         `  ${claim("$target")}`,
@@ -663,12 +687,9 @@ export function reachFixtures() {
         answers,
       ].join("\n")
     );
-    const sleep = join(path, "sleep");
-    unlinkSync(sleep); // the host's sleep by a symlink, which a write would follow
-    writeFileSync(
-      sleep,
+    standInSleep(
+      path,
       [
-        `#!${bash}`,
         `rounds=${shellQuote(rounds)} log=${shellQuote(log)}`,
         claim("sleep"),
         `for target in ${Object.keys(paced).join(" ")}; do`,
@@ -678,9 +699,7 @@ export function reachFixtures() {
         "status=$?",
         'echo "slept $*" >>"$log"',
         'exit "$status"',
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
+      ].join("\n")
     );
     return { path, log };
   }
@@ -698,6 +717,7 @@ export function reachFixtures() {
     list,
     pathOf,
     pathWithCurl,
+    standInSleep,
     pathRounds,
     v6Only,
   };

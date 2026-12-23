@@ -118,39 +118,6 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-// worksCurrentRun answers the supervisor's question of whether c still works its issue's current
-// run (supervisor.worksCurrentRun), which decides whether c's background work holds another claim's
-// adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
-// transaction. An architect does: it owns its issue in every phase, and its background work, a
-// subagent among it, may write in the issue's copy. Any other role does while it works an open
-// step of the issue's run (openStepRun, the rule a released worker's backstop reads too), except
-// its retro: a worker in its retro, beside the merge or after it, has handed off its work on the
-// copy, and the retro's task names no phase and adopts no copy (workflow's handRetroTask). Its open
-// retro run would otherwise keep its jobs holding the merger's task for as long as the retro
-// stands, up to its bound; its turns still hold through claimInTurn. The backstop keeps reading
-// the retro as owed work (getsBackstop), so this exception is made here and not in openStepRun. A
-// claim on an issue the daemon does not record does, as stepStands holds such a claim's task: the
-// workflow never made it.
-func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Role == claim.RoleArchitect {
-		return true, nil
-	}
-	works := true
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		var at phase.Phase
-		_, at, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
-		works = works && at != phase.Retro
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
-	}
-	return works, nil
-}
-
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
 // task still stands at that join. It never admits a queued task: those must not repeat the report.
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -243,15 +210,12 @@ func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, iss
 	return entry != 0 && now == entry && merger.Entry.Given != "" && merger.Ref.Generation() == issue.Generation, nil
 }
 
-// lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
-// read-only transaction: a look's task holds only while the check is open, it is the check look
-// names, look is its current look and is open, the issue is out of the workflow, and lookID is
-// non-empty and matches the check's current look id (record.ReadLookHolds, record.LookHolds).
-func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
+// lookHolds fences a saved delivery on the claim's reporting role as well as the current look.
+func (w *workflowRuntime) lookHolds(ctx context.Context, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, look, lookID)
+		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, role, look, lookID)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read %s for the production check look of its task: %w", key, err)

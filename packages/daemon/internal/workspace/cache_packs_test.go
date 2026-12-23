@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // testPacksBucket is the bucket the stand-in cache keeps its packs in: the placeholder bucket the
@@ -300,7 +301,12 @@ func (c *packsCache) elsewhere(t *testing.T, serve func(w http.ResponseWriter, r
 		w.WriteHeader(http.StatusOK)
 		serve(w, r, body)
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		// Close waits for every handler in flight, and a stalled one returns only once its
+		// connection ends: sever them first, and bound the wait for the rest.
+		server.CloseClientConnections()
+		testwait.Returns(t, "the bucket double's handlers to return", server.Close)
+	})
 	return server.Listener.Addr().String()
 }
 
@@ -335,9 +341,9 @@ func moved(t *testing.T, address, host string) string {
 // history does not verify, keeps the failure and its classification it has without the bucket, and
 // the report still says why /tar was asked. The .git is a work tree's, as the provision's `git
 // init` makes it, and either source leaves it with the cache's main and a whole history.
+//
+//nolint:paralleltest // the stalled-download row replaces downloadWindow, which every bucket read uses. It runs alone before the other rows start together.
 func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
-	// Not parallel: the stalled-download row replaces downloadWindow, which every bucket read uses.
-	// It runs alone before the other rows start together.
 	notFound := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
 	unavailable := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(CacheRepositoryHeader, "acme/widgets")

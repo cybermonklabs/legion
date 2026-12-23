@@ -10,7 +10,145 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+func init() { addTourSteps("asks", asksTourSteps) }
+
+func asksTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	askMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}}
+	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
+	onAsk := func(query url.Values, body any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, Query: query, Body: body, As: alice}
+		}
+	}
+	follower := func(session func(*testing.T, *routeTour) string) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t)), "session_id": session(t, tour)}, As: alice}
+		}
+	}
+	state := func(name string, body map[string]any) tourStep {
+		return tourStep{
+			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: name, Status: http.StatusOK,
+			Setup: onAsk(nil, body), Missing: askMissing,
+		}
+	}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/asks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "waiting on me, with the thread and the mark", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return tourRequest{Query: url.Values{
+					"waiting_on": {"me"}, "include": {"thread,mark"}, "state": {"all"},
+					"project": {project}, "sort": {"-created_at"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks", Name: "a source's question map", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"source": {"artifact:" + tour.issue(t).Document}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks/{id}", Status: http.StatusOK,
+			Setup: onAsk(nil, nil), Missing: askMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks/{id}", Name: "with the thread and the mark", Status: http.StatusOK,
+			Setup: onAsk(url.Values{"include": {"thread,mark"}}, nil), Missing: askMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: "a reword", Status: http.StatusOK,
+			Setup: onAsk(nil, map[string]any{"question": "Which way does the tour go now?", "urgency": "high"}), Missing: askMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: "a hand-on", Status: http.StatusOK,
+			Setup: onAsk(nil, map[string]any{"asked_of": "alice"}), Missing: askMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,
+			// The asking session follows its own ask, so there is a follower to remove.
+			Setup:   follower(func(*testing.T, *routeTour) string { return tourSession }),
+			Missing: askMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusOK,
+			Setup:   follower(func(*testing.T, *routeTour) string { return "session-tour-follower-" + uuid.NewString()[:8] }),
+			Missing: askMissing,
+		},
+		state("answered", map[string]any{"state": "answered", "text": "Yes.", "expected_edited_at": nil}),
+		state("resolved", map[string]any{"state": "resolved", "reason": "Settled on the issue."}),
+		state("retracted", map[string]any{"state": "retracted", "reason": "Asked in the wrong place."}),
+		state("declined", map[string]any{"state": "declined", "reason": "Decide it yourself."}),
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/asks", Name: "the open ones, with the thread and the mark", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key}, Query: url.Values{"state": {"open"}, "include": {"thread,mark"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/asks", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.issue(t).Key},
+					Body: map[string]any{"question": "Does the tour open asks?", "options": []map[string]any{{"label": "Yes"}, {"label": "No"}}},
+					As:   alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return tourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/asks/by-session", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.ask(t, tour.issue(t))
+				return tourRequest{As: alice}
+			},
+		},
+	}
+}
 
 // questionRow is a question of the map, as both versions name one: its block, its ask and that
 // ask's address.

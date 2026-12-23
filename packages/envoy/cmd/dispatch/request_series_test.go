@@ -46,8 +46,9 @@ func baseOf(s *http.Server) context.Context {
 // request for each request. The answer carries the Content-Type of an API answer, a reply, or of
 // an event stream, timed at its first byte: the observer reads it to decide which. The control
 // measures that wrapper on the server with no observer and sees the comparison count what it adds.
+//
+//nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun counts every allocation of the process.
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{"ok":true}`)
@@ -154,7 +155,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		if observed {
 			observer = accesslog.NewObserver(registry, mountedMethods())
 		}
-		handler := dispatchHandler(router, registry, database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
 		server.Config = newHTTPServer(handler, time.Now, observer)
 		server.Start()
@@ -240,4 +241,28 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 			t.Fatalf("the registry of a server with no observer holds the request series:\n%s", text)
 		}
 	})
+}
+
+// A step-on process times its requests into the request series as a step-off one does. Its server
+// listens before the database, on an observer with no method yet, and serve mounts the router's
+// methods on it before the readiness gate opens, so a request to a route of the API table, once
+// /readyz is ready, is in the series under its own method and not under accesslog.OtherMethod.
+func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	const route = "/api/v1/whoami"
+	p.call(t, http.MethodGet, route, "", http.StatusOK)
+	want := accesslog.RequestDurationMetric + `_count{method="GET",route="` + route + `",code="2xx"} 1`
+	// A request is observed as its handler returns, which can come after its client read the
+	// answer: the scrape is read until it holds it.
+	testwait.Until(t, "the scrape to hold the GET of "+route, func() (string, bool) {
+		text := string(p.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
+		return text, strings.Contains(text, want+"\n")
+	})
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
 }

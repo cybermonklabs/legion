@@ -212,11 +212,11 @@ var (
 
 // routeDecl is one route as the file that declares it states it. A route is one operation file in
 // its module's operation package and one binding in its module's handler package; its policy
-// comes from the operation or the module's defaults, and its entries go in the module's own test
-// files. A route still in this package keeps its route file here until its module moves: a file of
-// its own, route_<path>+<method>.go, named by the rule that the code-rule analyzer routefiles
-// holds, and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1
-// or `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in a row file
+// comes from the operation or the module's defaults. A route still in this package keeps its route
+// file here until its module moves: a file of its own, route_<path>+<method>.go, named by the rule
+// that the code-rule analyzer routefiles holds, and that file holds one declaration,
+// `var _ = declareRoute(routeDecl{...})` for /api/v1 or
+// `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in a row file
 // that states OfINFRA979: true), whose fields are every fact Dispatch knows of the route: two
 // changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main
@@ -227,9 +227,14 @@ var (
 // row file route_api_v2_<path>+<method>.go holding one declareRow, never a routeDecl file (but a
 // test hook, which is one) and never a mux.HandleFunc line (routes()).
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass): register refuses a table holding a route that states none
+	// (sightClassRefusals), so a route added later reaches no caller until someone has read its
+	// handler and classed it.
+	Sight       sightClass
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
@@ -418,8 +423,8 @@ type routeDecl struct {
 	// is in the answer. The creates are not among them: each commits a recovery point (Replay).
 	Reread keyedReread
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key never
-	// keeps (keyedWrites): request_keys would hold the plaintext for a day where the route's own
-	// table holds only its hash.
+	// keeps (keyedWrites): request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+	// where the route's own table holds only its hash.
 	AnswerHoldsSecret bool
 
 	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).

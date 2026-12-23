@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -101,12 +102,14 @@ type ghCallRecord struct {
 
 	// sent is what written lines carried, and unwritten how many lines the log did not take since
 	// the last it took. The reporter and end write them, one after the other.
-	sent      ghRequests
-	unwritten int
-	sink      *os.File
-	sinkRead  bool
-	stop      chan struct{}
-	stopped   chan struct{}
+	sent           ghRequests
+	unwritten      int
+	quotaUnwritten atomic.Uint64
+	sink           *os.File
+	sinkRoot       string
+	sinkOnce       sync.Once
+	stop           chan struct{}
+	stopped        chan struct{}
 }
 
 // ghCallLine is the line, one JSON object. Each count is what the call made since its previous
@@ -483,6 +486,7 @@ func (c *ghCallRecord) end(status int) {
 		close(c.stop)
 		<-c.stopped
 	}
+	c.reportQuotaGap()
 	switch c.kind {
 	case ghKindRun:
 		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
@@ -548,7 +552,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 	}
 	if err == nil && len(data) < ghLineMax && c.writeLine(append(data, '\n')) {
 		c.sent, c.sentGuardREST, c.sentGuardGraphQL, c.unwritten = gh, guardREST, guardGraphQL, 0
-	} else if c.sink != nil {
+	} else if c.logSink() != nil {
 		c.unwritten++
 	}
 }
@@ -579,20 +583,22 @@ func ghLineValue(value string) string {
 	return value
 }
 
+func (c *ghCallRecord) logSink() *os.File {
+	c.sinkOnce.Do(func() { c.sink, c.sinkRoot = ghContainerLog(c.env) })
+	return c.sink
+}
+
 // writeLine writes data, one line, on the container's log (ghContainerLog), and says whether it
 // was written. A call with no such log writes nothing.
 func (c *ghCallRecord) writeLine(data []byte) bool {
-	if !c.sinkRead {
-		c.sinkRead = true
-		c.sink = ghContainerLog(c.env)
-	}
-	if c.sink == nil {
+	sink := c.logSink()
+	if sink == nil {
 		return false
 	}
-	if err := c.sink.SetWriteDeadline(time.Now().Add(ghLogWriteBound)); err != nil {
+	if err := sink.SetWriteDeadline(time.Now().Add(ghLogWriteBound)); err != nil {
 		return false
 	}
-	_, err := c.sink.Write(data)
+	_, err := sink.Write(data)
 	return err == nil
 }
 
@@ -703,28 +709,47 @@ func ghRoleShim(env map[string]string, _ int) bool {
 // terminal, which is no pipe. The shim runs in the role's own user namespace as the role's user
 // (internal/launcher's roleinit_linux.go), so this process may open /proc/<pid>/fd/2; it opens it
 // without blocking, so a write the log does not take within ghLogWriteBound is given up.
-func ghContainerLog(env map[string]string) *os.File {
+func ghContainerLog(env map[string]string) (log *os.File, bundleRoot string) {
 	pid := os.Getppid()
 	for range ghShimSearch {
 		if pid <= 1 {
-			return nil
+			return nil, ""
 		}
 		proc := "/proc/" + strconv.Itoa(pid)
 		argv, err := os.ReadFile(proc + "/cmdline")
 		if err != nil {
-			return nil
+			return nil, ""
 		}
 		if args := strings.Split(string(argv), "\x00"); len(args) > 1 && args[1] == "worker-shim" {
 			if !ghIsShim(env, pid) {
-				return nil
+				return nil, ""
 			}
-			return ghOpenPipe(proc + "/fd/2")
+			log := ghOpenPipe(proc + "/fd/2")
+			if log == nil {
+				return nil, ""
+			}
+			return log, ghShimBundleRoot(proc)
 		}
 		if pid = ghParentOf(proc); pid < 0 {
-			return nil
+			return nil, ""
 		}
 	}
-	return nil
+	return nil, ""
+}
+
+// The shim gets the runtime's bundle root at launch, before the caller can select its own gh
+// environment. A receipt may still be written without it, but carries no installation.
+func ghShimBundleRoot(proc string) string {
+	environ, err := os.ReadFile(proc + "/environ")
+	if err != nil {
+		return ""
+	}
+	for pair := range bytes.SplitSeq(environ, []byte{0}) {
+		if root, ok := bytes.CutPrefix(pair, []byte("LEGION_GH_OWNERS_DIR=")); ok {
+			return string(root)
+		}
+	}
+	return ""
 }
 
 // ghParentOf is the parent pid /proc/<pid>/stat names, after the command's name in parentheses,

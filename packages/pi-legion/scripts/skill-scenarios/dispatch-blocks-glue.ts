@@ -308,10 +308,11 @@ export function uploadPreconditionGlue(declares: ParserDeclarations): UploadPrec
 /** The version-blocks glue, the program's read of a version's text as GET
  *  /api/v1/artifacts/{id}/versions/{number}?blocks=true reads it (SkillScenariosVersionBlocks,
  *  which dispatch-blocks.go's `version-blocks` calls), by how a commit's docs package declares
- *  VersionBlocks, the function that route calls for blocks=true: for a package that declares it as
- *  `declared`'s signature reads, its source holds that call alone; for one that declares none,
- *  whose route reads no `blocks` and answers the version as it answers it without one, its source
- *  reads nothing and says so. */
+ *  VersionBlocks, the function that route calls for blocks=true: for a package that declares it
+ *  over a version's markdown (`declared`) or over a version as the versions accessor reads it
+ *  (`stored`), its source holds that call alone; for one that declares none, whose route reads no
+ *  `blocks` and answers the version as it answers it without one, its source reads nothing and
+ *  says so. */
 export const VERSION_BLOCKS_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
@@ -322,6 +323,13 @@ export const VERSION_BLOCKS_GLUE = {
       declares: {
         VersionBlocks:
           /^func VersionBlocks\(\w+ string\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
+    stored: {
+      source: "dispatch-blocks-docs-with-stored-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-version-blocks.go", declares: {} },
@@ -1082,9 +1090,9 @@ const FILE_PRECONDITION_REFUSAL =
 /** What the api package of `module`, a checkout's envoy module, declares, read from its Go files
  *  and never from a test's: Dispatch's refusal of a file under a role document's name
  *  (`fileUnderRoleNameRefusal`), which chooses the role-name glue's form (ROLE_NAME_GLUE_SOURCES),
- *  its check of who writes an issue's spec (`refuseSpecWriter`), its conversion of a file or
- *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION), and its refusal of a
- *  file or image upload naming a precondition (FILE_PRECONDITION_REFUSAL). The model package's
+ *  its conversion of a file or an image at a role's slug into that role's document
+ *  (ROLE_FILE_CONVERSION), and its refusal of a file or image upload naming a precondition
+ *  (FILE_PRECONDITION_REFUSAL). The model package's
  *  Version fields decide whether file versions carry tokens, and ArtifactApproval's CarriesVersion
  *  field whether approval answers name carry versions; artifactUploadInput's precondition field
  *  decides whether uploads read a precondition. */
@@ -1112,7 +1120,6 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
   );
   return {
     fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
-    specWriter: declaresFunction(api, "refuseSpecWriter"),
     roleFileConversion: sql.some((source) => ROLE_FILE_CONVERSION.test(source)),
     filePreconditionRefusal: api.some((file) =>
       spansOf(FILE_PRECONDITION_REFUSAL, file).some(({ text }) =>

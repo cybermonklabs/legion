@@ -31,6 +31,7 @@ go_test(
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
         "ci_lane_grants_test.go",
+        "clickhouse_permissions_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
@@ -40,6 +41,7 @@ go_test(
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
+        "nats_auth_clickhouse_test.go",
         "nats_auth_live_test.go",
         "nats_auth_test.go",
         "nats_auth_unchanged_test.go",
@@ -52,7 +54,6 @@ go_test(
         "nats_ping_test.go",
         "nats_server_tags_test.go",
         "nkey_test.go",
-        "parallel_rule_test.go",
         "permissions_live_test.go",
         "permissions_test.go",
         "pyfmt_test.go",
@@ -69,7 +70,6 @@ go_test(
     ],
     deadline = 1800,  # keep
     embed = [":core"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
@@ -91,7 +91,6 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",

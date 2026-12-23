@@ -14,7 +14,7 @@ package main
 //
 // It serves https with a certificate it generates, because Dispatch refuses an endpoint that is
 // not an absolute https URL with a host and no query or fragment
-// (cmd/dispatch/embedder.go:resolveAzureEmbedder). The certificate is its own root, written as
+// (cmd/dispatch/embedder.go:collectAzureEmbedder). The certificate is its own root, written as
 // PEM where -cert-out names, so whoever starts Dispatch points SSL_CERT_FILE at that file and
 // Dispatch trusts the stub with no other change.
 //
@@ -302,11 +302,10 @@ type stubEmbedOptions struct {
 	lg            *log.Logger
 }
 
-// stubEmbed is a stub that is listening: the server, its listener, and the certificate it wrote.
+// stubEmbed is a stub that is listening: the server and its listener.
 type stubEmbed struct {
-	server  *http.Server
-	ln      net.Listener
-	certPEM []byte
+	server *http.Server
+	ln     net.Listener
 }
 
 // newStubEmbed takes the port and writes the certificate, so a port already in use or a
@@ -343,7 +342,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return &stubEmbed{server: server, ln: ln, certPEM: certPEM}, nil
+	return &stubEmbed{server: server, ln: ln}, nil
 }
 
 // addr is the address the stub listens on, with the port the kernel gave a :0 listen.

@@ -109,7 +109,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // fakeClaudeCopy is the path of this test binary, which a test runs as the fake Claude Code with
@@ -154,7 +154,7 @@ func TestAProcessStartedAsTheFakeClaudeStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
-	cmd := exec.Command(fakeClaudeCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeClaudeCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record)
 	out, err := cmd.CombinedOutput()
 	recorded, readErr := os.ReadFile(record)
@@ -1879,7 +1879,7 @@ const deadlineMargin = 30 * time.Second
 
 // waitBound is the bound of a wait for something the bridge or the fake Claude Code does:
 // testwait.Remaining. Each of these waits is for a fact, so a step a loaded machine makes slow is
-// waited for, and a fact that never comes fails its row by name before go test's alarm.
+// waited for, and a fact that never comes fails its row by name within the span.
 func waitBound(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
 }

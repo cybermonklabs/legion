@@ -13,12 +13,14 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -99,6 +101,164 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	}
 	if strings.Contains(seen.line, `"root_pid"`) || strings.Contains(seen.line, `"attach"`) {
 		t.Fatalf("register --exec sent %s; want neither root_pid nor attach", strings.TrimSpace(seen.line))
+	}
+}
+
+// registerExecRequester runs `register --exec` against the helper socket sock, with an inherited
+// OMP_SERVICE_REQUESTER, and answers the value its command started with and the command's own
+// `<pid>:<start ticks>` (sh's comm holds no space, so field 22 of its stat is its start ticks).
+// It must run in a subprocess: --exec replaces the process image.
+func registerExecRequester(t *testing.T, sock string) (value, self string) {
+	t.Helper()
+	script := `echo "$$:$(cut -d' ' -f22 /proc/$$/stat)"; tr '\0' '\n' </proc/$$/environ | grep '^OMP_SERVICE_REQUESTER='`
+	cmd := exec.Command(buildAgentSecrets(t), "register", "--exec", "--", "sh", "-c", script)
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("register --exec: %v (stdout %q)", err, out)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("the command printed %q; want its pid and start ticks, then one OMP_SERVICE_REQUESTER", out)
+	}
+	return strings.TrimPrefix(lines[1], "OMP_SERVICE_REQUESTER="), lines[0]
+}
+
+// bootID is this boot's id, as the helper reads it.
+func bootID(t *testing.T) string {
+	t.Helper()
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(boot))
+}
+
+// TestRegisterExecNamesTheReplacedProcessAsServiceRequester: --exec starts its command with
+// OMP_SERVICE_REQUESTER naming the very process the command runs as, the way the helper reads it
+// (`<boot id>:<pid>:<start ticks>`), since the exec keeps the pid and the start ticks, where the
+// helper names no other process as the session's root, and where the helper does not answer. omp
+// passes the value to the services its service broker runs for it, and the helper signs them by
+// it. A value the environment held already names another process, and the command gets the new
+// one in its place, not beside it.
+func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
+	t.Parallel()
+	answering, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolling", RuntimeID: "session-exec"})
+	unreachable := filepath.Join(shortTempDir(t), "none.sock")
+	for name, sock := range map[string]string{"a helper naming no other root": answering, "no helper": unreachable} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			value, self := registerExecRequester(t, sock)
+			if want := bootID(t) + ":" + self; value != want {
+				t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
+			}
+		})
+	}
+}
+
+// TestRegisterExecJoiningASessionNamesItsRoot: a register --exec the helper answers with another
+// process as the session's root (it joined the session it runs inside, the helper's Root by
+// ancestry, as an omp run through the wrapper as another omp's service does) starts its command
+// with OMP_SERVICE_REQUESTER naming that root: here this test's process, the command's parent. The
+// helper follows a requester under omp's service broker to the value it was started with, and the
+// command's own process would name only itself. A root the reply names that is no ancestor of the
+// command, as a process that took an exited root's pid is not, is not named: the command names
+// itself.
+func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
+	t.Parallel()
+	// The test binary's comm holds no space, so field 22 of its stat is its start ticks.
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolled", RuntimeID: "session-a", RootPID: os.Getpid()})
+	value, _ := registerExecRequester(t, sock)
+	if want := fmt.Sprintf("%s:%d:%s", bootID(t), os.Getpid(), strings.Fields(string(stat))[21]); value != want {
+		t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming the session's root", value, want)
+	}
+
+	// The binary is built before the stranger starts, so a slow build cannot outlast it.
+	buildAgentSecrets(t)
+	stranger := exec.Command("sleep", "30")
+	if err := stranger.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stranger.Process.Kill(); _ = stranger.Wait() })
+	sock, _ = fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolled", RuntimeID: "session-a", RootPID: stranger.Process.Pid})
+	value, self := registerExecRequester(t, sock)
+	if want := bootID(t) + ":" + self; value != want {
+		t.Fatalf("with a root that is no ancestor, the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
+	}
+}
+
+// TestWithRequesterSetsAnEmptyValueWhereThisProcessCannotBeNamed: where `register --exec` cannot
+// name its own process, its command still starts with OMP_SERVICE_REQUESTER, empty, which the
+// helper refuses, in place of every value the environment held: a variable a service's environment
+// lacks takes the service broker's own value. The other variables stay, and the error is returned
+// for register's warning.
+func TestWithRequesterSetsAnEmptyValueWhereThisProcessCannotBeNamed(t *testing.T) {
+	t.Parallel()
+	unread := errors.New("/proc/sys/kernel/random/boot_id cannot be read")
+	inherited := []string{"HOME=/home/ada", "OMP_SERVICE_REQUESTER=another-boot:1:1", "PATH=/bin", "OMP_SERVICE_REQUESTER=another-boot:2:2"}
+	env, err := withRequester(slices.Clone(inherited), func() (string, error) { return "", unread })
+	if !errors.Is(err, unread) {
+		t.Fatalf("withRequester's error is %v; want the naming's, %v", err, unread)
+	}
+	if want := []string{"HOME=/home/ada", "PATH=/bin", "OMP_SERVICE_REQUESTER="}; !slices.Equal(env, want) {
+		t.Fatalf("withRequester of %q, naming nothing, is %q; want %q", inherited, env, want)
+	}
+	env, err = withRequester(slices.Clone(inherited), func() (string, error) { return "boot:3:3", nil })
+	if want := []string{"HOME=/home/ada", "PATH=/bin", "OMP_SERVICE_REQUESTER=boot:3:3"}; err != nil || !slices.Equal(env, want) {
+		t.Fatalf("withRequester of %q, naming boot:3:3, is %q, %v; want %q", inherited, env, err, want)
+	}
+}
+
+// TestWithServiceRequesterNamesThisProcessAsANewRoot: where the helper answers this process as the
+// session's root, a new one, or answers no root (it did not answer), the value names this process,
+// read apart from helper.Requester: field 22 of its stat (the test binary's comm holds no space).
+func TestWithServiceRequesterNamesThisProcessAsANewRoot(t *testing.T) {
+	t.Parallel()
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("OMP_SERVICE_REQUESTER=%s:%d:%s", bootID(t), os.Getpid(), strings.Fields(string(stat))[21])
+	for _, root := range []int{os.Getpid(), 0} {
+		env, err := withServiceRequester([]string{"OMP_SERVICE_REQUESTER=another-boot:1:1"}, root)
+		if err != nil || !slices.Equal(env, []string{want}) {
+			t.Fatalf("withServiceRequester with root %d = %q, %v; want %q", root, env, err, want)
+		}
+	}
+}
+
+// TestWalkAncestorsMatchesInitAndStopsPastIt: the walk register checks a session's root against
+// matches pid 1, the root of a container whose `register --exec` omp is its init, as the helper's
+// own walk does, so a register joined to that session names it; the walk ends after pid 1, and a
+// process whose parent is 0 (one that entered the pid namespace from outside) has no init above it.
+func TestWalkAncestorsMatchesInitAndStopsPastIt(t *testing.T) {
+	t.Parallel()
+	// 30 -> 20 (omp) -> 1 (omp, the namespace's init); 40 -> 0.
+	parents := map[int]int{30: 20, 20: 1, 1: 0, 40: 0}
+	read := func(pid int) (string, int, error) {
+		parent, ok := parents[pid]
+		if !ok {
+			return "", 0, fmt.Errorf("pid %d is in no fake process", pid)
+		}
+		return "omp", parent, nil
+	}
+	for _, tc := range []struct {
+		from, root int
+		found      bool
+	}{
+		{30, 1, true},
+		{30, 20, true},
+		{40, 1, false},
+		{30, 7, false},
+	} {
+		got, found, err := walkAncestorsFrom(tc.from, read, func(pid int, _ string) bool { return pid == tc.root })
+		if err != nil || found != tc.found || (found && got != tc.root) {
+			t.Fatalf("the walk from %d for %d = %d, %v, %v; want found %v", tc.from, tc.root, got, found, err, tc.found)
+		}
 	}
 }
 

@@ -5,8 +5,11 @@ title: CI reconcile
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
-Past that, a run whose end the listener missed holds the head for ever, a head no webhook reached has no record and never settles, and a fork's head has no record at all, since its webhooks name no pull request.
-A commit status reaches no record through a webhook at all: GitHub's `status` event carries a commit and no pull request, and the listener drops it.
+Past that, a run whose end the listener missed holds the head for ever, and a head no webhook or read reached has no record and never settles.
+A check run or completed check suite that names no pull request can update records the listener already holds for its commit, including those for a fork or merged head.
+It cannot create or restore a record after expiry.
+A late run can settle a merged head again, and Dispatch keeps the new result when it reads that settlement.
+The listener does not write GitHub's `status` events to its CI record, even when it publishes a CI copy.
 Dispatch reads one head from GitHub where an event or the listener says that head may be behind; no pass lists a repository's open pull requests.
 Two losses past the redelivery window are therefore not repaired.
 A run GitHub never delivered whole, on a head other webhooks recorded, is absent from the record, and the head settles without it; with `ENVOY_CI_VERIFY=on` the verify read before the settlement brings it only where GitHub created it before that read.
@@ -60,20 +63,46 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   No test holds that this window is closed; only a stream field that every listener writes would close it.
   The pass logs each successful clear at INFO, `ci reconcile reactivated a stopped head`, with `repository`, `pr`, `sha`, `generation`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state` and `pull_head_sha`.
 
+- **A head stamped from its read.**
+  Beside a listener that marks records, a whole GitHub read can stamp the head even if its record has no webhook mark.
+  The read must have no pending commit status or verify stop.
+  After the writes, the record on the bucket leader must wait on no end and hold no verify stop.
+  Every returned run and suite must name this pull request in its base repository, or the whole read must be empty.
+  If a run or suite lists no pull request, the listener uses the corresponding suite's `refs/pull/<number>/head` ref instead.
+  A list naming only other pull requests does not qualify.
+  A head with no record gets a deadline of the bucket's maximum age, or seven days for a bucket with no maximum age.
+  The pass marks affected issues before it stores this deadline.
+  The `ci reconcile stamped a head from its read` log names the deadline and `answer` (`names_pull_request` or `empty`).
+  A restart keeps the stamp and does not cause another GitHub read.
+
 - **A head the pass reads again.**
-  A head whose record no webhook has marked is stamped while that lasts only where its record overflowed, which no read mends, and holds no active verify stop, or where the pass gives it up (below): a fork's head, whose check runs' webhooks name no pull request, a head whose every delivery was lost, and a head whose record a writer of the release before wrote last -- every record in the bucket at deploy, and one a listener or Dispatch of the release before writes again during the roll, which drops the mark -- until a webhook of the head marks it.
-  The listener's webhook writes set the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`), and Dispatch's reads keep both and never move them, so the pass cannot tell such a record from one only Dispatch's reads change; the listener asks no read of it either (read requests, below).
+  A head with no webhook mark is stamped only if its record overflowed and holds no active verify stop, the pass gives the head up, or the answer meets the conditions above.
+  Otherwise it waits.
+  An attributed webhook write sets the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`).
+  Dispatch's reads and the listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`) leave both unchanged.
+  For a fork head with a record made by a read, a held write can add a run or completed suite without marking the record.
+  The listener asks no read of that unmarked record.
   When the pass reads such a head again depends on the listener it runs beside (The listener the pass runs beside, below).
-  Beside a listener that marks records, the pass reads such a head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), for as long as its pull request is open at that commit, so a rerun, a reopen, a `workflow_run` chain or a late App's check reaches the record at the next read.
-  A head whose read found no check run at all is read on the same wait.
-  So is a head whose records still fold to a run in progress in a record no webhook marked after its read, until a read writes that run's end, or writes the run into a marked record, which the listener's read requests then cover.
-  Each such head costs a read at 10, 30, 70, 150, 310 and 630 minutes after its first, then one each 6 hours: about 9 reads, some 27 requests, on its first day, and 4 reads, some 12 requests, each day after, while its pull request stays open at that commit; every open pull request of a repository with no CI costs the same.
-  A pull request from a branch of the repository itself that is open and idle when the listener moves to a release that marks records gets no webhook to mark its record, so its head costs the same until its next push.
-  A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`); one whose read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped, marked given up (`pull_request_heads.ci_gave_up_sha`) and named at WARN, `ci reconcile gave up a head: no later read of it mends its failure`: no pass takes it up again at that commit, beside either listener, and where it is still its open pull request's head the issues that hold the pull request are marked (A head whose record expired, below).
+  Beside a listener that marks records, the pass reads a waiting head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), while its pull request remains open at that commit.
+  The read can recover checks whose deliveries did not reach a record.
+  A nonempty answer with no check run follows the same wait if it has an unmatched suite or only commit statuses.
+  The same wait applies while a run is still in progress in an unmarked record.
+  The listener can record the run's end as soon as its webhook arrives if the record is still held.
+  Dispatch's read can recover the end if the webhook was missed or no record was held when it arrived.
+  A wholly empty answer is stamped.
+  If a later check sends no usable webhook, it may not appear until this stamp expires.
+  Each waiting head costs a read at 10, 30, 70, 150, 310 and 630 minutes after its first, then one each 6 hours.
+  A stamped head with no record costs one read at its deadline instead.
+  A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`).
+  A read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped and marked given up (`pull_request_heads.ci_gave_up_sha`).
+  The pass logs `ci reconcile gave up a head: no later read of it mends its failure` at WARN.
+  No pass takes the given-up head up again at that commit beside either listener.
+  If it is still its open pull request's head, the issues that hold the pull request are marked (A head whose record expired, below).
   A head whose run write did not land gets no stamp and no other write, no suite and no status, and is read again after that same wait.
   A head the pass waits on is left out of its read of the heads, so it holds no place of the 500.
   Beside a listener that marks records the pass names each head it leaves to wait at INFO, `ci reconcile reads a head again later: its record carries nothing on by itself`, with `retry_in`.
-  The waits are the process's own memory and each process the lease hands the pass to keeps its own; a restart forgets them, and the next pass reads each such head again in its startup order.
+  The waits are the process's own memory and each process the lease hands the pass to keeps its own;
+  a restart forgets them, and the next pass reads each such head again in its startup order.
 
 - **What a new process starts with.**
   Before taking up its first batch of heads, the process reads their records from KV alone (`readStart` in [`cireconcile/start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go)).
@@ -87,9 +116,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - **What a new process asks GitHub at its start.**
   The first pass then reads `statusCheckRollup` for uncarried or unjudged heads and for carried records waiting on an end (`readRollups`).
-  Queries group heads by App installation, obey `rollupsPerQuery`, request pacing and shared App/installation/GraphQL limits, and wait between queries according to `RollupGraphQLTimePerMinute`.
-  The read has its own `RollupShare` of the pass, begins no token lookup or query at or after that share ends, and sleeps no wait that would cross it.
-  It does not cut a GitHub call already in flight; that call retains the client's own deadlines, and one shared-limit read and request pause can also follow the share check.
+  Queries group heads by App installation and obey `rollupsPerQuery`, request pacing and the shared rate limits.
+  The read uses the preceding GitHub request's duration to pace the next query (`RollupGraphQLTimePerMinute`).
+  It begins no token lookup or query at or after its `RollupShare` of the pass ends, and starts no pacing wait that would cross that share.
+  A call already started can wait for the installation's bulk GraphQL slot and finish after the rollup share ends.
+  The pass deadline still applies.
   With nothing to decide, no heads or one uncarried head, it sends and logs nothing; a lone carried head waiting on an end is still queried.
   `ci reconcile start: rollups read` reports queried heads, queries, concluded, pending, null and unread rollups and the first error.
   A whole-query failure, a rate limit or the pass's end stops the rollup read.
@@ -104,7 +135,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Later passes keep newest-first order, stamp carried heads and send no startup rollup query.
 
 - **The listener the pass runs beside.**
-  The pass tells it by what that listener writes, with no setting (`besideMarks`, `waits.go`): a listener of #6376's release or later sets the mark at every webhook write, and one of the release before neither writes it nor keeps it.
+  The pass tells it by what that listener writes, with no setting (`besideMarks`, `waits.go`): a listener of #6376's release or later sets the mark when it writes a webhook that names the pull request, and one of the release before neither writes it nor keeps it.
   A pass runs beside a listener that marks records while the newest mark the bucket's records hold is less than an hour old (`cireconcile.MarkWindow`), by the time a listener's webhook wrote it, which no read or write of Dispatch's moves.
   As each pass begins it reads the records the bucket changed since the last read of them that succeeded (`cistore.Writer.ReadMarks`): one STREAM.INFO and one watch of those records.
   The first pass of a process, and one whose last such read began more than an hour before, reads instead the metadata of every record and the records written in the last hour, so no read reaches further back than an hour, and a restart beside a listener that marks records begins beside it and reads no head an event left read.
@@ -133,6 +164,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - **A head whose record expired.**
   The CI bucket keeps a record for its `MaxAge` after the record's latest put, and a state the check states settler computed from a record that has gone no longer stands ([Background loops](/legion/dispatch/server/background-loops/)).
   Each open row keeps when the record of its current head leaves the bucket, `pull_request_heads.ci_record_expires_at` ([migration `20261206090013`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261206090013_pull_request_heads_ci_record_expires_at.up.sql)): the record's latest put plus the bucket's `MaxAge`, `infinity` where the bucket keeps records for ever.
+  For a head stamped from its read with no record in the bucket, this column is the next read deadline, not a record expiry.
   The deadline only moves later: the pass moves it when it stamps or reads a head (`stampRead`, `keepExpiry`), the check states settler when it reads a record (`recordCIExpiry`), and the delivery intake's CI record watch at each put of a record ([Background loops](/legion/dispatch/server/background-loops/)); an update that moves the row's head to another commit clears it, through the trigger `pull_request_heads_ci_record_expiry`, whichever build writes the head.
   Before it takes up any head, each pass reads at most 500 open heads whose deadline has passed, or that are stamped with no deadline, the deadline longest passed first (`dueHeadsQuery`, through the partial index `pull_request_heads_ci_expiry`), and asks the bucket of each, with no GitHub call, whether the record is still there (`checkExpired`).
   A row whose deadline has not passed is never read, so a record the listener keeps writing is never looked at, and a head given up (`ci_gave_up_sha`) never comes back.
@@ -188,13 +220,16 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - **A fork's workflow run waiting for approval.**
   A suite that holds its head is GitHub Actions' or one whose record names no App (`contracts.GithubSuiteCanHold`), and either has not completed, or has completed with the conclusion `action_required` while GitHub lists no pull request on it: a workflow run waiting for a person to approve it, as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull request on a fork's suite (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`; the record keeps that fact as the suite's `no_pull_request`, from the `pull_requests` list of the webhook body or of Dispatch's read).
-  Such a suite has no check run yet, and the workflows that need no approval run beside it; held, the head publishes no settlement until the approved runs are read, where before it settled green on CI GitHub had not run.
+  Such a suite has no check run yet, and the workflows that need no approval run beside it.
+  The head does not settle while the suite holds it.
   The same suite listing its pull request holds nothing: on a head in the pull request's own repository GitHub waits for approval of a run a bot started -- a workflow that runs on every review, say, when an App's review starts a run nobody approves -- and holding on it would leave the head unsettled for good.
   Another App's suite concludes `action_required` only through a run of its own that concluded so, which the record holds and counts as failing, so such a head settles red rather than waiting.
   Two waits still hold that should not.
   GitHub lists only open pull requests on a suite, so a same-repository head read after its pull request closed -- a verify read when CI ends after the close, say -- finds a bot's review wait listing no pull request, and that closed head is held; a reopen mends it, since the read requests run again for an open head (`openHead`).
   And a fork's head where a bot's review starts a wait after its CI ran holds too.
-  A held fork head is read by the pass's own wait while its pull request is open at that commit (above), so approved CI reaches it up to 6 hours late, at the pass's next read, and a fork nobody approves costs those reads for as long as it stays open.
+  Once the suite is approved, the listener writes its approved CI to an existing held record as the webhooks arrive.
+  If a webhook was missed or there was no held record when it arrived, the next reconcile read can recover the approved CI.
+  Dispatch continues to read an unapproved fork head on the same wait while its pull request stays open at that commit.
   Dispatch writes such a suite with the status `waiting` (`approvalWaitStatus`, `recordSuite`), its conclusion `action_required` and its `no_pull_request` kept, so it holds by the first rule; a listener's webhook writes it so too.
   A listener of the release before #6376 keeps a suite's status and holds GitHub Actions' suite that has not completed, so it holds such a head as well, where with `no_pull_request` alone, which it drops at its next write, it settled the head green; so Dispatch may deploy before the listener.
   The write replaces the same suite that a writer of the release before wrote `completed` at the same `updated_at`, since a suite is ordered by the status GitHub reported for it (`reportedStatus`), and GitHub's approved suite, at a newer `updated_at`, replaces it.
@@ -422,7 +457,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   With `ENVOY_CI_VERIFY` off, the listener's default, a head that settles from its webhooks gets no extra GitHub read.
   Dispatch reads commit statuses only when the reconcile pass reads an unread head or the listener asks it to read a head that is still waiting for a check.
   Use `ENVOY_CI_VERIFY=on` wherever the daemon or merge window must see required commit statuses before settlement.
-  A status that changes after its head has settled reaches no record of a head webhooks write, whatever the setting: the listener drops `status` events, and no read follows a settled head; the Legion daemon's `classify.ClassifySettlement` would merge such a status as `SettlementStatusesOnly` if a settlement carried it, and the merge window's failed checks keep the status the settlement named.
+  Publishing a `status` copy does not update the listener's CI record, and no verify read follows a settled head.
+  A status that changes after settlement therefore does not update that head's record through this path.
+  The Legion daemon's `classify.ClassifySettlement` would merge such a status as `SettlementStatusesOnly` if a settlement carried it, and the merge window's failed checks keep the status the settlement named.
   Deploy the listener first, then each Legion daemon, then Dispatch.
   A rollback of the listener below the release that records commit statuses goes with a rollback of Dispatch: an earlier listener drops the statuses of each record it writes, and nothing writes them back while GitHub's answer for that head stays the same.
 
@@ -434,11 +471,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass its bound ends logs its line and leaves unreached heads and runs for the next pass.
   A test process can replace the bound without changing the loop's period.
 
-- A pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned`, `ci_results_runs_not_found`, `read_requests_read` and `read_request_requests`.
+- A pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_answered`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned`, `ci_results_runs_not_found`, `read_requests_read` and `read_request_requests`.
   A pass whose CI record writer does not bind logs `ci reconcile pass bound no CI record writer` at INFO instead, with the error, and takes up nothing (`Reconciler.Pass`, `packages/envoy/internal/dispatch/cireconcile/pass.go`).
   `heads_unread` is the heads the pass took up: the open heads an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head it took up, stamped or not; `heads_recorded` is those of them whose record carried them already, which cost no GitHub call, and `heads` those it read from GitHub whole; `first_head` and `last_head` name the first and the last of those, each `owner/repo#number`.
   `requests` is the GitHub requests the pass sent for those heads, and `records` the records it changed, one for each head whose record a write of the pass changed: a head's runs, its suites and its statuses all write the one record of that head (`cistore.Key`).
   `heads_failed` counts the heads whose read failed, `heads_waiting` those whose record carries nothing after their read (no webhook has marked it, it holds no check run, or it still holds a verify stop the pass did not clear), both left to read again, `heads_held` the heads the pass left out because they wait still, and `heads_given_up` those stamped for a failure no later read mends.
+  `heads_answered` counts heads whose own read supplied a stamp; `heads_waiting` excludes them.
   `listener_marks` says whether the pass ran beside a listener that marks records (`true`) or beside one of the release before (`false`), as it stood once its read of the marks ended, which decides whether a head whose record carries nothing waits or is read at the next pass (A head the pass reads again, above); `marks_read` says whether that read succeeded.
 
 - On that line, `ci_results_run_pages` counts listing pages, `ci_results_runs_listed` counts completed runs listed, including a run once in its recent listing and again in the sweep, and `ci_results_runs_read` counts attempts not already recorded; `requests` counts none of their requests.

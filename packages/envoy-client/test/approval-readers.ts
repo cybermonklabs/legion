@@ -2,12 +2,9 @@
 // Dispatch's own routes gave (`packages/contracts/fixtures/approval-readers`, which
 // `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
 // captures), and `ADDED` is the members a later Dispatch may add that a test lays over them.
-// `deployedApprovalReaders` is the inventory's completeness scan of one package's deployed
-// sources: the test of each package that holds a tree of the inventory's `deployed_sources`
-// (`packages/contracts/testdata/approval-readers.json`) runs it over that package, in the CI job
-// that already runs for those sources, and fails on a file it finds that no entry anchors and on
-// an anchor of a file under those trees whose text is empty or not in that file. The other
-// packages' tests take it as `@legion/envoy-client/test/approval-readers`.
+// `deployedApprovalReaders` scans one package's deployed sources in the inventory
+// (`packages/contracts/testdata/approval-readers.json`). It returns files that name a parser
+// without an anchor, and anchors whose text is empty or missing from their file.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, sep } from "node:path";
 
@@ -54,9 +51,8 @@ interface Inventory {
 
 /** What the scan of one package found, each file relative to `packages/`. */
 export interface DeployedApprovalReaders {
-  /** Each file whose text names a contract parser of the three shapes. */
-  readonly readers: readonly string[];
-  /** Each of those files that no entry of the inventory anchors. */
+  /** Each file whose text names a contract parser of the three shapes and that no entry of the
+   *  inventory anchors. */
   readonly unregistered: readonly string[];
   /** Each anchor of a file under the package's trees whose text is empty or not in that file, or
    *  whose file is gone, as `<entry id>: <file>: <text as JSON>`. */
@@ -68,7 +64,7 @@ const PACKAGES = join(import.meta.dir, "..", "..");
 
 /**
  * The inventory's completeness scan of `packageDir`, a directory of `packages/` such as
- * `pi-envoy`: every `.ts` and `.tsx` file under each of its trees in `deployed_sources`, but a
+ * `claude-envoy`: every `.ts` and `.tsx` file under each of its trees in `deployed_sources`, but a
  * test file (`*.test.ts`, `*.test.tsx`) and anything under a `__tests__`, `test` or `testdata`
  * directory, that names one of `shape_parsers` as a word. A package that holds none of those
  * trees, and a tree that holds no file the scan reads, are refused, since the scan would pass
@@ -110,5 +106,5 @@ export function deployedApprovalReaders(packageDir: string): DeployedApprovalRea
       })
       .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
   );
-  return { readers, unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
+  return { unregistered: readers.filter((file) => !anchored.has(file)), deadAnchors };
 }

@@ -15,9 +15,313 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+func init() { addTourSteps("me", meTourSteps) }
+
+// meTourSteps are the route tour's steps of the caller's own routes and the credential routes:
+// each route, GET /api/v2/me for a person and for a bearer, the kinds of mark read and
+// written, a thread's dismissal and restore, the bulk write in each of its forms, and a credential
+// request's approve, its deny, and the decision the broker already holds.
+func meTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	tokenMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AgentTokenNotFound}}
+	onToken := func(body any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.agentToken(t)}, Body: body, As: alice}
+		}
+	}
+	// The target of each kind of mark, made afresh for each send, and the 404 of one that is
+	// missing: every kind but agent, whose session keeps today's answer (ruling A).
+	targets := []struct {
+		kind    string
+		target  func(*testing.T, *routeTour) string
+		missing []tourMissing
+	}{
+		{"issue", func(t *testing.T, tour *routeTour) string { return tour.issue(t).Key }, []tourMissing{
+			{Param: "id", Value: "NOPE-1", Code: apicode.IssueNotFound},
+		}},
+		{"agent", func(*testing.T, *routeTour) string { return tourRecipient }, nil},
+		{"document", func(t *testing.T, tour *routeTour) string { return tour.document(t) }, []tourMissing{
+			{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound},
+		}},
+		{"thread", func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }, []tourMissing{
+			{Param: "id", Value: uuid.NewString(), Code: apicode.ThreadNotFound},
+		}},
+		{"message", func(t *testing.T, tour *routeTour) string { return tour.directMessage(t) }, []tourMissing{
+			{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound},
+		}},
+		{"ask", func(t *testing.T, tour *routeTour) string { return tour.ask(t, tour.issue(t)) }, []tourMissing{
+			{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound},
+		}},
+	}
+	// The body each kind of mark is written with.
+	writes := map[string]func(t *testing.T, tour *routeTour, target string) any{
+		"issue": func(*testing.T, *routeTour, string) any {
+			return map[string]any{"pinned": true, "last_read_seq": 1, "pinned_items": []string{"pinned_items:event:1"}}
+		},
+		"agent":    func(*testing.T, *routeTour, string) any { return map[string]any{"pinned": true} },
+		"document": func(*testing.T, *routeTour, string) any { return map[string]any{"read_version": 1} },
+		"thread": func(*testing.T, *routeTour, string) any {
+			return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+		},
+		"message": func(*testing.T, *routeTour, string) any { return map[string]any{"dismissed": false} },
+		"ask": func(*testing.T, *routeTour, string) any {
+			return map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		},
+	}
+	onMark := func(kind string, target func(*testing.T, *routeTour) string, body func(*testing.T, *routeTour, string) any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			id := target(t, tour)
+			request := tourRequest{Path: map[string]string{"kind": kind, "id": id}, As: alice}
+			if body != nil {
+				request.Body = body(t, tour, id)
+			}
+			return request
+		}
+	}
+	thread := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
+	ask := func(t *testing.T, tour *routeTour) string { return tour.ask(t, tour.issue(t)) }
+	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	steps := []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/me", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me", Name: "a person's token", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest { return tourRequest{As: tourBearer(tour.personToken)} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/agent-tokens", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.agentToken(t)
+				return tourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/me/agent-tokens", Status: http.StatusCreated,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"name": "a token the tour mints", "scopes": []string{model.ScopePerson}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Status: http.StatusNoContent,
+			Setup: onToken(nil), Missing: tokenMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Status: http.StatusOK,
+			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/answers", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.pinIssue(t)
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/marks", Name: "one kind on the targets named", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"kind": {"issue"}, "id": {tour.pinIssue(t), "NOPE-1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "named marks of several kinds", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				comment := thread(t, tour)
+				return tourRequest{Body: map[string]any{"items": []map[string]any{
+					{"kind": "issue", "id": tour.issue(t).Key, "pinned": true},
+					{"kind": "agent", "id": tourRecipient, "read_through": now()},
+					{"kind": "thread", "id": comment, "dismissed": true, "version": tour.threadVersion(t, comment)},
+					{"kind": "ask", "id": ask(t, tour), "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+				}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing read", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				thread(t, tour)
+				return tourRequest{Body: map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": map[string]any{"read_through": now()}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing dismissed", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				thread(t, tour)
+				return tourRequest{Body: map[string]any{"set": map[string]any{"dismissed_through": now()}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing put back", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Name: "thread dismissed under its version", Status: http.StatusOK,
+			Setup: onMark("thread", thread, func(t *testing.T, tour *routeTour, id string) any {
+				return map[string]any{"dismissed": true, "version": tour.threadVersion(t, id)}
+			}),
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ThreadNotFound}},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Name: "thread put back", Status: http.StatusOK,
+			Setup:   onMark("thread", thread, func(*testing.T, *routeTour, string) any { return map[string]any{"dismissed": false} }),
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ThreadNotFound}},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Name: "message dismissed as the page drew it", Status: http.StatusOK,
+			Setup: onMark("message", func(t *testing.T, tour *routeTour) string { return tour.directMessage(t) },
+				func(*testing.T, *routeTour, string) any {
+					return map[string]any{"dismissed": true, "newest_reply": uuid.NewString(), "unread_replies": []string{}}
+				}),
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.MessageNotFound}},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Name: "ask un-snoozed", Status: http.StatusOK,
+			Setup:   onMark("ask", ask, func(*testing.T, *routeTour, string) any { return map[string]any{"snoozed_until": nil} }),
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
+		},
+	}
+	for _, target := range targets {
+		steps = append(steps,
+			tourStep{
+				Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}", Name: target.kind, Status: http.StatusOK,
+				Setup: onMark(target.kind, target.target, nil), Missing: target.missing,
+			},
+			tourStep{
+				Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Name: target.kind, Status: http.StatusOK,
+				Setup: onMark(target.kind, target.target, writes[target.kind]), Missing: target.missing,
+			},
+		)
+	}
+	return append(steps, credentialTourSteps()...)
+}
+
+// credentialTourSteps are the steps of the credential routes, each against the tour's secrets
+// broker, which a step's setup tells what to answer: a list's rows, a record a code selects, and
+// the broker's own 404 for the id a missing-objects send names.
+func credentialTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	brokerMissing := func(path, value string) func(*routeTour) {
+		return func(tour *routeTour) {
+			tour.secrets.answer(http.MethodPost, path, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "no such " + value})
+		}
+	}
+	onID := func(missing func(*routeTour)) func(*testing.T, *routeTour) tourRequest {
+		return func(_ *testing.T, tour *routeTour) tourRequest {
+			missing(tour)
+			return tourRequest{Path: map[string]string{"id": uuid.NewString()}, As: alice}
+		}
+	}
+	// decide tells the broker what a credential request the code selects holds - its id, its state
+	// and its approver - and what to answer its approve and its deny, and answers the request that
+	// moves it to state.
+	decide := func(state, holds string) func(*testing.T, *routeTour) tourRequest {
+		return func(_ *testing.T, tour *routeTour) tourRequest {
+			record := "tour-record-" + uuid.NewString()
+			tour.secrets.answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, tourLoginRecord(record, holds))
+			tour.secrets.answer(http.MethodPost, "/v1/credential-requests/"+record+"/approve", http.StatusOK,
+				map[string]any{"credential_id": "tour-credential", "state": "approved"})
+			tour.secrets.answer(http.MethodPost, "/v1/credential-requests/"+record+"/deny", http.StatusOK, map[string]any{"state": "denied"})
+			brokerMissing("/v1/credential-requests/no-such-request/"+map[string]string{"approved": "approve", "denied": "deny"}[state],
+				"credential request")(tour)
+			return tourRequest{Path: map[string]string{"id": record}, Body: map[string]any{"state": state, "code": "ABCD-1234"}, As: alice}
+		}
+	}
+	// dismiss tells the broker what to answer the dismissal of an expired request - the
+	// dismissal it records, which a second dismissal answers again as it stands - and answers the
+	// request that dismisses it.
+	dismiss := func(_ *testing.T, tour *routeTour) tourRequest {
+		record := "tour-record-" + uuid.NewString()
+		tour.secrets.answer(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss", http.StatusOK, map[string]any{
+			"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z",
+		})
+		brokerMissing("/v1/credential-requests/no-such-request/dismiss", "credential request")(tour)
+		return tourRequest{Path: map[string]string{"id": record}, Body: map[string]any{"state": "dismissed"}, As: alice}
+	}
+	requestMissing := []tourMissing{{Param: "id", Value: "no-such-request", Code: apicode.CredentialRequestNotFound}}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/credential-grants", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.secrets.answer(http.MethodGet, "/v1/grants", http.StatusOK, map[string]any{"grants": []map[string]any{
+					{"grant_id": "tour-grant-1", "granted": "automatic", "names": []string{"TOUR_SECRET"}, "approver": "alice"},
+					{"grant_id": "tour-grant-2", "granted": "approval", "names": []string{"TOUR_SECRET"}, "approver": "alice"},
+				}})
+				return tourRequest{Query: url.Values{"limit": {"1"}, "offset": {"1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/credential-grants/{id}", Status: http.StatusNoContent,
+			Setup:   onID(brokerMissing("/v1/grants/no-such-grant/revoke-by-approver", "grant")),
+			Missing: []tourMissing{{Param: "id", Value: "no-such-grant", Code: apicode.CredentialGrantNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/credential-requests", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.secrets.answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []map[string]any{
+					{"record_id": "tour-record", "kind": "launcher_credential", "identifiers": []string{"tour-host"}, "session": map[string]any{}},
+				}})
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Status: http.StatusOK,
+			Setup: decide("approved", "pending"), Missing: requestMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Name: "denied", Status: http.StatusOK,
+			Setup: decide("denied", "pending"), Missing: requestMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Name: "approved already by its approver",
+			Status: http.StatusOK, Setup: decide("approved", "approved"),
+		},
+		{
+			Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Name: "dismissed", Status: http.StatusOK,
+			Setup: dismiss, Missing: requestMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/machine-login-lookups", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.secrets.answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK,
+					tourLoginRecord("tour-record-"+uuid.NewString(), "pending"))
+				return tourRequest{Body: map[string]any{"code": "ABCD-1234"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
+			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+				tour.secrets.answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
+					wire.LauncherCredentialsResponse{Credentials: tourMachineLogins("alice")})
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Status: http.StatusNoContent,
+			Setup:   onID(brokerMissing("/v1/launcher-credentials/no-such-login/revoke-by-approver", "machine login")),
+			Missing: []tourMissing{{Param: "id", Value: "no-such-login", Code: apicode.MachineLoginNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/signins", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/me/signins/{id}", Status: http.StatusOK,
+			Setup:   onID(brokerMissing("/v1/person-signins/no-such-signin/revoke", "sign-in")),
+			Missing: []tourMissing{{Param: "id", Value: "no-such-signin", Code: apicode.SigninNotFound}},
+		},
+	}
+}
 
 // tourLoginRecord is a credential request as the broker's machine-login lookup answers it: a
 // launcher credential alice approves, for tour-host, holding state, every member the broker's

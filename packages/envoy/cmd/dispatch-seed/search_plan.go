@@ -21,7 +21,9 @@ type searchPlan struct {
 // or database rows.
 func planSearch(ctx context.Context, sizes sizes) (searchPlan, error) {
 	r := seedRun{sizes: sizes}
-	r.startDraw()
+	if err := r.startDraw(); err != nil {
+		return searchPlan{}, err
+	}
 	documentKind := refs.DocumentWindowKind
 	askKind := refs.ItemAsk.WindowKind()
 	commentKind := refs.ItemComment.WindowKind()

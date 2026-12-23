@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -131,6 +132,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case IssueRelease:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
+		}
+		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
+			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
+				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
@@ -469,6 +474,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Reason == "" {
 			return fmt.Errorf("check wake requires the reason it wakes the check")
 		}
+		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
+			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
+		}
 	case CheckLook:
 		if value.Look <= 0 {
 			return fmt.Errorf("check look bound requires the look it bounds")
@@ -726,6 +734,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
 		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
+		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
 	}
@@ -845,13 +858,18 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
+// superviseOps is every supervise operation a row may carry (SuperviseOp), the one list of them.
+var superviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
+
+// SuperviseOps is every supervise operation a row may carry, in a fixed order: a reader that must
+// decide each of them walks this list rather than one of its own, which a new operation would
+// leave short.
+func SuperviseOps() []SuperviseOp {
+	return slices.Clone(superviseOps)
+}
+
 func validSuperviseOp(op SuperviseOp) bool {
-	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(superviseOps, op)
 }
 
 // validWakeKind says whether kind is one of the pods wake kinds a resume records, the one

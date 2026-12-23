@@ -28,8 +28,9 @@ import (
 // the lease connection held, and the pool's close at shutdown (closePool) waits for every
 // connection in use for as long as the database answers. The shutdown must still end by its exit
 // deadline, so the two NATS closes fit inside stopGrace.
+//
+//nolint:paralleltest // it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher(t *testing.T) {
-	// Not parallel: it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 	testnats.RequireSocketQueues(t)
 	database := storetest.Open(t)
 	_, url := testnats.Start(t)
@@ -116,7 +117,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	signal()
 	go func() {
 		ids <- goroutinetest.ID()
-		deadline, err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
+		deadline, err := serveUntilStopped(ctx, signal, server, startServing(signal, server, listener), service, database.Pool,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		returned <- stopped{deadline, err, time.Now()}
 	}()

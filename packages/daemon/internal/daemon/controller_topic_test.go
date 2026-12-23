@@ -26,15 +26,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A planner whose launches run out holds its issue, and the hold is its architect's alone: the
-// architect's role topic takes the held and worker-died notices once each, the held one carrying
-// the failure that held the issue, and the controller's role topic takes neither, because the
-// controller's skill does nothing for a hold its architect has not escalated
-// (#4065).
+// A planner that exhausts its launch attempts does not hold the issue. The architect receives
+// one worker-died notice with the failure and no held notice. The operator spawned this planner
+// without an entered plan step, so there is no entry to restart and no worker-restarts-stopped
+// notice. The daemon publishes none of these notices to the controller's role topic.
+// The controller acts on failures that the architect escalates.
 //
 // A tree architect whose own launches run out is the case the controller still hears, from an
 // outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
@@ -97,7 +98,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
 	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
@@ -126,7 +127,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}
-			_, err = records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
+			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, authority)
 			return err
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)
@@ -141,35 +145,45 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		}
 		return rows
 	}
+	// The assertion waits for notice delivery, so count only notice rows, not queued starts.
+	noticeRowsOf := func(issue string) int {
+		t.Helper()
+		var rows int
+		if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind in ($2, $3)", issue,
+			string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
+			t.Fatalf("count the notice rows of %s: %v", issue, err)
+		}
+		return rows
+	}
 
 	// The planner's one launch the limit allows fails, and the operator is answered with it; the
-	// claim is failed, and the workflow holds the issue.
+	// claim is failed, and the architect is told.
 	held := cfg.Project + "-1"
 	runningTree(held, treelifecycle.AuthorityWorkflow)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, Prompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the hold finished and its architect told twice", func() bool {
-		return rowsOf(held) == 0 && len(listener.acceptedOn(architectTopic(held))) == 2
+	testwait.Eventually(t, "every notice row of the failure finished and its architect told", func() bool {
+		return noticeRowsOf(held) == 0 && len(listener.acceptedOn(architectTopic(held))) >= 1
 	})
 	onArchitect := listener.acceptedOn(architectTopic(held))
-	if onArchitect[0].Message != "held on "+held || onArchitect[1].Message != "worker-died on "+held {
-		t.Fatalf("the architect's role topic took %+v, want held then worker-died, once each", onArchitect)
+	if len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+held {
+		t.Fatalf("the architect's role topic took %+v, want the worker-died once and no held notice: a failed claim holds nothing", onArchitect)
 	}
-	heldNotices := []string{"held on " + held, "worker-died on " + held}
+	heldNotices := []string{"held on " + held, "worker-died on " + held, "worker-restarts-stopped on " + held}
 	if told, tried := named(listener.acceptedOn(controllerTopic), heldNotices...), named(listener.refusedOn(controllerTopic), heldNotices...); len(told) != 0 || len(tried) != 0 {
-		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing of %s published to it: a hold its architect has not escalated is the architect's", told, tried, held)
+		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing of %s published to it: a failure its architect has not escalated is the architect's", told, tried, held)
 	}
-	// The held notice the architect reads carries the failure that held the issue: the one word for
-	// what failed the claim, the sentence beside it and each count against the limit it ran out at
-	// (workflow's claimFailed).
+	// The worker-died the architect reads carries the failure that ended the claim: the one word for
+	// what failed it, the sentence beside it and each count against the limit it ran out at
+	// (workflow's claimFailed), so its reason leaves out the sentence the record's detail holds.
 	var payload record.Notice
 	if err := json.Unmarshal([]byte(onArchitect[0].Payload), &payload); err != nil {
 		t.Fatalf("decode the architect's payload %q: %v", onArchitect[0].Payload, err)
 	}
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
-	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Summary: "task default, step 1", Failure: &record.NoticeFailure{
+	want := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},
@@ -181,7 +195,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		StartFailure: "pane launch failed",
 	}}
 	if !reflect.DeepEqual(payload, want) {
-		t.Fatalf("the architect's payload = %+v with failure %+v, want %+v with failure %+v beside its reason",
+		t.Fatalf("the architect's payload = %+v with failure %+v, want %+v with failure %+v",
 			payload, payload.Failure, want, want.Failure)
 	}
 
@@ -261,7 +275,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
 	}
 	// The controller's copy of the tree architect's own worker-died carries the failure record, as
-	// the planner's hold above carries it to its architect, so its reason leaves out the sentence
+	// the planner's worker-died above carries it to its architect, so its reason leaves out the sentence
 	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the
 	// reason is empty.
 	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}

@@ -163,6 +163,11 @@ type startMarks struct {
 	// a level-entry resume. The latter uses that entry to fence its start row and queues its
 	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
+	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
+	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
+	// runs again. A lost worker's re-owe names none.
+	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
@@ -181,15 +186,18 @@ type startMarks struct {
 	roundNamed bool
 	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
 	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on the two starts it
-	// makes of such a claim, and no other start carries it: its resume by rule (booted) and the
-	// cutover's one-time repair of a merger the idle release suspended (cutoverMergerRepair), whose
-	// starts one builder makes (startSuspendedOwner). The mark names the door the start comes
-	// through — the boot's resume of a claim the daemon suspended, where the outbox finishes the
-	// row rather than retrying a claim that is spending its launch budget — and not the task's
-	// text. So each of the two carries it on the work of the entry its role's run names as
-	// well as on the phase's resume task (sendOwedEntry), and changing what the task says does not
-	// change whose budget is at risk.
+	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on the starts it makes
+	// of such a claim, and no other start carries it: its resume by rule (booted), the cutover's
+	// one-time repair of a merger the idle release suspended (cutoverMergerRepair), whose starts
+	// one builder makes (startSuspendedOwner), and its start of each claim the project release
+	// stopped (startReleaseStopped), which sends a claim behind its entry that entry's work here
+	// and writes its other starts — its phase's resume task to a phase owner level with its entry,
+	// no task to any other role — with the mark itself. The mark names the door the start
+	// comes through — the boot's resume of a claim the daemon suspended, where the outbox finishes
+	// the row rather than retrying a claim that is spending its launch budget — and not the task's
+	// text. So each of them carries it on the work of the entry its role's run names as well as on
+	// the phase's resume task or on no task (sendOwedEntry), and changing what the task says does
+	// not change whose budget is at risk.
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -254,21 +262,12 @@ type startMarks struct {
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. A start of an issue on a next change, on the issue's own working copy,
-// names the issue's branch, which the merge the change starts from moved (nextChangeStartAt),
-// until the issue's mark says the start at that branch has run in the issue's generation
-// (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
-// merged nothing in the issue's own repository names none at all.
-// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once the shim has started the working copy at the branch and before the task reaches
-// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
-// start, a retry or an owed send of an entry whose start never ran, the return out of
-// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
-// start written after it — a later entry of any role, on a working copy that holds the change's
-// work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
-// has run, and the shim changes nothing where the working copy already stands at the branch's
-// commit (workspace.StartAtBranch).
+// door it came through. Every start of an issue on a next change, on the issue's own branch, names
+// the issue's branch, which the merge the change starts from moved (nextChangeStartAt): the task
+// tells its worker to start its working copy there with `legion working-copy` before it changes a
+// file, in its own turn, and that start changes nothing where the working copy already stands at
+// the branch's commit (workspace.StartAtBranch), so a later task of the generation can name it
+// again. A change whose run before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //
@@ -281,7 +280,10 @@ type startMarks struct {
 // released mergers of cutoverMergerRepair), and which the silence repair calls for a silent claim
 // standing below it (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
-// the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
+// the reason StartOrOwe's own comment gives, built by the same builder (startRequest); so is the
+// boot's start of a phase owner level with its entry that the project release stopped
+// (resume_release.go's startStoppedClaim), with its phase's resume task and no slot mark, since neither
+// puts a worker to work on a phase it was not already at.
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
@@ -328,21 +330,22 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
-// issue's branch, which the merge it starts from moved (nextChangeStartAt), for a start of an issue
-// on a next change whose start there has not run in its generation
-// (record.Issue.BranchStartedGeneration), and none otherwise, a change whose run before merged
-// nothing in the issue's own repository among them. The branch is legion/<KEY>, the issue's own,
-// and the merge is the newest merge of the run the change left in that repository
-// (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked merge of another
-// repository. So only a start on the issue's own working copy names it: a run with no plan rows,
-// which every next change is until a plan of its generation is registered, and a task of a plan
-// that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own starts
-// that branch from its needs' work (record.TaskBranch), in a working copy of its own, and names
-// none, so the start at the branch, the mark it raises and the head it fills
+// issue's branch, which the merge it starts from moved (nextChangeStartAt), for every start of an
+// issue on a next change, and none otherwise, a change whose run before merged nothing in the
+// issue's own repository among them. The worker starts the working copy there itself, with the
+// `legion working-copy` line its task carries, and a working copy that already stands at the branch
+// moves nothing (workspace.StartAtBranch), so every start of the generation names it. The branch is
+// legion/<KEY>, the issue's own, and the merge is the newest merge of the run the change left in
+// that repository (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked
+// merge of another repository. So only a start on the issue's own branch names it: a run with no
+// plan rows, which every next change is until a plan of its generation is registered, and a task of
+// a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
+// starts that branch from its needs' work (record.TaskBranch), in a working copy of its own, and
+// names none, so the start at the branch and the head it fills
 // (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
-	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+	if s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
 		return nil
 	}
 	return nextChangeStartAt(issue)
@@ -474,27 +477,34 @@ const (
 // place in the waiting line: an issue that already owes a start of that task and has not had its
 // slot keeps that place — what is written is a row of its own carrying that creation time — and
 // carries the later transition's task instead, so two transitions of one task before the slot
-// start its worker once. The superseded step never starts, which is right — the task has
-// left it, so its role never had work to do, while the role the later transition names has it. A
-// row that names no plan task, of a run with no plan rows or one the release before wrote, is
-// taken out by any start. Where there is no such row — the first start, or one the lane has
-// already leased because the slot came — the same statement writes the caller's own row, which
-// is what the daemon has always done for back-to-back transitions.
+// start its worker once. The superseded step is given no work, which is right — the task has
+// left it, so its role never had work to do, while the role the later transition names has it.
+// The claim of a superseded step that the project release stopped is still started, with no task,
+// by a row the same statement writes in its place (record.ReleaseStoppedStart). A row that names
+// no plan task, of a run with no plan rows or one the release before wrote, is taken out by any
+// start. Where there is no row to take out — the first start, or one the lane has already leased
+// because the slot came — the same statement writes the caller's own row, which is what the
+// daemon has always done for back-to-back transitions.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
 // the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
 // the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its run names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
-// a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
-// might never be offered. The last is sent to a worker already at work on the phase it is in —
-// its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the
-// cap counts already or gave it back to wait on another issue, a wait that stops none of its
-// work, and where the rule keeps no slot the issue needs none (record.KeepsSlot), so this one has
-// nothing to wait for in any case. The work of an entry that same ready worker stands below is
-// sent through SendOwedEntry, and that start comes through here with the rest.
+// beside a member's phase worker (admit's startMidPhaseMembers), the boot's start of a claim the
+// project release stopped that is not behind its entry, with no task or a phase owner's resume
+// task (resume_release.go's startStoppedClaim), the start with no task that admission's repair writes for
+// a claim the project release stopped, in place of a held start whose task/run fence alone, or
+// whose generation, the issue has left (admit's finishFencedStarts, record.ReleaseStoppedStart),
+// and the phase's resume task a ready worker level with the entry its run names is given
+// (catch_up.go's readyWorkerTask) are enqueued directly and stay claimable at once. None of the
+// first seven puts a worker to work on a phase it was not already at, so none of them is the cap's
+// to hold, and a slot they waited for might never be offered. The last is sent to a worker already
+// at work on the phase it is in — its agent has just reported ready — so in a phase that keeps a
+// slot the issue holds the row the cap counts already or gave it back to wait on another issue, a
+// wait that stops none of its work, and where the rule keeps no slot the issue needs none
+// (record.KeepsSlot), so this one has nothing to wait for in any case. The work of an entry that
+// same ready worker stands below, or a claim the project release stopped stands below, is sent
+// through SendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
 	recorded, err := store.Issue(ctx, tx, issue)
 	if err != nil {

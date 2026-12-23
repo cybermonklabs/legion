@@ -16,13 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -110,7 +113,7 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	refused := errors.New("the cluster refused the Sandbox")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	_ = machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
-	machine.Wait()
+	testwait.Returns(r.t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		r.t.Fatalf("%s is %s counting the failed launches %v, want failed with its hour full", token, c.State, c.LaunchFailureTimes)
 	}
@@ -144,7 +147,7 @@ func (r *todoMoveRig) readmitRoot() {
 // is made.
 func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	r.t.Helper()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store: %v", err)
 	}
@@ -197,8 +200,8 @@ func (r *todoMoveRig) plannedAndStopped() {
 }
 
 // failed applies the failure of machine's claim as the daemon applies a claim's terminal state
-// (workflowRuntime.applyTerminal), through the workflow and admission: the failure of the worker
-// of its issue's phase holds that phase (workflow's claimFailed).
+// (workflowRuntime.applyTerminal), through the workflow and admission. The failure does not hold
+// the issue (worker_lost). The supervisor holds the launch at its one-hour launch failure limit.
 func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	r.t.Helper()
 	c := machine.Claim()
@@ -230,15 +233,33 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 	}
 }
 
+// heldAsAnEarlierReleaseLeft uses recordtest.SeedAt to give the move back to todo a stored failure
+// hold to release. A failed phase worker does not create this hold (worker_lost).
+func (r *todoMoveRig) heldAsAnEarlierReleaseLeft(key string) {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
+			return errors.Join(err, errors.New("no issue "+key))
+		}
+		stored.Hold = &record.Hold{From: stored.Phase}
+		_, err = recordtest.SeedAt(ctx, tx, records, *stored, phase.Held)
+		return err
+	}); err != nil {
+		r.t.Fatalf("hold %s as an earlier release's failed claim held it: %v", key, err)
+	}
+}
+
 // startFirstPhase starts issue's first phase as the waiting line's promotion does
-// (workflow.Engine.StartFirstPhase), under the fact lock.
+// (workflow.Engine.StartFirstPhase), under the project barrier held exclusive.
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	if issue == nil || issue.Phase != phase.Admitted {
 		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(r.ctx, pg.ClassFacts)), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
 			return err
 		}
@@ -272,7 +293,7 @@ func (r *todoMoveRig) run(row record.OutboxRow, attempt int, machine *supervise.
 	r.t.Helper()
 	row.Attempts = attempt
 	err := r.runner.execute(r.ctx, row)
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	r.t.Logf("attempt %d of row %d: spawns=%d state=%s failures=%d err=%v", attempt, row.ID, len(r.rt.CallsOf("Spawn")),
 		machine.Claim().State, len(machine.Claim().LaunchFailureTimes), err)
 }
@@ -346,7 +367,7 @@ func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T
 	if err := machine.Handle(r.ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("the workflow's retry of the failed architect: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	wantHeld(t, machine)
 
 	r.readmitRoot()
@@ -417,10 +438,10 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 
 // A person's move back to todo of a held root whose tree does not linger releases the hold in the
 // root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches held the root is launched at once. Its launches fail again and hold the root
-// again, and a second move back to todo, in the same generation and within the same hour, launches
-// it at once again.
+// no new generation opens. Re-admission launches the planner at once even though it reached its
+// one-hour launch failure limit. After the launches fail again, the test seeds another failure
+// hold (heldAsAnEarlierReleaseLeft). A second move back to todo in the same generation and hour
+// launches the planner at once again.
 func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()
@@ -428,6 +449,7 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	refused := errors.New("the cluster refused the Sandbox again")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
@@ -447,6 +469,7 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 
 	r.shown(r.root.Key, "in_progress")
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.moved(r.root.Key, "", "todo")
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
@@ -470,6 +493,7 @@ func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.mirrored(child, r.root.Key, "backlog")
 
@@ -504,6 +528,7 @@ func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTh
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 
 	r.moved(r.root.Key, "", "todo")
@@ -639,7 +664,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})
-	architect.Wait()
+	testwait.Returns(t, "the child's architect's machine's decisions in flight to end", architect.Wait)
 	if c := architect.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		t.Fatalf("the child's architect after its death and the refused relaunch is %s counting the failed launches %v, want failed with its hour full",
 			c.State, c.LaunchFailureTimes)

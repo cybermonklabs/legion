@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+func init() {
+	readRowDrives["GET /api/v2/merge-window/decisions"] = rowDrive{
+		target:    "/api/v2/merge-window/decisions?repo=" + driveWindowRepo + "&day=2026-12-07",
+		statement: statementOf(`\bfrom\s+merge_window_events\b`),
+	}
+}
+
 // mergeWindowDecisionEventFields is each member of an event of GET /api/v2/merge-window/decisions
 // with the JSON kind it answers, the contract the verdict-time checker reads.
 var mergeWindowDecisionEventFields = map[string]string{

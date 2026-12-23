@@ -37,11 +37,15 @@ type counts struct {
 	failed int
 	gaveUp int
 	// waiting counts the heads the pass read whose record carries nothing after the read -- no
-	// webhook writes it, as for a fork's head, or it holds no check run -- which it left unread to
-	// read again (waits.go). held counts the heads it left out of this pass because they wait
-	// still.
-	waiting int
-	held    int
+	// webhook writes it, as for a fork's head, or it holds no check run -- and whose answer stamped
+	// nothing, which it left unread to read again (waits.go). answered counts those whose record
+	// carries nothing after the read but whose answer shows later CI reaching the head without a
+	// read, so the pass stamped them (takeUpHead, stampAnswered): beside a listener that marks
+	// records, an answer that holds no check run, suite or status at all is one. held counts the
+	// heads it left out of this pass because they wait still.
+	waiting  int
+	answered int
+	held     int
 	// deadline says the pass's own bound ended it, so the heads it did not reach are the next
 	// pass's to take up.
 	deadline bool
@@ -116,12 +120,16 @@ func (c *counts) mark(head pullHead) {
 // (first_head, last_head), the requests it sent for them (requests), the records it changed
 // (records), the heads whose read failed and wait to be read again (heads_failed), the heads whose
 // record carries nothing after their read and are left to be read again (heads_waiting), the heads
-// it left out because they wait still (heads_held), the heads it gave up for a failure no later
-// read mends (heads_given_up), whether it ran beside a listener that marks records
+// a read stamped though their record carries nothing, because its answer shows that later CI
+// reaches them without a read (heads_answered, takeUpHead), which heads_waiting does not count,
+// the heads it left out because they wait still (heads_held), the heads it gave up for a failure
+// no later read mends (heads_given_up), whether it ran beside a listener that marks records
 // (listener_marks), whether its own read of the bucket's webhook marks succeeded (marks_read),
-// whether its own bound ended it (deadline_reached) and how long it took. Then the pages of the
-// listings of CI-results runs it asked GitHub for once the heads were taken up or had spent their
-// share of its bound (CIResultsShare) (ci_results_run_pages), the completed runs those listed
+// whether its own bound ended it (deadline_reached) and how long it took. heads_answered is in the
+// line alone, and ci_reconcile_passes gets no column for it, as it gets none for heads_waiting.
+// Then the pages of the listings of CI-results runs it asked GitHub for once the heads were taken
+// up or had spent their share of its bound (CIResultsShare) (ci_results_run_pages), the completed
+// runs those listed
 // (ci_results_runs_listed), those it read because no read of their latest attempt was recorded
 // (ci_results_runs_read), and of those the reads that recorded the
 // run's results (ci_results_runs_recorded), refused the run (ci_results_runs_refused), found it
@@ -153,6 +161,7 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"requests", c.restRequests,
 		"heads_failed", c.failed,
 		"heads_waiting", c.waiting,
+		"heads_answered", c.answered,
 		"heads_held", c.held,
 		"heads_given_up", c.gaveUp,
 		"listener_marks", c.marks,

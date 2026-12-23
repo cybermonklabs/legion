@@ -694,11 +694,63 @@ func threeBadRequests(t *testing.T, table []apiRoute) {
 // with what it would need, of each version. Their traversal probe still runs, and still has to
 // answer as the plain read answers - or, on a route the /api/v2 decoder reads, the refusal of an
 // undeclared key - but reads nothing.
-var routesNoSeedAnswers = map[string]string{}
+var routesNoSeedAnswers = map[string]string{
+	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
+	"GET /api/v1/delivery/timeline":                                      "delivery settings",
+	"GET /api/v1/delivery/measures":                                      "delivery settings",
+	"GET /api/v1/delivery/pipeline":                                      "delivery settings",
+	"GET /api/v1/delivery/runs/{id}":                                     "a delivery run",
+	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
+	"GET /api/v1/handoffs/{id}":                                          "a handoff",
+	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
+	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
+	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
+	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
+	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
+	"GET /api/v1/signins":                                                "the agent-secrets broker",
+	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
+	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
-// AddRoutesNoSeedAnswers adds entries to routesNoSeedAnswers, each from the module file of its route (addToMap).
-func AddRoutesNoSeedAnswers(entries map[string]string) struct{} {
-	return addToMap("routesNoSeedAnswers", routesNoSeedAnswers, entries, servedAsKeyed)
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
+	"GET /api/v2/delivery/timeline":                            "delivery settings",
+	"GET /api/v2/delivery/measures":                            "delivery settings",
+	"GET /api/v2/delivery/pipeline":                            "delivery settings",
+	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
+	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
+	"GET /api/v2/handoffs/{id}":                                "a handoff",
+	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
+	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
+	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
+	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
+	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
+	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
+	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
+	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
+	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+
+	// Served at both versions by one row; every caller of the probe is a header identity.
+	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
+	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
+
+	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
+	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -806,11 +858,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 // object, whose shape is its keys (answerShape), which a row added beneath it leaves as they were:
 // search, the replies, the answers, a person's nodes, the related checks. The /api/v2 reads of
 // the event log need no bound: the decoder refuses their walked read before it reads a row.
-var growingReads = map[string]func(answered []byte) (string, bool){}
-
-// AddGrowingReads adds entries to growingReads, each from the module file of its route (addToMap).
-func AddGrowingReads(entries map[string]func(answered []byte) (string, bool)) struct{} {
-	return addToMap("growingReads", growingReads, entries, servedAsKeyed)
+var growingReads = map[string]func(answered []byte) (string, bool){
+	"GET /api/v1/events/log":            eventLogBound,
+	"GET /api/v1/issues/{key}/events":   eventFeedBound,
+	"GET /api/v1/artifacts/{id}/events": eventFeedBound,
 }
 
 // eventFeedBound holds a read of one issue's or one project document's events to the events
@@ -852,8 +903,9 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue, and the read of a
-// source map the one map threeBadRequests' store of the dashboard builds' files holds.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue, the read of a
+// source map the one map threeBadRequests' store of the dashboard builds' files holds, and the
+// read of a command-bar run and of its events the stopped run seedTwoProjects starts.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -871,6 +923,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
 		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
+		{"/going-runs/{id}", "/going-runs/" + owned.goingRun},
 		{"/agents/{session_id}/stream/history", "/agents/" + plannerSessionID + "/stream/history"},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
@@ -965,6 +1018,10 @@ type crossProject struct {
 	// deployRepo is the repository, owner/repo, of the one deploy seedTwoProjects records: the
 	// repository the read of deploys is sent, so that read answers a row.
 	deployRepo string
+	// goingRun is the id of a command-bar run of alice's, stopped once it is started: the run the
+	// read of one run answers, and whose frames, its end among them, the read of its events
+	// answers before it closes.
+	goingRun string
 	// The nodes of the reasoning kinds under the project's issue, each by its
 	// dispatch:// address and its store id: a trade-off analysis on the spec, at proposed; a
 	// pre-mortem on the spec; and a constraint under the issue.
@@ -984,8 +1041,9 @@ func (node lensOrConstraint) storeAddress() string {
 // document at two versions and a block of each document, a lens of each of two kinds and a
 // constraint, an architecture source, a spec source, and the Legion daemon it names with a read of
 // it; a second project with an issue, which the cross-project probe addresses them under; one
-// priority, which belongs to neither project and is read at its own id; and one deploy of a
-// repository, which belongs to no project and is read by its repository. Under the second
+// priority, which belongs to neither project and is read at its own id; one deploy of a
+// repository, which belongs to no project and is read by its repository; and one command-bar run
+// of alice's, stopped, which belongs to no project and is read at its own id. Under the second
 // project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write, the
@@ -1080,6 +1138,16 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	// traversal probe would read nothing.
 	owned.deployRepo = "acme/widgets"
 	postDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": headCommit}, http.StatusCreated)
+	// A command-bar run is started through its route, as a person starts one, because the read of
+	// a run and the read of its events answer 404 for a run the store does not hold, and their
+	// traversal probes would read nothing. It is stopped at once: no worker of this server takes
+	// a run, so a queued one stays queued, and the read of its events would wait on it for frames
+	// until its idle limit rather than answer the run's end and close.
+	owned.goingRun = startCommandBarRun(t, handler, "alice")
+	if stopped := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+owned.goingRun+"/state",
+		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
+		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
+	}
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record
 	// by its id answers, which at a placeholder id answers 404 and reads nothing.
@@ -1487,12 +1555,13 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
 // The third is artifact_retirements, which the block read's read of its document probes by its
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
-// The block read also reads projects: the document check reads the project of the document its
-// path names and that project's visibility (withinSeenDocument, artifactProject), and what the
-// caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// The block read reads no projects table of its own: it is sightPath on its document's row, so the
+// document check, which read the project of the document its path names (withinSeenDocument,
+// artifactProject), mounts nothing on it, and the sight gate reads no row for a caller that sees
+// every row, as this seed's reader does.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

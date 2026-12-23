@@ -7,7 +7,8 @@
 // the docs glue whose names the checkout's docs package declares,
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-docs-anchor.go, the form of the version-blocks glue the checkout's declaration
-// of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go or
+// of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go,
+// dispatch-blocks-docs-with-stored-version-blocks.go or
 // dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
@@ -156,11 +157,10 @@ const usage = "usage: dispatch-blocks blocks | seed | replace | body | upload | 
 var builtFrom string
 
 // What the served api and model packages declare, stamped by dispatch-blocks.ts with -ldflags -X.
-var fileUnderRoleNameRefusal, specWriter, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
+var fileUnderRoleNameRefusal, roleFileConversion, filePreconditionRefusal, fileVersionTokens, uploadPrecondition, approvalCarriesVersion string
 
 type declarations struct {
 	FileUnderRoleNameRefusal bool `json:"fileUnderRoleNameRefusal"`
-	SpecWriter               bool `json:"specWriter"`
 	RoleFileConversion       bool `json:"roleFileConversion"`
 	FilePreconditionRefusal  bool `json:"filePreconditionRefusal"`
 	FileVersionTokens        bool `json:"fileVersionTokens"`
@@ -333,7 +333,6 @@ func main() {
 			Commit: builtFrom, Glue: api.SkillScenariosGlue, DocsGlue: docs.SkillScenariosDocsGlue,
 			Declares: declarations{
 				FileUnderRoleNameRefusal: fileUnderRoleNameRefusal == "true",
-				SpecWriter:               specWriter == "true",
 				RoleFileConversion:       roleFileConversion == "true",
 				FilePreconditionRefusal:  filePreconditionRefusal == "true",
 				FileVersionTokens:        fileVersionTokens == "true",

@@ -22,7 +22,10 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
+import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
+
+export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
  *  configuration refuses such a URL before a client is made (`envoy-config.ts`). */
@@ -204,7 +207,12 @@ const ErrorWireSchema = z.object({
   // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
   // (it could not read which repositories those projects hold, so every topic is kept and the
   // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
-  // admits, on any of its routes), neither of which names a topic or drops one. A send or a
+  // admits, on any of its routes), neither of which names a topic or drops one. Any other listener
+  // holds a broker token to the private projects it names: 403 `topic_not_in_project` for a topic
+  // of a private project the token does not name, or a wildcard reaching one, named in `refused`
+  // as the edge's; 403 `role_not_in_project` for a claim or read of such a project's role; and
+  // 503 `private_projects_unknown` (it cannot read which projects are private, so it acts for no
+  // project the token does not name; `Retry-After: 1`). A send or a
   // publish: 429 `sender_rate_limited` (its agent session sent faster than the listener lets one
   // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
   // again).
@@ -462,7 +470,10 @@ export type DeliveryAnswer = z.infer<typeof DeliveryAnswerWireSchema>;
  * answers without one when it could give none and pushes to the port instead, is made by no
  * caller of this client any more — the OpenCode plugin that made them is gone (sjawhar/legion#2607).
  */
-export type SubscribeResult = Interest & { readonly delivery: DeliveryAnswer };
+export type SubscribeResult = Interest & {
+  readonly delivery: DeliveryAnswer;
+  readonly subagentDirect?: true;
+};
 
 /** Where a session's stream sequence was up to: what a new consumer may be seeded from. */
 export interface ResumePoint {
@@ -514,7 +525,18 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
       `the listener gave ${interest.session_id} no consumer: it ${said}, and a session receives only what its own consumer holds`
     );
   }
-  return { ...interest, delivery: delivery.data };
+  const capability =
+    typeof body === "object" && body !== null && "subagent_direct" in body
+      ? body.subagent_direct
+      : undefined;
+  if (capability !== undefined && typeof capability !== "boolean") {
+    throw new Error("the listener answered an invalid subagent_direct capability");
+  }
+  return {
+    ...interest,
+    delivery: delivery.data,
+    ...(capability === true ? { subagentDirect: true } : {}),
+  };
 }
 
 /**
@@ -622,6 +644,8 @@ export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
   readonly topics: readonly string[];
+  /** The caller already expanded its topics and removed individual entries it no longer follows. */
+  readonly exactTopics?: boolean;
   /** Always 0: the listener refuses a registration whose port is above 0, naming the field. */
   readonly port: number;
   readonly title: string;
@@ -669,6 +693,8 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** The caller already expanded the topics and removed entries another subscriber still uses. */
+  readonly exactTopics?: boolean;
   /** Canonical names and their exact short keys from this session's registry row. */
   readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
   /** Verbatim registry keys to remove without adding their full names. */
@@ -1422,6 +1448,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // the credential's own words (a pending registration names its session).
       if (unminted !== undefined && deadline.aborted) return { notSent: unminted };
       if (refusedByStop()) return { stopping: true };
+      if (unminted !== undefined && credential?.allowAnonymousFallback === false) {
+        return { notSent: unminted };
+      }
       // A trade still under way when the credential's share ended is a credential on its way,
       // not one this machine lacks or the broker refused: a process's first trade, or the first
       // after its token lapsed, can take a little over a share (a person's trade renews their
@@ -1608,7 +1637,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
-    topics: expandSubscriptionTopics(input.topics),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
     port: input.port,
     title: input.title,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -1645,7 +1674,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
-    const topics = expandSubscriptionTopics(input.topics);
+    const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
     let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
     // An empty exact-only removal must not become a deregistration.
     if (topics.length === 0 && shortKeys?.size === 0) return;
@@ -1707,6 +1736,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       ),
     send: async (input) => {
       const idempotencyKey = input.idempotencyKey ?? crypto.randomUUID();
+      const sourceSessionID = input.sourceSessionID;
+      const actingSession = sourceSessionID
+        ? (taskSubagentOwner(sourceSessionID) ?? sourceSessionID)
+        : undefined;
       // An attempt the listener may have acted on keeps the send unconfirmed, whatever a later
       // attempt got: a first attempt can store the message and lose its answer, and the retry
       // then find the target gone. A last attempt that reached no route of the listener (its
@@ -1743,9 +1776,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             onNotSent: () => {
               notSent = true;
             },
-            ...(input.sourceSessionID === undefined || input.sourceSessionID === ""
-              ? {}
-              : { actingSession: input.sourceSessionID, readsKeyTaken: true }),
+            ...(actingSession === undefined ? {} : { actingSession, readsKeyTaken: true }),
           }
         );
         // A 2xx whose body does not parse is the listener's word that cannot be read. An answer

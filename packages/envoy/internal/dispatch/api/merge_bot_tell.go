@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // MergeBotTeller leaves one system comment per pull request, staging and head.
@@ -113,11 +112,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	evidence := left.Test
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no commit was built)\n"
-		if left.Detail != "" {
-			body += fmt.Sprintf("A person's order put %s first; this pull request conflicts with it and rejoins once it merges main.\n", left.Detail)
-		}
-		body += "Files:\n"
+		body += "Run: none (no commit was built)\nFiles:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -151,12 +146,12 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
-	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
+	room := contracts.DispatchBlockUnits - text.Units16(body) - text.Units16(suffix)
 	logLine := ""
 	if left.Reason == mergebot.LeftOwnFailure && left.Log != "" {
 		// The failed build's log line is one item, whole on its line, though its text may hold ", ".
 		logLine = "\nLog line:\n" + mergeBotTellEvidence([]string{left.Log}, room/2)
-		room -= itemblocks.Units16(logLine)
+		room -= text.Units16(logLine)
 	}
 	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
 }
@@ -204,7 +199,7 @@ func mergeBotTellEvidence(items []string, limit int) string {
 			if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 				continue
 			}
-			itemUnits += utf16.RuneLen(r)
+			itemUnits += text.RuneUnits16(r)
 			if r == '`' {
 				run++
 				itemWidth = max(itemWidth, run+1)

@@ -14,20 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // cyberPolicyFailure is the sentence a daemon before this one wrote for a claim it failed on
 // OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const cyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// A claim that failed on OpenAI's cyber-policy refusal is started again by the daemon's own starts
-// as a claim that failed for any other cause (dispatch://LINUX-2309), so its worker-died notices
-// promise what any failure's promise: a child's own architect is started again at its child's next
-// phase start, a role that fails outside its issue's phase holds nothing and starts again at that
-// phase's next start, and the held phase's worker is held for its architect, with nothing more said
-// (the checking role's notice is TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's).
-// The daemon before said in place of each start that the role "does not start again by itself". A
-// claim that died is the control: each notice reads the same for it.
+// The daemon restarts a claim that failed on OpenAI's cyber-policy refusal the same way it
+// restarts a claim that failed for any other cause. A child's architect starts again at its
+// child's next phase start. A worker outside the issue's phase holds nothing and starts again
+// when its own phase next starts. A worker in the issue's phase also holds nothing: worker_lost
+// owes its entry again, and the worker-died notice adds no promise. An ordinary claim failure
+// is the control: each notice is the same for both causes.
+// The checking role's notice is covered by TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -39,7 +39,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
 		notices := noticesOfKind(t, pool, child.Key, "worker-died")
@@ -56,7 +56,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		}{
 			{"a child's own architect", claim.RoleArchitect, "the daemon starts it again at LEGION-209's next phase start"},
 			{"a role outside its issue's phase", claim.RoleReviewer, "the reviewer does not work LEGION-209's phase testing; nothing is held"},
-			{"the held phase's worker", claim.RoleTester, ""},
+			{"the phase's worker", claim.RoleTester, ""},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -68,10 +68,10 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 				}
 				if tc.want == "" {
 					if reason != "" {
-						t.Errorf("the held phase's worker-died says %q, want nothing beyond what any failure's says", reason)
+						t.Errorf("the phase worker's worker-died says %q, want nothing beyond what any failure's says", reason)
 					}
-					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Held {
-						t.Errorf("the child stands in %s, want it held for its architect", got.Phase)
+					if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
+						t.Errorf("the child stands in %s with hold %+v, want testing with no hold: a failed worker holds nothing", got.Phase, got.Hold)
 					}
 					return
 				}
@@ -103,7 +103,7 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 			seedAt(t, pool, child, child.Phase)
 			failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Cause: cause, Reason: cyberPolicyFailure,
 				Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-architect", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 			}
 			if notices := noticesOfKind(t, pool, child.Key, "worker-died"); len(notices) != 0 {

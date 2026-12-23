@@ -35,6 +35,9 @@
         "null"
       ]
     },
+    "blocker_evidence": {
+      "$ref": "#/components/schemas/IssueBlockerEvidence"
+    },
     "blocks": {
       "items": {
         "type": "string"
@@ -222,6 +225,21 @@
         "null",
         "string"
       ]
+    },
+    "start_hold_reason": {
+      "type": "string"
+    },
+    "start_wait": {
+      "enum": [
+        "daemon_not_configured",
+        "daemon_unreachable",
+        "dependency",
+        "capacity",
+        "approval",
+        "held",
+        "awaiting_daemon"
+      ],
+      "type": "string"
     },
     "status": {
       "type": "string"

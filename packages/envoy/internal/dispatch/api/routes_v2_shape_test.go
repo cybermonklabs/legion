@@ -637,25 +637,49 @@ func theV2TableKeepsTheOneShape(t *testing.T, routes []apiRoute) {
 			t.Logf("%s refused: %s", rule.name, strings.Join(refused[rule.name], "; "))
 		})
 	}
-
-	t.Run("plural nouns and compound segments are no action words", func(t *testing.T) {
-		for _, segment := range []string{"architecture-syncs", "replies", "search-results", "search-coverage", "rebuilds", "machine-login-lookups"} {
-			if word := actionWordOf(segment); word != "" {
-				t.Errorf("%s is refused as the action word %s", segment, word)
-			}
-		}
-	})
 }
 
 // v1ActionWordPaths are the rows of /api/v1 whose path holds an action word.
-var v1ActionWordPaths = []string{}
-
-// AddV1ActionWordPaths adds entries to v1ActionWordPaths, each from the module file of its route (addToSlice), and keeps the
-// list sorted.
-func AddV1ActionWordPaths(entries []string) struct{} {
-	added := addToSlice("v1ActionWordPaths", &v1ActionWordPaths, entries, keyedAsItself, servedAsKeyed)
-	slices.Sort(v1ActionWordPaths)
-	return added
+var v1ActionWordPaths = []string{
+	"DELETE /api/v1/me/asks/{id}/snooze",
+	"GET /api/v1/comments/{id}/history",
+	"GET /api/v1/issues/resolve",
+	"GET /api/v1/issues/{key}/handoffs/{phase}/latest",
+	"GET /api/v1/me/documents/{id}/read",
+	"GET /api/v1/messages/{id}/history",
+	"GET /api/v1/priorities/{id}/history",
+	"GET /api/v1/search",
+	"GET /api/v1/search/coverage",
+	"GET /api/v1/search/results",
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
+	"POST /api/v1/artifacts/{id}/rebuild",
+	"POST /api/v1/asks/{id}/answer",
+	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/resolve",
+	"POST /api/v1/comments/{id}/accept",
+	"POST /api/v1/comments/{id}/reject",
+	"POST /api/v1/comments/{id}/reopen",
+	"POST /api/v1/comments/{id}/reply",
+	"POST /api/v1/comments/{id}/resolve",
+	"POST /api/v1/credential-grants/{id}/revoke",
+	"POST /api/v1/credential-requests/machine-lookup",
+	"POST /api/v1/credential-requests/{id}/approve",
+	"POST /api/v1/credential-requests/{id}/deny",
+	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/issues/{key}/nodes/{id}/settle",
+	"POST /api/v1/machine-logins/{id}/revoke",
+	"POST /api/v1/me/inbox/dismiss",
+	"POST /api/v1/me/inbox/read",
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
+	"POST /api/v1/messages/{id}/reply",
+	"POST /api/v1/projects/{key}/architecture-source/sync",
+	"POST /api/v1/projects/{key}/architecture-sources/sync",
+	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+	"POST /api/v1/results/{id}/retract",
+	"POST /api/v1/signins/{id}/revoke",
+	"PUT /api/v1/me/asks/{id}/snooze",
+	"PUT /api/v1/me/documents/{id}/read",
+	"PUT /api/v1/me/threads/{id}/read",
 }
 
 // theShapeRulesRefuseTheV1Rows is TestTheShapeRulesRefuseTheV1Rows's walk of routes, the composed

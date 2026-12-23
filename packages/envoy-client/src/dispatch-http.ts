@@ -61,7 +61,6 @@ import type {
   GraphReferences,
   Handoff,
   HandoffSummary,
-  InboxRow,
   Issue,
   IssueCheckResults,
   IssueConstraints,
@@ -86,7 +85,6 @@ import type {
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
-  MyRepliesResponse,
   NodeLenses,
   NodeStateInput,
   NodeStateWritten,
@@ -157,8 +155,12 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
-import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
+import type {
+  MeInbox,
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
+} from "@legion/contracts/dispatch-api-v2";
+import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
   mayHaveReachedServer,
@@ -174,6 +176,7 @@ import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-r
 import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
+import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 /** What names the Dispatch URL in a text where the URL does not parse (`urlForText`,
@@ -235,7 +238,7 @@ export class DispatchServiceError extends Error {
   readonly candidates: DispatchServiceErrorShape["candidates"] | undefined;
   readonly current: DispatchServiceErrorShape["current"] | undefined;
   readonly mismatches: DispatchServiceErrorShape["mismatches"] | undefined;
-  /** A `409 PARENT_STATUS_CONFLICT`'s issues: each one the write would leave out of line. */
+  /** Visible issues blocking the write: a closed parent, an open child, or an open descendant. */
   readonly issues: DispatchServiceErrorShape["issues"] | undefined;
   /** A status change's refusal: the entry of each step that wrote before it. */
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
@@ -885,8 +888,8 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
     404,
     `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
       "time the status change was sent. This build is older than that route, so it takes no " +
-      "include_children, unlink_children or include_parent, and nothing changed. No PATCH was " +
-      "sent in its place, since a PATCH would write the status without the option."
+      "include_children or unlink_children, and nothing changed. No PATCH was sent in its " +
+      "place, since a PATCH would write the status without the option."
   );
 }
 
@@ -1219,14 +1222,13 @@ interface WriteCall {
 /** How a write goes through Cipher's proxy (`#throughProxy`): the credential every attempt
  *  presents in the client's own credential's place, which answers `Authorization: DPoP
  *  <placeholder>` and has no identity and no `stale`, and the transport members of each request —
- *  the proxy, its user info the placeholder, and the one authority this request trusts. */
+ *  the proxy with its password in the URL's user info, and the one authority this request trusts. */
 interface ProxyTransport {
   readonly credential: RequestCredential;
   readonly init: { readonly proxy: string; readonly tls: { readonly ca: string } };
 }
 
-/** `url`'s scheme and host alone, for a text that names it: never its user info, which for the
- *  proxy is the placeholder. */
+/** `url`'s scheme and host alone, for a text that names it: never its user info. */
 function originOf(url: string): string {
   const parsed = new URL(url);
   return `${parsed.protocol}//${parsed.host}`;
@@ -1936,15 +1938,18 @@ class AirlockOutcomeUnknownError extends Error {
 }
 
 /**
- * Dispatch's two answers of its check of a broker token that judged nothing, before any handler
- * ran (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
+ * Dispatch's answers of its check of a broker token that judged nothing, before any handler ran
+ * (`brokerTokenActor`, packages/envoy/internal/dispatch/api/broker_token.go): `429
  * BROKER_TOKEN_RATE_LIMITED`, the address's bucket of checks is spent and nothing was asked of
- * the broker, and `503 BROKER_UNAVAILABLE`, the broker answered nothing. A request answered so did
- * nothing, so a write answered so stored nothing, though one of them is a 5xx.
+ * the broker; `503 BROKER_UNAVAILABLE`, the broker answered nothing; and `503
+ * PROOF_STORE_UNAVAILABLE`, Dispatch's own DPoP proof store did not record the request's proof,
+ * failing or not answering within its bound. A request answered so did nothing, so a write
+ * answered so stored nothing, though two of them are 5xx.
  */
 const TOKEN_NOT_CHECKED: Readonly<Partial<Record<string, number>>> = {
   BROKER_TOKEN_RATE_LIMITED: 429,
   BROKER_UNAVAILABLE: 503,
+  PROOF_STORE_UNAVAILABLE: 503,
 };
 
 /** Whether status and code are one of {@link TOKEN_NOT_CHECKED}'s answers. */
@@ -1996,6 +2001,52 @@ export function writeOutcomeUnknown(error: unknown): boolean {
  */
 function keyNamedBack(response: Response): string {
   return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
+}
+
+/**
+ * The header on each answer Dispatch gives a request made with a personal token: that token's
+ * `expires_at`, an RFC 3339 time in UTC, as the token lists answer it (`tokenExpiresHeader`,
+ * packages/envoy/internal/dispatch/api/agent_tokens.go), as GitHub's
+ * `GitHub-Authentication-Token-Expiration` names a token's. No answer to any other credential
+ * carries it.
+ */
+export const TOKEN_EXPIRES_HEADER = "Dispatch-Token-Expires";
+
+/** A personal token's expiry as an answer names it (`TOKEN_EXPIRES_HEADER`): the text Dispatch
+ *  wrote, and the instant it names, in epoch milliseconds. */
+export interface TokenExpiry {
+  readonly text: string;
+  readonly at: number;
+}
+
+/** The expiry `answer` names, or undefined where it carries no `TOKEN_EXPIRES_HEADER` or one
+ *  whose value is not an RFC 3339 time (`rfc3339Millis`). */
+export function tokenExpiryOf(answer: Response): TokenExpiry | undefined {
+  const text = answer.headers.get(TOKEN_EXPIRES_HEADER)?.trim() ?? "";
+  const at = rfc3339Millis(text);
+  return at === undefined ? undefined : { text, at };
+}
+
+/**
+ * `fetchImpl`, telling `told` the expiry each answer names (`tokenExpiryOf`) before it hands the
+ * answer on unchanged. A `DispatchClient` built on it reads every answer through it, since every
+ * request of the client goes through its fetch (`DispatchClient`'s `#fetch`): the `dispatch`
+ * command builds each client of a run on one such fetch, and warns of the run's personal token's
+ * expiry from it (`dispatch-cli.ts`).
+ */
+export function readingTokenExpiry(
+  fetchImpl: typeof fetch,
+  told: (expiry: TokenExpiry) => void
+): typeof fetch {
+  return Object.assign(
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+      const answer = await fetchImpl(input, init);
+      const expiry = tokenExpiryOf(answer);
+      if (expiry !== undefined) told(expiry);
+      return answer;
+    },
+    { preconnect: fetchImpl.preconnect }
+  );
 }
 
 const WRITE_RECIPIENTS_PREFERENCE = 'return=representation; include="dispatch-recipients"';
@@ -2454,8 +2505,8 @@ export class DispatchClient {
    * `POST /api/v1/issues/{key}/status-change` with `dry_run`: the status change `input` asks,
    * checked under the owner locks of every issue it would write as the call itself is, with
    * nothing written. It answers what the call would change, or the refusal the call would get,
-   * except that it answers `409 PARENT_STATUS_CONFLICT` as the parent-status rule is on, whatever
-   * Dispatch's setting. A build without the route is told as `changeIssueStatus` tells it.
+   * with the parent-status rule applied in all projects for the check. A build without the route
+   * is told as `changeIssueStatus` tells it.
    */
   async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
@@ -2588,7 +2639,8 @@ export class DispatchClient {
   }
 
   /** `GET /api/v1/agents/{session_id}/answers`: what people wrote that Dispatch delivered to the
-   *  session since `since` (72 hours ago when unset), newest first. With `maxChars` the server
+   *  session since `since` (72 hours ago when unset), newest first. Dispatch omits posts from
+   *  projects the caller cannot read. With `maxChars` the server
    *  stops after the item whose text takes the running sum of text lengths past it, so the body
    *  stays about that size plus one item. `signal` aborts the request beside the client's own
    *  deadline, so a caller with a shorter deadline of its own does not leave it running. At a
@@ -2690,24 +2742,17 @@ export class DispatchClient {
     return this.#route(method, path, body);
   }
 
-  /** `GET /api/v1/inbox?assignee=<who>`: the open asks one person's Inbox lists, in the server's
-   *  own order (the owning issue's priority, then whose turn it is, then the latest activity),
-   *  which no reader re-sorts. `me` is the caller, and keeps the rows waiting on them: asks
-   *  explicitly addressed to them and asks without an explicit recipient whose issue or project
-   *  assigns them. This is what the Inbox page shows by default. The route reads the caller's `person`
-   *  scope and refuses a credential without it with 403 OAUTH_SCOPE_REQUIRED. */
-  async inbox(assignee: string, read: AsOfRead = {}): Promise<InboxRow[]> {
-    return this.#read(["api", "v1", "inbox"], { assignee }, read);
-  }
-
-  /** `GET /api/v1/me/replies?kind=reply,agent`: every unread thread the caller's Inbox lists —
-   *  a thread they wrote in that somebody else has written in since, and a one-off message they
-   *  sent an agent session that it answered — newest reply first, in the server's own order,
-   *  which no reader re-sorts. No `limit` is asked for, so the answer holds every row. The route
-   *  reads the caller's own `person` scope and refuses a credential without it with 403
-   *  OAUTH_SCOPE_REQUIRED, as the Inbox does. */
-  async myReplies(): Promise<MyRepliesResponse> {
-    return this.#json("GET", ["api", "v1", "me", "replies"], undefined, { kind: "reply,agent" });
+  /** `GET /api/v2/me/inbox?state=unread`: the caller's whole Inbox in one read, every entry
+   *  newest first, in the server's own order, which no reader re-sorts. An ask entry carries the
+   *  open ask that waits on somebody, as the Inbox page draws it; `waiting_on` is not sent, so
+   *  the asks are the caller's own (`me`). A thread entry carries a thread the caller takes part
+   *  in that somebody else has written in since they read it, or a one-off message they sent an
+   *  agent session that it answered. No `limit` is sent, so the answer holds every entry. The
+   *  route reads the caller's `person` scope and refuses a credential without it with 403
+   *  OAUTH_SCOPE_REQUIRED. At a cut (`read`) the answer holds the asks open then and no thread,
+   *  and names the threads in `Dispatch-As-Of-Absent`. */
+  async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
+    return this.#read(["api", "v2", "me", "inbox"], { state: "unread" }, read);
   }
 
   /** `GET /api/v1/credential-requests?approver=me`: the credential requests the caller may
@@ -3022,16 +3067,18 @@ export class DispatchClient {
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
-      throw this.#refusalOfNoRoute(error, path, (route) =>
-        reviewNoRouteRefusal(this.#baseUrl, route, version)
+      throw scrubError(
+        this.#refusalOfNoRoute(error, path, (route) =>
+          reviewNoRouteRefusal(this.#baseUrl, route, version)
+        )
       );
     }
   }
 
   /**
    * How a write to `url` goes through Cipher's proxy on `route`, the approve route of a person's
-   * sign-in (`RequestCredential.approveRoute`): the proxy's URL with the placeholder as its
-   * password, the route's authority as the one certificate the proxy is trusted by, and a
+   * sign-in (`RequestCredential.approveRoute`): the proxy's URL with its password in the user info,
+   * the route's authority as the one certificate the proxy is trusted by, and a
    * credential that presents `Authorization: DPoP <placeholder>` in place of the client's own,
    * which the proxy swaps for the approve token it holds and signs a proof for with its own key.
    * No proof of any key of this process goes with it: the token is bound to the broker pod's key,
@@ -3056,7 +3103,12 @@ export class DispatchClient {
     }
     const proxy = new URL(route.proxyUrl);
     proxy.username = "agent";
-    proxy.password = route.placeholder;
+    proxy.password = route.proxyPassword;
+    const proxyBasic = Buffer.from(`${proxy.username}:${route.proxyPassword}`).toString("base64");
+    holdSecret(proxyBasic, Date.now());
+    // Fetch sends Basic proxy auth from the URL. Redact both forms before excerpts cut the text.
+    this.#sent.note({ Authorization: route.proxyPassword });
+    this.#sent.note({ Authorization: `Basic ${proxyBasic}` });
     const credential: RequestCredential = {
       scheme: "DPoP",
       headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
@@ -5402,7 +5454,7 @@ export class DispatchClient {
   /**
    * The refusal Cipher's proxy wrote itself to a write sent through it on `via`, inside the tunnel
    * or to its CONNECT: its `status` and `code` (its `Cipher-Proxy-Code`), the proxy by its origin
-   * (never the placeholder in its user info), and its `text` redacted as every excerpt is. Its
+   * (never its user info), and its `text` redacted as every excerpt is. Its
    * words follow `state` and `event` (`proxyEvent`'s reading of this answer): while no attempt may
    * have reached Dispatch (`nothing-sent`), the proxy refused (`proxy-refused`) or failed
    * (`proxy-failed`) before any byte left it, so nothing reached Dispatch, with the proxy's advice

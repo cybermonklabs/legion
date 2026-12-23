@@ -17,6 +17,299 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func init() { addTourSteps("projects", projectsTourSteps) }
+
+// projectsTourSteps are the route tour's steps of the project, architecture, repository,
+// near-copy check, priority, settings and related-search routes: each route, the project list with
+// its default assignees, the project patch of its gated steps alone by the deployment's daemon, of
+// its default repository alone, and of its proven-sessions setting on by the deployment's daemon
+// and off by a person, the sync of one named source and of every source, the related search with
+// the other projects' questions, and the priorities' count alone at limit 0.
+func projectsTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
+	priorityMissing := []tourMissing{{Param: "id", Value: "no-such-priority", Code: apicode.PriorityNotFound}}
+	onProject := func(query url.Values, body any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.project(t)}, Query: query, Body: body, As: alice}
+		}
+	}
+	onSource := func(body func(repo string) any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			project, repo := tour.architectureSource(t)
+			owner, name, _ := strings.Cut(repo, "/")
+			request := tourRequest{Path: map[string]string{"key": project, "owner": owner, "repo": name}, As: alice}
+			if body != nil {
+				request.Body = body(repo)
+			}
+			return request
+		}
+	}
+	onPriority := func(body any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"id": tour.priority(t)}, Body: body, As: alice}
+		}
+	}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/projects", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.project(t)
+				return tourRequest{As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects", Name: "with their default assignees", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.project(t)
+				return tourRequest{Query: url.Values{"include": {"default_assignee"}, "limit": {"5"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"key": fmt.Sprintf("NEW%d", tour.keys.Add(1)), "name": "A project the tour creates"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Status: http.StatusOK,
+			Setup:   onProject(nil, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}}),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its gated steps, by the deployment's daemon",
+			Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t)},
+					Body: map[string]any{
+						"gated_steps": []string{"decisions", "spec"},
+						"actor":       map[string]any{"kind": "session", "id": tourSession},
+					},
+					As: tourBearer("agent-token"),
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its default repository",
+			Status:  http.StatusOK,
+			Setup:   onProject(nil, map[string]any{"default_repository": "Tour/Default-Repository.git"}),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by the deployment's daemon",
+			Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t)},
+					Body: map[string]any{
+						"proven_sessions": true,
+						"actor":           map[string]any{"kind": "session", "id": tourSession},
+					},
+					As: tourBearer("agent-token"),
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting off, by a person",
+			Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := tour.project(t)
+				if on := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
+					t.Fatalf("turn %s's proven-sessions setting on: %d %s", key, on.Code, on.Body.String())
+				}
+				return tourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"proven_sessions": false}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/controller", Status: http.StatusOK,
+			Setup: onProject(nil, nil), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
+			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, _ := tour.architectureSource(t)
+				return tourRequest{Path: map[string]string{"key": project}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/architecture-sources", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, _ := tour.architectureSource(t)
+				return tourRequest{Path: map[string]string{"key": project}, Query: url.Values{"limit": {"1"}}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Status: http.StatusNoContent,
+			Setup: onSource(nil),
+			Missing: []tourMissing{
+				projectMissing[0],
+				{Param: "owner", Value: "no-such-owner", Code: apicode.SourceNotFound},
+				{Param: "repo", Value: "no-such-source", Code: apicode.SourceNotFound},
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				owner, name, _ := strings.Cut(tour.architectureRepo(t), "/")
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t), "owner": owner, "repo": name},
+					Body: map[string]any{"branch": "main"}, As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Status: http.StatusOK,
+			Setup:   onSource(func(repo string) any { return map[string]any{"repos": []string{repo}} }),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "every source", Status: http.StatusOK,
+			Setup:   onSource(func(string) any { return map[string]any{} }),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				returned := seedLegionIssue(t, tour.database, project, 1, "Returned issue holding a slot", "b", nil, "")
+				starting := seedLegionIssue(t, tour.database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
+				return tourRequest{
+					Path: map[string]string{"key": project},
+					Body: deliveryRankRequest{
+						Returned: []string{returned},
+						Starting: []string{starting},
+						Holding:  []string{returned},
+						Waiting:  []string{starting},
+					},
+					As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Status: http.StatusOK,
+			Setup:   onProject(nil, map[string]any{"title": "Astrolabe calibration", "text": "The tour searches for its words."}),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Name: "with the other projects' questions",
+			Status:  http.StatusOK,
+			Setup:   onProject(url.Values{"include": {"other_projects"}}, map[string]any{"title": "Astrolabe calibration", "keywords_only": true}),
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, _ := tour.nearCopyCheck(t)
+				return tourRequest{
+					Path:  map[string]string{"key": project},
+					Query: url.Values{"from": {"2026-01-01T00:00:00Z"}, "to": {"2099-01-01T00:00:00Z"}, "limit": {"10"}}, As: alice,
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/near-copy-checks/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				_, id := tour.nearCopyCheck(t)
+				return tourRequest{Path: map[string]string{"id": id}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
+		},
+		{
+			// GitHub answers 404 for a repository it does not show the App, which is {installed:
+			// false} and no 404 of Dispatch's (ruling A), so the step names no missing object.
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
+			},
+		},
+		{
+			// The tour's server runs no conflict worker, so a valid request answers 200 read=false,
+			// and an unknown repository keeps that answer rather than 404 (ruling A).
+			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"owner": "tour", "repo": "widgets"},
+					Query: url.Values{
+						"base": {"main"},
+						"from": {"1111111111111111111111111111111111111111"},
+						"to":   {"2222222222222222222222222222222222222222"},
+					},
+					As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/priorities", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.priority(t)
+				return tourRequest{Query: url.Values{"include": {"fault_issues"}, "project": {tour.project(t)}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/priorities", Name: "the counts alone", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"limit": {"0"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/priorities", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"title": fmt.Sprintf("A priority the tour writes %d", tour.keys.Add(1))}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/priorities/{id}", Status: http.StatusNoContent,
+			Setup: onPriority(nil), Missing: priorityMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/priorities/{id}", Status: http.StatusOK,
+			Setup:   onPriority(map[string]any{"title": "The tour renamed this priority", "owner": "alice"}),
+			Missing: priorityMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.priority(t)}, Query: url.Values{"sort": {"at"}}, As: alice}
+			},
+			Missing: priorityMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/settings/new-issue", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/settings/credential-broker", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/settings/text-model", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/related-check-stats", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{
+					"project": {tour.project(t), tour.project(t)}, "source_kind": {"issue"},
+					"from": {"2026-01-01T00:00:00Z"}, "to": {"2099-01-01T00:00:00Z"},
+				}, As: alice}
+			},
+		},
+	}
+}
+
 // tourInstallation is the App installation the tour's GitHub answers every architecture
 // repository with (architectureRepo).
 const tourInstallation = 77

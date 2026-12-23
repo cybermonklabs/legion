@@ -10,7 +10,6 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - A route is one operation file in its module's operation package and one binding in its module's handler package (`packages/envoy/ARCHITECTURE.md`, "The Dispatch server").
   Its policy comes from the operation or the module's defaults.
-  Its entries go in the module's own test files.
   A route still in package `api` keeps its route file there until its module moves.
 
 - Two builds serve one database while a release rolls ([Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md), "Two builds at once").

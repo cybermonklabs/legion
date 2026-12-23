@@ -80,6 +80,18 @@ func requireNoAskServerAttributes(t *testing.T, document, markdown string) {
 	}
 }
 
+// seedAnsweredAskBlock registers another build, then answers the seeded ask in the store.
+// The returned Markdown is what settlement writes back into the live block for that build.
+func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	serveTwoBuilds(t, service.store)
+	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
+	service.settleRoom(artifactID, 0)
+	answer := answerBlockAsk(t, service, artifactID)
+	return ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
+		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\nContext.\n"
+}
+
 // While another build serves, settlement keeps the server-owned attributes of an ask block in step
 // with its asks row in the live document, for that build's pages (rollWindowAskAttributes), and
 // the text routes take them off all the same (TextWithAsks): read through the room that holds the
@@ -182,8 +194,8 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 	// once read returns, so the room stands at the head again for the next read.
 	behindAnUnloadableHead := func(what string, read func()) {
 		t.Helper()
-		if markdown, _, served, err := service.storedText(ctx, asked); err != nil || !served || !pmdoc.HoldsWaitingOpener(markdown) {
-			t.Fatalf("%s: the stored text reads %q, served %t (%v), want the version's text, which holds an ask block's opener", what, markdown, served, err)
+		if stored, _, served, err := service.storedText(ctx, asked); err != nil || !served || !pmdoc.HoldsWaitingOpener(stored.Text) {
+			t.Fatalf("%s: the stored text reads %q, served %t (%v), want the version's text, which holds an ask block's opener", what, stored.Text, served, err)
 		}
 		head := storedHead(t, database, asked)
 		between.Arm(func() {

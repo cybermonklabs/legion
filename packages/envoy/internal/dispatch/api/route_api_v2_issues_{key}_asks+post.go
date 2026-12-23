@@ -7,6 +7,7 @@ import (
 var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/asks", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Open a question ask on an issue, a bearer " +
 			"naming its session in actor: kind question (the default) and no other, at most 8 options with unique " +
 			"labels, urgency low, med (the default), high or blocking. asked_of names a signed-in person's " +

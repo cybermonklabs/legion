@@ -32,7 +32,7 @@ import (
 )
 
 // relatedOwnerKeys is the issue each related item stands for, in order.
-func relatedOwnerKeys(related []model.WriteSuggestion) []string {
+func relatedOwnerKeys(related []displaymodel.WriteSuggestion) []string {
 	keys := make([]string, len(related))
 	for index, item := range related {
 		keys[index] = item.Owner.Key
@@ -267,13 +267,6 @@ func (s *server) withRelatedBound(bound time.Duration) *server {
 	return s
 }
 
-// meaningVerdictServer gives a direct check the shared wait's bound so that callers that
-// invoke relatedCheck synchronously can still get an answer if the meaning stage never answers.
-func meaningVerdictServer(t *testing.T, deps Deps) *server {
-	t.Helper()
-	return directServer(deps).withRelatedBound(meaningVerdictBound(t))
-}
-
 // onHeldClock puts srv on a clock that moves only when the case moves it (clocktest.Held), so no
 // bound of a check - its allowance, its meaning deadline, its record's bound - ends on its own.
 func onHeldClock(srv *server) *server {
@@ -284,34 +277,6 @@ func onHeldClock(srv *server) *server {
 // binaryDeadlineMargin is what the shared wait leaves of the test binary's deadline for a failed
 // case's cleanups (testwait's margin), named here for the callers in other files that print it.
 const binaryDeadlineMargin = 30 * time.Second
-
-// binaryDeadlineGuard fires at the moment the shared wait gives up (testwait.GiveUpAt), and never
-// when the binary runs without a deadline (-timeout 0), for the callers in other files that select
-// on a channel. It takes no bound of its own: the moment is the shared wait's.
-func binaryDeadlineGuard(t *testing.T) <-chan time.Time {
-	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return nil
-	}
-	ch := make(chan time.Time, 1)
-	if !testwait.Now().Before(end) {
-		ch <- end
-		return ch
-	}
-	stop := context.AfterFunc(testwait.Context(t), func() { ch <- end })
-	testcleanup.Add(t, func() { stop() })
-	return ch
-}
-
-// answeredBeforeTheBinaryDeadline runs run on another goroutine and receives its answer
-// through the shared wait. run must not call FailNow.
-func answeredBeforeTheBinaryDeadline[T any](t *testing.T, what string, run func() T) T {
-	t.Helper()
-	answered := make(chan T, 1)
-	go func() { answered <- run() }()
-	return testwait.Receive(t, what+" to answer", answered)
-}
 
 // heldQueryEmbedder reaches the caller's embedding context but never produces a vector.
 type heldQueryEmbedder struct {
@@ -483,7 +448,7 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	// Start the check's meaning allowance before the fake's present so it ends before
 	// embedQuery's own timeout, which starts when the embedder is called.
 	started := fakeClockEpoch.Add(-time.Second)
-	answered := make(chan *model.Suggestions, 1)
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
 		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late", viewer: fixedRelatedViewer(everyProjectViewer)}, started)
 		answered <- answer
@@ -536,13 +501,13 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
-func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *model.Suggestions {
-	answered := make(chan *model.Suggestions, 1)
+func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
+	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() { answered <- srv.relatedCheck(ctx, input) }()
 	return answered
 }
 
-func awaitRelatedCheck(t *testing.T, srv *server, input relatedInput) *model.Suggestions {
+func awaitRelatedCheck(t *testing.T, srv *server, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	return testwait.Receive(t, "the related check to answer", checkOnTheSide(srv, t.Context(), input))
 }
@@ -926,7 +891,7 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 
 // expireRelatedRecord drives the check and its first record attempt to their separate deadlines
 // on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
-func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *model.Suggestions {
+func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	database := srv.deps.Store
 	answered := checkOnTheSide(srv, t.Context(), input)
@@ -1270,7 +1235,7 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 		t.Fatalf("lock events: %v", err)
 	}
 	ctx := testwait.Context(t)
-	suggestions := model.Suggestions{}
+	suggestions := displaymodel.Suggestions{}
 	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
 	states := make(map[string]string, 2)
 	for _, item := range suggestions.Related {
@@ -1724,7 +1689,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 					Href:  fmt.Sprintf("/issues/SWEEP-1#%d", index+1),
 				}
 			}
-			var suggestions model.Suggestions
+			var suggestions displaymodel.Suggestions
 			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",

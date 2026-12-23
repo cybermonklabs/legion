@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -34,9 +36,9 @@ import (
 // which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
 // pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
 // load, and its error then names Bun's limit.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	noAgent := "finds no task agent thermonuclear-deep-review (dispatched by dist/skills/legion-worker/SKILL.md)"
 	noRubric := "finds no skill thermonuclear-deep-review (loaded by agents/thermonuclear-deep-review.md)"
@@ -138,9 +140,9 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
 // reads are the ones the entries write.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
@@ -178,10 +180,12 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			if err := os.WriteFile(probe, pluginLoadProbe, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			models := exec.Command(omp, "models", "--extension", probe, "--json")
+			models := exec.CommandContext(testwait.Context(t), omp, "models", "--extension", probe, "--json")
 			models.Env, models.Dir = environ, dir
 			var stderr bytes.Buffer
 			models.Stderr = &stderr
+			// A child of Oh My Pi left holding the standard error pipe would hold Run past the kill.
+			models.WaitDelay = time.Second
 			if err := models.Run(); err != nil {
 				t.Fatalf("omp models with the probe: %v\n%s", err, stderr.String())
 			}
@@ -322,12 +326,12 @@ func packedRelease(t *testing.T, name string) string {
 			return
 		}
 		delete(packs.byName, name)
-		<-held.done
+		testwait.Receive(t, "the pack of "+name+" to end before its directory is removed", held.done)
 		if err := os.RemoveAll(held.dir); err != nil {
 			t.Errorf("remove the pack of %s: %v", name, err)
 		}
 	})
-	<-held.done
+	testwait.Receive(t, "the pack of "+name, held.done)
 	if held.err != nil {
 		t.Fatalf("pack %s: %v", name, held.err)
 	}

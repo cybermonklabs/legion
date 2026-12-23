@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,16 +17,24 @@ import (
 // create of a name the way nats-server does, and records every create it is sent, so a row can
 // say which names were created and how often. Each row interrupts the protocol at one point, as a
 // process killed there leaves it, and runs the recovery in a second Names, as another process.
+//
+// In-memory rows use the bubble's clock for both timestamps and timers, so a machine's scheduling
+// cannot spend a create's budget or settle age.
 
-// memStore is a Store in memory.
+// memStore is a Store in memory. It keeps its sentinel as bytes and encodes each record it writes,
+// as KVStore and the Postgres store do, so it refuses what they refuse
+// (TestEachStoreKeepsTheRecordContract).
 type memStore struct {
-	mu      sync.Mutex
-	state   StoreState
-	missing error
-	records map[string]memRecord
+	mu               sync.Mutex
+	sentinel         []byte
+	sentinelRevision uint64
+	missing          error
+	records          map[string]memRecord
 	// deleted holds the keys whose last write is a delete marker.
 	deleted map[string]bool
 	seq     uint64
+	// reads tells the fixture whether the call it started has read the record yet (readCount).
+	reads int
 	// beforeWrite, when set, runs before each write and can fail it.
 	beforeWrite func(logical string, record Record) error
 }
@@ -36,7 +45,15 @@ type memRecord struct {
 }
 
 func newMemStore() *memStore {
-	return &memStore{state: StoreState{Cutover: CutoverDone}, records: map[string]memRecord{}, deleted: map[string]bool{}}
+	m := emptyMemStore()
+	if _, err := m.WriteSentinel(context.Background(), StoreState{Cutover: CutoverDone}, 0); err != nil {
+		panic(err)
+	}
+	return m
+}
+
+func emptyMemStore() *memStore {
+	return &memStore{records: map[string]memRecord{}, deleted: map[string]bool{}}
 }
 
 func (m *memStore) State(context.Context) (StoreState, error) {
@@ -45,12 +62,54 @@ func (m *memStore) State(context.Context) (StoreState, error) {
 	if m.missing != nil {
 		return StoreState{}, m.missing
 	}
-	return m.state, nil
+	if m.sentinel == nil {
+		return StoreState{}, fmt.Errorf("%w: the store holds no %s", ErrNoSentinel, SentinelKey)
+	}
+	return DecodeSentinel(SentinelKey, SessionFamily, m.sentinel)
+}
+
+func (m *memStore) WriteSentinel(_ context.Context, state StoreState, revision uint64) (uint64, error) {
+	data, err := EncodeSentinel(state, SentinelKey, SessionFamily)
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sentinelRevision != revision {
+		return 0, fmt.Errorf("%w: %s at revision %d, not %d", ErrConflict, SentinelKey, m.sentinelRevision, revision)
+	}
+	m.seq++
+	m.sentinel, m.sentinelRevision = data, m.seq
+	return m.seq, nil
+}
+
+// The contract plants values that bypass the writer's family check.
+func (m *memStore) PutSentinel(data []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	m.sentinel, m.sentinelRevision = slices.Clone(data), m.seq
+}
+
+func (m *memStore) setState(t *testing.T, change func(*StoreState)) {
+	t.Helper()
+	m.mu.Lock()
+	state, err := DecodeSentinel(SentinelKey, SessionFamily, m.sentinel)
+	revision := m.sentinelRevision
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(&state)
+	if _, err := m.WriteSentinel(context.Background(), state, revision); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (m *memStore) Read(_ context.Context, logical string) (Record, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads++
 	if m.missing != nil {
 		return Record{}, 0, m.missing
 	}
@@ -64,6 +123,12 @@ func (m *memStore) Read(_ context.Context, logical string) (Record, uint64, erro
 	return stored.record.clone(), stored.revision, nil
 }
 
+func (m *memStore) readCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reads
+}
+
 func (m *memStore) Write(_ context.Context, logical string, record Record, revision uint64) (uint64, error) {
 	m.mu.Lock()
 	hook := m.beforeWrite
@@ -72,6 +137,10 @@ func (m *memStore) Write(_ context.Context, logical string, record Record, revis
 		if err := hook(logical, record); err != nil {
 			return 0, err
 		}
+	}
+	record.Key = logical
+	if _, err := EncodeRecord(record); err != nil {
+		return 0, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -250,28 +319,10 @@ func (f *fakeServer) createdTwice(t *testing.T) {
 type harness struct {
 	store  *memStore
 	server *fakeServer
-	clock  *fakeClock
-}
-
-type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *fakeClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
 }
 
 func newHarness() *harness {
-	return &harness{store: newMemStore(), server: newFakeServer(), clock: &fakeClock{now: time.Unix(1_700_000_000, 0)}}
+	return &harness{store: newMemStore(), server: newFakeServer()}
 }
 
 // testCreateBound is the create bound of the test families' Configs (Config.CreateBound).
@@ -294,7 +345,6 @@ func (h *harness) names(owner string) *Names {
 			return "stream-1", nil
 		},
 		Owner:       owner,
-		Now:         h.clock.Now,
 		SettleAge:   testSettleAge,
 		Poll:        time.Millisecond,
 		CreateBound: testCreateBound,
