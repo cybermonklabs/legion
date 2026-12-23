@@ -16,8 +16,11 @@ import {
   assigneeFilter,
   assigneeOptions,
   closeAssigneeFilter,
+  hidePhoneOptions,
   openAssigneeFilter,
+  openFilterFields,
   pickAssignee,
+  showPhoneOptions,
 } from "./inbox-filter";
 import { inboxPane, paneScroller, selectedRow } from "./inbox-pane";
 import {
@@ -256,15 +259,14 @@ test.describe("inbox selection", () => {
   twinsTest("each row's controls are named after its own ask", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
-    const named = async (attribute: string) =>
-      rows.evaluateAll(
-        (items, selector: string) =>
-          items.map((item) => item.querySelector(selector)?.getAttribute("aria-label") ?? "none"),
-        attribute
+    await expect(rows.getByRole("checkbox")).toHaveCount(scene.rows);
+    const checkboxes = await rows
+      .getByRole("checkbox")
+      .evaluateAll((controls) =>
+        controls.map((control) => control.getAttribute("aria-label") ?? "none")
       );
 
     // An issue with one listed ask keeps the short name; the twins carry their position.
-    const checkboxes = await named("input[type=checkbox]");
     expect(checkboxes).toContain("Select CORE-2: Ship it?");
     expect(checkboxes.filter((name) => name.startsWith("Select CORE-1")).sort()).toEqual([
       "Select CORE-1, ask 1 of 2: Which of the two long-running migration strategi…",
@@ -338,8 +340,8 @@ test.describe("inbox selection", () => {
     }
   );
 
-  // The `?agent=` chip narrows the list the same way the assignee filter does, and the Inbox
-  // stays mounted across it: the chip's press and the browser's own Back are client-side moves.
+  // The agent filter narrows the list like the assignee filter. Removing it from Filter
+  // and restoring it with Back are client-side moves that leave the Inbox mounted.
   agentFilterTest(
     "a mark made outside the agent filter does not count inside it",
     async ({ page, scene }) => {
@@ -349,7 +351,14 @@ test.describe("inbox selection", () => {
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", scene.fromOtherAskId);
 
-      await page.getByRole("button", { name: /^Remove Asks from .+ filter$/ }).click();
+      await showPhoneOptions(page);
+      const filter = await openFilterFields(page);
+      await filter.getByRole("button", { name: /^Remove Asks from .+ filter$/ }).click();
+      if (await filter.isVisible()) {
+        await page.keyboard.press("Escape");
+        await expect(filter).toBeHidden();
+      }
+      await hidePhoneOptions(page);
       await expect(rows).toHaveCount(2);
       await page
         .locator(`[data-inbox-row="${scene.fromSessionAskId}"]`)

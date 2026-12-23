@@ -756,11 +756,39 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(bar.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
   await options.click();
   const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  await expect(filter.getByText("3 filters applied", { exact: true })).toBeVisible();
+  for (const [field, value] of [
+    ["Priority", /^P0(?:,|$)/u],
+    ["Urgency", /^High(?:,|$)/u],
+    ["Type", /^Question(?:,|$)/u],
+  ] as const) {
+    const trigger = filter.getByRole("button", {
+      exact: true,
+      name: `Filter by ${field.toLowerCase()}`,
+    });
+    await trigger.click();
+    const choices = page.getByRole("listbox", { exact: true, name: `${field} options` });
+    await expect(choices.getByRole("option", { selected: true })).toHaveCount(1);
+    const picked = choices.getByRole("option", { name: value });
+    await expect(picked).toBeVisible();
+    await expect(picked).toHaveAttribute("aria-selected", "true");
+    if (field === "Type") {
+      await picked.click();
+      await expect(picked).toHaveAttribute("aria-selected", "false");
+      await expect(choices.getByRole("option", { selected: true })).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(choices).toBeHidden();
+    await expect(trigger).toBeFocused();
   }
+  await expect(filter.getByText("2 filters applied", { exact: true })).toBeVisible();
+  await expect(options).toHaveAttribute("aria-description", "2 active filters");
+  await expect(page).toHaveURL(
+    (url) =>
+      !url.searchParams.has("type") &&
+      url.searchParams.get("priority") === "P0" &&
+      url.searchParams.get("urgency") === "high"
+  );
 }
 
 /** The `data-control` values `root` draws, each once and sorted: what a row compares against
@@ -2148,7 +2176,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
 }
 
 /** A priority's page uses the project List bar, so it also offers **Clear filters**. */
-const CLEARS: readonly SurfaceName[] = ["Inbox", "project List", "priority page"];
+const CLEARS: readonly SurfaceName[] = ["project List", "priority page"];
 
 /** The Inbox's two bars, on the page and in the drawer. */
 export const INBOXES: readonly SurfaceName[] = ["Inbox", "Inbox drawer"];
@@ -2369,6 +2397,52 @@ async function expectNarrowingsListed(
   at: string,
   spot: CoverageSpot | undefined
 ): Promise<void> {
+  const trigger = control(bar, CONTROL.panelTrigger);
+  if ((await trigger.getAttribute("data-dd-action-name")) === "Inbox filter") {
+    const panel = await openFilterPanel(page, root);
+    await expect(panel.getByText(`${count} filters applied`, { exact: true }), at).toBeVisible();
+    await expect(
+      control(panel, CONTROL.chip),
+      `${at}: the compact panel draws no chips`
+    ).toHaveCount(0);
+    const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    await type.click();
+    const options = page.getByRole("listbox", { exact: true, name: "Type options" });
+    const types = ["Question", "Comment", "Decision", "Approval", "Agent message"].slice(0, count);
+    await expect(options.getByRole("option", { selected: true }), at).toHaveCount(types.length);
+    for (const label of types) {
+      const selected = options.getByRole("option", { name: new RegExp(`^${label}(?:,|$)`, "u") });
+      await expect(selected, at).toBeVisible();
+      await expect(selected, at).toHaveAttribute("aria-selected", "true");
+    }
+    const removed = options.getByRole("option", { name: /^Question(?:,|$)/u });
+    await removed.click();
+    await expect(removed, at).toHaveAttribute("aria-selected", "false");
+    await expect(options.getByRole("option", { selected: true }), at).toHaveCount(types.length - 1);
+    await page.keyboard.press("Escape");
+    await expect(options).toBeHidden();
+    await expect(type).toBeFocused();
+    if (count > types.length) {
+      const project = panel.getByRole("button", { exact: true, name: "Filter by project" });
+      await project.click();
+      const projects = page.getByRole("listbox", { exact: true, name: "Project options" });
+      const core = projects.getByRole("option", { name: /^CORE(?:,|$)/u });
+      await expect(projects.getByRole("option", { selected: true }), at).toHaveCount(1);
+      await expect(core, at).toBeVisible();
+      await expect(core, at).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Escape");
+      await expect(project).toBeFocused();
+    }
+    await expect(
+      panel.getByText(`${count - 1} filters applied`, { exact: true }),
+      at
+    ).toBeVisible();
+    spot?.ran("the compact Filter lists each active value and its native option removes it");
+    await closeControlPanel(root);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    spot?.ran("the panel shuts");
+    return;
+  }
   const many = await readBar(bar);
   if (many.width < NARROW_BELOW) {
     spot?.ran("the bar takes the narrow layout");
