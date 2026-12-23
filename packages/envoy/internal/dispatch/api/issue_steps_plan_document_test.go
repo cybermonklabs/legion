@@ -42,8 +42,6 @@ func requireStepsDocument(t *testing.T, label string, raw json.RawMessage, want 
 	}
 }
 
-// The first run must keep version 3 even after version 5 is written to the same plan node.
-// Ignoring the run's start when choosing the plan makes this test fail on that run.
 func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newStepTestServer(t, testServerOptions{})
@@ -152,7 +150,6 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 		requireStepsDocument(t, "default run plan_document after owner plan", page.Items[0].PlanDocument, nil)
 	})
 
-	// The v2 pages carry the same task and run values, not a second provenance read.
 	for _, route := range []string{"step-tasks", "steps"} {
 		response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/issues/%s/%s", issue, route), nil, "alice")
 		if response.Code != http.StatusOK {
@@ -185,7 +182,6 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	}
 }
 
-// A run without a start uses the newest plan of its own generation, not the newest generation.
 func TestIssueStepsRunWithoutStartTakesItsGenerationsNewestPlan(t *testing.T) {
 	t.Parallel()
 	handler := newStepTestHandler(t)

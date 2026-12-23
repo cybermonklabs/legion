@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue: role one of architect, planner, "+
-			"implementer, tester, reviewer and merger, a role the deployment defines or a role the issue's plan defines "+
+			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
 			"(a name of the role grammar, "+
 			"^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most %d bytes, or [] for an "+
 			"issue where no session holds a role. An authorized Legion daemon must use a broker token with "+

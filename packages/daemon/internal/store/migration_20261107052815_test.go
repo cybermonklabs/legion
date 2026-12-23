@@ -6,18 +6,6 @@ import (
 	"time"
 )
 
-// The release before 20261107052815 kept nothing of what a worker's agent was doing: its daemon
-// dropped the tool frames of the stream. So the eight step columns arrive with no reading to
-// carry forward, and the migration backfills none of them. There is nothing honest to backfill —
-// a claim of that release has made calls nobody observed, and any time written for them would be
-// invented — and an invented time is exactly what the backstop these columns exist for must never
-// read: it would judge a worker that has been silent for hours as one that stepped at the
-// upgrade. Such a claim is judged instead from the start of its next turn, which the daemon
-// writes as that turn begins.
-//
-// The store's harness migrates to any version a test names (migrateThrough), so these rows are
-// written as the released daemon left them, at the migration before this one, and read after this
-// one ran.
 func TestTheStepRecordArrivesEmptyForEveryClaimTheUpgradeFinds(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

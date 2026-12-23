@@ -13,7 +13,7 @@ var _ = declareRoute(routeDecl{
 	Description: fmt.Sprintf("Publish the session that holds each role of the issue. An authorized Legion daemon must use a broker token with legion-status that proves its session. "+
 		"A daemon from another project must use a token that also names its own project. An unauthorized actor is 403 ROLE_HOLDER_FORBIDDEN. "+
 		"A credential that does not prove the authorized daemon session is 403 ROLE_HOLDER_NOT_PROVEN, even on replay and regardless of proven_sessions. "+
-		"The body is the whole set; [] clears all holders. Roles are architect, planner, implementer, tester, reviewer, merger, or roles defined by the deployment or issue plan. "+
+		"The body is the whole set; [] clears all holders. Roles are architect, planner, implementer, tester, reviewer, merger, or roles defined by the issue plan. "+
 		"A role matches ^[a-z][a-z0-9-]{0,31}$ and cannot be controller. A session cannot exceed %d bytes. An invalid role or session, duplicate role or session, or missing holders returns 400 INVALID_ROLE_HOLDER. "+
 		"An unknown issue returns 404 ISSUE_NOT_FOUND. A closed issue accepts the write. The replacement holds the issue's owner lock, so concurrent writes never mix their sets. "+
 		"An unchanged pair keeps its recorded_at. A change appends issue.role_holders_changed with {key, holders, previous_holders}; an unchanged set appends no event. "+

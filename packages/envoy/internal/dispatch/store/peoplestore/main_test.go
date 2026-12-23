@@ -26,10 +26,6 @@ func randomDatabaseSuffix(t *testing.T) string {
 	return hex.EncodeToString(bytes[:])
 }
 
-// databaseNow is the database's clock as clock_timestamp() reads it on pool: the clock that stamps
-// what a statement, a default or a trigger writes with now(), and that judges an expiry stored for
-// it. A moment a test compares such a stamp with, or stages for the database to judge, is read
-// here rather than off this process's clock, so no skew between the two clocks decides the row.
 func databaseNow(t *testing.T, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time

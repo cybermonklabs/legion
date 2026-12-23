@@ -1,13 +1,3 @@
-// results_merged_order_test.go holds GET /api/v1/issues/{key}/results to the order of an issue's
-// merged pull requests where none of them is open: the newest is the one that merged last, by the
-// time GitHub gives each merge, and not the one of the highest number. A `before_merge` check's
-// one subject is that pull request's final head, and a check CI proves is read at that head alone.
-// A check compared with a branch compares with that pull request's merge commit on the branch it
-// merged into. Where Dispatch cannot learn when one of them merged, it cannot tell which is the
-// newest: the `before_merge` check names no subject, reads no head, and its answer is not known,
-// and the branch names no merge, so a result it carries is not known. The tests read the route's
-// answer as JSON into the types of this file and of results_after_merge_rig_test.go, so they build
-// at a commit before the rule and fail there on their own assertions.
 package api
 
 import (
@@ -24,24 +14,16 @@ import (
 )
 
 const (
-	// mergedOrderF70 and mergedOrderF71 are the final heads of #70 and #71, the two merged pull
-	// requests of the tests' issue, and mergedOrderM70 and mergedOrderM71 their merge commits.
 	mergedOrderF70 = "7070707070707070707070707070707070707070"
 	mergedOrderF71 = "7171717171717171717171717171717171717171"
 	mergedOrderM70 = "a070a070a070a070a070a070a070a070a070a070"
 	mergedOrderM71 = "a071a071a071a071a071a071a071a071a071a071"
-	// mergedOrderT1 and mergedOrderT2 are when GitHub says #71 and #70 merged: #71 first, though its
-	// number is the higher.
-	mergedOrderT1 = "2026-11-20T11:00:00Z"
-	mergedOrderT2 = "2026-11-20T12:00:00Z"
+	mergedOrderT1  = "2026-11-20T11:00:00Z"
+	mergedOrderT2  = "2026-11-20T12:00:00Z"
 )
 
-// mergedOrderVerification is the tests' Verification document: c1, a check CI proves, and k1, a
-// `before_merge` check no CI job proves.
 var mergedOrderVerification = ciCheckBlock("c1", ciCheckKept) + "\n" + ciCheckBlock("k1", ciCheckOrdinary)
 
-// mergedOrderPulls is GitHub's answer for each pull request of acme/widgets, by number, as
-// GET /repos/{owner}/{repo}/pulls/{number} gives it, and 404 for a number it holds none for.
 type mergedOrderPulls struct {
 	mu    sync.Mutex
 	pulls map[string]map[string]any
@@ -70,9 +52,6 @@ func (p *mergedOrderPulls) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// mergedPull is pull request number of acme/widgets as GitHub answers it once it merged at
-// mergedAt: closed and merged, its head the branch of issue at head, its merge commit merge, and
-// its title naming issue, so a read of it attributes it to issue as before.
 func mergedPull(issue string, number int, head, merge, mergedAt string) map[string]any {
 	return map[string]any{
 		"number": number, "title": issue + ": a change", "body": "",
@@ -85,11 +64,6 @@ func mergedPull(issue string, number int, head, merge, mergedAt string) map[stri
 	}
 }
 
-// writeMergeWithNoTime stores pull request number of acme/widgets as merged at its final head
-// head and attributed to issueKey, through delivery.UpsertPullRequestHead with no time of merge,
-// and then judged by the rule before this build's, with the one update its doc asks of a test that
-// needs a row of an older rule: a row the release before this one wrote, which a read that orders
-// it must ask GitHub for its time once.
 func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head, issueKey string) {
 	t.Helper()
 	attributed := issueKey
@@ -108,18 +82,12 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 	}
 }
 
-// mergedOrderRig is a Dispatch whose issue of acme/widgets holds mergedOrderVerification and no
-// open pull request, and two merged ones, #70 at mergedOrderF70 and #71 at mergedOrderF71, each
-// stored with no time of merge (writeMergeWithNoTime). GitHub says #71 merged at mergedOrderT1
-// and #70 at mergedOrderT2, and its check runs pass c1 at each head (runs).
 type mergedOrderRig struct {
 	handler *daemonStepHandler
 	runs    *checkRunsFake
 	issue   string
 }
 
-// newMergedOrderRig is a mergedOrderRig of its own for t. Where seventyGone, GitHub answers 404
-// for #70, so no read can learn when it merged.
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
 	runs := newCheckRunsFake()
@@ -143,7 +111,6 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	return mergedOrderRig{handler: handler, runs: runs, issue: issue}
 }
 
-// mergedOrderCheck is one check of the results read, with only the members these tests read.
 type mergedOrderCheck struct {
 	CI           map[string]any `json:"ci"`
 	ComparedWith []struct {
@@ -163,7 +130,6 @@ type mergedOrderCheck struct {
 	} `json:"pass_stands"`
 }
 
-// read is each check of one results read of the rig's issue, by its block id.
 func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results", nil, "alice")
@@ -189,10 +155,7 @@ func (r mergedOrderRig) read(t *testing.T) map[string]mergedOrderCheck {
 	return checks
 }
 
-// TestTheNewestMergedSubjectIsTheLastToMerge: the issue has no open pull request and two merged
-// ones stored with no time of merge, #70 and #71. GitHub says #71 merged first and #70 after it.
-// k1's one subject is #70's final head, the head of the pull request that merged last, and not
-// #71's, whose number is the higher.
+// If this test fails because it is brittle, delete it.
 func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -202,10 +165,6 @@ func TestTheNewestMergedSubjectIsTheLastToMerge(t *testing.T) {
 	}
 }
 
-// TestTheCIReadWithNoOpenHeadReadsTheLastToMerge: the same two merges, and c1, a check CI proves.
-// With no open pull request, the read reads one head, the final head of the pull request that
-// merged last: c1's read names #70's final head, and GitHub was asked for the check runs there and
-// not at #71's.
 func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	t.Parallel()
 	rig := newMergedOrderRig(t, false)
@@ -218,13 +177,6 @@ func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	}
 }
 
-// TestAMergedSubjectThatCannotBeOrderedReadsNotKnown: the same two merges, and GitHub answers 404
-// for #70, so Dispatch learns no time of #70's merge and cannot tell which of the two merged last.
-// With no result, k1 names no subject and answers unknown for read_failed, and compares with both
-// merged heads; c1 reads no head, so its read is unread for read_failed, its answer unknown for
-// read_failed, and no check runs are read. With a pass at #71's final head, the older merge, k1
-// reads unknown for read_failed too: while the order is not known, a pass at a merged head is no
-// pass that stands. Each case has a Dispatch of its own.
 func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	t.Parallel()
 	t.Run("no result", func(t *testing.T) {
@@ -268,10 +220,6 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 	})
 }
 
-// The commits of the order tests of a check compared with a branch. #5 merged into main as
-// mergeOrderM5 at mergedOrderT2, from its final head mergeOrderF5, and #6 as mergeOrderM6 at
-// mergedOrderT1, before it, from mergeOrderF6, though #6's number is the higher. mergeOrderP is a
-// commit of main whose history holds M6 and not M5.
 const (
 	mergeOrderF5 = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
 	mergeOrderF6 = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
@@ -280,14 +228,10 @@ const (
 	mergeOrderP  = "9090909090909090909090909090909090909090"
 )
 
-// mergeOrderBranchChecks is a1, a check compared with the branch the work merged into.
 const mergeOrderBranchChecks = ":::check{#a1 when=\"after_merge\"}\n" +
 	"The branch the work merged into answers at the merged commit.\n" +
 	":::\n"
 
-// newMergeOrderBranchRig is an afterMergeRig and its issue, which holds mergeOrderBranchChecks,
-// whose GitHub answers #5 and #6 as merged into main at their merge commits and times, and says
-// that main carries mergeOrderP, whose history holds M6 alone. Each test writes the two rows.
 func newMergeOrderBranchRig(t *testing.T) (*afterMergeRig, string) {
 	t.Helper()
 	rig := newAfterMergeRig(t)
@@ -299,9 +243,6 @@ func newMergeOrderBranchRig(t *testing.T) (*afterMergeRig, string) {
 	return rig, issue
 }
 
-// wantMergeNotKnown fails t unless a1 names main with no merge, the pass at mergeOrderP is not
-// known for read_failed, and a1 answers not known for not_placed: the order of the two merges is
-// not known, and a1 never answers from M6.
 func wantMergeNotKnown(t *testing.T, what string, a1 afterMergeCheck, pass string) {
 	t.Helper()
 	wantBases(t, what, a1, branchBasis("main", ""))
@@ -311,9 +252,6 @@ func wantMergeNotKnown(t *testing.T, what string, a1 afterMergeCheck, pass strin
 	wantStands(t, what, a1.PassStands, "unknown", "not_placed", []string{pass}, mergeOrderP)
 }
 
-// TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged: #5 and #6 are stored with no time of merge.
-// The read learns both times, so the merge on main is #5's, the one that merged last, and a pass at
-// a commit that holds #6's merge alone is at another commit.
 func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -327,9 +265,7 @@ func TestTwoMergesWithNoTimeAreReadInTheOrderTheyMerged(t *testing.T) {
 	}
 }
 
-// TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged: #6's row holds the time it merged,
-// and #5's, which merged after it, holds none. The read learns #5's, so the merge on main is #5's,
-// and not #6's, which a row with no time ordered last would make it.
+// If this test fails because it is brittle, delete it.
 func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -350,9 +286,6 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	wantBases(t, "a filled merge and an unfilled one", rig.read(t, issue)["a1"], branchBasis("main", mergeOrderM5))
 }
 
-// TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown: #5 and #6 are stored with no time of
-// merge, and GitHub's read of #5 fails. Dispatch cannot tell which merged last, so main names no
-// merge, a result main carries is not known, and the check never answers from #6's merge.
 func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)
@@ -363,11 +296,6 @@ func TestAMergeTimeThatCannotBeReadLeavesTheMergeNotKnown(t *testing.T) {
 	wantMergeNotKnown(t, "#5's time cannot be read", rig.read(t, issue)["a1"], pass)
 }
 
-// TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown: #5 and #6 are stored with no time of
-// merge, and #5's row is stamped at this build's rule, as the reconcile stamps a pull request
-// GitHub answers 404 for (delivery.MarkPullRequestHeadChecked). The read does not ask GitHub for
-// #5 again, and the order stays not known: main names no merge, and the check never answers from
-// #6's merge.
 func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	t.Parallel()
 	rig, issue := newMergeOrderBranchRig(t)

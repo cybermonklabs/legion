@@ -97,11 +97,6 @@ func TestMarkAnchorVerifiesBrowserMark(t *testing.T) {
 	}
 }
 
-// writeBrowserMark stands in for a browser writing a mark into the live document. A real browser
-// writes on its own Yjs client; this goes through the server's, so the comment's projection that
-// follows is that client's next update, which the persisted document can only integrate once this
-// mark is persisted too. Committing the mark in its own transaction makes it durable first, where
-// ygo's persistence worker would otherwise store it on its own schedule.
 func writeBrowserMark(t testing.TB, database *store.Store, documentService *docs.Service, artifactID string, mark docs.MarkSpec, quote string) {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -203,28 +198,19 @@ func TestSuggestionAcceptSpansParagraphs(t *testing.T) {
 	}
 }
 
-// malformedAsk is an ask block whose body holds a code block. No route writes one, but a browser
-// edit that makes one is kept and stamped invalid, and an upload can carry it on unchanged, so a
-// document can hold it for as long as nobody repairs it.
 const malformedAsk = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n\n```\ncode\n```\n:::\n"
 
-// browserDocumentService is a document service a browser peer can connect to (writeBrowserDocument).
 func browserDocumentService(t *testing.T) (*docs.Service, http.Handler, *store.Store) {
 	t.Helper()
 	documentService, handler, database, _ := browserDocumentServer(t)
 	return documentService, handler, database
 }
 
-// browserDocumentServer is browserDocumentService, answering also the server it registered, for a
-// benchmark that sets one of the fields only test code sets (server.deleteLeavesSettlement).
 func browserDocumentServer(t testing.TB) (*docs.Service, http.Handler, *store.Store, *server) {
 	t.Helper()
 	return browserDocumentServerLoggingTo(t, nil)
 }
 
-// browserDocumentServerLoggingTo is browserDocumentServer whose document service writes its lines
-// to logger (docs.Deps.Logger; nil is the default logger), for a test that reads them beside the
-// others.
 func browserDocumentServerLoggingTo(t testing.TB, logger *slog.Logger) (*docs.Service, http.Handler, *store.Store, *server) {
 	t.Helper()
 	var documentService *docs.Service
@@ -245,10 +231,6 @@ func newBrowserDocumentService(t testing.TB, database *store.Store, logger *slog
 	return service
 }
 
-// writeBrowserDocument stands in for a browser editor that turns the live document into
-// markdown's tree. A browser's update is not held to the checks the server's own writes run, which
-// is how a document comes to hold what no route writes, such as a malformed ask. The peer stays
-// connected for the rest of the test, as an open editor does, so the room stays resident.
 func writeBrowserDocument(t *testing.T, documentService *docs.Service, artifactID, markdown string) {
 	t.Helper()
 	written, err := pmdoc.Parse(markdown)
@@ -268,10 +250,6 @@ func writeBrowserDocument(t *testing.T, documentService *docs.Service, artifactI
 	waitForLiveText(t, documentService, artifactID, rendered)
 }
 
-// Only an ask an accept breaks is refused. A document already holding a malformed ask still takes
-// a typo fix elsewhere, a whole-paragraph replacement, and the reject of a browser insert
-// suggestion, as main did; and a reject is never refused for an ask, since it gives back the
-// document the insert started from, even when the insert was an ask's whole question.
 func TestSuggestionActionsAreRefusedOnlyForAnAskAnAcceptBroke(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -322,10 +300,6 @@ func TestSuggestionActionsAreRefusedOnlyForAnAskAnAcceptBroke(t *testing.T) {
 	}
 }
 
-// A block replacement over a callout's only paragraph lands inside the callout, as ProseMirror's
-// fit puts it there, so the callout keeps its id, kind and title whatever the blocks are. A fit
-// that climbed out of the callout and replaced it with the blocks would read back as written in
-// both parsers, so nothing downstream could notice the callout was gone.
 func TestSuggestionAcceptKeepsTheCalloutItLandsIn(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, replaceWith, body string }{
@@ -367,11 +341,6 @@ func TestSuggestionAcceptKeepsTheCalloutItLandsIn(t *testing.T) {
 	}
 }
 
-// Two paragraphs over a word of an answered ask's question land inside the ask, as ProseMirror's
-// fit puts them there: the ask's content rule allows a question of several paragraphs. The ask
-// keeps its id, its options, its row and its answer, and, being decided, its wording: settlement
-// writes the question it was answered on back into the block. A fit that climbed out of the ask
-// would split it, leaving the options under a minted id as a new open ask "?" beside it.
 func TestSuggestionAcceptKeepsTheAskItLandsIn(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -412,10 +381,6 @@ func TestSuggestionAcceptKeepsTheAskItLandsIn(t *testing.T) {
 	}
 }
 
-// Only the typed block itself, rewritten under its own id, is replaced by a replacement of its
-// type. One under no id is a new block, so it lands inside the callout as any block does, and the
-// callout keeps its id; the inner callout of two, rewritten under its own id, is replaced where it
-// sits, inside the outer one, with any other block of the replacement beside it there.
 func TestSuggestionAcceptRewritesOnlyTheTypedBlockUnderItsOwnID(t *testing.T) {
 	t.Parallel()
 	minted := regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
@@ -470,11 +435,6 @@ func TestSuggestionAcceptRewritesOnlyTheTypedBlockUnderItsOwnID(t *testing.T) {
 	}
 }
 
-// A replacement that rewrites a typed block under its own id and carries other blocks beside it
-// rewrites the block in place and writes the other blocks where they stand in the replacement, as
-// main stores it, wherever the block sits: at the top level, in a list item or in a quote. An
-// answered ask rewritten this way keeps its row, its answer and the question it was answered on,
-// which settlement writes back into its block.
 func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.T) {
 	t.Parallel()
 	const (
@@ -549,9 +509,6 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 				t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 			}
 			settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-accept")
-			// The text as an agent of this build reads it, under `Dispatch-Asks: 1` (textRead), with
-			// none of an ask block's server-owned attributes: an answered ask's state, answerer and
-			// time are read in the asks member below.
 			text := decodeBody[struct {
 				Markdown string `json:"markdown"`
 			}](t, textRead(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", true))
@@ -583,30 +540,8 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 	}
 }
 
-// askSpec is a document holding one open ask, a1, between two paragraphs.
 const askSpec = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n\nAfter.\n"
 
-// Every accept refused for what it would write leaves the document byte-identical, the
-// suggestion's mark in place, and the comment open and unactioned.
-//   - An ask holds paragraphs and at most one bullet list. A question given a code block would leave
-//     an ask settlement cannot read; a splice that fitted it by replacing the whole block would
-//     make the question someone may be waiting on vanish. It is refused with settlement's
-//     reason, alone or beside another ask that was already malformed (that one is not the
-//     accept's, the ask it breaks is), and so is the same text through the edit route.
-//   - A replacement that leaves a paragraph after an ask's options, or a second bullet list in
-//     it, breaks the ask's content rule, paragraph+ bullet_list?; settlement's parse takes it, but
-//     the browser editor drops such an ask from the shared document when it renders it, and
-//     settlement then retracts it.
-//   - Deleting an ask's whole question leaves an ask with no question.
-//   - A replacement carrying an ask under a1's id would write two asks with one id, and the id
-//     repair keeps the id for the first in document order, handing a1's row and answer to the new
-//     ask; the write's block-id check refuses it before the ask check runs.
-//   - A code block over a table cell's whole text fits nowhere; the splice's schema error is a
-//     refusal, never a 500.
-//   - Inline text over a range that runs into an ask or callout from the text before it, at any
-//     depth (in a blockquote, a list item, a callout), would join the two and leave that block
-//     empty (the engine drops it, which for an ask retracts it); the splice's schema error is a
-//     refusal, never a 500.
 func TestSuggestionAcceptRefusals(t *testing.T) {
 	t.Parallel()
 	codeQuestion := "Which?\n\n```\ncode\n```\n"
@@ -706,9 +641,6 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": test.quote, "with": test.replaceWith}},
 			}, "alice")
-			// A `replace` writes the blocks its `with` names now, so the edit route refuses this
-			// text where the accept refuses it, for the same reason: the code block the ask's
-			// question would hold. It answered INVALID_OP while a replacement was inline.
 			if edited.Code != http.StatusBadRequest || !strings.Contains(edited.Body.String(), `"code":"`+test.code+`"`) ||
 				!strings.Contains(edited.Body.String(), test.reason) {
 				t.Fatalf("the same text through the edit route: status=%d body=%s, want 400 %s naming %s",
@@ -757,8 +689,6 @@ func TestAnchorInputRequiresQuoteXorMarkID(t *testing.T) {
 		{name: "artifact only", anchor: map[string]any{"artifact": "spec"}, code: "INVALID_ANCHOR"},
 		{name: "quote and mark id", anchor: map[string]any{"artifact": "spec", "quote": "brown", "mark_id": "m-1"}, code: "INVALID_ANCHOR"},
 		{name: "empty quote", anchor: map[string]any{"artifact": "spec", "quote": ""}, code: "INVALID_ANCHOR"},
-		// The legacy {from, to} range is a member the anchor no longer declares, so it is ignored, and
-		// what is left is an anchor with neither a quote nor a mark id.
 		{name: "legacy range", anchor: map[string]any{"artifact": "spec", "from": 0, "to": 3}, code: "INVALID_ANCHOR"},
 	}
 	for _, test := range tests {
@@ -793,9 +723,6 @@ func TestAnchorQuoteNotFoundIs404(t *testing.T) {
 	}
 }
 
-// An upload whose markdown moves an open ask's quote into a code block, where an ask mark is not
-// allowed, is the caller's markdown to fix: 400 INVALID_MARKDOWN naming the ask and its quote, not
-// a 500 that blames the server, and the document keeps its text.
 func TestAnUploadMovingAnOpenAsksQuoteIntoACodeBlockIs400(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -18,7 +18,7 @@ import {
 } from "./lib/dispatch-results-rig";
 ```
 
-Importing the module starts nothing. `verification-results.ts` called without arguments prints its usage and exits 2 (`lib/verification-results-driver.test.ts`).
+Importing the module starts nothing. `verification-results.ts` called without arguments prints its usage and exits 2.
 
 - `Json`
 

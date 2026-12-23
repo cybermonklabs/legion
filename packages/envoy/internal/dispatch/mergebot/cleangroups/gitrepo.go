@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// Repository is Git over one local clone, run with the git binary. Its merges and commits write
-// trees and commits into the clone's object store; it moves no ref and pushes nothing.
 type Repository struct {
 	dir      string
 	probeDir string
@@ -36,10 +34,6 @@ var gitConfig = []string{
 	"-c", "merge.directoryRenames=conflict",
 }
 
-// gitEnvironment is git's whole environment: none of the process's own variables reaches git, so
-// an inherited GIT_DIR or a person's configuration cannot change what it reads, and the commits
-// it writes have one author, committer and date, so the chain of one input is the same commits
-// every time. git finds its own helpers through its exec path.
 var gitEnvironment = []string{
 	"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
 	"GIT_AUTHOR_NAME=merge groups", "GIT_AUTHOR_EMAIL=merge-groups@example.com",
@@ -47,13 +41,8 @@ var gitEnvironment = []string{
 	"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
 }
 
-// gitWaitDelay bounds how long a git command takes to return once its context has ended or git
-// has exited, even where a process git started, such as a lazy fetch of a partial clone, still
-// holds its output open.
 const gitWaitDelay = 10 * time.Second
 
-// OpenRepository shares the clone's objects with a private bare repository, so a local
-// merge driver or attributes file cannot resolve a conflict on the planner's behalf.
 func OpenRepository(ctx context.Context, dir string) (*Repository, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -85,8 +74,6 @@ func (r *Repository) Close() error {
 	return os.RemoveAll(r.probeDir)
 }
 
-// Git reads promisor remotes from repository config, not the object store. Do not copy
-// unrelated remotes or any clone setting that can change a merge.
 func (r *Repository) copyPromisors(ctx context.Context) error {
 	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "config", "--local", "--includes", "--null", "--get-regexp",
 		`^(extensions\.partialclone|core\.repositoryformatversion|remote\..*\.(url|promisor|partialclonefilter))$`)
@@ -139,7 +126,6 @@ func (r *Repository) copyPromisors(ctx context.Context) error {
 	return nil
 }
 
-// Resolve answers the whole id of the commit rev names.
 func (r *Repository) Resolve(ctx context.Context, rev string) (string, error) {
 	out, err := runGit(ctx, r.dir, gitEnvironment, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
 	if err != nil {
@@ -148,7 +134,6 @@ func (r *Repository) Resolve(ctx context.Context, rev string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Missing answers each of ids that the clone does not hold as a commit, in their order.
 func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -170,13 +155,10 @@ func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error
 	return missing, nil
 }
 
-// Merge merges head onto onto over mergeBase with git merge-tree.
 func (r *Repository) Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error) {
 	return r.mergeTree(ctx, mergeBase, onto, head)
 }
 
-// MergeTrees merges the trees ours and theirs over base with git merge-tree, which takes trees
-// where it is given the merge base.
 func (r *Repository) MergeTrees(ctx context.Context, base, ours, theirs string) (Merge, error) {
 	return r.mergeTree(ctx, base, ours, theirs)
 }
@@ -190,12 +172,6 @@ func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (
 	return parseMergeTree(out, conflicted)
 }
 
-// parseMergeTree reads the answer of git merge-tree --write-tree -z --name-only: the tree, and
-// for a conflicted merge the files whose index entries conflict, an empty field, then each
-// message as its path count, its paths, its kind and its text. A conflicted merge's files are
-// those of its conflicting entries and the paths of each message whose kind is a CONFLICT, since
-// a conflict such as a file moved into a directory another side renamed names its old path only
-// in its message.
 func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	fields := strings.Split(string(out), "\x00")
 	if !objectID(fields[0]) {
@@ -227,8 +203,6 @@ func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	return Merge{Conflicts: slices.Sorted(maps.Keys(files))}, nil
 }
 
-// Changes lists the paths that differ between from and to, with no rename detection, so a rename
-// lists both its paths.
 func (r *Repository) Changes(ctx context.Context, from, to string) ([]Change, error) {
 	out, err := r.run(ctx, nil, "diff-tree", "-r", "--no-renames", "--name-status", "-z", "--end-of-options", from, to, "--")
 	if err != nil {
@@ -245,7 +219,6 @@ func (r *Repository) Changes(ctx context.Context, from, to string) ([]Change, er
 	return changes, nil
 }
 
-// Files lists the path of every file under dir in treeish.
 func (r *Repository) Files(ctx context.Context, treeish, dir string) ([]string, error) {
 	out, err := r.run(ctx, nil, "ls-tree", "-r", "--name-only", "-z", "--end-of-options", treeish, "--", dir)
 	if err != nil {
@@ -254,7 +227,6 @@ func (r *Repository) Files(ctx context.Context, treeish, dir string) ([]string, 
 	return splitNull(out), nil
 }
 
-// ForkPoints lists every merge base of main and head, none where they share no history.
 func (r *Repository) ForkPoints(ctx context.Context, main, head string) ([]string, error) {
 	out, err := r.run(ctx, nil, "merge-base", "--all", "--", main, head)
 	if exitOne(err) && len(out) == 0 {
@@ -266,7 +238,6 @@ func (r *Repository) ForkPoints(ctx context.Context, main, head string) ([]strin
 	return strings.Fields(string(out)), nil
 }
 
-// Unique lists the commits commit reaches that base does not.
 func (r *Repository) Unique(ctx context.Context, commit, base string) ([]string, error) {
 	out, err := r.run(ctx, nil, "rev-list", "--end-of-options", commit, "^"+base, "--")
 	if err != nil {
@@ -275,7 +246,6 @@ func (r *Repository) Unique(ctx context.Context, commit, base string) ([]string,
 	return strings.Fields(string(out)), nil
 }
 
-// Contains reports whether ancestor is commit or one of its ancestors.
 func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (bool, error) {
 	_, err := r.run(ctx, nil, "merge-base", "--is-ancestor", "--", ancestor, commit)
 	if err == nil {
@@ -287,7 +257,6 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 	return false, err
 }
 
-// splitNull splits git's -z output into its fields.
 func splitNull(out []byte) []string {
 	var fields []string
 	for _, field := range strings.Split(string(out), "\x00") {
@@ -298,7 +267,6 @@ func splitNull(out []byte) []string {
 	return fields
 }
 
-// Commit writes tree as a commit on parent, its message naming the candidate.
 func (r *Repository) Commit(ctx context.Context, parent, tree string, number int, head string) (string, error) {
 	message := fmt.Sprintf("merge group: #%d at %s\n", number, head)
 	out, err := r.run(ctx, []byte(message), "commit-tree", "-p", parent, "--", tree)
@@ -360,7 +328,6 @@ func exitOne(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
-// objectID reports whether s is a whole object id: 40 lowercase hex digits, or 64.
 func objectID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false

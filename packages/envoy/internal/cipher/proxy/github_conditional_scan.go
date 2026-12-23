@@ -36,14 +36,12 @@ func (c *githubConditionalCache) safeToStore(body []byte, compressed bool, crede
 
 	longest := 1
 	for _, credential := range credentials {
-		// Longer credentials cannot fit in an eligible decoded body.
 		if len(credential) <= githubBodyLimit {
 			longest = max(longest, len(credential))
 		}
 	}
 	width := max(githubScanWindow, longest)
 	capacity := width + longest - 1
-	// Reserve inspection memory against the same budget as the compressed body.
 	charge := githubGzipWorkingCharge + githubAllocationCharge(capacity)
 	if !c.reserve(charge) {
 		return false
@@ -58,7 +56,6 @@ func (c *githubConditionalCache) safeToStore(body []byte, compressed bool, crede
 	window := make([]byte, capacity)
 	decoded, overlap := 0, 0
 	for {
-		// Read at most one byte beyond the eligibility limit, including at EOF.
 		n, err := io.ReadFull(decoder, window[overlap:overlap+min(width, githubBodyLimit-decoded+1)])
 		decoded += n
 		available := overlap + n
@@ -66,7 +63,6 @@ func (c *githubConditionalCache) safeToStore(body []byte, compressed bool, crede
 			return false
 		}
 		if err == io.ErrUnexpectedEOF {
-			// A short final fill must still end with gzip's checksum-verified EOF.
 			n, err = decoder.Read(window[:1])
 			return n == 0 && err == io.EOF
 		}

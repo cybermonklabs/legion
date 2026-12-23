@@ -1,7 +1,5 @@
 //go:build twobuild
 
-// Compare role-holder publication across two builds that share a database.
-
 package main
 
 import (
@@ -45,7 +43,6 @@ func publishRoleHolders(t *testing.T, p *dispatchProcess, broker *ciphertokentes
 	}
 }
 
-// createLegionIssue creates a Legion-labelled issue as the test's person and returns its key.
 func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) string {
 	t.Helper()
 	body := map[string]any{
@@ -61,7 +58,6 @@ func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) 
 	return created.Key
 }
 
-// Each build reads the other's role-holder publication from the shared database.
 func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

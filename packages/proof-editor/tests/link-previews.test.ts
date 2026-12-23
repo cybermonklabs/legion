@@ -3,7 +3,6 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import type { LinkPreviewDrawer } from "../src/link-previews";
 import { withMarksEditor } from "./marks-editor";
 
-/** A drawer of every link under example.test: each widget names the address it was drawn for. */
 function fakeDrawer(): { drawLinkPreview: LinkPreviewDrawer; drawn: string[] } {
   const drawn: string[] = [];
   const drawLinkPreview: LinkPreviewDrawer = {
@@ -17,8 +16,6 @@ function fakeDrawer(): { drawLinkPreview: LinkPreviewDrawer; drawn: string[] } {
   return { drawLinkPreview, drawn };
 }
 
-/** Each preview widget the editor holds: the address it was drawn for, its parent's tag, and the
- *  tags of the elements just before and after it. */
 interface Preview {
   readonly href: string;
   readonly parent: string;
@@ -35,7 +32,6 @@ function previews(view: EditorView): Preview[] {
   }));
 }
 
-/** The editor's document as Markdown-free JSON, which a preview must leave as it was. */
 const documentOf = (view: EditorView) => JSON.stringify(view.state.doc.toJSON());
 
 test("a link alone in its paragraph gets a preview after the paragraph, and a link inside a sentence gets none", async () => {

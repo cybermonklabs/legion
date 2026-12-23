@@ -18,16 +18,19 @@ var _ = declareRoute(routeDecl{
 		"the daemon that published its holder. Existing holders without proof stay listed but grant no authority. " +
 		"After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker " +
 		"token and wait for its boot publications to prove the holders of live claims before enabling the setting. " +
-		"Any credential that may write the project's issues can turn the setting on; PUT needs no OAuth scope. " +
+		"The route needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). " +
+		"A token scoped to another project that holds the scope turns it on too. " +
 		"A bearer names its session in actor. A credential scoped to one project gets 403 PROJECT_SCOPE for an " +
 		"unknown project or a private project it does not name. Other callers get 404 PROJECT_NOT_FOUND for an " +
 		"unknown project. A change appends project.updated naming the writer; repeating the PUT does not. " +
+		"Use dispatch config set proven-sessions true --project <KEY> for PUT or dispatch config unset " +
+		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
-	Handler:    (*server).putProjectProvenSessions,
-	Successor:  successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass: scopeProject,
-	// The answer is the project as GET /api/v1/projects lists it (project_proven_sessions.go). A
-	// bearer names its session in actor, which a caller may leave out.
+	Handler:          (*server).putProjectProvenSessions,
+	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:       scopeProject,
+	OAuthScopes:      settingsScope,
+	OAuthAlternative: controllerRule,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Project{}, Request: actorInput{}, OptionalRequest: true,
 	},
