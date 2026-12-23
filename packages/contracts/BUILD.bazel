@@ -132,15 +132,20 @@ bun_output(
     visibility = ["//visibility:public"],
 )
 
-# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
-# path from the root. A target whose overlay is another directory takes it as data: the full browser
-# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
-# e2e/visual-guard.ts reads it by path.
+# The Dispatch API's documents (schemas/dispatch-openapi.json and schemas/dispatch-openapi-v2.json)
+# alone, out of :api_generated, at their paths from the root. A target whose overlay is another
+# directory takes them as data: the full browser shards of //packages/dispatch, whose overlay is
+# their group's import closure, and whose e2e/visual-guard.ts reads both by path.
 genrule(
     name = "dispatch_openapi_document",
     srcs = [":api_generated"],
-    outs = ["schemas/dispatch-openapi.json"],
-    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
+    outs = [
+        "schemas/dispatch-openapi.json",
+        "schemas/dispatch-openapi-v2.json",
+    ],
+    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json " +
+          "$(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi-v2.json " +
+          "$(RULEDIR)/schemas",
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
