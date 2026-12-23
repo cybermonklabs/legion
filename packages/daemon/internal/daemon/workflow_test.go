@@ -72,17 +72,15 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				for each, composer := range composers {
 					texts[each] = composedText(t, composer, role)
 				}
-				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
-					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				if role == claim.RoleReviewer && texts[prompts.ReviewApprove] != texts[prompts.ReviewComment] {
+					t.Fatal("the reviewer’s startup prompt contains mode-specific guidance")
 				}
-				booted, matched := composedText(t, p.prompts, role), "neither review"
-				for each, text := range texts {
-					if booted == text {
-						matched = string(each)
-					}
+				want := texts[review]
+				if want == "" {
+					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				if matched != string(review) {
-					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				if got := composedText(t, p.prompts, role); got != want {
+					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
 				}
 			}
 		})
@@ -418,12 +416,6 @@ func (c *setClock) Sleep(context.Context, time.Duration) error {
 	panic("setClock: nothing sleeps on a clock set by hand")
 }
 
-// The project's `review_on_github` reaches its merge-queue reader through the supervisor: the
-// outbox reads it from the supervisor's Deps (commentReviews), which openSupervision builds from
-// the project's config (daemon_supervision.go). Under `comment` the merge-queue removal delivers
-// comment-mode round rules (reviewround.Contract) to the reviewer, and under `approve` the
-// approve-mode rules. Under no supervisor, which is a daemon that supervises nothing, the
-// default is false (approve).
 func TestTheProjectsReviewOnGitHubReachesTheMergeQueueRemoval(t *testing.T) {
 	t.Parallel()
 	const launched = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
