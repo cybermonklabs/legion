@@ -151,7 +151,7 @@ theorem registers {s : RuleRunner.State} {ask : PersonAsk} {id : Nat} {attempt :
     intro i j
     change (if decide (id = j ∧ (world s).agents.personAskIntents j = none) &&
         ((world a).agents.personAskIntents j).any (fun x => decide (x.key.issue = i)) then
-      ((world s).dispatch.issues i).map (fun x => ⟨j, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩)
+      ((world s).dispatch.issues i).map (fun x => (⟨j, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
       else none) = _
     by_cases request : j = id
     · subst j
@@ -171,8 +171,10 @@ theorem registers {s : RuleRunner.State} {ask : PersonAsk} {id : Nat} {attempt :
         have same := Option.some.inj queued
         subst effect
         refine ⟨rfl, cut.askBlank, row, found, ?_⟩
+        change (s.native.drain.ledger s.fleet key.issue).activeAt row stamp
+        have rowAt : (NativeDrain.world s.fleet).dispatch.issues key.issue = some row := found
         unfold NativeDrain.Ledger.activeAt NativeDrain.State.ledger
-        rw [cut.noControl, found]
+        rw [cut.noControl, rowAt]
         exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
       · cases queued
     · rintro _ ⟨kind, _⟩ wrote
@@ -191,11 +193,15 @@ theorem registers {s : RuleRunner.State} {ask : PersonAsk} {id : Nat} {attempt :
     rw [stampAt]
     simp
   have receiptBefore : (a.native.drain.rows key.issue).receipts (.personAsk, id) = none := by
-    change (if s.native.limits.isSome then _ else _) = _
+    change ((s.native.captureFleet s.fleet (action (.authorAsk id attempt)) a.fleet).drain.rows
+      key.issue).receipts (.personAsk, id) = none
+    unfold NativeState.captureFleet
     rw [cut.config]
     exact cut.receiptBlank
   have dispositionBefore : (a.native.drain.rows key.issue).dispositions (.personAsk, id) = none := by
-    change (if s.native.limits.isSome then _ else _) = _
+    change ((s.native.captureFleet s.fleet (action (.authorAsk id attempt)) a.fleet).drain.rows
+      key.issue).dispositions (.personAsk, id) = none
+    unfold NativeState.captureFleet
     rw [cut.config]
     exact cut.dispositionBlank
   have commitDrain : a.native.drain.permitsFleet a.fleet (action (.commitAsk id)) c.fleet .original := by
@@ -206,9 +212,10 @@ theorem registers {s : RuleRunner.State} {ask : PersonAsk} {id : Nat} {attempt :
       cases kind <;> try cases observed
       change (decide (id = j ∧ (world s).dispatch.personAsks j = none) &&
         ((world c).dispatch.personAsks j).any (fun x => decide (x.key.issue = i))) = true at observed
-      have atId := (of_decide_eq_true (Bool.and_eq_true.mp observed).1).1
+      simp only [Bool.and_eq_true] at observed
+      have atId := (of_decide_eq_true observed.1).1
       subst j
-      have marked := (Bool.and_eq_true.mp observed).2
+      have marked := observed.2
       rw [committed] at marked
       have atIssue : i = key.issue := (of_decide_eq_true marked).symm
       subst i
@@ -252,17 +259,57 @@ theorem registers {s : RuleRunner.State} {ask : PersonAsk} {id : Nat} {attempt :
     lift stepAccept (.accept key.issue) dCfg cut.noGap cut.detached ?_ ?_,
     ⟨id, ask, accepted, committed, rfl, cut.noAnswer⟩⟩
   · simp only [Rules.permitsNativeFleet, action, cut.config]
-    exact ⟨normal, ask, wrote, rfl, currentKey, cut.held, cut.reader, cut.writer⟩
-  · simp only [Rules.permitsNativeFleet, action, aCfg]
+    exact ⟨normal, ask, wrote, currentKey, cut.held, cut.reader, cut.writer⟩
+  · change Original.permitsNativeFleet a (action (.commitAsk id)) c.fleet
+    unfold Rules.permitsNativeFleet
+    rw [aCfg]
     exact ⟨normal, trivial⟩
-  · simp only [Rules.permitsNativeFleet, action, cCfg]
+  · change Original.permitsNativeFleet c (action (.declarePersonWait key.issue id attempt)) d.fleet
+    unfold Rules.permitsNativeFleet
+    rw [cCfg]
     exact ⟨normal, ask, committed, rfl, currentKey, cut.held, cut.reader, declareWriter⟩
   · exact unchangedRows c rfl (by rintro _ ⟨kind, _⟩; cases kind <;> rfl)
       (by rintro _ ⟨kind, _⟩; cases kind <;> rfl)
-  · simp only [Rules.permitsNativeFleet, action, dCfg]
+  · change Original.permitsNativeFleet d (action (.acceptPersonWait key.issue)) w.fleet
+    unfold Rules.permitsNativeFleet
+    rw [dCfg]
     exact ⟨normal, id, ask, declared, committed, rfl, accepted, currentKey, cut.held⟩
   · exact unchangedRows d rfl (by rintro _ ⟨kind, _⟩; cases kind <;> rfl)
       (by rintro _ ⟨kind, _⟩; cases kind <;> rfl)
+
+def sample (s : RuleRunner.State) (ask : PersonAsk) (id : Nat) (attempt : SessionId) : Nat → RuleRunner.State
+  | 0 => s
+  | 1 => askWritten s ask id attempt
+  | 2 => askCommitted (askWritten s ask id attempt) ask id
+  | 3 => waitingDeclared (askCommitted (askWritten s ask id attempt) ask id) ask.key id attempt
+  | _ => registered s ask id attempt
+
+def event (ask : PersonAsk) (id : Nat) (attempt : SessionId) : Nat → RuleRunner.Event
+  | 0 => .fleet (action (.authorAsk id attempt))
+  | 1 => .fleet (action (.commitAsk id))
+  | 2 => .fleet (action (.declarePersonWait ask.key.issue id attempt))
+  | _ => .fleet (action (.acceptPersonWait ask.key.issue))
+
+def owner : Nat → Part
+  | 0 | 2 => .agent
+  | 1 => .dispatch
+  | _ => .daemon
+
+theorem sampleStep {s : RuleRunner.State} {ask : PersonAsk} {id : Nat} {attempt : SessionId}
+    (cut : Cut s ask id attempt) (n : Nat) (within : n < 4) :
+    RuleRunner.Step Original (sample s ask id attempt n) (owner n) (event ask id attempt n)
+      (sample s ask id attempt (n + 1)) := by
+  rcases n with _ | _ | _ | _ | n
+  · exact (registers cut).1
+  · exact (registers cut).2.1
+  · exact (registers cut).2.2.1
+  · exact (registers cut).2.2.2.1
+  · omega
+
+#print axioms sample
+#print axioms event
+#print axioms owner
+#print axioms sampleStep
 
 #print axioms Cut
 #print axioms registered

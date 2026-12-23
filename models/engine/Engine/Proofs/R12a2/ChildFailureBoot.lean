@@ -1,6 +1,8 @@
 import Engine.Proofs.R12a2.Capacity
 import Engine.Proofs.R12a2.ReleaseRetry
 import Engine.Proofs.R12a2.WaitRegistration
+import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Contracts.Proofs.R12a2.ChildFailureBoot
 
@@ -245,7 +247,12 @@ private theorem childTrial {s : RuleRunner.State} {id : SessionId}
     (freshGrant : (s.native.drain.rows 0).effects (.executionGrant, id) = none)
     (freshReceipt : (s.native.drain.rows 0).receipts (.start, id) = none)
     (freshDisposition : (s.native.drain.rows 0).dispositions (.start, id) = none) :
-    RuleRunner.Path Original s (childBackoff s id) := by
+    RuleRunner.Step Original s .daemon (.fleet (.start child id)) (ReleaseRetry.allocated s child id) ∧
+    RuleRunner.Step Original (ReleaseRetry.allocated s child id) .daemon (.fleet (.send id)) (childSent s id) ∧
+    RuleRunner.Step Original (childSent s id) .daemon (.fleet .tick) (atClock (childSent s id) (s.fleet.now + 1)) ∧
+    RuleRunner.Step Original (atClock (childSent s id) (s.fleet.now + 1)) .daemon (.fleet (.timeout id))
+      (childExpired s id) ∧
+    RuleRunner.Step Original (childExpired s id) .daemon (.fleet .tick) (childBackoff s id) := by
   obtain ⟨allocate, send⟩ := ReleaseRetry.retryThenSend cut rfl rfl rfl rfl freshGrant freshReceipt freshDisposition
   let sent := childSent s id
   let due := atClock sent (s.fleet.now + 1)
@@ -268,12 +275,13 @@ private theorem childTrial {s : RuleRunner.State} {id : SessionId}
   have late : (ReleaseRetry.startTicket s child).dueAt ≤ due.fleet.now := by
     change s.fleet.now + s.fleet.startLimit ≤ s.fleet.now + 1
     rw [limit]
+    exact Nat.le_refl _
   have expiry : RuleRunner.Step Original due .daemon (.fleet (.timeout id)) failed :=
     ReleaseRetry.timeout ⟨cut.configured, cut.quiet, cut.ungapped, cut.unattached, delivery.1, delivery.2,
       RuleRunner.State.noProtectedReady saved, late⟩
   have backoff : RuleRunner.Step Original failed .daemon (.fleet .tick) (childBackoff s id) :=
     settledClockStep failed (s.fleet.now + 1) cut.unattached cut.ungapped cut.quiet unqueuedFail (childExpiredNoWorker old)
-  exact .next (.next (.next (.next (.next .initial allocate) send) tick) expiry) backoff
+  exact ⟨allocate, send, tick, expiry, backoff⟩
 
 private theorem retryUnlaunched (merge : OpaqueMerge.State) :
     ReleaseRetry.RetryCut (bothWorking merge) child 3 working := by
@@ -313,11 +321,26 @@ private theorem retryAfterFirstFailure (merge : OpaqueMerge.State) :
     · cases ended.trans pending
   · simp [put, same] at found
 
-private theorem appendPath {s mid t : RuleRunner.State} (before : RuleRunner.Path Original s mid)
-    (after : RuleRunner.Path Original mid t) : RuleRunner.Path Original s t := by
-  induction after with
-  | initial => exact before
-  | next _ edge prior => exact .next prior edge
+private theorem childTrials (merge : OpaqueMerge.State) :
+    let a := bothWorking merge
+    let b := firstFailed merge
+    (RuleRunner.Step Original a .daemon (.fleet (.start child 3)) (ReleaseRetry.allocated a child 3) ∧
+      RuleRunner.Step Original (ReleaseRetry.allocated a child 3) .daemon (.fleet (.send 3)) (childSent a 3) ∧
+      RuleRunner.Step Original (childSent a 3) .daemon (.fleet .tick) (atClock (childSent a 3) (a.fleet.now + 1)) ∧
+      RuleRunner.Step Original (atClock (childSent a 3) (a.fleet.now + 1)) .daemon (.fleet (.timeout 3))
+        (childExpired a 3) ∧
+      RuleRunner.Step Original (childExpired a 3) .daemon (.fleet .tick) b) ∧
+    (RuleRunner.Step Original b .daemon (.fleet (.start child 4)) (ReleaseRetry.allocated b child 4) ∧
+      RuleRunner.Step Original (ReleaseRetry.allocated b child 4) .daemon (.fleet (.send 4)) (childSent b 4) ∧
+      RuleRunner.Step Original (childSent b 4) .daemon (.fleet .tick) (atClock (childSent b 4) (b.fleet.now + 1)) ∧
+      RuleRunner.Step Original (atClock (childSent b 4) (b.fleet.now + 1)) .daemon (.fleet (.timeout 4))
+        (childExpired b 4) ∧
+      RuleRunner.Step Original (childExpired b 4) .daemon (.fleet .tick) (secondFailed merge)) := by
+  have empty : ∀ id subject, (world (bothWorking merge)).daemon.attempts id ≠ some ⟨subject, .worker, .running⟩ :=
+    fun _ _ impossible => by cases impossible
+  exact ⟨childTrial (retryUnlaunched merge) rfl rfl rfl empty rfl rfl rfl,
+    childTrial (retryAfterFirstFailure merge) rfl rfl rfl
+      (childExpiredNoWorker (id := 3) empty) rfl rfl rfl⟩
 
 /-- Two actual sent child starts time out before the same child and
 parent run keys make the failure notice due. -/
@@ -329,13 +352,11 @@ theorem repeatedChildFailureFromBoot (merge : OpaqueMerge.State) :
     NativeTiming.parentDue {} (secondFailed merge).fleet duty ∧
     (fleet (secondFailed merge)).engine.pending duty = none ∧
     (fleet (secondFailed merge)).engine.owed duty = none := by
-  have empty : ∀ id subject, (world (bothWorking merge)).daemon.attempts id ≠ some ⟨subject, .worker, .running⟩ :=
-    fun _ _ impossible => by cases impossible
-  have first := childTrial (retryUnlaunched merge) rfl rfl rfl empty rfl rfl rfl
-  have second := childTrial (retryAfterFirstFailure merge) rfl rfl rfl
-    (childExpiredNoWorker (id := 3) empty) rfl rfl rfl
   obtain ⟨path, held, _, current⟩ := linkedIssuesAdmitted merge
-  refine ⟨appendPath (appendPath path first) second, rfl, rfl, ⟨_, rfl, by decide⟩,
+  obtain ⟨⟨a, b, c, d, e⟩, ⟨f, g, h, i, j⟩⟩ := childTrials merge
+  have throughFirst := Fleet.Path.next (.next (.next (.next (.next path a) b) c) d) e
+  have complete := Fleet.Path.next (.next (.next (.next (.next throughFirst f) g) h) i) j
+  refine ⟨complete, rfl, rfl, ⟨_, rfl, by decide⟩,
     ⟨current, held, .inl rfl, _, rfl, by decide, by decide⟩, rfl, rfl⟩
 
 #print axioms repeatedChildFailureFromBoot
@@ -559,5 +580,197 @@ theorem failureStillDueDuringWaits (merge : OpaqueMerge.State) :
 #print axioms bothWaiting
 #print axioms childRetriesAfterParentWait
 #print axioms failureStillDueDuringWaits
+
+private def bootSample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => boot merge
+  | 1 => parentAdded merge
+  | 2 => childAdded merge
+  | 3 => parentEligible merge
+  | 4 => parentHeld merge
+  | 5 => parentWorking merge
+  | 6 => childEligible merge
+  | 7 => childHeld merge
+  | 8 => bothWorking merge
+  | 9 => ReleaseRetry.allocated (bothWorking merge) child 3
+  | 10 => childSent (bothWorking merge) 3
+  | 11 => atClock (childSent (bothWorking merge) 3) 1
+  | 12 => childExpired (bothWorking merge) 3
+  | 13 => firstFailed merge
+  | 14 => ReleaseRetry.allocated (firstFailed merge) child 4
+  | 15 => childSent (firstFailed merge) 4
+  | 16 => atClock (childSent (firstFailed merge) 4) 3
+  | 17 => childExpired (firstFailed merge) 4
+  | 18 => secondFailed merge
+  | 19 => parentAllocated merge
+  | 20 => parentSent merge
+  | 21 => parentBuffered merge
+  | 22 => parentConnected merge
+  | 23 => WaitRegistration.sample (parentConnected merge) parentAsk 40 parentAttempt 1
+  | 24 => WaitRegistration.sample (parentConnected merge) parentAsk 40 parentAttempt 2
+  | 25 => WaitRegistration.sample (parentConnected merge) parentAsk 40 parentAttempt 3
+  | 26 => parentWait merge
+  | 27 => childAllocated merge
+  | 28 => childRetrySent merge
+  | 29 => childBuffered merge
+  | 30 => childConnected merge
+  | 31 => WaitRegistration.sample (childConnected merge) childAsk 41 recoveredChildAttempt 1
+  | 32 => WaitRegistration.sample (childConnected merge) childAsk 41 recoveredChildAttempt 2
+  | 33 => WaitRegistration.sample (childConnected merge) childAsk 41 recoveredChildAttempt 3
+  | _ => bothWaiting merge
+
+private def bootOwner : Nat → Part
+  | 0 | 1 | 2 | 4 | 5 | 7 | 23 | 31 => .dispatch
+  | 22 | 24 | 30 | 32 => .agent
+  | _ => .daemon
+
+private def bootEvent : Nat → RuleRunner.Event
+  | 0 => .fleet (createEvent 1)
+  | 1 => .fleet (createEvent 0)
+  | 2 => .eligibility (verdict 1)
+  | 3 => .fleet (.base (.admission (.reserve 8)))
+  | 4 => .fleet (grantAnswerEvent parentGrant)
+  | 5 => .eligibility (verdict 0)
+  | 6 => .fleet (.base (.admission (.reserve 9)))
+  | 7 => .fleet (grantAnswerEvent childGrant)
+  | 8 => .fleet (.start child 3)
+  | 9 => .fleet (.send 3)
+  | 11 => .fleet (.timeout 3)
+  | 13 => .fleet (.start child 4)
+  | 14 => .fleet (.send 4)
+  | 16 => .fleet (.timeout 4)
+  | 18 => .fleet (.start parent parentAttempt)
+  | 19 => .fleet (.send parentAttempt)
+  | 20 => .ingress (.ready parentAttempt)
+  | 21 => .acceptReady parentAttempt
+  | 22 => WaitRegistration.event parentAsk 40 parentAttempt 0
+  | 23 => WaitRegistration.event parentAsk 40 parentAttempt 1
+  | 24 => WaitRegistration.event parentAsk 40 parentAttempt 2
+  | 25 => WaitRegistration.event parentAsk 40 parentAttempt 3
+  | 26 => .fleet (.start child recoveredChildAttempt)
+  | 27 => .fleet (.send recoveredChildAttempt)
+  | 28 => .ingress (.ready recoveredChildAttempt)
+  | 29 => .acceptReady recoveredChildAttempt
+  | 30 => WaitRegistration.event childAsk 41 recoveredChildAttempt 0
+  | 31 => WaitRegistration.event childAsk 41 recoveredChildAttempt 1
+  | 32 => WaitRegistration.event childAsk 41 recoveredChildAttempt 2
+  | 33 => WaitRegistration.event childAsk 41 recoveredChildAttempt 3
+  | _ => .fleet .tick
+
+local macro "boot_indices " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n)
+
+private theorem bootFollows (merge : OpaqueMerge.State) (n : Nat) (inside : n < 34) :
+    RuleRunner.Step Original (bootSample merge n) (bootOwner n) (bootEvent n) (bootSample merge (n + 1)) := by
+  boot_indices n
+  · exact createStep (boot merge) 1 none rfl rfl rfl rfl rfl
+  · exact createStep (parentAdded merge) 0 (some 1) rfl rfl rfl rfl rfl
+  · exact parentPublishes merge
+  · exact parentReserves merge
+  · exact parentCommits merge
+  · exact childPublishes merge
+  · exact childReserves merge
+  · exact childCommits merge
+  · exact (childTrials merge).1.1
+  · exact (childTrials merge).1.2.1
+  · exact (childTrials merge).1.2.2.1
+  · exact (childTrials merge).1.2.2.2.1
+  · exact (childTrials merge).1.2.2.2.2
+  · exact (childTrials merge).2.1
+  · exact (childTrials merge).2.2.1
+  · exact (childTrials merge).2.2.2.1
+  · exact (childTrials merge).2.2.2.2.1
+  · exact (childTrials merge).2.2.2.2.2
+  · exact (failedChildHasLiveParent merge).1
+  · exact (failedChildHasLiveParent merge).2.1
+  · exact (failedChildHasLiveParent merge).2.2.1
+  · exact (failedChildHasLiveParent merge).2.2.2.1
+  · exact WaitRegistration.sampleStep (parentWaitContext merge) 0 (by decide)
+  · exact WaitRegistration.sampleStep (parentWaitContext merge) 1 (by decide)
+  · exact WaitRegistration.sampleStep (parentWaitContext merge) 2 (by decide)
+  · exact WaitRegistration.sampleStep (parentWaitContext merge) 3 (by decide)
+  · exact (childRetriesAfterParentWait merge).1
+  · exact (childRetriesAfterParentWait merge).2.1
+  · exact (childRetriesAfterParentWait merge).2.2.1
+  · exact (childRetriesAfterParentWait merge).2.2.2
+  · exact WaitRegistration.sampleStep (childWaitContext merge) 0 (by decide)
+  · exact WaitRegistration.sampleStep (childWaitContext merge) 1 (by decide)
+  · exact WaitRegistration.sampleStep (childWaitContext merge) 2 (by decide)
+  · exact WaitRegistration.sampleStep (childWaitContext merge) 3 (by decide)
+  · omega
+
+private theorem baseFleetKeepsChildPolicy {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step Original s p (.fleet e) t) (kept : ¬ ParentCapacityControls.childFailureEnqueue e) :
+    RuleRunner.Step { parent := .dropsChildFailureDuty } s p (.fleet e) t := by
+  have pr : ParentCapacityControls.Variant.dropsChildFailureDuty.keeps e :=
+    (ParentCapacityControls.childFailureKeepsExactlyOtherEvents e).mpr kept
+  have schedule (f : TimedFleet.State) :
+      Original.permitsNativeFleet s e f → ({ parent := .dropsChildFailureDuty } : Rules).permitsNativeFleet s e f := by
+    intro timing
+    cases cfg : s.native.limits with
+    | none => simp [Rules.permitsNativeFleet, cfg]
+    | some limits =>
+      simp only [Rules.permitsNativeFleet, cfg] at timing ⊢
+      refine ⟨timing.1, ?_⟩
+      cases e <;> try exact timing.2
+      case base a =>
+        cases a <;> try exact timing.2
+        case engine a =>
+          cases a <;> try exact timing.2
+          case engine a => cases a <;> exact timing.2
+        case admission a => cases a <;> exact timing.2
+        case work a => cases a <;> exact timing.2
+  cases step with
+  | fleet actual mode gap permit _ native drain => exact .fleet _ actual mode gap permit pr (schedule _ native) drain
+  | admission actual mode gap permit _ native drain => exact .admission _ actual mode gap permit pr (schedule _ native) drain
+  | parent actual mode gap permit native drain =>
+    cases actual with
+    | native raw _ => exact .parent _ (.native raw pr) mode gap permit (schedule _ native) drain
+    | observed raw => exact .parent _ (.observed raw) mode gap permit (schedule _ native) drain
+    | _ => contradiction
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem sameBootEdges (merge : OpaqueMerge.State) (n : Nat) (inside : n < 34) :
+    RuleRunner.Step { parent := .dropsChildFailureDuty } (bootSample merge n) (bootOwner n)
+      (bootEvent n) (bootSample merge (n + 1)) := by
+  have original := bootFollows merge n inside
+  have verdictKeeps {s t : RuleRunner.State} {v : EligibilityVerdict}
+      (step : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
+      RuleRunner.Step { parent := .dropsChildFailureDuty } s .dispatch (.eligibility v) t := by
+    cases step
+    exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  have acceptsKeeps {s t : RuleRunner.State} {id}
+      (step : RuleRunner.Step Original s .daemon (.acceptReady id) t) :
+      RuleRunner.Step { parent := .dropsChildFailureDuty } s .daemon (.acceptReady id) t := by
+    cases step
+    exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption)
+  boot_indices n <;> first
+  | omega
+  | exact baseFleetKeepsChildPolicy original (by intro wrong; cases wrong)
+  | exact verdictKeeps original
+  | exact acceptsKeeps original
+  | exact .ingress _ _
+
+def bootPolicy (bad : Bool) : Rules := if bad then { parent := .dropsChildFailureDuty } else Original
+
+def prefix (merge : OpaqueMerge.State) (bad : Bool) : FairContinuation.Prefix (bootPolicy bad) 34 where
+  state := bootSample merge
+  sender _ := {}
+  owner := bootOwner
+  event := bootEvent
+  senderEvent _ := none
+  valid n inside := by
+    have step : RuleRunner.Step (bootPolicy bad) (bootSample merge n) (bootOwner n) (bootEvent n)
+        (bootSample merge (n + 1)) := by
+      cases bad
+      · exact bootFollows merge n inside
+      · exact sameBootEdges merge n inside
+    boot_indices n <;> first
+    | omega
+    | exact CloseMail.acceptReadyLocalStep step rfl
+    | exact CloseMail.normalLocalStep step (by cases bad <;> trivial)
+
+#print axioms prefix
 
 end Engine.V7.Contracts.Proofs.R12a2.ChildFailureBoot

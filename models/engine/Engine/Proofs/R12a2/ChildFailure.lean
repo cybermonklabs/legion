@@ -221,6 +221,119 @@ theorem readCommittedChildFailure (s : RuleRunner.State) (key : ParentDutyKey) (
   · change put s.fleet.deliveries (key, id) (some ()) (key, id) = some ()
     simp [put]
 
+private def recordNotice (s : RuleRunner.State) (key : ParentDutyKey) (record : ParentDuty) (commit : Bool) :
+    RuleRunner.State :=
+  let e := if commit then V7.Action.commit key else V7.Action.enqueue key
+  let before := fleet s
+  let after := if commit then
+    { before with engine := { before.engine with owed := put before.engine.owed key (some record) } }
+  else { before with engine := { before.engine with pending := put before.engine.pending key (some record) } }
+  let t := s.fleet.afterBase (.engine e) after
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.base (.engine e)) t }
+
+private theorem noticeDrain (s : RuleRunner.State) (key : ParentDutyKey) (record : ParentDuty) (commit : Bool)
+    (configured : s.native.limits = some {}) :
+    Original.permitsDrainFleet s (.base (.engine (if commit then .commit key else .enqueue key)))
+      (recordNotice s key record commit).fleet := by
+  rw [Rules.permitsDrainFleet, configured]
+  refine ⟨?_, ?_, ?_⟩
+  · intro i row known
+    refine ⟨row, ?_, rfl, rfl⟩
+    cases commit <;> exact known
+  · rintro i ⟨kind, j⟩ effect queued
+    cases commit <;> cases kind <;> cases queued
+  · rintro i ⟨kind, j⟩ received
+    cases commit <;> cases kind <;> cases received
+
+private theorem exactOriginalEnqueue {s : RuleRunner.State} {key : ParentDutyKey}
+    (cut : RecurrentCut s {} key) :
+    let record : ParentDuty := ⟨s.fleet.now, s.fleet.now + 1⟩
+    RuleRunner.Step Original s .daemon (.fleet (enqueue key)) (recordNotice s key record false) := by
+  let record : ParentDuty := ⟨s.fleet.now, s.fleet.now + 1⟩
+  let t := recordNotice s key record false
+  obtain ⟨current, _, _, failures⟩ := cut.due
+  rw [cut.failure] at failures
+  obtain ⟨retry, found, positive, enough⟩ := failures
+  have raw : TimedFleet.Step s.fleet .daemon (enqueue key) t.fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.reportRepeatedFailure _ key s.fleet.now 1 (s.fleet.now + 1) retry
+      cut.failure current found enough cut.unwritten) trivial trivial) trivial trivial
+  refine .fleet _ (.native raw) (by intro i attached; rw [cut.detached] at attached; cases attached)
+    cut.untracked trivial (.inl rfl) ?_ (noticeDrain s key record false cut.configured)
+  simp only [Rules.permitsNativeFleet, ParentCapacityControls.enqueueEvent, cut.configured]
+  refine ⟨by simp [Rules.allowsNormal, cut.quiet], fun owed _ recorded => ?_⟩
+  have exactPending : (fleet t).engine.pending key = some record := by
+    change put (fleet s).engine.pending key (some record) key = some record
+    simp [put]
+  have same := Option.some.inj (exactPending.symm.trans recorded)
+  subst owed
+  exact ⟨cut.due, rfl, rfl⟩
+
+private theorem exactOriginalCommit {s : RuleRunner.State} {key : ParentDutyKey} {record : ParentDuty}
+    (pending : (fleet s).engine.pending key = some record) (current : key.current (world s))
+    (fresh : (fleet s).engine.owed key = none) (unrefused : (fleet s).engine.refused key = none)
+    (cfg : s.native.limits = some {}) (quiet : s.native.pendingInput = none)
+    (detached : s.modeIssue = none) (ungapped : s.gap = none) :
+    RuleRunner.Step Original s .dispatch (.fleet (.base (.engine (.commit key)))) (recordNotice s key record true) := by
+  have raw : TimedFleet.Step s.fleet .dispatch (.base (.engine (.commit key))) (recordNotice s key record true).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.commitDuty _ key record pending current fresh unrefused) trivial trivial)
+      trivial trivial
+  refine .fleet _ (.native raw) (by intro i attached; rw [detached] at attached; cases attached)
+    ungapped trivial (.inl rfl) ?_ (noticeDrain s key record true cfg)
+  simp only [Rules.permitsNativeFleet, cfg]
+  exact ⟨by simp [Rules.allowsNormal, quiet], trivial⟩
+
+private def subjectDuty := ChildFailureBoot.failedDuty
+private def waitingFork := ChildFailureBoot.bothWaiting
+private def waitingNotice (merge : OpaqueMerge.State) : ParentDuty :=
+  ⟨(waitingFork merge).fleet.now, (waitingFork merge).fleet.now + 1⟩
+private def noticeQueued (merge : OpaqueMerge.State) :=
+  recordNotice (waitingFork merge) subjectDuty (waitingNotice merge) false
+private def noticeOwed (merge : OpaqueMerge.State) :=
+  recordNotice (noticeQueued merge) subjectDuty (waitingNotice merge) true
+private def noticeRead (merge : OpaqueMerge.State) :=
+  parentRead (noticeOwed merge) subjectDuty 5
+
+private theorem waitingNoWorker (merge : OpaqueMerge.State) (j : SessionId) (key : EscalationKey) :
+    (world (waitingFork merge)).daemon.attempts j ≠ some ⟨key, .worker, .running⟩ := by
+  intro seen
+  rcases (show j = 3 ∨ j = 4 ∨ j = 5 ∨ j = 6 ∨ (j ≠ 3 ∧ j ≠ 4 ∧ j ≠ 5 ∧ j ≠ 6) from by omega)
+    with rfl | rfl | rfl | rfl | ⟨notThree, notFour, notFive, notSix⟩
+  · cases congrArg Attempt.role (Option.some.inj seen)
+  · cases congrArg Attempt.role (Option.some.inj seen)
+  · cases congrArg Attempt.role (Option.some.inj seen)
+  · cases congrArg Attempt.role (Option.some.inj seen)
+  · change put (put (put (put (put (put (put (put (fun _ : SessionId => none)
+      3 (some _)) 3 (some _)) 4 (some _)) 4 (some _)) 5 (some _)) 5 (some _))
+      6 (some _)) 6 (some _) j = some _ at seen
+    simp [put, notThree, notFour, notFive, notSix] at seen
+
+private theorem failureWaitCut (merge : OpaqueMerge.State) : RecurrentCut (waitingFork merge) {} subjectDuty :=
+  ⟨rfl, rfl, (ChildFailureBoot.failureStillDueDuringWaits merge).1, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    waitingNoWorker merge⟩
+
+/-- The fault and the original take the same failure notice. The original
+writes the debt and routes its receipt to the still-current parent. -/
+theorem failureWaitArms (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (waitingFork merge) .daemon (.fleet (enqueue subjectDuty)) (noticeQueued merge) ∧
+    RuleRunner.Step fault (waitingFork merge) .daemon (.fleet (enqueue subjectDuty)) (waitingFork merge) ∧
+    RuleRunner.Step Original (noticeQueued merge) .dispatch (.fleet (.base (.engine (.commit subjectDuty)))) (noticeOwed merge) ∧
+    RuleRunner.Step Original (noticeOwed merge) .daemon (.dutyInput (.parent subjectDuty) 5) (noticeRead merge) ∧
+    (fleet (noticeOwed merge)).engine.owed subjectDuty = some (waitingNotice merge) ∧
+    (noticeOwed merge).fleet.deliveries (subjectDuty, 5) = none ∧
+    (noticeRead merge).fleet.deliveries (subjectDuty, 5) = some () := by
+  have cut := failureWaitCut merge
+  have enqueueEdge := exactOriginalEnqueue cut
+  have commitEdge := exactOriginalCommit (s := noticeQueued merge) (key := subjectDuty) (record := waitingNotice merge)
+    rfl cut.due.1 rfl rfl rfl rfl rfl rfl
+  have reader : (noticeOwed merge).nativeActiveReader subjectDuty.parent 5 := by
+    exact ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, .inl rfl⟩
+  have intake := readCommittedChildFailure (noticeOwed merge) subjectDuty 5 (waitingNotice merge)
+    cut.due.1 rfl rfl rfl ⟨_, rfl, rfl, .inl rfl⟩ reader
+    (ChildFailureBoot.failureStillDueDuringWaits merge).2.2.2 rfl rfl rfl rfl
+  exact ⟨enqueueEdge, plainDrop rfl rfl enqueueEdge, commitEdge, intake.1, rfl, rfl, intake.2.2.2.2⟩
+
+#print axioms failureWaitArms
+
 #print axioms childOriginalCommits
 #print axioms readCommittedChildFailure
 

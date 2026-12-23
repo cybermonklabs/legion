@@ -354,6 +354,7 @@ private theorem grantRecorded {s : RuleRunner.State} {r : Admission.Reservation}
   have current : (fleet s).admission.world.dispatch.issues r.key.issue = some x := h.issue
   have basis : (fleet s).admission.eligibility r.key.issue = some ⟨x.row.basis, true⟩ := h.eligible
   simp [Admission.State.answer, current, basis, commit]
+  rfl
 
 theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation} {x : Issue}
     {nextRow : V3.IssueRow} {grant : V3.Grant}
