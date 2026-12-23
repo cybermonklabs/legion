@@ -218,6 +218,18 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
 }
 
+// EngineReadClient uses the daemon's machine identity without running its boot readiness loop.
+func EngineReadClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*dispatch.HTTPClient, error) {
+	if !cfg.DispatchTokenBroker {
+		return nil, errors.New("configure dispatch_token_broker in legion.yaml to read engine events")
+	}
+	client, _, err := daemonBrokerClient(cfg, "reading Dispatch engine facts", getenv, log)
+	if err != nil {
+		return nil, err
+	}
+	return daemonDispatchClient(cfg, cipherclient.NewTokenTransport(client, http.DefaultTransport), "", log), nil
+}
+
 // listenerCredentialLine is the boot's one line naming the daemon's broker token as the credential
 // its calls to the Envoy listener present (listenerCredentialOf): credential=broker and the session
 // the token names. It names no token. A daemon that presents the bearer, or none, logs nothing.
@@ -390,12 +402,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. Two of the three processes of legion that
-// trade at the broker call it: the daemon, for its broker credential (daemonBrokerClient, with
-// tlsTimeouts), and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker). The third, `legion reopened-report` on its `dispatch_token_broker`
-// route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
-// report writes nothing anywhere. Every other process of legion keeps that default too.
+// so callers install the recorder before reading their identity.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(clientBase, r))
 }

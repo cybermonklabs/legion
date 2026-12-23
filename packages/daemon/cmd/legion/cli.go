@@ -47,6 +47,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 			newConfigCheckCommand(stdout, own),
 			newConfigReferenceCommand(stdout, own),
 		),
+		group(&cobra.Command{Use: "engine", Short: "Read Dispatch engine facts"}, newEngineEventsCommand(stdout)),
 		newStartCommand(own),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),

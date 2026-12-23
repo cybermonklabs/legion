@@ -18,6 +18,7 @@ go_library(
         "defects.go",
         "doc.go",
         "durable_names.go",
+        "engine_decode.go",
         "event_log.go",
         "fact_issue.go",
         "facts.go",

@@ -1049,8 +1049,8 @@
   ],
   "elsewhere": [
     {
-      "script": "engine-contract.sh",
-      "needs": "one CASE argument naming a TestEngineContract subtest; Go, Git, Bun, awk and Python 3; LEGION_TEST_PG_DSN naming loopback PostgreSQL with the Dispatch extensions; network access to fetch the pinned listener and grants, or LIVE_RIG_PREBUILT"
+      "script": "engine-cases.sh",
+      "needs": "a single-node rig with the operator session, services and test repository for live daemon cases; for the Dispatch tier, Go, Git, Bun, awk and Python 3, loopback PostgreSQL with the Dispatch extensions, and either network access for the pinned listener and grants or LIVE_RIG_PREBUILT"
     },
     {
       "script": "admission-pass-load.sh",
