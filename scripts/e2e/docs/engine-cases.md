@@ -9,7 +9,7 @@ Run `scripts/e2e/engine-cases.sh dispatch/tap-control` or `scripts/e2e/engine-ca
 The launcher passes through the proof's verdict and exit status; the [Dispatch proof guide](engine-contract.md) gives its prerequisites and evidence files.
 Only the combined launcher is in the proof inventory, under `elsewhere`.
 
-`engine-cases.sh architect-a2 --source <legion binary> --issue <rig issue>` reads the issue's mode through `legion engine view`.
+`engine-cases.sh a2-mode-probe --source <legion binary> --issue <rig issue>` reads the issue's mode through `legion engine view`.
 Run it in the rig directory so the binary reads that rig's `legion.yaml`.
 A matching A2 fact prints `PASS`, an observed different mode prints `FAIL`, and an unreadable or missing fact prints `UNKNOWN` and exits 3.
 An old Legion build that lacks `legion engine view` therefore cannot give a passing result.

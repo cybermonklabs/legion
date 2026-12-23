@@ -28,7 +28,7 @@ check() {
   printf '%s\n' "$output"
 }
 
-check 3 'UNKNOWN: legion engine view' architect-a2 --source "$work/old-legion" --issue RIG-1
-ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' architect-a2 --source "$work/new-legion" --issue RIG-1
-ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' architect-a2 --source "$work/new-legion" --issue RIG-1
-bash "$runner" --list | grep -qxF architect-a2
+check 3 'UNKNOWN: legion engine view' a2-mode-probe --source "$work/old-legion" --issue RIG-1
+ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
+ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
+bash "$runner" --list | grep -qxF a2-mode-probe
