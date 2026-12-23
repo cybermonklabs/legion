@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -380,4 +382,88 @@ func baselineRows(t *testing.T, store *Store) int {
 		t.Fatal(err)
 	}
 	return rows
+}
+
+// The shipped set's newest baseline covers an optional index migration. A database that records
+// versions but neither that index's migration nor the baseline serves before it builds the index:
+// the serving run leaves both unrecorded, the store census and the dry run need neither, /readyz
+// and envoy-dispatch versions name both, and the background build records both. The index stays
+// in place when its row is deleted, since its build is `if not exists`.
+func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newest pgmigrate.Migration
+	for _, m := range embedded {
+		if m.Baseline != nil {
+			newest = m
+		}
+	}
+	optional := -1
+	for _, c := range newest.Baseline.Covers {
+		if deferredIndexVersion(c.Version) {
+			optional = c.Version
+			break
+		}
+	}
+	if optional < 0 {
+		t.Fatalf("the newest baseline %s covers no optional index migration: this test has no subject", newest.Name)
+	}
+	var optionalName string
+	for _, m := range embedded {
+		if m.Version == optional {
+			optionalName = m.Name
+		}
+	}
+	store := openEmptyTestStore(t)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate an empty database: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, []int64{int64(optional), int64(newest.Version)}); err != nil {
+		t.Fatalf("delete the rows of %d and %d: %v", optional, newest.Version, err)
+	}
+	url := store.Pool.Config().ConnString()
+	readers := func(when string, wantPending []string) {
+		t.Helper()
+		read, err := store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatalf("%s: begin a read-only transaction: %v", when, err)
+		}
+		unapplied, err := UnappliedRequiredMigrations(ctx, read)
+		_ = read.Rollback(ctx)
+		if err != nil || len(unapplied) != 0 {
+			t.Errorf("%s: the store census's unapplied required migrations = %v, %v; want none", when, unapplied, err)
+		}
+		required, err := CheckRequiredVersions(ctx, url)
+		if err != nil {
+			t.Fatalf("%s: the dry run's check: %v", when, err)
+		}
+		if len(required.Pending) != 0 {
+			t.Errorf("%s: the dry run's pending files = %v, want none", when, required.Pending)
+		}
+		check, err := CheckVersions(ctx, url)
+		if err != nil {
+			t.Fatalf("%s: check the versions: %v", when, err)
+		}
+		if !slices.Equal(check.Pending, wantPending) {
+			t.Errorf("%s: /readyz's and envoy-dispatch versions' pending files = %v, want %v", when, check.Pending, wantPending)
+		}
+	}
+	if err := store.MigrateForServing(ctx); err != nil {
+		t.Fatalf("the serving run: %v", err)
+	}
+	if recorded := recordedSet(t, store); recorded[optional] || recorded[newest.Version] {
+		t.Errorf("after the serving run schema_migrations records %d: %t, %d: %t; want neither", optional, recorded[optional], newest.Version, recorded[newest.Version])
+	}
+	readers("after the serving run", []string{optionalName, newest.Name})
+	if err := store.MigrateDeferredIndexes(ctx); err != nil {
+		t.Fatalf("the deferred build: %v", err)
+	}
+	if recorded := recordedSet(t, store); !recorded[optional] || !recorded[newest.Version] {
+		t.Errorf("after the deferred build schema_migrations records %d: %t, %d: %t; want both", optional, recorded[optional], newest.Version, recorded[newest.Version])
+	}
+	readers("after the deferred build", nil)
 }
