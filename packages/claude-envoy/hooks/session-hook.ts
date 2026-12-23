@@ -421,17 +421,17 @@ async function openAsks(raw: unknown): Promise<void> {
     process.stdout.write(
       "snapshot" in read
         ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: read.asOf })}\n`
-        : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
+        : `Could not list open Dispatch asks you authored: ${read.reason}\n`,
     )
   } else if (dispatch.error !== null) {
-    process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.error}\n`)
+    process.stdout.write(`Could not list open Dispatch asks you authored: ${dispatch.error}\n`)
   } else if (
     missing?.oldUserFileNotice !== undefined &&
     dispatch.notice.endsWith(missing.oldUserFileNotice)
   ) {
     // The missing file is why Dispatch is off, and that notice names the OpenCode-era file this
     // machine still holds: say so and what to do. Off for any other reason says nothing.
-    process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.notice}\n`)
+    process.stdout.write(`Could not list open Dispatch asks you authored: ${dispatch.notice}\n`)
   }
 }
 
@@ -640,7 +640,7 @@ async function refreshedAnswers(
   if (snapshot !== undefined) return { text, notice, snapshot, reason }
   return {
     reason:
-      "the refresher's list came from an earlier release and could not be checked against this session's takes",
+      "the list uses an older format and could not be checked for messages this session already received",
   }
 }
 
