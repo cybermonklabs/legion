@@ -10,7 +10,7 @@ private def request : V3.RequestKey := ⟨0, 0⟩
 private def work : V3.WorkRequest := ⟨0, 4⟩
 private def authored : AuthoredDecision := ⟨0, 3, key, 0, request, work⟩
 private def choiceOwed : OwedRecord := ⟨key, 0, 1⟩
-private def commitDuty : DispatchDuty := .commit 0 request
+private def commitDuty : DispatchDuty := .commit 4 authored
 
 private def choiceOpened (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := architectRunning merge
@@ -132,8 +132,8 @@ private theorem workDecision (merge : OpaqueMerge.State) :
     (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ guard
 
 private theorem exactRequest (merge : OpaqueMerge.State) : commitDuty.effect.ready (world (workAuthored merge)) := by
-  exact ⟨4, choiceOwed, row, authored, put (fun _ => none) request (some work),
-    rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, (architectReadyFromSent merge).2.2⟩, rfl, rfl⟩
+  exact ⟨choiceOwed, row, put (fun _ => none) request (some work),
+    rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩, rfl, rfl⟩
 
 private theorem queueWork (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (workAuthored merge) .daemon (.fleet (.base (.work (.enqueue 6 commitDuty)))) (sent merge) := by
@@ -141,7 +141,8 @@ private theorem queueWork (merge : OpaqueMerge.State) :
   let t := sent merge
   let act : Fleet.Action := .work (.enqueue 6 commitDuty)
   have fstep : Fleet.Step s.fleet.fleet .daemon act t.fleet.fleet :=
-    .work _ _ _ _ (.enqueue _ 6 commitDuty (exactRequest merge) rfl) trivial
+    .work _ _ _ _ (.enqueue _ 6 commitDuty (exactRequest merge) rfl rfl
+      (by intro _ existsRequest; cases existsRequest)) trivial
   have permit : Original.permitsDrainFleet s (.base act) t.fleet := by
     change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
@@ -170,9 +171,9 @@ theorem configuredFirstWorkCommit (merge : OpaqueMerge.State) :
   let t := processed merge
   let act : Fleet.Action := .work (.answer 6)
   let updated : V3.WorkRecord := put ((world s).dispatch.work 0) request (some work)
-  have core : Move (world s) .dispatch (.workCommitted 0 request) (world t) :=
+  have core : Move (world s) .dispatch (.workCommitted 4 authored) (world t) :=
     .commitWork _ 4 authored choiceOwed row updated rfl rfl rfl rfl
-      ⟨rfl, rfl, rfl, rfl, (architectReadyFromSent merge).2.2⟩ rfl rfl
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩ rfl rfl
   have fstep : Fleet.Step s.fleet.fleet .dispatch act t.fleet.fleet :=
     .work _ _ _ _ (.execute _ 6 commitDuty _ rfl rfl core) trivial
   have permit : Original.permitsDrainFleet s (.base act) t.fleet := by
@@ -185,9 +186,9 @@ theorem configuredFirstWorkCommit (merge : OpaqueMerge.State) :
       by_cases numbered : id = 4
       · subst id
         have here : i = 0 := by
-          change decide (0 = i ∧ 0 = i ∧ request = request ∧
+          change decide (4 = 4 ∧ 0 = i ∧ (world s).agents.decisions 4 = some authored ∧
             (world s).dispatch.decided 4 = none ∧ (world t).dispatch.decided 4 = some work) = true at taken
-          exact (of_decide_eq_true taken).1.symm
+          exact (of_decide_eq_true taken).2.1.symm
         subst i
         refine ⟨?_, fun _ => rfl⟩
         intro stamp openRow
@@ -195,11 +196,8 @@ theorem configuredFirstWorkCommit (merge : OpaqueMerge.State) :
         subst stamp
         exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
           rfl, rfl, trivial⟩
-      · have absent : (world s).agents.decisions id = none := by
-          change put (fun _ => none) 4 (some authored) id = none
-          simp [put, numbered]
-        have requestAt : s.fleet.fleet.workRequests 6 = some commitDuty := rfl
-        simp [NativeDrain.captureCommit, NativeDrain.world, act, absent, requestAt, commitDuty] at taken
+      · have requestAt : s.fleet.fleet.workRequests 6 = some commitDuty := rfl
+        simp [NativeDrain.captureCommit, act, requestAt, commitDuty, Ne.symm numbered] at taken
   exact ⟨.fleet s (.native (.base _ _ _ _ fstep trivial trivial))
     (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ permit,
     rfl⟩
