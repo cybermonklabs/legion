@@ -555,6 +555,32 @@ func lockedDigestStatement(table string) string {
 	return "select md5(key) from " + table
 }
 
+// A statement built at run time, under its entry of Census.BuiltReads, whose code can build more
+// texts than the census reads, and whose string literals call two built-ins readOnlyBuiltins does
+// not name, md5 and sha256: the report that names both comes with the one of the texts it does not
+// read.
+// corpus: writes/built-read-past-the-cap-calls-two-unlisted
+func readStepsSprawled(ctx context.Context, q queryer, wide bool) error {
+	_, err := q.Exec(ctx, sprawledStepsStatement(heldStepsTable, wide))
+	return err
+}
+
+// sprawledStepsStatement is a read of an md5 and a sha256 digest of each key of table, with eleven
+// more columns where wide.
+func sprawledStepsStatement(table string, wide bool) string {
+	return "select md5(key), sha256(key::bytea)" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
+		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
+}
+
+// sprawledColumn is column where wide, and nothing otherwise.
+func sprawledColumn(wide bool, column string) string {
+	if wide {
+		return column
+	}
+	return ""
+}
+
 // A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
 // corpus: writes/quoted-uppercase-now
 func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
