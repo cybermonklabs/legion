@@ -98,12 +98,18 @@ case ${BINARY_STUB:-seeds} in
   silent) echo "PASS" ;;
 esac
 EOF
+cat > "$src/_main/stub/go-wrapper" <<'EOF'
+#!/usr/bin/env bash
+set -o pipefail
+"$@" | tee "$LEGION_GO_CASE_EVENTS"
+EOF
 # go tool test2json, which entry-test.sh runs over each binary's output: here it passes it on.
 cat > "$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
 cat
 EOF
-chmod +x "$src/_main/stub/leancores" "$src/_main/stub/fuzz" "$src/_main/fake/pkg/pkg_test_/pkg_test" "$work/bin/go"
+chmod +x "$src/_main/stub/leancores" "$src/_main/stub/fuzz" "$src/_main/stub/go-wrapper" \
+  "$src/_main/fake/pkg/pkg_test_/pkg_test" "$work/bin/go"
 
 failed=0
 pass() { echo "PASS: $*"; }
@@ -120,6 +126,7 @@ run() {
   status=0
   env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$dir/tmp" "TEST_TIMEOUT=60" \
     "TEST_UNDECLARED_OUTPUTS_DIR=$dir/outputs" "LEANCORES=_main/stub/leancores" \
+    "LEAN_GO_WRAPPER=_main/stub/go-wrapper" \
     "FUZZ_BINARY=_main/stub/fuzz" "FUZZ_RECORD=$dir/record" "LEANCOMPARE_TARGET=step_stub_${mode_args[0]}_compare" "$@" \
     bash "$script" "${mode_args[@]}" _main/packages/daemon/internal/core/lean/entries/step-stub.json \
     _main/fake/pkg/pkg_test_/pkg_test > "$dir/out" 2> "$dir/err" || status=$?
@@ -277,6 +284,7 @@ for result in skip pass duplicate missing; do
   status=0
   env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" \
     "LEANCORES=_main/stub/leancores" "REPLAY_RESULT=$replay_result" BINARY_STUB=replay \
+    "LEAN_GO_WRAPPER=_main/stub/go-wrapper" \
     LEANCOPY_SEED=1 LEANCOPY_DURATION=1h LEANCOPY_COUNT=12 LEANCOPY_FAILURES=ignore LEANCOMPARE_PLANT=1 \
     bash "$script" entry 2100 _main/packages/daemon/internal/core/lean/entries/step-stub.json \
     _main/fake/pkg/pkg_test_/pkg_test > "$run/out" 2>&1 || status=$?

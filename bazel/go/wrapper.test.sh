@@ -45,6 +45,7 @@ trap 'rm -rf "$work"' EXIT
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
 echo "timeout: ${TEST_TIMEOUT:-unset}"
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
 # A checked inner may print its failure in response to TERM, before exiting.
 cat > "$work/late-inner" <<SH
@@ -78,6 +79,7 @@ fi
 touch "$TEST_SHARD_STATUS_FILE" && writable=yes || writable=no
 echo "shard: ${TEST_SHARD_INDEX:-unset} of ${TEST_TOTAL_SHARDS:-unset}, status file writable: $writable"
 printf 'arg: %s\n' "$@"
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
 chmod +x "$work/inner" "$work/late-inner" "$work/check" "$work/sharded-inner"
 
@@ -88,7 +90,7 @@ run() {
   local name=$1 status=0
   shift
   rm -f "$work/check.args" "$work/check.env"
-  mkdir -p "$work/$name.outputs"
+  mkdir -p "$work/$name.outputs/casecap" "$work/$name.tmp"
   TEST_TMPDIR=$work/$name.tmp TEST_UNDECLARED_OUTPUTS_DIR=$work/$name.outputs "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
   echo "$status" > "$work/$name.status"
 }
@@ -106,6 +108,32 @@ gone() {
   done
   echo false
 }
+
+# The cap checker status must reach the public caller even when the inner exits zero.
+# These runner-only controls use no sleeps; the live-clock tests use real Go test binaries.
+cat > "$work/cap-inner" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${LEGION_GO_CASE_RECORD:-}" ] && [ "${NO_CASE_RECORD:-0}" != 1 ]; then
+  printf '{"case":"TestCapped","status":"pass","seconds":0.01}\n{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+fi
+exit "${CHILD_STATUS:-0}"
+SH
+cat > "$work/cap-check" <<'SH'
+#!/usr/bin/env bash
+[ "$#" -eq 8 ] && [ "$1 $2 $3 $4 $5 $6 $7" = "--runner go --target //fixture:go_test --caps default --records" ] || exit 2
+[ -s "$8" ] || exit 2
+exit "${CAP_CHECK_STATUS:-0}"
+SH
+chmod +x "$work/cap-inner" "$work/cap-check"
+export TEST_SRCDIR="$work" LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAP_CHECK=cap-check
+CAP_CHECK_STATUS=1 run slow "$wrapper" "$work/cap-inner"
+check "the cap checker fails the wrapper despite a passing inner" "$(is "$(cat "$work/slow.status")" 1)"
+run capped "$wrapper" "$work/cap-inner"
+check "a passing cap check keeps a passing action" "$(is "$(cat "$work/capped.status")" 0)"
+NO_CASE_RECORD=1 run missing "$wrapper" "$work/cap-inner"
+check "a successful inner without records fails instrumentation" "$(is "$(cat "$work/missing.status")" 2)"
+CHILD_STATUS=7 CAP_CHECK_STATUS=1 run failed "$wrapper" "$work/cap-inner"
+check "a nonzero child status is preserved" "$(is "$(cat "$work/failed.status")" 7)"
 
 echo "TERM at the deadline"
 run late "$deadline" 2 "$wrapper" --check "$work/check" "$work/late-inner"

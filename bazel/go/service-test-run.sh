@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # The test `<name>_run` that the service_test `<name>` of bazel/go/defs.bzl's go_test runs, once
-# svcinit has started its services and their health checks have passed: it runs the rules_go test
-# binary `<name>_inner` with the arguments and the environment svcinit hands it, which are the
-# service_test's, each server's URL among them.
+# svcinit has started its services and their health checks have passed. It starts wrapper.sh
+# with the test's arguments and environment, including each server's URL and the case caps.
 set -euo pipefail
 
 # rules_go gives a go_test that Bazel runs GO_TEST_RUN_FROM_BAZEL=1, which makes the binary change

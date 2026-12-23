@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
@@ -116,10 +117,31 @@ step_test(
     ],
 )
 
+# keep
+go_srcs(
+    name = "model_go_sources",
+    testonly = True,
+    deps = [":mergestate_test_inner"],
+)
+
+# keep
+_MODEL_GO_CAP = go_case_cap(
+    "formal_model_stall_notice_envoy_go_tests",
+    {
+        "LEGION_MODELS_GO_EXEC": "$(rlocationpath //bazel/go:wrapper.sh)",
+        "LEGION_GO_CASE_ADAPTER": "$(rlocationpath @rules_go//go/tools/bzltestutil/caprunner)",
+    },
+    [
+        "//bazel/go:wrapper.sh",
+        "@rules_go//go/tools/bzltestutil/caprunner",
+    ],
+    None,
+)
+
 # Job test-arm64: the stall-notice-envoy model's go-tests leg as tests/models/matrix-leg.sh runs
 # it: `models run stall-notice-envoy --leg go-tests --depth ci --enforce-limit`, from the root: the
 # four tests MODEL_TESTS names, with the pinned Quint the models command installs, within the
-# entry's 5-minute ci limit. Its data are mergestate_test, which holds the closure of the package
+# entry's 5-minute ci limit. Its data hold the closure of the package
 # the tests compile, the model's other code paths, the manifest and models under tests/models, the
 # models command, and the model tools' install with the helper it sources and the excerpt of the
 # rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows); exclusive-if-local,
@@ -134,8 +156,8 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/go-tests",
     ],
-    data = [
-        ":mergestate_test",
+    data = _MODEL_GO_CAP.data + [
+        ":model_go_sources",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
         "//:go_work",
@@ -149,9 +171,11 @@ step_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env = _MODEL_GO_CAP.env,
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "go-case-cap",
         "no-sandbox",
         "requires-network",
     ],

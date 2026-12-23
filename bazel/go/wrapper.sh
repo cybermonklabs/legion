@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# The src of the public test of a tagged, checked or sharded Go wrapper (bazel/go/defs.bzl: go_test
-# with `tagged`, `check` or `shards`, go_test_part with `check`, go_tagged_test), which runs the
-# wrapper's inner go_test. With a deadline, bazel/sh/deadline.sh runs this script, so the deadline
-# bounds the naming of the tests, the inner and the check together.
+# Runs the Go binary of a public test and checks the top-level case records the rules_go
+# converter writes. A deadline bounds test selection, execution and checks together.
 #
 #   --tagged <tagged-tests> <tag> <package directory>
 #       runs tagged-tests over the package's test files first, and gives the inner
@@ -47,8 +45,8 @@
 #   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
 set -euo pipefail
 
-usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]'
-tagged_tests= tag= package= check= shard= shards=
+usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] <inner> [<argument>...]'
+tagged_tests='' tag='' package='' check='' shard='' shards='' native=${LEGION_GO_CASE_ADAPTER:-}
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tagged)
@@ -62,6 +60,10 @@ while [ "$#" -gt 0 ]; do
     --check)
       [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
       check=$2
+      shift 2 ;;
+    --native)
+      [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
+      native=$2
       shift 2 ;;
     *) break ;;
   esac
@@ -109,27 +111,67 @@ if [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
-if [ -n "${LEGION_DEADLINE_END:-}" ]; then
+if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
   left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
-if [ -z "$check" ]; then
-  exec "$inner" "${arguments[@]}"
+case_error() { echo "wrapper.sh: case cap: $*" >&2; exit 2; }
+target=${LEGION_CASE_CAP_TARGET:-}
+caps=${LEGION_CASE_CAPS:-}
+checker=${LEGION_CASE_CAP_CHECK:-}
+runfiles=${LEGION_GO_CASE_RUNFILES:-${TEST_SRCDIR:-}}
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
+[[ -n $target && -n $caps && -n $checker && -n $runfiles && -n $outputs ]] ||
+  case_error "missing declared inputs or output directory"
+checker=$runfiles/$checker
+[[ -x $checker ]] || case_error "$target: missing checker runfile $checker"
+if [[ -n $native ]]; then
+  native=$runfiles/$native
+  [[ -x $native ]] || case_error "$target: missing native adapter runfile $native"
 fi
-
-outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR for a test}
-mkdir -p "$outputs"
-log=$outputs/inner.log
-# A trap, not an ignored TERM: the inner and the processes it starts get TERM's default action.
+if [[ $caps != default ]]; then
+  caps=$runfiles/$caps
+  [[ -f $caps ]] || case_error "$target: missing caps runfile $caps"
+fi
+launch=${TEST_TMPDIR:-$outputs}/.go-case-launch-$BASHPID
+# Keep TERM's default disposition in the child; the converter drains the test binary.
 trap : TERM
-set +e
-"$inner" "${arguments[@]}" 2>&1 | (trap '' TERM; exec tee "$log")
-status=${PIPESTATUS[0]}
-set -e
+run_inner() (
+  # This subshell execs the converter, so BASHPID is exactly the producer's PID, even
+  # with concurrent invocations by a rig sharing the same undeclared outputs directory.
+  printf '%s\n' "$BASHPID" > "$launch" || case_error "$target: cannot record Go converter PID"
+  export LEGION_GO_CASE_RECORD=$outputs/casecap/go-$BASHPID.jsonl
+  [[ ! -e $LEGION_GO_CASE_RECORD ]] || case_error "$target: stale report $LEGION_GO_CASE_RECORD"
+  if [[ -n $native ]]; then
+    unset XML_OUTPUT_FILE
+    exec "$native" "$inner" "${arguments[@]}"
+  fi
+  export GO_TEST_WRAP=1
+  exec "$inner" "${arguments[@]}"
+)
+
+log=$outputs/inner.log
+status=0
+if [[ -n $check ]]; then
+  set +e
+  run_inner 2>&1 | (trap '' TERM; exec tee "$log")
+  status=${PIPESTATUS[0]}
+  set -e
+else
+  run_inner || status=$?
+fi
 if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
+read -r pid < "$launch" || case_error "$target: Go converter was not launched"
+cap_args=(--runner go --target "$target" --caps "$caps" --records "$outputs/casecap/go-$pid.jsonl")
+if [[ -z $check ]]; then
+  exec "$checker" "${cap_args[@]}"
+fi
+"$checker" "${cap_args[@]}"
+# Required-case checks use this to decide whether XML contains passing cases.
+export GO_TEST_WRAP_TESTV=1
 check_status=0
 "$check" "$log" "${arguments[@]}" || check_status=$?
 if [ "$check_status" -ne 0 ]; then

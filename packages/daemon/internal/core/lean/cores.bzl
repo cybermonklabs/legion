@@ -39,6 +39,7 @@ module and what each entry builds; no BUILD line names a module. lean_cores decl
 """
 
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/sh:defs.bzl", "deadline_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 load(":modules.bzl", "ENTRIES", "HARNESS", "MODELS", "MODULES")
@@ -368,7 +369,7 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, size, replay = [], fixed = None):
+def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, size, cap_files, replay = [], fixed = None):
     """Build an entry's archive and linked tests, and its comparison commands if it has a fuzzer."""
     lean_archive(
         name = name + "_archive",
@@ -386,7 +387,7 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
         name = name + "_go_tests",
         link = link,
         testonly = True,
-        tests = go_tests,
+        tests = [target + "_inner" for target in go_tests],
     )
     fuzz_binary = None
     if fuzz_test:
@@ -397,7 +398,7 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
             link = link,
             tags = ["manual"],
             testonly = True,
-            test = fuzz_test,
+            test = fuzz_test + "_inner",
         )
 
     # The archive the binaries link as well as the modules: the binaries reach it through :link,
@@ -405,7 +406,7 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
     # imports would select no test of the entry.
     linked = [":%s_archive" % name] + replay
     go_binary = name + "_go_tests"
-    _runner(name + "_test", mode_args, entry, linked + [":" + module for module in modules], go_binary, size, _ENTRY_DEADLINE)
+    _runner(name + "_test", mode_args, entry, linked + [":" + module for module in modules], go_binary, size, _ENTRY_DEADLINE, cap_files.get(name + "_test"))
     if fuzz_test:
         _runner(
             name + "_fixed_seed_test",
@@ -416,6 +417,7 @@ def _entry_tests(name, entry, modules, archive, go_tests, fuzz_test, mode_args, 
             go_binary,
             size,
             _FIXED_SEED_DEADLINE,
+            cap_files.get(name + "_fixed_seed_test"),
         )
         _compare(name + "_seeded_compare", ["seeded"], entry, linked, go_binary, None, _SEEDED_TIMEOUT)
         _compare(name + "_fuzz_compare", ["fuzz"], entry, linked, go_binary, fuzz_binary, _FUZZ_TIMEOUT)
@@ -447,17 +449,21 @@ _TOOLS = [
     "lean",
 ]
 
-def _runner(name, mode_args, entry, data, go_tests, size, deadline):
+def _runner(name, mode_args, entry, data, go_tests, size, deadline, case_caps):
     """A test that runs entry-test.sh under with-tools.sh without the instrumented fuzzer."""
     args, env, data = _runner_attributes(mode_args, entry, data, go_tests, None)
+    wrapper = "//bazel/go:wrapper.sh"
+    env["LEAN_GO_WRAPPER"] = "$(rlocationpath %s)" % wrapper
+    capped = go_case_cap(name, env, data + [wrapper], case_caps)
     with_tools_test(
         name = name,
         test = ":entry-test.sh",
         tools = _TOOLS,
         args = args,
-        data = data,
-        env = env,
+        data = capped.data,
+        env = capped.env,
         size = size,
+        tags = ["go-case-cap"],
         deadline = deadline,
     )
 
@@ -489,13 +495,14 @@ def _fuzz_test(id, entry, go_tests):
             return label
     fail("lean_cores: entries/%s.json fuzzes in %s, and its go_tests hold no target of that package" % (id, entry["fuzz_package"]))
 
-def lean_cores(go_tests, sizes):
+def lean_cores(go_tests, sizes, case_caps = {}):
     """The targets of every module, entry, model entry and of the harness (modules.bzl).
 
     Args:
       go_tests: for each step entry's id and for "harness", the go_test targets of its go.packages,
         which its test holds to them. An entry without them, and an id with no entry, fail here.
       sizes: measured Bazel test sizes, keyed by entry id, plus "harness" and "models".
+      case_caps: fragment labels keyed by each public Go test's target name.
     """
     for module, imports in MODULES.items():
         lean_module(
@@ -530,6 +537,7 @@ def lean_cores(go_tests, sizes):
             fuzz_test = fuzz_test,
             mode_args = ["entry", str(_ENTRY_DEADLINE)],
             size = sizes[id],
+            cap_files = case_caps,
             replay = native.glob(["replay/%s/*" % id], allow_empty = True),
             fixed = _FIXED_SEEDS[id],
         )
@@ -545,6 +553,7 @@ def lean_cores(go_tests, sizes):
         fuzz_test = None,
         mode_args = ["harness"],
         size = sizes["harness"],
+        cap_files = case_caps,
     )
 
     models = sorted({module: True for modules in MODELS.values() for module in modules}.keys())

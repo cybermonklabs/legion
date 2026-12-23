@@ -739,6 +739,7 @@ go_test_part(
     data = [],
     # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
     deadline = 0,
+    fixture_binary = True,
     gotags = ["e2e"],
     services = [],
     tags = ["manual"],
