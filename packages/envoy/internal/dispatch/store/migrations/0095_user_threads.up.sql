@@ -9,9 +9,11 @@
 -- Triggers keep the rows, so no read scans comments: a write by anyone else (a comment, an issue
 -- message, an answer) moves every other participant's replied_at, and a person's own write moves
 -- their read_through. Only an insert or an answer counts (an edit, a resolution or an anchor
--- refresh changes nothing), authorship is the author's kind and id (a session writing under a
--- person's own token is still a session), and a write whose owner has no project (an agent
--- conversation's file, which no route comments on) makes no row, since it has no page to open.
+-- refresh changes nothing). A comment, an issue message or an ask is its author's, by kind and
+-- id, so a session writing one under a person's own token is still a session. An answer is the
+-- write of the person answer.user names, even when an agent gave it for them (the answer's act
+-- names that agent). A write whose owner has no project (an agent conversation's file, which no
+-- route comments on) makes no row, since it has no page to open.
 --
 -- This migration creates the table and the comment trigger, and defines the login normalizer and
 -- the message trigger's function, which 0097 attaches; 0096 adds the asks trigger, 0098 seeds the
@@ -20,8 +22,10 @@
 -- milliseconds (0075's precedent); this one locks comments alone.
 --
 -- Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the
--- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` added
--- its dismissal mark and the two indexes the Inbox list and the Dismissed view read. Each trigger
+-- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` add
+-- its dismissal mark and two indexes: `user_threads_inbox`, which the Inbox list reads, and
+-- `user_threads_dismissed`. The Dismissed view reads `user_threads_dismissed_covering`
+-- (`20261221120305`), which has the key and predicate of `user_threads_dismissed`. Each trigger
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not.
 --
@@ -29,6 +33,7 @@
 -- `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`.
 --
 -- replaces: 0095_user_threads.up.sql sha256:a704d186a9b6bf1db5f0c0f040c6527bf2d958b2b477cc319850e5422b03861f
+-- replaces: 0095_user_threads.up.sql sha256:66d7a06bef6f88040ab722c3c233ec37297e2481fecd5d78a5f303ac155cdcb0
 -- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 create table user_threads (

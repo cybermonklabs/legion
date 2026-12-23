@@ -1,0 +1,45 @@
+--- a/go/tools/builders/nogo_main.go
++++ b/go/tools/builders/nogo_main.go
+@@ -310,8 +310,8 @@
+ 	for _, ignore := range ignoreFiles {
+ 		ignoreFilesSet[ignore] = struct{}{}
+ 	}
+-	// Process nolint directives similar to golangci-lint.
+-	// Also skip over fully ignored files.
++	// Diagnostics in an ignored file are not reported. go vet honors no //nolint comment, so this
++	// nogo does not either.
+ 	for _, f := range pkg.syntax {
+ 		if _, ok := ignoreFilesSet[pkg.fset.Position(f.Pos()).Filename]; ok {
+ 			for _, act := range actions {
+@@ -320,31 +320,7 @@
+ 					to:   pkg.fset.Position(f.End()).Line,
+ 				})
+ 			}
+-			continue
+ 		}
+-		// CommentMap will correctly associate comments to the largest node group
+-		// applicable. This handles inline comments that might trail a large
+-		// assignment and will apply the comment to the entire assignment.
+-		commentMap := ast.NewCommentMap(pkg.fset, f, f.Comments)
+-		for node, groups := range commentMap {
+-			rng := &Range{
+-				from: pkg.fset.Position(node.Pos()),
+-				to:   pkg.fset.Position(node.End()).Line,
+-			}
+-			for _, group := range groups {
+-				for _, comm := range group.List {
+-					linters, ok := parseNolint(comm.Text)
+-					if !ok {
+-						continue
+-					}
+-					for analyzer, act := range actions {
+-						if linters == nil || linters[analyzer.Name] {
+-							act.nolint = append(act.nolint, rng)
+-						}
+-					}
+-				}
+-			}
+-		}
+ 	}
+ 
+ 	// Execute the analyzers.

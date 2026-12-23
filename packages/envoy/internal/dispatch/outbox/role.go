@@ -60,10 +60,13 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // contracts.Envelope.MentionDedupeKeys); mentionKeys is the failed ones alone, which is what the
 // key a keep is stored under is chosen from (roleFallbackKey). The batch that resolved the role
 // (resolveRoleHolders) and the fallback pass that decides a held copy of one (decideFallbackCopy)
-// put both on the role forwards they make; the expiry pass that keeps an expired copy again
-// (keepExpiredCopiesAgain) puts settledKeys alone, the copy's MentionDedupeKeys, and the handover
-// behind a keep (handOverKeptCopy) puts neither. Both are empty for an event that is not a new
-// comment, which has no mention to key by.
+// put both on the role forwards they make, from the comment's mention deliveries. For a comment
+// whose event has delivery intents the batch reads none, and the keep it makes for a role carries
+// settledKeys alone, which the intent decision gives it (decideKeptIntentCopy). The expiry pass
+// that keeps an expired copy again (keepExpiredCopiesAgain) puts settledKeys alone, the copy's
+// MentionDedupeKeys, and the handover behind a keep (handOverKeptCopy) puts neither. Both are
+// empty for an event that neither creates a comment nor edits one with delivery intents, which has
+// no mention to key by.
 type roleForward struct {
 	holder      string
 	keptFor     string

@@ -639,11 +639,16 @@ func consumerGenerationMetadata() map[string]string {
 // next reconcile pass rather than by NATS redelivery -- see the package doc comment. Some route
 // errors are not, and are the cases below. The deadline is what makes the ack wait
 // (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
-// in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
-// route answers not handled (an empty payload, a kind route sends to no handler, a push, which
-// is no delivery fact, or any envelope while no settings are saved) is acknowledged with no
-// freshness write, and with no log line unless its handler failed. One it handles records the
-// event's time, whatever its handler decided.
+// in-flight slot past the ack wait and have the message redelivered underneath it.
+//
+// An envelope route answers not handled - an empty payload; a push, a settlement of checks, a
+// review, a merge group, a GitHub authority event or a kind route does not know; or a pull
+// request's or a workflow run's while no settings are saved - records no event time. One route
+// handles records it (RecordEventAt) where route returned no error, whatever the handler wrote.
+// deliver logs a route error, records no event time for it, and acknowledges or hands back its
+// envelope as the cases below say; past that, it logs only an envelope it cannot decode, a record
+// of the event time that failed and, where the stop gave the handling up, the WARN with which it
+// hands the message back. Route and its handlers log lines of their own.
 //
 // One message it does not ack is one whose handling the stop gave up (handling cancelled,
 // StopDelivering): that is handed back, so the next holder of the durable redoes it at once
@@ -655,13 +660,15 @@ func consumerGenerationMetadata() map[string]string {
 //
 // The messages below are also handed back, for as many deliveries as the bound allows,
 // when their writes fail. One is a pull request's envelope whose head row could
-// not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
-// that up, because the passes read only rows the table holds (ListStalePullRequestHeads), so an
-// acknowledged envelope loses that pull request's head, or the move of it, until its next event or
-// the read-through a recorded result makes, and with it every `before_merge` result measured
-// against it. The write claims the envelope's delivery in its own transaction before it writes
-// anything (claimEffect, effectPullRequestHead), so a redelivery of an envelope whose write had in
-// fact landed writes nothing, and one whose write did not land writes it whole. The next is a
+// not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): the delivery reconcile does
+// not catch that up, because its passes read only rows the table holds (ListStalePullRequestHeads),
+// so an acknowledged envelope loses that pull request's head, or the move of it, until its next
+// event, the read-through a recorded result makes or, for an open pull request the merge window
+// reconcile reads in one of its repositories, that reconcile's write or repair of the row
+// (WindowReconcile.headRow), and with it every `before_merge` result measured against it. The
+// write claims the envelope's delivery in its own transaction before it writes anything
+// (claimEffect, effectPullRequestHead), so a redelivery of an envelope whose write had in fact
+// landed writes nothing, and one whose write did not land writes it whole. The next is a
 // settlement of a pull request's checks whose issues could not be marked owed
 // (errCheckStatesNotMarked, handleChecksEnvelope): the CI intake's record of check runs
 // (ci_check_runs) marks nothing, and the CI record watch leaves the mark of a record the listener
@@ -770,7 +777,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
+			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
 			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
@@ -879,21 +886,23 @@ const headWriteRedeliverAfter = 10 * time.Second
 // and every workflow run — waits on a row nothing was ever going to write.
 //
 // Thirty is where the two costs it sits between cross. Too few, and a database away for a
-// minute loses a head row that no reconcile pass repairs, since only a later `pull_request` event
-// for the pull request, or the read-through a recorded result makes, writes it: a minute is six
-// deliveries at headWriteRedeliverAfter, and an outage is counted in minutes rather than in
-// seconds, so a cap of five or ten would throw away heads that waiting a little longer was always
-// going to write. Too many, and four envelopes hold the consumer's whole in-flight window for
-// longer than the reconcile waits between its passes (ReconcileInterval). At thirty deliveries
-// and a ten-second delay, one envelope's hand-backs are 29 × 10 s = 4 min 50 s of wall clock,
-// plus what each refused attempt itself spends. A write Postgres refuses outright spends
-// milliseconds, so the window is held for about five minutes, the reconcile's own period. A
-// database that hangs rather than refusing spends up to intakeMessageTimeout on each attempt
-// instead, which is a minute, so thirty of them hold the window for about 35 minutes. That is the
-// longest a capped envelope holds it, and the cap is what bounds it: without one the window is
-// held for ever, as a GitHub authority application that is never applied holds its slot, since it
-// has no cap. A database away for anything up to its own case's span still gets the head row
-// written.
+// minute leaves a pull request with no head row that the delivery reconcile never writes, since
+// its passes read only rows the table holds (ListStalePullRequestHeads): only a later
+// `pull_request` event for it, the read-through a recorded result makes or, for an open pull
+// request the merge window reconcile reads in one of its repositories, that reconcile
+// (WindowReconcile.headRow) writes one. A minute is six deliveries at headWriteRedeliverAfter,
+// and an outage is counted in minutes rather than in seconds, so a cap of five or ten would throw
+// away heads that waiting a little longer was always going to write. Too many, and four envelopes
+// hold the consumer's whole in-flight window for longer than the delivery reconcile waits between
+// its passes (ReconcileInterval). At thirty deliveries and a ten-second delay, one envelope's
+// hand-backs are 29 × 10 s = 4 min 50 s of wall clock, plus what each refused attempt itself
+// spends. A write Postgres refuses outright spends milliseconds, so the window is held for about
+// five minutes, the delivery reconcile's own period. A database that hangs rather than refusing
+// spends up to intakeMessageTimeout on each attempt instead, which is a minute, so thirty of them
+// hold the window for about 35 minutes. That is the longest a capped envelope holds it, and the
+// cap is what bounds it: without one the window is held for ever, as a GitHub authority
+// application that is never applied holds its slot, since it has no cap. A database away for
+// anything up to its own case's span still gets the head row written.
 //
 // The count it is measured against is the consumer's. A take-over that creates the durable again
 // at its ack floor starts it afresh: the consumer it creates has delivered nothing, so an envelope

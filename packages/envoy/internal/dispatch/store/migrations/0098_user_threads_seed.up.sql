@@ -17,8 +17,10 @@
 -- Reads comments, asks, messages, issues and artifacts (ACCESS SHARE) and writes only user_threads.
 --
 -- Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the
--- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` added
--- its dismissal mark and the two indexes the Inbox list and the Dismissed view read. Each trigger
+-- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` add
+-- its dismissal mark and two indexes: `user_threads_inbox`, which the Inbox list reads, and
+-- `user_threads_dismissed`. The Dismissed view reads `user_threads_dismissed_covering`
+-- (`20261221120305`), which has the key and predicate of `user_threads_dismissed`. Each trigger
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not.
 --
@@ -28,6 +30,7 @@
 --
 -- replaces: 0098_user_threads_seed.up.sql sha256:6625dff547987c8d524c11b9527675798c7977f46c89f5c39fef3eaeb7ae6ca1
 -- replaces: 0098_user_threads_seed.up.sql sha256:aa9593e4193d5dfe27e08f6f1671cff2814a4457656da350da54c0a530f2261e
+-- replaces: 0098_user_threads_seed.up.sql sha256:3c579b259499469aa3faf4da3d9fb86e79acd576881111fc048ca569f9fd3334
 -- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)

@@ -8,12 +8,15 @@
 -- migration, so the transaction holds asks' lock alone (0075's precedent).
 --
 -- Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the
--- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` added
--- its dismissal mark and the two indexes the Inbox list and the Dismissed view read. Each trigger
+-- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` add
+-- its dismissal mark and two indexes: `user_threads_inbox`, which the Inbox list reads, and
+-- `user_threads_dismissed`. The Dismissed view reads `user_threads_dismissed_covering`
+-- (`20261221120305`), which has the key and predicate of `user_threads_dismissed`. Each trigger
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not. The `asks` trigger is `insert or update of answer`.
 --
 -- replaces: 0096_user_threads_asks_trigger.up.sql sha256:f6ecf3b860ea7c3afdc14082216c9eb44e9d8b552b346cbd6530a681aa4025e9
+-- replaces: 0096_user_threads_asks_trigger.up.sql sha256:62be94dd4a821c3242c67392c5f1cc4738c99fe0d71d658cb3b7733540ade3ba
 -- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 create function user_threads_ask() returns trigger language plpgsql as $$
