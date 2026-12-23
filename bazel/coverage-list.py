@@ -1366,8 +1366,11 @@ def held_by_units(units, tests, rules, checkout, listing):
 
 
 def from_graph(checkout, units_file):
-    rules = query_rules(ALL_TESTS)
-    # An inner test and a service owner's internal tests run only under their public test.
+    rules = query_rules(
+        f'let tests = ({ALL_TESTS}) in $tests + '
+        f'attr(tags, "\\b{INNER}\\b", kind("^go_test_binary rule$", labels(data, $tests)))'
+    )
+    # The private executables and tests run only under their public test.
     tests = {label: rule for label, rule in rules.items() if not {INNER, SERVICE_INNER} & set(rule["tags"])}
     units = load_units(units_file, tests)
     listing = Listing()
