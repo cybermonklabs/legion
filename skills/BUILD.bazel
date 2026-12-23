@@ -17,3 +17,8 @@ filegroup(
         "//packages/pi-envoy:__pkg__",
     ],
 )
+
+exports_files(
+    ["dispatch-first/SKILL.md"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

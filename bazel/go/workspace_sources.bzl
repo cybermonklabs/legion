@@ -8,7 +8,6 @@ _LOCAL_GROUPS = {
 }
 _MODULE_BY_PACKAGE = dict(PACKAGES)
 
-
 def workspace_sources(name, kind = "all"):
     """Declare a flat group where a consumer actually reads the sources below a package."""
     package = native.package_name()

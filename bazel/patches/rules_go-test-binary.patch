@@ -3,7 +3,8 @@ diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
 +++ b/go/private/rules/test.bzl
 @@ -543,3 +543,8 @@
  go_test = go_rule(**_go_test_kwargs)
- 
+-
++
 +go_test_binary = go_rule(**(_go_test_kwargs | {
 +    "test": False,
 +    "doc": "Builds a Go test executable for a separate test rule to run.",
@@ -22,5 +23,6 @@ diff --git a/go/def.bzl b/go/def.bzl
 @@ -170,3 +171,4 @@
  go_test = _go_test
 +go_test_binary = _go_test_binary
- 
+-
++
  # See docs/go/core/rules.md#go_test for full documentation.

@@ -19,6 +19,7 @@ go_test(
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
     tools = ["quint"],  # keep
+    visibility = ["//tools/models/internal/runner:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

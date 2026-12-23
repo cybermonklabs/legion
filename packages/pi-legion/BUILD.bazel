@@ -467,6 +467,7 @@ bun_test(
 # Docker-specific behavior use a stand-in client. This target starts no Docker daemon.
 bun_test(
     name = "bun_test_judge_docker",
+    size = "small",
     srcs = _JUDGE_DOCKER_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_DOCKER_TESTS,
@@ -476,13 +477,15 @@ bun_test(
     git_index = "objects",
     overlay = API_GENERATED,
     script = None,
-    size = "small",
     tags = [
         "block-network",
         "requires-userns",
         "x86_64",
     ],
-    tools = _PLUGIN_TOOLS + ["git", "jq"],
+    tools = _PLUGIN_TOOLS + [
+        "git",
+        "jq",
+    ],
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts

@@ -3,7 +3,8 @@ diff --git a/private/itest.bzl b/private/itest.bzl
 +++ b/private/itest.bzl
 @@ -508,3 +508,10 @@
  )
- 
+-
++
 +service_test_binary = rule(
 +    implementation = _service_test_impl,
 +    attrs = _service_test_attrs,
