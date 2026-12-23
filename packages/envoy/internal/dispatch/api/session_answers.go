@@ -29,6 +29,8 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"Answers and declines on asks with no project, comments on conversation files, and messages with no issue do not use conversation access checks."
 
+const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
+
 func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		read := latency.Begin()
@@ -146,6 +148,10 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		}
 	}
 	after, err := sessionanswers.ParseCursor(values[0])
+	if errors.Is(err, sessionanswers.ErrCursorStale) {
+		writeError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
+		return
+	}
 	if err != nil {
 		writeError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
 		return
@@ -175,8 +181,7 @@ func (s *server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	}
 	change, err := sessionanswers.Changes(r.Context(), s.deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
-		writeError(w, r, apicode.AnswersCursorStale,
-			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
+		writeError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
 		return
 	}
 	if err != nil {

@@ -281,40 +281,100 @@ func TestAnAfterReadCarriesACommentPublishedAfterTheCursor(t *testing.T) {
 	}
 }
 
-// A person's event an older build wrote and published to the reader before a read took its
-// position gains its row of event_recipients only when the catch-up pass writes it from the
-// event's published_destinations, after the read. The position keeps the time of each such event
-// the pass has not passed (Position.Unsettled), and the next after read reads the reader's rows
-// from that time again, so the comment, which the full read renders once the pass wrote its row
-// (the control), is named changed. Once the pass has passed it, the next position names nothing
-// unsettled.
 func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 	t.Parallel()
-	f := afterReadFixture(t)
-	f.database.RecipientsCatchUpMargin = time.Microsecond
-	at := time.Now().Add(-time.Second)
-	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The pool is resized.", at: at})
-	f.writeEvent(recipientsEvent{
-		owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at,
-		publishedAt: &at, destinations: []string{comment.owner.topic("comment.created"), agentTopic(answersReader)},
-	})
-	f.send()
-	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
-	if _, ok := f.rendered(t, answersReader)[ref]; ok {
-		t.Fatal("control: the reader's list holds the comment before the catch-up pass wrote its row")
-	}
-	cursor := f.position(t)
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
-	}
-	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
-		t.Fatal("control: the reader's list lacks the comment after the catch-up pass wrote its row")
-	}
+	for _, marked := range []bool{false, true} {
+		for _, hasCursor := range []bool{false, true} {
+			t.Run(fmt.Sprintf("marked=%t/catch-up-cursor=%t", marked, hasCursor), func(t *testing.T) {
+				t.Parallel()
+				f := afterReadFixture(t)
+				f.database.RecipientsCatchUpMargin = time.Microsecond
+				const session = "session-catch-up"
+				if !hasCursor {
+					f.exec(`delete from events`)
+					f.exec(`delete from event_recipients_catch_up`)
+				}
+				at := time.Now().Add(-time.Second)
+				comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The pool is resized.", at: at})
+				f.writeEvent(recipientsEvent{
+					owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: at,
+					publishedAt: &at, destinations: []string{comment.owner.topic("comment.created"), agentTopic(session)},
+				})
+				if marked {
+					f.mark("comment.created", comment.ID)
+					f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersAsker, model.RecipientReasonRoute, 1, true)
+				}
+				f.send()
+				ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: comment.ID}
+				if listed := f.rendered(t, session); len(listed) != 0 {
+					t.Fatalf("the session's list before the catch-up pass holds %v, want no items", listed)
+				}
+				if marked {
+					if _, ok := f.rendered(t, answersAsker)[ref]; !ok {
+						t.Fatal("the commit-time recipient's list lacks the comment before the catch-up pass")
+					}
+				}
+				cursor, err := PositionAt(t.Context(), f.database.Pool, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
+				if err != nil {
+					t.Fatalf("read the position before the catch-up pass: %v", err)
+				}
+				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+					t.Fatalf("run the catch-up pass: %v", err)
+				}
+				if listed := f.rendered(t, session); len(listed) != 1 {
+					t.Fatalf("the session's list after the catch-up pass holds %v, want only %v", listed, ref)
+				} else if _, ok := listed[ref]; !ok {
+					t.Fatalf("the session's list after the catch-up pass lacks %v", ref)
+				}
 
-	change := f.changesSince(t, answersReader, cursor)
-	f.requireChanged(t, answersReader, change.Changed, ref)
-	if !change.Next.Unsettled.IsZero() {
-		t.Fatalf("the next position %+v names something unsettled, want nothing once the catch-up pass passed the comment", change.Next)
+				change := f.changesSince(t, session, cursor)
+				f.requireChanged(t, session, change.Changed, ref)
+				if len(change.Removed) != 0 {
+					t.Errorf("the catch-up delta removes %v, want no removals", change.Removed)
+				}
+				if !change.Next.Unsettled.IsZero() {
+					t.Fatalf("the next position %+v names something unsettled after the catch-up pass", change.Next)
+				}
+				idle := f.changesSince(t, session, change.Next)
+				if len(idle.Changed) != 0 || len(idle.Removed) != 0 || idle.Next != change.Next {
+					t.Fatalf("the caught-up session's idle delta is %+v, want no changes and position %+v", idle, change.Next)
+				}
+			})
+		}
+	}
+}
+
+func TestPublishedEventsOutsideTheAfterWindowKeepNoPositionUnsettled(t *testing.T) {
+	t.Parallel()
+	for _, hasCursor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("catch-up-cursor=%t", hasCursor), func(t *testing.T) {
+			t.Parallel()
+			f := afterReadFixture(t)
+			const session = "session-catch-up"
+			if !hasCursor {
+				f.exec(`delete from events`)
+				f.exec(`delete from event_recipients_catch_up`)
+			}
+			createdAt, publishedAt := time.Now().Add(-Window-time.Hour), time.Now().Add(-time.Second)
+			comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The old rollout is complete.", at: createdAt})
+			f.writeEvent(recipientsEvent{
+				owner: comment.owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(comment), at: createdAt,
+				publishedAt: &publishedAt, destinations: []string{agentTopic(session)},
+			})
+			f.exec(`
+				insert into events (seq, type, actor, payload, notify, published_at)
+				values (0, 'test.unnamed', '{"kind": "system", "id": "test"}', '{}', false, now())
+			`)
+			f.send()
+
+			position, err := PositionAt(t.Context(), f.database.Pool, f.newest(t), session, time.Now().Add(-7*24*time.Hour))
+			if err != nil {
+				t.Fatalf("read the position with an old published event: %v", err)
+			}
+			if !position.Unsettled.IsZero() {
+				t.Fatalf("the position %+v waits for published history outside its supported window", position)
+			}
+		})
 	}
 }
 
@@ -603,9 +663,19 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 			t.Errorf("cursor %q parses to %+v (%v), want %+v", position.Cursor(), parsed, err, position)
 		}
 	}
-	for _, malformed := range []string{"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5"} {
-		if parsed, err := ParseCursor(malformed); err == nil {
-			t.Errorf("cursor %q parses to %+v, want it refused", malformed, parsed)
+	for _, legacy := range []string{"0.0", "41.1797735845678901", "41.1797735845678901.1797735785678901"} {
+		if parsed, err := ParseCursor(legacy); !errors.Is(err, ErrCursorStale) {
+			t.Errorf("legacy cursor %q parses to %+v (%v), want ErrCursorStale", legacy, parsed, err)
+		}
+	}
+	for _, malformed := range []string{
+		"", "41", "41.", ".5", "41.x", "-1.5", "01.5", "41.5.", "41.5.6.7", "41.5.0", " 41.5",
+		"9223372036854775808.5", "41.9223372036854775808", "41.5.9223372036854775808",
+		"r1:", "r1:41", "r1:01.5", "r1:41.x", "r1:41.5.0", "r1:r1:41.5", "r2:41.5",
+		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
+	} {
+		if parsed, err := ParseCursor(malformed); !errors.Is(err, ErrCursorMalformed) {
+			t.Errorf("cursor %q parses to %+v (%v), want ErrCursorMalformed", malformed, parsed, err)
 		}
 	}
 }

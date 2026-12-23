@@ -28,7 +28,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"dispatch_words, while total counts every item in the window. " +
 			"command_outcomes=true also includes failed accepted commands with a recorded outcome or a recognized stopped receipt. " +
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. to is null where the request names none. A session_id that is not a session id is 400 " +
-			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " + sessionAnswersReadAccess,
+			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " +
+			"This route returns full pages and takes no after cursor. On the v1 incremental route, incompatible membership cursors require a full-list replacement: this build refuses a valid older cursor with 409 ANSWERS_CURSOR_STALE, and the older build refuses this build's cursor with 400 INVALID_QUERY. Requests alternating between builds can require repeated full reads. " + sessionAnswersReadAccess,
 		Handler:  s.listSessionAnswersV2,
 		Resource: "answers", Kind: kindCollection, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},

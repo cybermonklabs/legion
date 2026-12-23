@@ -22,14 +22,16 @@ var _ = declareRoute(routeDecl{
 		"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. A value other than one true or false is 400 INVALID_QUERY." +
 		" It reads the session's recipients in the window through the partial index event_recipients_session, by the session and the event's time (migration 20261223090100), " +
 		"and its pending deliveries through delivery_intents_session_target, by the session's target and the delivery's time (migration 20261223090102)." +
-		" A read of the present that names no max_chars carries cursor, opaque, at the event log's horizon; a read with max_chars, or at a cut, carries none. " +
+		" A read of the present that names no max_chars carries cursor, opaque and versioned by its membership rules, at the event log's horizon; a read with max_chars, or at a cut, carries none. " +
 		"?after=<cursor> answers what changed since the read that answered it, {session_id, cursor, changed, removed}: changed is each item a write since touched that this list renders over the last 7 days, at its current words, newest first; " +
 		"removed names by kind and id each such item the caller may read that the session reached but the list no longer renders; cursor is the next read's. " +
 		"An item that changed through no event naming it, such as its issue's title or its document's name, keeps what the session last read until it reads the whole list again, and so does one whose event, written more than 72 hours before the cursor by an older build, gained its recipient row only after the read that answered the cursor, " +
 		"or whose delivery, made more than 72 hours before the cursor, settled only after that read. " +
-		"While two builds serve, an after read can also miss a row the catch-up pass adds after the read for a session an older build's outbox reached, and a change below a cursor the older build answered; " +
-		"it names one read late a delivery whose write began before the cursor's event. A full read lists the session's items as they stand. " +
-		"after beside since or max_chars, a second after, or an after no read answered is 400 INVALID_QUERY; a cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again.",
+		"It names one read late a delivery whose write began before the cursor's event. " +
+		"after beside since or max_chars, a second after, or a malformed cursor is 400 INVALID_QUERY. A well-formed cursor from the older membership rules is 409 ANSWERS_CURSOR_STALE. " +
+		"A cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is also 409 ANSWERS_CURSOR_STALE. " +
+		"After an incompatible-cursor refusal, read the whole list with no after and replace the cached items and cursor rather than merging them. An older server refuses this build's cursor with 400 INVALID_QUERY; requests that alternate between builds during a rollout can require repeated full-list replacements. " +
+		"The agent host's readSessionAnswers requests max_chars and a full list, not an incremental cursor.",
 	Handler:   (*server).listSessionAnswers,
 	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +

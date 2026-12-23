@@ -42,34 +42,33 @@ type Change struct {
 	Next    Position
 }
 
-// ErrCursorStale is a cursor the event log no longer holds: its event is gone, or the id names an
-// event of another created_at, as it does once the log is reset and fills again; or the log's
-// events after it reach back further than the oldest window an after read renders, which a read
-// would walk whole; or more events follow it than an after read walks (maxAfterEvents).
+// ErrCursorStale is a cursor with incompatible membership semantics or one the event log no longer
+// holds: its event is gone, the id names an event of another created_at, the following events reach
+// before the read's window, or more events follow it than an after read walks (maxAfterEvents).
 var ErrCursorStale = errors.New("the answers cursor names a place the event log no longer holds")
 
 // ErrCursorMalformed is a text no answers read wrote as a cursor.
 var ErrCursorMalformed = errors.New("not a cursor an answers read answered")
 
-// cursorPattern is a cursor's text: the position's ID, its CreatedAt and, where one is set, its
-// Unsettled, each a decimal without a sign or a leading zero, the times in microseconds since the
-// Unix epoch (0 for the zero time), joined by dots.
 var cursorPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(?:\.([1-9][0-9]{0,18}))?$`)
+
+const cursorPrefix = "r1:"
 
 // Cursor is the text of the position a client hands back as ?after= (ParseCursor). It is opaque to
 // a client: only this package reads it.
 func (p Position) Cursor() string {
-	cursor := strconv.FormatInt(p.ID, 10) + "." + strconv.FormatInt(microseconds(p.CreatedAt), 10)
+	cursor := cursorPrefix + strconv.FormatInt(p.ID, 10) + "." + strconv.FormatInt(microseconds(p.CreatedAt), 10)
 	if !p.Unsettled.IsZero() {
 		cursor += "." + strconv.FormatInt(microseconds(p.Unsettled), 10)
 	}
 	return cursor
 }
 
-// ParseCursor reads the position a cursor carries (Position.Cursor), refusing any other text
-// (ErrCursorMalformed).
+// ParseCursor refuses a well-formed cursor with incompatible membership semantics as ErrCursorStale
+// and malformed text as ErrCursorMalformed.
 func ParseCursor(cursor string) (Position, error) {
-	parts := cursorPattern.FindStringSubmatch(cursor)
+	text, current := strings.CutPrefix(cursor, cursorPrefix)
+	parts := cursorPattern.FindStringSubmatch(text)
 	if parts == nil {
 		return Position{}, ErrCursorMalformed
 	}
@@ -83,6 +82,9 @@ func ParseCursor(cursor string) (Position, error) {
 			return Position{}, ErrCursorMalformed
 		}
 		numbers[index] = number
+	}
+	if !current {
+		return Position{}, ErrCursorStale
 	}
 	return Position{ID: numbers[0], CreatedAt: fromMicroseconds(numbers[1]), Unsettled: fromMicroseconds(numbers[2])}, nil
 }
@@ -112,25 +114,27 @@ func fromMicroseconds(us int64) time.Time {
 //     20261101143203), a handful where the outbox keeps up: the outbox's lookup path writes the
 //     rows of an older build's event when it publishes it (outbox.recordBatch), and the catch-up
 //     pass writes the rows an older outbox recorded on an event it backed off.
-//   - A person's event of the five types at or below it that an older build wrote, which carries
-//     no mark (event_recipients_written), and that was published above the catch-up pass's cursor
-//     (event_recipients_catch_up), read from the cursor along events_person_words_published: the
-//     pass writes its rows from the subjects the older outbox recorded, once it reads it. While no
-//     pass has set a cursor, each such published event counts, the oldest found along
-//     events_person_words_with_declines. An event this build wrote has its rows from its commit;
-//     the pass adds one only where an older outbox, while two builds serve, published it to a
-//     session its rows do not name, which no position waits for.
+//   - A person's published event of the five types at or below it that the catch-up pass has not
+//     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
+//     rows do not name. Both published arms stop at the later of the list's start and Window before
+//     the cursor's event, since an after read re-reads no older row. The cursored arm also bounds
+//     published_at from below through events_person_words_published; with no cursor, the oldest
+//     candidate is read through events_person_words_with_declines. Marks are not evidence that
+//     catch-up cannot add a row, and maintenance removes old marks altogether.
 //   - A delivery intent to the session that is still pending, of those the list's intent arms read
 //     (created since an hour before the list's start, pendingIntents), read through
 //     delivery_intents_session_target over that range alone: the relay can settle it with no
 //     event that names its post (api's settleRelayIntent, where another sender settled its attempt
 //     first). Another session's intent is no source of this list, however long it stays pending.
-const positionQuery = `
+var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored, i.pending)
 	from (select 1) one
 	left join lateral (
 		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
 	) p on true
+	cross join lateral (
+		select greatest($3::timestamptz, p.created_at - ` + fmt.Sprintf("interval '%d seconds'", int64(Window/time.Second)) + `) as event_from
+	) f
 	cross join lateral (
 		select min(e.created_at) as unpublished
 		from events e
@@ -144,7 +148,7 @@ const positionQuery = `
 		join events e on (e.published_at, e.id) > (k.published_at, k.event_id)
 		where ` + personWords + `
 		  and e.published_at is not null and e.id <= $1
-		  and not exists (select from event_recipients_written w where w.event_id = e.id)
+		  and e.published_at >= f.event_from and e.created_at >= f.event_from
 	) c
 	left join lateral (
 		select e.created_at as uncursored
@@ -152,7 +156,7 @@ const positionQuery = `
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
 		  and e.published_at is not null and e.id <= $1
-		  and not exists (select from event_recipients_written w where w.event_id = e.id)
+		  and e.created_at >= f.event_from
 		order by e.created_at limit 1
 	) n on true
 	cross join lateral (

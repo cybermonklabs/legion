@@ -8,19 +8,26 @@ body: |-
   and the previous claimant. A role is recorded as the role, and its holder is still resolved when
   the copy is delivered. The write marks the event in `event_recipients_written`.
 
-  The outbox sends a marked event to its owner topics, its delivery intents and then its rows, and
-  reads no route, claim, follow, leave, credit or mention for it; the recipients a write answers
-  come from the same rows. So a route or a claim that changes after a write no longer changes who
-  receives that write's event. An event that a server before this release wrote has no mark: the
-  outbox chooses its recipients as before, and records them as rows. A route that does not parse,
-  or an addressee longer than 1,024 bytes, gets no row and holds back none of the event's other
-  copies; the write logs a warning naming such a route.
+  The outbox sends a marked event to its owner topics, its delivery intents and then its rows,
+  without using the current route or claim to choose its static recipients; the recipients a
+  write answers come from the same rows. So a route or a claim that changes after a write no
+  longer changes who receives that write's event. An event that a server before this release
+  wrote has no mark: the outbox chooses its recipients as before, and records them as rows. A
+  route that does not parse, or an addressee longer than 1,024 bytes, gets no row and holds back
+  none of the event's other copies; the write logs a warning naming such a route.
 
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and
   a mention or a message to the session from its pending delivery intent. A copy to a role adds no
   item to any session's answers, and the holder's taken attempt stays an item of the holder's. At
   a past time the read no longer leaves out `items` and `total`.
+
+  The v1 incremental read accounts for recipient rows that catch-up can add after publication,
+  including a marked event that an older outbox sent. Its opaque cursors identify these membership
+  rules. This build refuses a valid older cursor with `409 ANSWERS_CURSOR_STALE`; an older server
+  refuses this build's cursor with `400 INVALID_QUERY`. After either incompatible-cursor refusal,
+  a consumer reads the full list and replaces its cached items and cursor. Alternating builds can
+  require repeated full reads. The agent host already requests full lists with `maxChars`.
 
   A catch-up pass, at boot and every 5 seconds in each process, writes the rows of what a server
   before this release published, from a cursor kept in `event_recipients_catch_up`; the first boot

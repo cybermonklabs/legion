@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +42,14 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) disp
 	return decodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
+func (f *answersFixture) catchUpAnswers(t *testing.T) {
+	t.Helper()
+	f.database.RecipientsCatchUpMargin = time.Microsecond
+	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+		t.Fatalf("run the answers catch-up pass: %v", err)
+	}
+}
+
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status {
@@ -50,15 +60,13 @@ func requireAnswersRefusal(t *testing.T, what string, response *httptest.Respons
 	}
 }
 
-// A read of the present that names no max_chars carries a cursor at the event log's horizon: the
-// newest event the log holds once every event written before the read is final, with that event's
-// created_at, and no publication left unsettled once the outbox published everything.
 func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	f.route(t, "session:"+answersSession)
 	f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	id, createdAt := f.newestEvent(t)
 
 	full := f.list(t, answersSession, "")
@@ -71,6 +79,42 @@ func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	}
 	if position.ID != id || !position.CreatedAt.Equal(createdAt) || !position.Unsettled.IsZero() {
 		t.Fatalf("the full read's cursor is %+v, want event %d of %s with nothing unsettled", position, id, createdAt)
+	}
+
+	quiet := f.changesAfter(t, answersSession, full.Cursor)
+	if len(quiet.Changed) != 0 || len(quiet.Removed) != 0 || quiet.Cursor != full.Cursor {
+		t.Fatalf("the caught-up session's idle delta is %+v, want no changes and cursor %q", quiet, full.Cursor)
+	}
+}
+
+func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.route(t, "session:"+answersSession)
+	f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
+	f.publishOutbox(t)
+	id, createdAt := f.newestEvent(t)
+	legacy := fmt.Sprintf("%d.%d", id, createdAt.UnixMicro())
+
+	for _, cursor := range []string{legacy, legacy + "." + fmt.Sprint(createdAt.UnixMicro())} {
+		response := f.answersRead(t, answersSession, "?after="+url.QueryEscape(cursor))
+		requireAnswersRefusal(t, "legacy cursor "+cursor, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+		if body := decodeBody[errorBody](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
+			t.Errorf("the legacy cursor refusal %q gives no whole-list recovery instruction", body.Error)
+		}
+	}
+}
+
+func TestMalformedAnswersCursorsAnswer400(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	for _, cursor := range []string{
+		"", "not-a-cursor", "41.x", "01.5", "41.5.0", "9223372036854775808.5",
+		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:r1:41.5", "r2:41.5",
+		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
+	} {
+		requireAnswersRefusal(t, "cursor "+cursor, f.answersRead(t, answersSession, "?after="+url.QueryEscape(cursor)),
+			http.StatusBadRequest, "INVALID_QUERY")
 	}
 }
 
@@ -113,6 +157,7 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	older := f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	full := f.list(t, answersSession, "")
 	if full.Cursor == "" || len(full.Items) != 1 {
 		t.Fatalf("the full read lists %+v with cursor %q, want the comment and a cursor", full.Items, full.Cursor)
@@ -140,6 +185,7 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 
 	f.answer(t, askID, []string{"Postgres"}, "Postgres 18.", nil)
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	answered := f.changesAfter(t, answersSession, full.Cursor)
 	requireOnly(answered, model.SessionAnswerKindAnswer, askID)
 
@@ -147,6 +193,7 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 		t.Fatalf("edit comment %s: status=%d body=%s", older, edited.Code, edited.Body.String())
 	}
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	edits := f.changesAfter(t, answersSession, answered.Cursor)
 	requireOnly(edits, model.SessionAnswerKindComment, older)
 	if edits.Changed[0].Text != "The queue needs two indexes." {

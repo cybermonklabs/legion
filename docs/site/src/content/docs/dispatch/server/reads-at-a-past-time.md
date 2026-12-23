@@ -162,6 +162,15 @@ So the answer gives its items and its total at every cut, and leaves out only th
 At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
 
+**Cursor recovery during a rollout.**
+At the present, a v1 answers read with no `max_chars` returns an opaque cursor whose format identifies the membership rules.
+A server refuses a well-formed cursor from the older rules with `409 ANSWERS_CURSOR_STALE`; malformed input remains `400 INVALID_QUERY`.
+An older server refuses a cursor from these rules with `400 INVALID_QUERY`.
+After either incompatible-cursor refusal, the consumer reads the whole list without `after` and replaces its cached items and cursor with that response, rather than merging it into the previous list.
+Requests that alternate between builds can require repeated full reads until the rollout ends.
+The v2 route returns full pages and takes no `after` cursor.
+The agent host's `readSessionAnswers` also requests a full list with `maxChars`, so it uses no incremental-cursor recovery.
+
 **A response member named `as_of`** is not proof that Dispatch read at a cut.
 `GET /api/v1/asks/open` answers `as_of`, and at a cut that member is the cut.
 `GET /api/v1/me/replies` answers `as_of`, the time of the snapshot that Mark all read passes back, and that route keeps no history and refuses the parameter `as_of`.
