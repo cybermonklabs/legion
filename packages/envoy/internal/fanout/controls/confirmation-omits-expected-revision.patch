@@ -1,0 +1,17 @@
+Control confirmation-omits-expected-revision of fanout-v-eligibility, the confirmation's head
+value: the owner's confirmation keeps the commit's expected_revision, so it names no revision or
+an earlier one, and catch-up's scan, which compares it with the head before it, reads a mismatch.
+It must fail TestTheOwnerConfirmsARegistrationBeforeItAppliesIt:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheOwnerConfirmsARegistrationBeforeItAppliesIt$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/confirm.go
++++ b/packages/envoy/internal/fanout/store/confirm.go
+@@ -78,7 +78,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
+ 			own.Change.Identity.Revision = &commit
+ 		}
+ 	}
+-	own.ExpectedRevision = rec.Revision
++	// Control confirmation-omits-expected-revision: the commit's expected_revision is kept.
+ 	value, err := listenerwire.EncodeCatchup(own)
+ 	if err != nil {
+ 		return nil, err
