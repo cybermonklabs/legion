@@ -425,16 +425,16 @@ const rollingSweepMargin = rollingSweep + 15*time.Second
 // a tenth as long and proves the same.
 const rollingSettle = 200 * time.Millisecond
 
-// A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
-// maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
-// process. The old process gets SIGTERM with a mention's send in flight - its session's listener
-// still answering - a second comment's send to that session queued behind it, and a third comment
-// waiting on another writer's lock on the issue. SIGTERM starts no queued send, and the old
-// process's sender refuses the third comment's send when the lock is released and the comment
+// A rolling update (gcp:Dispatch with more than one replica rolls with maxUnavailable 0 and maxSurge
+// 1, or a roles entry's own) starts the successor and waits for it to be ready before it stops the
+// old process. The old process gets SIGTERM with a mention's send in flight - its session's
+// listener still answering - a second comment's send to that session queued behind it, and a third
+// comment waiting on another writer's lock on the issue. SIGTERM starts no queued send, and the
+// old process's sender refuses the third comment's send when the lock is released and the comment
 // commits during the HTTP drain: both attempts stay pending with no claim. The successor's
-// delivery sweep sends them once they are owed, and every recipient is handed each comment
-// exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every process of a deployment
-// does: a live server process refuses a successor whose signing keys it does not hold
+// delivery sweep sends them once they are owed, and every recipient is handed each comment exactly
+// once. Both processes take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a
+// live server process refuses a successor whose signing keys it does not hold
 // (processes.Register).
 //
 // The row waits out neither the claim lease nor a deployment's minute between sweeps. Once the old

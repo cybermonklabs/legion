@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -106,7 +107,7 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	if err != nil {
 		return fmt.Errorf("build the memory seed router: %w", err)
 	}
-	handler, background := routes.New(app)
+	handler, background := routes.New(app, roles.All)
 	waitBackground = background.Wait
 	return seed(handler)
 }
