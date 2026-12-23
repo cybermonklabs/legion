@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/pending_join.go
-//
-// The use form asks the broker before it waits. The broker can reuse a live grant, join a pending
-// request with the same names, target and lifetime, or refuse an overlap. Only requests of the
-// same session can serve or block the ask.
 package main
 
 import (

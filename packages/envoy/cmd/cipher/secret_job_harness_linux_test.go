@@ -1,11 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// packages/envoy/cmd/cipher/secret_job_harness_linux_test.go
-//
-// The harness the job-control tests of secret_job_linux_test.go run the value prompt in: an
-// interactive bash on a pseudo-terminal of its own (promptShell), and TestPromptJobHelper, the
-// process that bash starts, which reads a value at the prompt and prints what it read and how it
-// left the terminal. The tests themselves are in secret_job_linux_test.go.
 package main
 
 import (

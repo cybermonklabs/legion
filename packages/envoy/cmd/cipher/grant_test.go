@@ -1,6 +1,3 @@
-// packages/envoy/cmd/cipher/grant_test.go
-// What one row of `agent-secrets grant list` says about who approved a grant and who decided it,
-// and which broker route `agent-secrets grant revoke` takes, run against a stand-in broker.
 package main
 
 import (
