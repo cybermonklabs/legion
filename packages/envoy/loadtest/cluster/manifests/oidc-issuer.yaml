@@ -1,3 +1,4 @@
+# oidc-issuer.yaml: the token issuer the copy's listener verifies Dispatch's identity against
 apiVersion: v1
 kind: ConfigMap
 metadata:
