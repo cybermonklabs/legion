@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,9 +48,16 @@ import (
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 38 || store.ConnectionsPerProcess != 130 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 38 and 130: the cancel's worker takes no lease",
-			store.LeasePoolSize, store.ConnectionsPerProcess)
+	var holds store.LeaseCallers
+	if _, err := upkeep.ReserveLeases(&holds); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := embedqueue.ReserveLeases(&holds); err != nil {
+		t.Fatal(err)
+	}
+	if added := len(holds.Reserved()); store.LeasePoolSize != 38+added || store.ConnectionsPerProcess != 130+added {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want %d and %d (38 and 130 with the %d callers of search upkeep's and the embedding queue's holds: %s): the cancel's worker takes no lease",
+			store.LeasePoolSize, store.ConnectionsPerProcess, 38+added, 130+added, added, strings.Join(holds.Reserved(), ", "))
 	}
 	for _, name := range groupCancelProcesses {
 		run.requireStarted(t, name)

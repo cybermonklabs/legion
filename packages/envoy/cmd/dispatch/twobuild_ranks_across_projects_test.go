@@ -51,8 +51,9 @@ import (
 )
 
 // rankFirstRegistryLock is the registry's lock (processes.registryLock), the first statement of
-// every heartbeat (Registration.renew) in this tree and in rankFirstRelease alike: while the test
-// holds it, no process stamps its row.
+// every admission (processes.Register) and every heartbeat (Registration.renew) in this tree and
+// in each earlier build the twobuild tests run beside it: while the test holds it, no process
+// registers or stamps its row.
 const rankFirstRegistryLock int64 = 0x4450524F43524547
 
 // ───── the board ────────────────────────────────────────────────────────────

@@ -6,14 +6,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -34,7 +32,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
-		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
+		"RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true,
 	}
@@ -147,29 +145,21 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	}
 }
 
-// TestTheStatusChangeAndAnswersLatencyComeFromPolicy: the chain adds the status-change refusal
-// form and times the answers read by the route's policy, whatever the route is named. A made-up
-// row that states StatusChangeForm answers its handler's refusal with changed:[] as its last
-// member, and the same row without it answers the refusal as written; a made-up row that states
-// AnswersLatency is timed into the server's Latency, and the same row without it is not. The
-// status change states its form, both answers reads state their timing, and no other route of the
-// table states either.
-func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
+// TestTheStatusChangeComesFromPolicy: the chain adds the status-change refusal form by the route's
+// policy, whatever the route is named. A made-up row that states StatusChangeForm answers its
+// handler's refusal with changed:[] as its last member, and the same row without it answers the
+// refusal as written. The status change states its form, and no other route of the table does.
+func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 	t.Parallel()
 	_, _, deps := newTestServer(t, testServerOptions{clock: clocktest.New(time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC))})
-	var timed atomic.Int32
-	deps.AnswersLatency = sessionanswers.NewLatency(func() time.Time {
-		timed.Add(1)
-		return time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
-	})
 	served := register(http.NewServeMux(), t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 
-	refusingRow := func(statusChangeForm, answersLatency bool) apiRoute {
+	refusingRow := func(statusChangeForm bool) apiRoute {
 		row := madeUpRow()
 		row.Auth = authPublic
 		row.Read = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
-		row.StatusChangeForm, row.AnswersLatency = statusChangeForm, answersLatency
+		row.StatusChangeForm = statusChangeForm
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
 		}
@@ -181,36 +171,21 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 		return response
 	}
 	for _, form := range []bool{true, false} {
-		response := answer(refusingRow(form, false))
+		response := answer(refusingRow(form))
 		if carries := strings.HasSuffix(strings.TrimSpace(response.Body.String()), `"changed":[]}`); response.Code != http.StatusBadRequest || carries != form {
 			t.Errorf("a made-up row stating StatusChangeForm %v answered %d %s, want 400 with changed:[] %v",
 				form, response.Code, response.Body.String(), form)
 		}
 	}
-	for _, latency := range []bool{true, false} {
-		before := timed.Load()
-		answer(refusingRow(false, latency))
-		if read := timed.Load() != before; read != latency {
-			t.Errorf("a made-up row stating AnswersLatency %v was timed %v, want %v", latency, read, latency)
-		}
-	}
-
-	var forms, timedRoutes []string
+	var forms []string
 	for _, route := range served.routes() {
 		name := route.Method + " " + route.Pattern
 		if route.StatusChangeForm {
 			forms = append(forms, name)
 		}
-		if route.AnswersLatency {
-			timedRoutes = append(timedRoutes, name)
-		}
 	}
 	if want := []string{"POST /api/v1/issues/{key}/status-change"}; !slices.Equal(forms, want) {
 		t.Errorf("the routes stating StatusChangeForm are %q, want %q", forms, want)
-	}
-	slices.Sort(timedRoutes)
-	if want := []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}; !slices.Equal(timedRoutes, want) {
-		t.Errorf("the routes stating AnswersLatency are %q, want %q", timedRoutes, want)
 	}
 }
 

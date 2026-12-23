@@ -120,8 +120,8 @@ func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputTy
 // nil once it has, or ctx's error once ctx ends first, as clock.Clock's Sleep does: on an error
 // EmbedAfter gives its reservation back and returns that error, so a wait answers one only once
 // ctx has ended. The reservation, its delay and its cancellation read the embedder's clock.
-// embedqueue's wait renews the claim on the rows the call carries, since at the pace's slowest
-// (retry.MaxDelay, 5 minutes) the wait outlasts that claim (2 minutes).
+// embedqueue's wait sleeps under its hold without claiming any queue row, even at the pace's
+// slowest (retry.MaxDelay, 5 minutes).
 func (r *RateLimitedEmbedder) EmbedAfter(ctx context.Context, texts []string, inputType InputType, wait func(ctx context.Context, d time.Duration) error) ([][]float32, error) {
 	now := r.clock.Now()
 	reservation := r.limiter.ReserveN(now, 1)

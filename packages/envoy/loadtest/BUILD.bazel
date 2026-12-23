@@ -1,5 +1,15 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+
+# The rows that read the replay reader's PostgreSQL (DISPATCH_TEST_DATABASE_URL), which
+# loadtest_postgres_test runs with the server its services start.
+# keep
+POSTGRES = [
+    "TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue",
+    "TestTheLoadSignalCountsTransactionsNotConnections",
+    "TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts",
+    "TestTheWindowEndReadingIsTakenAtTheWindowsEnd",
+]
 
 # Check accept backlog and recovery from synthetic observations and fixed times.
 # gazelle:exclude accept_test.go
@@ -65,7 +75,9 @@ go_library(
         "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
+        "replay_burst.go",
         "replay_check.go",
+        "replay_compare.go",
         "replay_dump.go",
         "replay_edit.go",
         "replay_fetch.go",
@@ -75,6 +87,7 @@ go_library(
         "replay_reconstruct.go",
         "replay_record.go",
         "replay_run.go",
+        "replay_sample.go",
         "replay_seed.go",
         "replay_seed_asks.go",
         "replay_seed_ids.go",
@@ -98,8 +111,10 @@ go_library(
         "stepcheck.go",
         "stubembed.go",
         "tables.go",
+        "upkeepapplied.go",
         "util.go",
         "vmsample.go",
+        "windowstatement.go",
         "xactsampler.go",
     ],
     embedsrcs = [
@@ -123,6 +138,8 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/listenerwire",
@@ -193,10 +210,20 @@ go_test(
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "pullspy_test.go",
+        "replay_burst_test.go",
+        "replay_compare_test.go",
+        "replay_sample_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
+        "upkeepapplied_test.go",
+        "windowstatement_test.go",
     ],
+    # It starts no server: POSTGRES runs in loadtest_postgres_test.
+    args = [
+        "-test.skip",
+        anchored(POSTGRES),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
     ],
@@ -216,15 +243,38 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# The rows of POSTGRES, with the PostgreSQL its services start.
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    services = ["postgres"],
 )
 
 # Report tests use synthetic profile and delivery inputs.
@@ -277,6 +327,24 @@ filegroup(
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# Job test-x86_64: the comparison Job's preparation, jobs/compare-replay.sh --prepare-only and
+# jobs/prepare-diagnostics.sh, with stand-ins for the stack, psql and storage (no stack).
+# keep
+harness_test(
+    name = "compare_prepare_test",
+    src = "jobs/compare-prepare.test.sh",
+    data = [
+        "jobs/compare-replay.sh",
+        "jobs/prepare-debt.sql",
+        "jobs/prepare-diagnostics.sh",
+        "jobs/prepare-log.jq",
+        "jobs/prepare-metadata.jq",
+        ":common_scripts",
+    ],
+    deadline = 600,
+    tags = ["x86_64"],
 )
 
 # Job test-x86_64: migration and build-record paths over fakes, without a stack.

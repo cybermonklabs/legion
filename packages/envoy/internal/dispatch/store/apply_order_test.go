@@ -858,6 +858,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
+	"search_upkeep_enqueues.write_xid":      {meets: "the type xid8, which the seed has no rule for", literal: "pg_current_xact_id()"},
 	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch can now enqueue changed issue text and apply search coverage changes after the write commits.
+  This release keeps the old triggers for rolling updates and rollback; the next release drops them so this work no longer runs in the write's transaction.
+  Both coverage routes still return exact counts immediately after commit without waiting for the worker.
+time: 2026-12-02T12:47:03Z
+custom:
+    Issue: INFRA-7301

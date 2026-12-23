@@ -61,12 +61,11 @@ func reconcileBlockIndexPass(t *testing.T, deps Deps) docs.BlockIndexTick {
 // every item kind alike (docs' wholeTextOwners).
 //
 // This is the row "a windowed item keeps the whole-text row the older build's meaning search
-// reads until its window is current", which drove no browser at
-// packages/dispatch/e2e/two-builds.multiprocess.e2e.ts until INFRA-1554 moved it here, where the
-// meaning search can be driven and neither the 30-second block-index tick nor the embed queue's
-// scans are waited out: ReconcileBlockIndex and the queue's batches are called directly, in the
-// row's own order. docs/block_index_test.go's TestRetirementWaitsForACurrentWindow is its
-// neighbour at the layer below, which proves the retirement arm's own rule without a search.
+// reads until its window is current". It runs here, where the meaning search can be driven and
+// neither the 30-second block-index tick nor the embed queue's scans are waited out:
+// ReconcileBlockIndex and the queue's batches are called directly, in the row's own order.
+// docs/block_index_test.go's TestRetirementWaitsForACurrentWindow is its neighbour at the layer
+// below, which proves the retirement arm's own rule without a search.
 func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) {
 	t.Parallel()
 	const query = "wibbleflorp"
@@ -111,6 +110,16 @@ func TestAWindowedItemKeepsItsWholeTextRowUntilItsWindowIsCurrent(t *testing.T) 
 		select embeddings_enqueue('message', m.id::text, m.body) from messages m where m.id = $1::uuid
 	`, message.ID); err != nil {
 		t.Fatalf("write the whole-text row of message %s: %v", message.ID, err)
+	}
+	// The release before embedded such a row from embeddings itself; this build's embedder takes
+	// its work from embedding_queue alone, so the row's text is queued there too, and the store
+	// below gives the row its vector as the older build's embedder did.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key)
+		select kind, id, text_snapshot, content_hash, project_key from embeddings
+		where kind = 'message' and id = $1
+	`, message.ID); err != nil {
+		t.Fatalf("queue the whole-text row of message %s: %v", message.ID, err)
 	}
 	processAllPending(t, database, embedder)
 

@@ -1,0 +1,5 @@
+drop trigger search_upkeep_embedding_queue_before_truncate on public.embedding_queue;
+drop trigger search_upkeep_embedding_queue_delete on public.embedding_queue;
+drop trigger search_upkeep_embedding_queue_update on public.embedding_queue;
+drop trigger search_upkeep_embedding_queue_insert on public.embedding_queue;
+drop function public.search_upkeep_queue_truncate_refused();

@@ -36,6 +36,21 @@ type Holds interface {
 // checkHoldAndLog).
 var ErrHoldLost = errors.New("this hold no longer owns its row")
 
+// CheckHolder reports ErrHoldLost if name is absent, expired, or names another holder.
+// With lock set, pass the transaction that must hold the share lock through commit.
+func CheckHolder(ctx context.Context, db Holds, name string, holder uuid.UUID, lock bool) error {
+	query := `select holder = $2 and expires_at > clock_timestamp() from duty_holds where name = $1`
+	if lock {
+		query += ` for share`
+	}
+	var mine bool
+	err := db.QueryRow(ctx, query, name, holder).Scan(&mine)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !mine {
+		return ErrHoldLost
+	}
+	return err
+}
+
 // HoldOptions are one hold's parameters.
 //
 // TTL is how long the hold lasts on the database's clock after each statement that takes or renews

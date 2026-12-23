@@ -90,8 +90,6 @@ type Policy struct {
 	Deadline  Deadline
 	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).
 	StatusChangeForm bool
-	// AnswersLatency is a read that the keyword fill's pause times (Deps.AnswersLatency).
-	AnswersLatency bool
 	// RefusesCut is a route that refuses every credential that carries a cut, since it holds no
 	// past answer (refuseLimitedToken).
 	RefusesCut bool
@@ -160,8 +158,8 @@ func (row routeRow) policy() Policy {
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
 		List: row.List, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
-		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
-		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
+		StatusChangeForm: row.StatusChangeForm,
+		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 	}
 }
@@ -180,8 +178,8 @@ func (declaration routeDecl) policy() Policy {
 		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
 		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
-		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
-		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
+		RefusesClosedOwner: declaration.RefusesClosedOwner,
+		AbsentFields:       declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
 	}
 	if strings.Contains(declaration.Pattern, "{session_id}") {
 		policy.SessionPath = "session_id"
@@ -214,7 +212,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
-		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
+		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 	}
 	if out != nil {

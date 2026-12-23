@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 
 /** The stack's two-process control server port (`e2e/harness-pool.ts`), written into the stack's
  *  record in two-process mode so a row can stop, kill, start or restore Dispatch A or B. */
@@ -106,20 +107,35 @@ export async function killProcess(target: DispatchProcess): Promise<void> {
   await postControl(`/kill/${target}`);
 }
 
+/** Deletes `instance`'s registry row and every feature registration row with it, in one
+ *  statement and in `processes.deregisterStatement`'s order: the rows a process deletes when it
+ *  stops itself. */
+export async function deleteProcessRegistration(instance: string): Promise<void> {
+  await sql(`with removed as (
+      delete from server_processes where instance = ${sqlLiteral(instance)}::uuid
+      returning instance
+    ), ranks as (
+      delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
+    ), keywords as (
+      delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+    ), upkeep as (
+      delete from server_process_search_upkeep s using removed where s.instance = removed.instance
+    ), forms as (
+      delete from server_process_version_forms f using removed where f.instance = removed.instance
+    ), barriers as (
+      delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
+    )
+    delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
+}
+
 /** Deletes the registry rows of Dispatch `target`, which `killProcess` ended, as its own
- *  deregister would have (`processes.deregisterStatement`). A killed process never deregisters,
+ *  deregister would have (`deleteProcessRegistration`). A killed process never deregisters,
  *  and the registry prunes its row only once its heartbeat is older than `processes.PruneAge`, so
  *  a later row of the run would still count it among the stack's processes
  *  (`e2e/schema-switch.multiprocess.e2e.ts` reads exactly two). It names the instance from the
  *  line the process's last start logged (`dispatch: registered this server process`). */
 export async function deregisterKilledProcess(target: DispatchProcess): Promise<void> {
-  const instance = registeredInstance(target);
-  await sql(
-    `with gone as (delete from server_processes where instance = '${instance}' returning instance),
-      keywords as (delete from server_process_keyword_spec_vectors k using gone where k.instance = gone.instance),
-      excerpts as (delete from server_process_excerpts_owed_by_document e using gone where e.instance = gone.instance)
-    select count(*) from gone`
-  );
+  await deleteProcessRegistration(registeredInstance(target));
 }
 
 /** The instance Dispatch `target` registered under at its last start, from the last

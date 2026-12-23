@@ -556,10 +556,17 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 // bind would be any program's to take first, and the start would fail on `address already in use`.
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
+	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
+	return b.a
+}
+
+// launchPrevious is startPrevious without the wait for /healthz, for a test that acts while the
+// process boots.
+func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
-	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 

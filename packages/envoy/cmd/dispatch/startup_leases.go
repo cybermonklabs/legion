@@ -5,8 +5,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func (startup *startupState) openLeasePool() {
@@ -129,6 +131,18 @@ func (startup *startupState) reserveLeases() {
 	// its hold's renewal (textversions.ReserveLeases).
 	if leases.textVersions, err = textversions.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
+		startup.exitBoot()
+	}
+	// The search upkeep worker's two callers - the worker's own and its hold's renewal
+	// (upkeep.ReserveLeases) - whether or not the fleet gate lets it work.
+	if leases.upkeep, err = upkeep.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for search upkeep", "error", err)
+		startup.exitBoot()
+	}
+	// The embedding queue's two callers - its coordinator's own and its hold's renewal
+	// (embedqueue.ReserveLeases) - whether or not this configuration has an embedder.
+	if leases.embeddingQueue, err = embedqueue.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the embedding queue", "error", err)
 		startup.exitBoot()
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this

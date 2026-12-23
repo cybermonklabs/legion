@@ -26,9 +26,50 @@ const moduleRoot = "../../.."
 // lines of a raw string reads as one line.
 var sqlWhitespace = regexp.MustCompile(`\s+`)
 
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
-var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
+// sqlFunctionStart is the start of a migration's create function: its name, with or without the
+// public schema that qualifies it. A definition's body lies between its start and the next one's.
+var sqlFunctionStart = regexp.MustCompile(`(?i)create\s+(?:or\s+replace\s+)?function\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)
+
+// sqlDollarQuote opens a dollar-quoted body, $$ or $tag$, which the same quote closes.
+var sqlDollarQuote = regexp.MustCompile(`(?i)\$[a-z_]*\$`)
+
+// sqlStandardBody is an SQL-standard body: return and its expression, or begin atomic to its end.
+var sqlStandardBody = regexp.MustCompile(`(?is)\b(?:return\b.*?;|begin\s+atomic\b.*?\bend\s*;)`)
+
+// sqlFunctionBodies is each create function of a migration's text, its name and its body: the
+// first dollar-quoted string of the definition, or its SQL-standard body where that comes first.
+// A definition with neither, such as one a comment names, is left out.
+func sqlFunctionBodies(text string) [][2]string {
+	starts := sqlFunctionStart.FindAllStringSubmatchIndex(text, -1)
+	var definitions [][2]string
+	for i, start := range starts {
+		end := len(text)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		if body, ok := sqlFunctionBody(text[start[1]:end]); ok {
+			definitions = append(definitions, [2]string{text[start[2]:start[3]], body})
+		}
+	}
+	return definitions
+}
+
+func sqlFunctionBody(definition string) (string, bool) {
+	quote := sqlDollarQuote.FindStringIndex(definition)
+	standard := sqlStandardBody.FindStringIndex(definition)
+	switch {
+	case quote != nil && (standard == nil || quote[0] < standard[0]):
+		rest := definition[quote[1]:]
+		end := strings.Index(rest, definition[quote[0]:quote[1]])
+		if end < 0 {
+			return "", false
+		}
+		return rest[:end], true
+	case standard != nil:
+		return definition[standard[0]:standard[1]], true
+	}
+	return "", false
+}
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
 // migration to define it leaves it, writes a row - a write statement of its own, or a call of
@@ -53,8 +94,8 @@ func writingFunctions(root string) ([]string, error) {
 		if pgmigrate.IsBaselineText(string(data)) {
 			continue
 		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
+		for _, definition := range sqlFunctionBodies(string(data)) {
+			bodies[strings.ToLower(definition[0])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[1]), " ")
 		}
 	}
 	writing := map[string]bool{}
@@ -109,4 +150,51 @@ func TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList(t *testing.T) {
 	}
 	t.Fatalf("keyedwrite.WritingSQLFunctions is not the %d SQL functions the migrations define that write a row: "+
 		"add %q, remove %q, and keep the list sorted with each name once", len(writing), missing, stale)
+}
+
+// TestTheCensusReadsEachFunctionToItsOwnBody holds sqlFunctionBodies to each body form the
+// migrations use: a $$ body, a $tag$ body, an SQL-standard return and a begin atomic. Each form
+// sits before a definition whose body writes where its own does not, or the reverse, so a parse
+// that runs a definition into the next one's body, or misses a form, names a wrong writer here;
+// WritingSQLFunctions comes from the same parse and could not show it.
+func TestTheCensusReadsEachFunctionToItsOwnBody(t *testing.T) {
+	t.Parallel()
+	const migration = `
+-- create or replace function named_in_a_comment(…) … ;
+create function public.standard_return(slot int) returns int language sql immutable
+return pg_catalog.hashtext(slot::text);
+create function public.dollar_writes() returns void language plpgsql as $$
+begin update public.slots set n = n + 1 where true; end $$;
+create function tagged_reads(p text) returns void language plpgsql as $guard$
+begin perform format($q$select %s$q$, p); end $guard$;
+create or replace function after_tag() returns trigger language plpgsql as $$
+begin insert into public.log (id) values (1); return null; end $$;
+create function atomic_writes() returns void language sql
+begin atomic
+  insert into public.log (id) values (2);
+end;
+create function atomic_reads() returns int language sql
+begin atomic
+  select 1;
+end;
+create function standard_after_atomic() returns int language sql stable
+return 1;
+create function dollar_after_standard() returns void language plpgsql as $$
+begin delete from public.log where id = 1; end $$;
+`
+	want := map[string]bool{
+		"standard_return": false, "dollar_writes": true, "tagged_reads": false, "after_tag": true,
+		"atomic_writes": true, "atomic_reads": false, "standard_after_atomic": false, "dollar_after_standard": true,
+	}
+	got := map[string]bool{}
+	for _, definition := range sqlFunctionBodies(migration) {
+		name := strings.ToLower(definition[0])
+		if _, twice := got[name]; twice {
+			t.Errorf("the census reads %s twice", name)
+		}
+		got[name] = keyedwrite.WriteStatement.MatchString(sqlWhitespace.ReplaceAllString(strings.ToLower(definition[1]), " "))
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the census reads these functions as writing: %v; each function's own body says %v", got, want)
+	}
 }

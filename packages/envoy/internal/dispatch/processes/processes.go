@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
+// project's starting point (EarlierLegionIntake). Five registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -31,10 +31,15 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
-// highest version form the process reads (VersionForms, migration 20261222010750). admit writes
-// each in the statement that writes the process's server_processes row, and deregister and prune
-// delete each in the statement that deletes it.
+// before it takes any lock (EarlierRankLockOrder); server_process_search_upkeep records whether it
+// does search upkeep after the writer's commit (Process.SearchUpkeep, migration 20261222060139),
+// which the search upkeep's fleet gate reads, so the upkeep queue and counts activate only once
+// the release before, which writes only the old shape, is gone; and server_process_version_forms
+// records the highest version form the process reads (VersionForms, migration 20261222010750).
+// server_process_mergeable_barriers holds a print-enabled process's mergeability cutoff
+// (Instance.MergeableReadSince, migration 20261210080924). admit writes each in the statement that
+// writes the process's server_processes row, and deregister and prune delete each in the statement
+// that deletes it.
 package processes
 
 import (
@@ -186,6 +191,12 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
+	// SearchUpkeep is whether the process registered a row in server_process_search_upkeep
+	// (migration 20261222060139): true for a process of this build, for which admit writes it, and
+	// false for a process with no such row: the release before writes none, so the search
+	// upkeep's fleet gate counts such a live process as one of the release before
+	// (upkeep.ReadGateInTx).
+	SearchUpkeep bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -202,12 +213,15 @@ func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped
 
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first, with its keyword registration (missing reads as 0) and whether it
-// registered a row in server_process_excerpts_owed_by_document.
+// registered a row in server_process_excerpts_owed_by_document and in server_process_search_upkeep.
+// A registration row with no live server_processes row, such as one the release before's prune
+// leaves behind, reads as nothing.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
+		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -365,7 +379,7 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument); err != nil {
+			&p.ExcerptsOwedByDocument, &p.SearchUpkeep); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -670,14 +684,21 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // state intake, LegionStateIntake. That column's default, 0, is an earlier build's, which
 // legion's startBlocked reads (EarlierLegionIntake). In the same statement, fed by the registry
 // row, it writes the process's feature rows in server_process_rank_lock_order,
-// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document and, for a
-// print-enabled Instance, server_process_mergeable_barriers, and its row in
-// server_process_version_forms with this build's VersionForms, over the row that is there already,
-// so a process admitted again after its heartbeat lapsed registers this build's. A process with no
-// rank row records no rank lock order; one with no keyword row reads as 0; one with no excerpt row
-// reads refs alone; one with no barrier row requires no mergeability cutoff; one with no version
-// forms row reads as an earlier build. Feature tables avoid locking the registry that every page
-// reads.
+// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document,
+// server_process_search_upkeep and, for a print-enabled Instance,
+// server_process_mergeable_barriers, and its row in server_process_version_forms with this build's
+// VersionForms, over the row that is there already, so a process admitted again after its
+// heartbeat lapsed registers this build's. A process with no rank row records no rank lock order;
+// one with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no search
+// upkeep row reads as the release before (Process.SearchUpkeep); one with no barrier row requires
+// no mergeability cutoff; one with no version forms row reads as an earlier build. Feature tables
+// avoid locking the registry that every page reads.
+//
+// The search upkeep row must be written by this statement and not a later one: the trigger
+// server_processes_search_upkeep_off fires after each row this statement inserts into
+// server_processes, once the whole statement has run, and turns search upkeep's marking off unless
+// it finds the inserted process's row in server_process_search_upkeep (migration 20261222060651).
+// A stamped heartbeat is an update, which fires no insert trigger.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -711,6 +732,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
+			on conflict (instance) do nothing
+		), upkeep as (
+			insert into server_process_search_upkeep (instance)
+			select instance from registered
 			on conflict (instance) do nothing
 		), forms as (
 			insert into server_process_version_forms (instance, version_forms)
@@ -920,9 +945,9 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and its feature registration rows
-// (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
-// ended, and at most once.
+// Deregister stops the heartbeat, deletes the process's registry and feature rows (deregister)
+// and closes the registry's pool. It is called once the process's HTTP drain has ended, and at
+// most once.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
@@ -954,6 +979,8 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), upkeep as (
+		delete from server_process_search_upkeep s using removed where s.instance = removed.instance
 	), forms as (
 		delete from server_process_version_forms f using removed where f.instance = removed.instance
 	), barriers as (
@@ -990,6 +1017,8 @@ const pruneStatement = `
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), upkeep as (
+		delete from server_process_search_upkeep s using pruned where s.instance = pruned.instance
 	), forms as (
 		delete from server_process_version_forms f using pruned where f.instance = pruned.instance
 	), excerpts as (

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 // embeddingModel is the one `model` value every seeded vector carries, which the command prints
@@ -32,7 +33,7 @@ const (
 	embeddingJitter  = 0.5
 )
 
-// embeddingBatch is how many rows one update statement carries. Each vector is about 11 KB of
+// embeddingBatch is how many vectors one insert statement carries. Each vector is about 11 KB of
 // text, so a larger batch would make one statement several hundred megabytes.
 const embeddingBatch = 200
 
@@ -60,23 +61,24 @@ var hnswBuildSettings = []string{
 // hnswBuildSettings gives.
 //
 // Where embeddings carries the per-row copy into meaning_vectors (perRowCopyStands), each batch
-// copies its vectors there in one statement (meaningVectorCopies) with that trigger off for the
-// batch, rather than through it: the trigger runs meaning_vectors_sync once for each vector, and
+// copies its vectors there in one statement (meaningVectorCopies) with those triggers off for the
+// batch, rather than through them: a trigger runs meaning_vectors_sync once for each vector, and
 // that function plans each of its statements again on each call (plan_cache_mode =
 // force_custom_plan). At scale 0.05 on the test server this step took 1m43.8s through the
 // trigger and 13.1s with this copy's first form, with the same rows in meaning_vectors; a vector
 // through the trigger read 213 to 300 buffers, where the update and the batch's copy read 83 to
-// 169. The trigger goes off and on again inside the batch's transaction (ALTER TABLE ... DISABLE
+// 169. The triggers go off and on again inside the batch's transaction (ALTER TABLE ... DISABLE
 // TRIGGER, which takes SHARE ROW EXCLUSIVE on embeddings until the batch ends, and nothing else
 // writes the seed's database), so a batch that fails rolls the turn-off back with its rows, and
-// the trigger is enabled after every batch, committed or not. That lock conflicts with the SHARE
+// the triggers are enabled after every batch, committed or not. That lock conflicts with the SHARE
 // UPDATE EXCLUSIVE lock autovacuum takes, so during this step an autovacuum or autoanalyze of
 // embeddings is cancelled when a batch waits on it, or skipped while a batch holds the lock; the
 // seed's last step, vacuum (analyze) of the whole database (seedRun.vacuum, settle.go), does that
 // work.
 // session_replication_role = replica would turn off every ordinary trigger of every table
-// instead, among them the statement trigger of embeddings that the seed's writes need,
-// search_coverage_embeddings_update, which counts the coverage.
+// instead, among them the statement triggers of embeddings that the seed's writes need to keep the
+// coverage counts: search_coverage_embeddings_update while the kept triggers stand, and the search
+// upkeep marks (search_upkeep_embeddings_insert, search_upkeep_embeddings_update) after their drop.
 func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	copies, err := r.perRowCopyStands(ctx)
 	if err != nil {
@@ -91,6 +93,30 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 			return fmt.Errorf("drop the HNSW index %s: %w", index.name, err)
 		}
 	}
+	at := baseTime.Add(seedSpan)
+	// The write triggers cannot be the source of pending issue text: they may already
+	// have been dropped. Read the final version of each primary spec, not its write marks.
+	// Keep the synthetic text time, but make the job due now, like a seeded window.
+	issueKeys := make([]string, min(batchRows, len(r.plan.issues)))
+	if err := r.inBatches(ctx, "issue embedding inputs", len(r.plan.issues), batchRows,
+		func(ctx context.Context, tx pgx.Tx, from, to int) error {
+			keys := issueKeys[:to-from]
+			for i := range keys {
+				keys[i] = r.plan.issues[from+i].Key
+			}
+			_, err := tx.Exec(ctx, `
+				with input as materialized (
+					select key, project_key, issue_embedding_text(title, issue_embedding_spec(key)) as body
+					from issues where key = any($1)
+				)
+				insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
+				select 'issue', key, body, encode(sha256(convert_to(body, 'UTF8')), 'hex'), project_key, $2
+				from input
+			`, keys, at)
+			return err
+		}); err != nil {
+		return err
+	}
 	centres := newEmbeddingCentres()
 	kinds, ids, err := r.embeddedRows(ctx)
 	if err != nil {
@@ -98,7 +124,6 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	}
 	random := rand.New(rand.NewPCG(randomSeed+2, randomSeed^0xd1b54a32d192ed03))
 	literal := make([]string, 0, embeddingBatch)
-	at := baseTime.Add(seedSpan)
 	if err := r.inBatches(ctx, "embeddings", len(ids), embeddingBatch,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			literal = literal[:0]
@@ -113,17 +138,30 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 				literal = append(literal, vectorLiteral(aroundCentre(centre, random)))
 			}
 			if copies {
-				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_update`); err != nil {
+				if _, err := tx.Exec(ctx, `alter table public.embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`); err != nil {
 					return fmt.Errorf("turn off the per-row copy into meaning_vectors for the batch: %w", err)
 				}
 			}
 			if _, err := tx.Exec(ctx, `
-				update embeddings e
-				   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
-				       embedded_at = $2, pending_since = $2, next_attempt_at = $2, attempt_count = 0
+				insert into embeddings
+				       (kind, id, text_snapshot, content_hash, embedded_hash, covers, project_key, model, embedding, embedded_at, pending_since)
+				select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash, q.covers,
+				       q.project_key, $1, v.embedding::vector, $2, q.pending_since
 				  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
-				 where e.kind = v.kind and e.id = v.id
+				  join embedding_queue q using (kind, id)
+				on conflict (kind, id) do update
+				   set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+				       embedded_hash = excluded.embedded_hash, covers = excluded.covers,
+				       project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
+				       embedded_at = excluded.embedded_at, pending_since = excluded.pending_since
 			`, embeddingModel, at, kinds[from:to], ids[from:to], literal); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				delete from embedding_queue q
+				 using unnest($1::text[], $2::text[]) as v (kind, id)
+				 where q.kind = v.kind and q.id = v.id
+			`, kinds[from:to], ids[from:to]); err != nil {
 				return err
 			}
 			if !copies {
@@ -132,7 +170,7 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, meaningVectorCopies, kinds[from:to], ids[from:to]); err != nil {
 				return fmt.Errorf("copy the batch's vectors into meaning_vectors: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_update`); err != nil {
+			if _, err := tx.Exec(ctx, `alter table public.embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`); err != nil {
 				return fmt.Errorf("turn the per-row copy into meaning_vectors on again: %w", err)
 			}
 			return nil
@@ -153,6 +191,11 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("build the HNSW indexes: %w", err)
+	}
+	// No server runs during a seed. Its first activation fills the counts from
+	// these rows; replaying our marks would enqueue the seed's historical text.
+	if _, err := r.database.Pool.Exec(ctx, `delete from search_upkeep_marks where source = any($1)`, upkeep.OwnSources); err != nil {
+		return fmt.Errorf("clear the seed's search upkeep marks: %w", err)
 	}
 	r.subject.Model = embeddingModel
 	r.subject.QueryVectorRow = fmt.Sprintf("%s %s", kinds[0], ids[0])
@@ -191,18 +234,20 @@ func (r *seedRun) hnswIndexes(ctx context.Context) ([]hnswIndex, error) {
 	return indexes, nil
 }
 
-// perRowCopyStands reports whether embeddings carries the trigger meaning_vectors_update
-// (migration 20261212052521) enabled as that migration made it, for every ordinary session: the
-// trigger that copies each vector written into meaning_vectors, which writeEmbeddings turns off
-// for each batch and stands in for. A database migrated to a release before meaning_vectors
-// (--no-migrate) has no such trigger, and the seed writes no copy there, as that release's
-// triggers would write none.
+// perRowCopyStands reports whether embeddings carries the triggers meaning_vectors_insert and
+// meaning_vectors_update (migration 20261212052521) enabled as that migration made them, for every
+// ordinary session: the triggers that copy each vector written into meaning_vectors, by the insert
+// of a new row and by the update of a row the queue's kept triggers wrote, which writeEmbeddings
+// turns off for each batch and stands in for. A database migrated to a release before
+// meaning_vectors (--no-migrate) has no such triggers, and the seed writes no copy there, as that
+// release's triggers would write none.
 func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 	var stands bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (select 1 from pg_trigger
-		where tgrelid = 'public.embeddings'::regclass and tgname = 'meaning_vectors_update' and tgenabled = 'O')`).
+	if err := r.database.Pool.QueryRow(ctx, `select count(*) = 2 from pg_trigger
+		where tgrelid = 'public.embeddings'::regclass and tgenabled = 'O'
+		  and tgname in ('meaning_vectors_insert', 'meaning_vectors_update')`).
 		Scan(&stands); err != nil {
-		return false, fmt.Errorf("read the trigger meaning_vectors_update of embeddings: %w", err)
+		return false, fmt.Errorf("read the triggers meaning_vectors_insert and meaning_vectors_update of embeddings: %w", err)
 	}
 	return stands, nil
 }
@@ -309,11 +354,9 @@ var windowedKinds = []struct {
 // count of the rule before windows, one vector for half the rows of each kind (about 285,000 at
 // scale 1); an owner with no window gets none.
 //
-// The issues' rows are the triggers', queued when the seed wrote each issue, and the windows are
-// the ones refs.WriteDocumentWindows and refs.WriteItemWindows wrote in the steps before this
-// one, read back here, so every row named is an update, not an insert. The issues come first so
-// the rows the clusters' centres go to (writeEmbeddings) and the query vector's row are issues,
-// as they were before windows.
+// refs.WriteDocumentWindows and refs.WriteItemWindows leave the windows in the queue in the
+// steps before this one. The issues come first so the clusters' centres and the query vector's
+// row are issues.
 func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err error) {
 	for index := 0; index < len(r.plan.issues); index += 2 {
 		kinds = append(kinds, "issue")
@@ -336,7 +379,7 @@ func (r *seedRun) embeddedRows(ctx context.Context) (kinds, ids []string, err er
 		select w.kind, w.id
 		  from unnest($1::text[], $2::text[]) with ordinality as o (kind, owner_key, n)
 		  join (select distinct on (kind, split_part(id, '#', 1)) kind, split_part(id, '#', 1) as owner_key, id
-		          from embeddings
+		          from embedding_queue
 		         where kind in `+refs.WindowKinds+`
 		         order by kind, split_part(id, '#', 1), id) w
 		    on w.kind = o.kind and w.owner_key = o.owner_key

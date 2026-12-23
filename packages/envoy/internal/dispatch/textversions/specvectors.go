@@ -666,7 +666,8 @@ type specVectorPass struct {
 // specVectors runs the pass after a fill pass that caught up (fillUnder), in the fill's goroutine
 // and on its connection, so no batch of the pass runs beside a batch of the fill: a batch at once
 // and, while the pass has work left, the next after a rest as long as the batch ran
-// (filler.rest, on the fill's clock), each after the answers reads' pause (filler.pause). Its
+// (filler.rest, on the fill's clock), each after the pause that waits for the database's load
+// to fall below its bound (filler.pause). Its
 // work is the hold's first sweep, from the first issue row to the last (filler.sweepFrom), and
 // once that has ended the keys the fill kept (filler.takeKept): those it kept while the sweep ran
 // at once, since the sweep's cursor may have passed their issues, and then those of each fill

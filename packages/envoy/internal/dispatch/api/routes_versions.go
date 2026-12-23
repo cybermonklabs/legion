@@ -568,8 +568,6 @@ type routeRow struct {
 	DocumentOwner documentOwnerKind
 	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).
 	StatusChangeForm bool
-	// AnswersLatency is a read the keyword fill's pause times (Deps.AnswersLatency).
-	AnswersLatency bool
 	// RefusesCut is a route that refuses every credential that carries a cut, since it holds no
 	// past answer (refuseLimitedToken): the live socket's mount.
 	RefusesCut bool
@@ -692,8 +690,8 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, BodyLimit: declaration.bodyLimit(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
-		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
-		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
+		StatusChangeForm: declaration.StatusChangeForm,
+		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 	}
 	switch {
 	case declaration.HandlerKey != "":

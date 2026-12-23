@@ -18,8 +18,8 @@ import (
 )
 
 // countPerRowCopies makes the store's per-row copy of a vector into meaning_vectors,
-// meaning_vectors_sync (migration 20261212052520), which the trigger meaning_vectors_update runs
-// for each vector written, count each of its calls in a table of the test's own, as the store's
+// meaning_vectors_sync (migration 20261212052520), which the triggers meaning_vectors_insert and
+// meaning_vectors_update run for each vector written, count each of its calls in a table of the test's own, as the store's
 // bulk removal tests count them (internal/dispatch/store/meaning_vectors_bulk_delete_test.go), and
 // answers a read of the count.
 func countPerRowCopies(t *testing.T, database *store.Store) func() int {
@@ -143,17 +143,27 @@ func defaultCopies(t *testing.T, database *store.Store) []string {
 // first does fails them. At minScale the step writes 29 vectors, one batch.
 const copyScale = 0.001
 
-// requirePerRowCopyEnabled fails t unless the trigger meaning_vectors_update stands on embeddings
-// as migration 20261212052521 made it, enabled for every ordinary session (pg_trigger's 'O').
+// requirePerRowCopyEnabled fails t unless the triggers meaning_vectors_insert and
+// meaning_vectors_update stand on embeddings as migration 20261212052521 made them, enabled for
+// every ordinary session (pg_trigger's 'O'): the seed turns both off for each batch.
 func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	t.Helper()
-	var enabled string
-	if err := database.Pool.QueryRow(context.Background(), `select tgenabled::text from pg_trigger
-		where tgrelid = 'public.embeddings'::regclass and tgname = 'meaning_vectors_update'`).Scan(&enabled); err != nil {
-		t.Fatalf("read the trigger meaning_vectors_update: %v", err)
+	rows, err := database.Pool.Query(context.Background(), `select tgname::text, tgenabled::text from pg_trigger
+		where tgrelid = 'public.embeddings'::regclass and tgname in ('meaning_vectors_insert', 'meaning_vectors_update')
+		order by tgname`)
+	if err != nil {
+		t.Fatalf("read the triggers meaning_vectors_insert and meaning_vectors_update: %v", err)
 	}
-	if enabled != "O" {
-		t.Fatalf("the trigger meaning_vectors_update is in state %q after the seed; want %q, enabled as its migration made it", enabled, "O")
+	var states []string
+	var name, enabled string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &enabled}, func() error {
+		states = append(states, name+" "+enabled)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the triggers meaning_vectors_insert and meaning_vectors_update: %v", err)
+	}
+	if want := []string{"meaning_vectors_insert O", "meaning_vectors_update O"}; !slices.Equal(states, want) {
+		t.Fatalf("after the seed the triggers stand %q; want %q, enabled as their migration made them", states, want)
 	}
 }
 
@@ -170,14 +180,14 @@ func vectorsAndCopies(t *testing.T, database *store.Store) (vectors, copies int)
 }
 
 // The seed copies its vectors into meaning_vectors a batch at a time, in one statement, rather
-// than through the trigger meaning_vectors_update, which runs the per-row copy
-// meaning_vectors_sync once for each vector and plans each of that function's statements again on
+// than through the triggers meaning_vectors_insert and meaning_vectors_update, which run the per-row copy
+// meaning_vectors_sync once for each vector and plan each of that function's statements again on
 // each call (plan_cache_mode = force_custom_plan): at scale 0.05 the vector step took 1m43.8s
 // through it and 13.1s with this copy's first form (writeEmbeddings). The seed writes more than
 // one batch here (copyScale). It runs that copy no time in any batch, makes one insert into
 // meaning_vectors for each batch, leaves nothing of the copies for a server to redo, and leaves
-// the trigger enabled behind it: a vector written after the seed, as the embedding queue writes
-// one, runs it once and replaces the row's copy, in one insert the count sees.
+// the triggers enabled behind it: a vector written after the seed, as the embedding queue writes
+// one, runs the copy once and replaces the row's copy, in one insert the count sees.
 func TestSeedWritesItsVectorsWithoutThePerRowCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -614,10 +624,18 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 	})
 	sizes := newSizes(copyScale)
 	var plan, control json.RawMessage
+	var rowKinds, ids []string
 	steps := &afterSteps{hooks: map[string]func(){
 		"owed work": func() {
 			if _, err := database.Pool.Exec(ctx, `analyze public.embeddings`); err != nil {
 				t.Fatalf("analyze embeddings before the vector step: %v", err)
+			}
+			// The rows the vector step writes, read before it: each of its batches deletes its
+			// windows from embedding_queue, where embeddedRows reads them.
+			run := &seedRun{database: database, sizes: sizes, plan: newPlan(sizes, newLegionPlan(sizes))}
+			var err error
+			if rowKinds, ids, err = run.embeddedRows(ctx); err != nil {
+				t.Fatal(err)
 			}
 		},
 		"embeddings": func() {
@@ -628,11 +646,6 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 			}
 			if nulls != 1 {
 				t.Fatalf("after the vector step the statistics of embeddings hold embedding null in a fraction %g of rows; want 1, as they stood before its first vector", nulls)
-			}
-			run := &seedRun{database: database, sizes: sizes, plan: newPlan(sizes, newLegionPlan(sizes))}
-			rowKinds, ids, err := run.embeddedRows(ctx)
-			if err != nil {
-				t.Fatal(err)
 			}
 			last := (len(ids) - 1) / embeddingBatch * embeddingBatch
 			arguments := []any{rowKinds[last:], ids[last:]}

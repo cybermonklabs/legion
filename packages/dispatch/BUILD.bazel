@@ -148,8 +148,9 @@ bun_test(
 # missing from PATH; the database cases of psql-session.test.ts, harness-stacks.test.ts,
 # replace-blocks-guard.test.ts and migration-tables.test.ts run on the Postgres its postgres_bun
 # service starts, skip where psql is missing from PATH, and fail under GITHUB_ACTIONS where
-# LEGION_TEST_PG_DSN names no server (hostGate). preview-postgres.test.ts starts its own server
-# and runs in bun_test_preview_postgres below, not here.
+# LEGION_TEST_PG_DSN names no server (hostGate). reset-write-backs.test.ts uses that server too
+# and skips where psql or LEGION_TEST_PG_DSN is absent. preview-postgres.test.ts starts its own
+# server and runs in bun_test_preview_postgres below, not here.
 # e2e/__tests__/reading-walk.test.ts reads the web lane's test files as text (each reading
 # surface's proof is a test one declares). e2e/__tests__/program-membership.test.ts asks git which
 # files of the package it tracks and which it ignores, so the copy is a repository whose index holds

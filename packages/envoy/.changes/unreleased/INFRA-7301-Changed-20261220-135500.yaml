@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Search upkeep's write inventory includes the Legion outage route.
+  Its regression proof checks issue, specification and comment embeddings and coverage with the compatibility triggers present and after their removal.
+time: 2026-12-20T13:55:00Z
+custom:
+    Issue: INFRA-7301

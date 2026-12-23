@@ -10,6 +10,7 @@ import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
+import { scopedTablesSql, writeBacksSql } from "./reset-write-backs";
 import { sqlLiteral } from "./seed";
 
 // The reset accounts for every table of the schema in one of five groups: it empties each table
@@ -203,6 +204,24 @@ const tables = [
   // row a scenario left would have the next scenario's maintenance pass repair an owner it never
   // wrote.
   "meaning_vectors_owner_repairs",
+  // Search upkeep's queue and what it derives from the rows above (migration
+  // 20261222060000_search_upkeep_tables): the text each item waits to be embedded with, the marks
+  // of committed writes the worker has not applied yet and the markdown kept for them, the record
+  // of what each write queued, the base counts and issue classes the activation fills, and the
+  // write time of each stored window. No foreign key reaches any of them, so the closure below
+  // does not find them: a row a scenario left would queue, count or class an item of the next
+  // scenario under the same key. The reset's own deletes fire the mark triggers, which write marks
+  // and their markdown again, and the second pass below empties what they wrote. The counts, the
+  // classes and the write times go with the rows they are of, and the reset writes
+  // search_upkeep_state back to before the activation (`rewrites`), so the holder activates again
+  // and fills them from the emptied tables.
+  "embedding_queue",
+  "search_upkeep_marks",
+  "search_upkeep_mark_texts",
+  "search_upkeep_enqueues",
+  "search_upkeep_counts",
+  "search_upkeep_issues",
+  "search_upkeep_window_ages",
   // What each document's references and blocks are owed, and its excerpts' state.
   "reference_excerpt_backoff",
   "reference_excerpt_freshness",
@@ -360,7 +379,7 @@ const tablesIfPresent = [
   "merge_bot_runner_event_positions",
 ];
 
-// `tables`, `rowLocked` and `kept` also cover older server builds. A version in
+// `tables`, `rowLocked`, `kept` and the write-backs also cover older server builds. A version in
 // public.schema_migrations promises its table; a later version alone does not, since migrations
 // can merge out of order. Without a unique creator, a missing table remains mandatory rather than
 // hiding a scan's gap.
@@ -431,19 +450,15 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
-// written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
-// holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
-
-// The tables the reset touches beside the closure: the store's two and the write-backs. The reset
-// locks them (`resetDatabaseOnce`), and the schema check counts them as covered
-// (`tablesTheResetMisses`).
-const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+// The tables the reset touches beside the closure: the store's two and the write-backs
+// (`e2e/reset-write-backs.ts`). The reset locks them (`resetDatabaseOnce`), and the schema check
+// counts them as covered (`tablesTheResetMisses`).
+function scopedTables(): string {
+  return scopedTablesSql(
+    storeDeletes.map((entry) => entry.table),
+    recordedTables
+  );
+}
 
 // The partitioned tables the reset empties under ROW EXCLUSIVE rather than ACCESS EXCLUSIVE, each
 // with every partition it holds: meaning_vectors (migration 20261212052520), whose DELETE empties
@@ -486,6 +501,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
+  server_process_search_upkeep:
+    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261222060139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+  search_upkeep_window_slots:
+    "the 65,536 slots migration 20261222060048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
@@ -506,7 +525,7 @@ const kept: Readonly<Record<string, string>> = {
     "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
-    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
+    "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
   priority_members_fill: keptFillRecord,
@@ -709,7 +728,7 @@ async function resetDatabaseOnce(): Promise<void> {
         -- theirs, and no pass reads a cursor between the log's delete and its write-back. The
         -- tables of rowLocked, which the deletes below empty too, take ROW EXCLUSIVE instead
         -- (rowLocked, above this function, says why).
-        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
+        locked := targets || ${scopedTables()};
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -818,12 +837,10 @@ ${storeDeletes
       `        DELETE FROM ${entry.rows};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
   )
   .join("\n")}
-${rewrites
-  .map(
-    (entry) =>
-      `        UPDATE ${entry.table} SET ${entry.set};\n        RAISE LOG 'reset: ${entry.table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
-  )
-  .join("\n")}
+${writeBacksSql(
+  (table) =>
+    `        RAISE LOG 'reset: ${table} % ms', ${elapsedMs};\n        phase_start := clock_timestamp();`
+)}
         -- What RESTART IDENTITY did, for the tables that were emptied: the sequences their own
         -- columns own (pg_depend's 'a' for a serial, 'i' for an identity column). A DELETE leaves
         -- them where they stood, and the next insert would then collide with a row a trigger
@@ -937,8 +954,9 @@ export async function resetDatabase(): Promise<void> {
  * empties each of its partitions, and a kept table's reason holds for each of its partitions, which
  * the server attaches under names it makes at run time (meaning_vectors_p_<project>,
  * text_trees_v<version>), so no list can name them. Whether a table holds rows now does not
- * matter: an empty table is one the next scenario can write. Direct store and write-back targets
- * stay mandatory even on an older server, since the reset touches them without a migration guard.
+ * matter: an empty table is one the next scenario can write. Direct store targets stay mandatory
+ * even on an older server, since the reset deletes from them without a migration guard; a
+ * write-back target follows the rule of the other lists (`e2e/reset-write-backs.ts`).
  * e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
@@ -949,7 +967,7 @@ export async function tablesTheResetMisses(): Promise<string[]> {
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
             AND c.oid NOT IN (SELECT rel::oid FROM truncated)
-            AND c.oid <> ALL ((ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[]
+            AND c.oid <> ALL ((${scopedTables()}
               || ${emptiedParents} || ${keptTables})::oid[])
             AND NOT EXISTS (SELECT 1 FROM pg_partition_ancestors(c.oid::regclass) ancestor
               WHERE ancestor.relid <> c.oid::regclass

@@ -3235,8 +3235,8 @@ const quickProcessHeartbeat = time.Second
 // peer does not share the signing keys of the process, so the process waits for admission
 // (processes.Register: until a live window and a heartbeat after its first refusal, at
 // quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill starts only after
-// the registry admits it: the fill's pause reads the answers reads that this process serves, and
-// a process that is not admitted serves none. So for the whole wait, and after the exit, the
+// the registry admits it: textversions.Run takes nothing and writes nothing until Config.Serving
+// closes, which happens only once the process serves. So for the whole wait, and after the exit, the
 // keyword fill has no hold, no row and no cursor, although 200 events wait for their rows.
 func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	t.Parallel()

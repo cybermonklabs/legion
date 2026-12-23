@@ -39,9 +39,9 @@ const embedCanary = "dispatch embedqueue confirmation canary"
 // of the service, since one text the service fails on every time gives them as well. The
 // confirmation is local to this one row and its own fresh canary call, never reasoning about any
 // other row's result in the same batch or bisection.
-func confirmSoloFailure(ctx context.Context, deps Deps, group []pendingRow, rowErr error, renewal *claimRenewal) bisectResult {
-	reserveBackgroundTokens(ctx, deps, []string{embedCanary}, renewal)
-	_, canaryErr := deps.embedDocuments(ctx, []string{embedCanary}, renewal)
+func confirmSoloFailure(ctx context.Context, deps Deps, group []pendingRow, rowErr error) bisectResult {
+	reserveBackgroundTokens(ctx, deps, []string{embedCanary})
+	_, canaryErr := deps.embedDocuments(ctx, []string{embedCanary})
 	if canaryErr != nil {
 		slog.Error("dispatch embedqueue: a known-good canary also failed right after this row's own failure - systemic, not this row's fault",
 			"kind", group[0].kind, "id", group[0].id, "rowError", rowErr, "canaryError", canaryErr)
@@ -59,10 +59,9 @@ func confirmSoloFailure(ctx context.Context, deps Deps, group []pendingRow, rowE
 // and returns the call's error: nil proves the configured embedder answers (and records it,
 // Deps.proven), so Cover may drop the vectors and re-admit the dead rows another identity left.
 // Any failure - a deployment that does not exist, a refused credential, a throttle - proves
-// nothing, and the pass leaves those rows as they are until a later one proves it. The canary
-// holds no claim, so it has nothing to renew.
+// nothing, and the pass leaves those rows as they are until a later one proves it.
 func proveEmbedder(ctx context.Context, deps Deps) error {
-	reserveBackgroundTokens(ctx, deps, []string{embedCanary}, nil)
-	_, err := deps.embedDocuments(ctx, []string{embedCanary}, nil)
+	reserveBackgroundTokens(ctx, deps, []string{embedCanary})
+	_, err := deps.embedDocuments(ctx, []string{embedCanary})
 	return err
 }

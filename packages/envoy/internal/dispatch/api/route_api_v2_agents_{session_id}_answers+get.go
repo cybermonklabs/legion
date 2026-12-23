@@ -29,9 +29,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"command_outcomes=true also includes failed accepted commands with a recorded outcome or a recognized stopped receipt. " +
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. to is null where the request names none. A session_id that is not a session id is 400 " +
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " + sessionAnswersReadAccess,
-		Handler:        s.listSessionAnswersV2,
-		AnswersLatency: true,
-		Resource:       "answers", Kind: kindCollection, TimeFields: []string{"at"},
+		Handler:  s.listSessionAnswersV2,
+		Resource: "answers", Kind: kindCollection, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: sessionAnswersV2{},

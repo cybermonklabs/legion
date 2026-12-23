@@ -429,9 +429,6 @@ type routeDecl struct {
 
 	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).
 	StatusChangeForm bool
-	// AnswersLatency is a read the keyword fill's pause times (Deps.AnswersLatency), from the
-	// moment it enters the route's chain.
-	AnswersLatency bool
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is spooled
 	// (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool

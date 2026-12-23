@@ -245,7 +245,6 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -255,6 +254,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
@@ -422,6 +422,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     # internal/dispatch/api.
     "//packages/envoy/internal/dispatch/api:go_files",
     "//packages/envoy/internal/dispatch/docs:all_files",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
@@ -559,6 +560,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/telemetry",
@@ -568,6 +570,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
@@ -991,8 +994,9 @@ harness_test(
 # run that reaches one runs it, and Bazel's cache answers a cacheable one whose inputs did not change.
 # The twobuild inner holds only what the twobuild rows read of this tree, beside the package's own
 # files: pmdoc's corpus and block manifest (twobuild_documents_test.go, twobuild_staged_test.go),
-# text's two reference tables (twobuild_documents_test.go) and the store's migrations
-# (twobuild_migrations_test.go). dispatch_test's data serves its other tests (ci.yaml, the docs, the
+# text's two reference tables (twobuild_documents_test.go), the store's migrations
+# (twobuild_migrations_test.go) and embedqueue's frozen coverage statements
+# (twobuild_upkeep_test.go). dispatch_test's data serves its other tests (ci.yaml, the docs, the
 # API's and the merge bot's Go files, the stamped builds), and would rerun the cacheable scenarios on
 # a change to what none of their rows reads. Each scenario adds what it reads beyond that: this
 # tree's builds (_CURRENT), or _TWO_BUILD_DATA for the host go of an external one.
@@ -1001,6 +1005,10 @@ go_tagged_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
     data = [
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -1072,11 +1080,11 @@ dispatch_tree_build(
 )
 
 # This tree's current side as the cacheable scenarios declare it (twoBuildCurrentSource): its
-# commit, its envoy-dispatch builds through cmdtest (ENVOY_TEST_BINARIES: the unstamped
-# same-source control, the stamped server, and the delivery-rank cutover row's stamped build), its
-# CLI bundle, its envoy-broker, release N+1 of each set of migrations a next-release row edits
-# (nextRelease, twobuild_migrations_test.go), and this tree with each migration a lane row plants
-# (candidateWithLaneMigration, twobuild_step_test.go).
+# commit, its builds through cmdtest (ENVOY_TEST_BINARIES: the unstamped same-source control, the
+# stamped server, the delivery-rank cutover row's stamped build, and the seed the upkeep cold-start
+# rows run, twobuild_upkeep_test.go), its CLI bundle, its envoy-broker, release N+1 of each set of
+# migrations a next-release row edits (nextRelease, twobuild_migrations_test.go), and this tree
+# with each migration a lane row plants (candidateWithLaneMigration, twobuild_step_test.go).
 _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
@@ -1113,6 +1121,13 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+            "command": "dispatch-seed",
+        },
     ]),
 }
 
@@ -1120,6 +1135,7 @@ _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_plain",
     ":dispatch_test_rank_cutover",
+    "//packages/envoy/cmd/dispatch-seed",
 ]
 
 _CURRENT_DECLARE = {
@@ -1388,14 +1404,16 @@ filegroup(
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
 # binaries, as sources (bazel/go:srcs.bzl): the server the merge bot's staging proof builds with
 # the declared go in its tree (source_tree_git), and the two-build scenarios with the host go in
-# the checkout; the broker the two-build forward repair builds; and the merge window worker and
-# checker the staging proof builds beside the server.
+# the checkout; the broker the two-build forward repair builds; the seed the two-build upkeep
+# scenarios build (twobuild_upkeep_test.go); and the merge window worker and checker the staging
+# proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         ":dispatch",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/dispatch-seed",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-window",
     ],

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -111,6 +112,9 @@ func (state *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The search upkeep worker's wake (upkeep.Run): the upkeep mark triggers notify upkeep.Channel
+	// at the commit of each write that left marks to apply.
+	upkeepWake := listenerHub.Wake(upkeep.Channel)
 	// The search items worker drains its queue on each commit that notifies api.EventsChannel, which
 	// a statement that queued a row does (api.RunSearchItemsWorker); it takes a wake of its own on
 	// that channel, as the keyword fill does above.
@@ -150,6 +154,7 @@ func (state *startupState) configureWakes() {
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
+		upkeep:                 upkeepWake,
 		searchItemsEvents:      searchItemsEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
