@@ -380,6 +380,7 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 	t.Parallel()
 	for _, capture := range []string{"not-a-fork.http", "fork-of-a-private-parent.http", "fork-of-an-internal-parent.http"} {
 		t.Run(capture, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			if capture == "not-a-fork.http" {
 				p.req.URL = forkLibraryURL
@@ -465,6 +466,7 @@ func TestNoConfigurationOfTheCloneChangesWhichParentIsRead(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			parent := forkFileURL(p.parent)
 			key := "url." + forkFileURL(p.library) + ".insteadOf"
@@ -792,6 +794,7 @@ func TestTheParentReadLeavesTheCloneAsItWas(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			p := newParentReadProbe(t, "sha1")
 			ctx, check := row.setup(t, p, bound(t))
 			before := p.cloneState(t)
