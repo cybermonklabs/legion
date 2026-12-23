@@ -52,6 +52,18 @@ import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
+// These work facts stay in the owner log but do not need notification cards.
+const QUIET_WORK_FACTS: Readonly<Record<string, true>> = {
+  "issue.close_basis": true,
+  "pull_request.finalized": true,
+  "request.answered": true,
+  "session.fact_recorded": true,
+  "work.obligation_decided": true,
+  "work.obligation_opened": true,
+  "work.report_recorded": true,
+  "work.session_requested": true,
+  "work.task_terminal": true,
+};
 const AskAuthorPayloadSchema = z.object({
   author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
 });
@@ -1524,7 +1536,9 @@ export function renderInbound(
         // before this field and is judged by the old rule: the stream still holds 72 hours of
         // them, and a replay must not start showing their receipts and autosaves. A session told
         // everything (`skipNothing`) is shown each of them, and its own events too.
-        const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
+        const quiet =
+          Object.hasOwn(QUIET_WORK_FACTS, frame.event.type) ||
+          (frame.quiet === undefined ? frame.notify === false : frame.quiet === true);
         if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
           return { skip: true, content: "", envelope };
         }

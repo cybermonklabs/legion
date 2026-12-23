@@ -62,7 +62,7 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ProjectScope, "no project within this credential's scope configures this repository")
 		return
 	}
-	bases, err := delivery.PutProtectedBases(ctx, tx, repo, input.BaseRefs)
+	bases, appended, err := delivery.PutProtectedBases(ctx, tx, repo, input.BaseRefs)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -70,5 +70,6 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.publish(ctx, appended...)
 	WriteJSON(w, http.StatusOK, protectedBasesResponse{BaseRefs: bases})
 }

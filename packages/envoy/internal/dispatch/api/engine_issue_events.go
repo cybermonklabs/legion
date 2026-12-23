@@ -15,7 +15,7 @@ func (s *server) queueIssueEngineEvent(ledger *docs.Ledger, owner string, actor 
 	return s.queueEvent(ledger, row)
 }
 
-func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string) ([]*model.Event, error) {
+func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string, closeFact *issueCloseCoreFact) ([]*model.Event, error) {
 	actor := writer.actor
 	var appended []*model.Event
 	if before.Status != after.Status {
@@ -31,11 +31,13 @@ func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter,
 			event.Payload.WriterKind = "daemon"
 		case writer.credential.IsPerson() || actor.Kind == "user":
 			event.Payload.WriterKind = "person"
-		case before.Claim != nil && issueClaimSession(before.Claim) == actor.ID:
+		case closeFact != nil || (before.Claim != nil && issueClaimSession(before.Claim) == actor.ID):
 			event.Payload.WriterKind = "architect"
 		}
 		event.Payload.Reason = "direct"
 		switch {
+		case closeFact != nil:
+			event.Payload.Reason = closeFact.reason
 		case after.Status == "done":
 			event.Payload.Reason = "close"
 		case before.Status == "done":
@@ -43,7 +45,9 @@ func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter,
 		case after.Status == "backlog" || after.Status == "icebox" || after.Status == "triage":
 			event.Payload.Reason = "stop"
 		}
-		if writeID != "" {
+		if closeFact != nil {
+			event.Payload.RequestID = &closeFact.requestID
+		} else if writeID != "" {
 			event.Payload.RequestID = &writeID
 		}
 		var ordinary engineevent.IssueStatusChangedArchitect

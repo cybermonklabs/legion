@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -133,6 +135,10 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 			ActionID: uuid.NewString(), Kind: "close", Result: result, TargetIssue: child, Reason: reason,
 		}}
 		response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", holder, body))
+		if result == "cancelled" && reason == nil {
+			requireTaken(t, "cancellation without a reason is outside the contract", response, http.StatusBadRequest)
+			return engineevent.EngineHTTPAnswer{}
+		}
 		var answer engineevent.EngineHTTPAnswer
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Answer == "" {
 			t.Fatalf("close result: HTTP %d %s", response.Code, response.Body)
@@ -148,7 +154,7 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 	reason := "The parent will do this work instead."
 	checkRefused(post("worker", "cancelled", &reason), "writer_not_permitted")
 	checkRefused(post("architect", "verified", nil), "close_basis_unmet")
-	checkRefused(post("architect", "cancelled", nil), "writer_not_permitted")
+	post("architect", "cancelled", nil)
 	if answer := post("architect", "cancelled", &reason); answer.Answer != "committed" {
 		t.Fatalf("the managing parent's cancellation did not commit: %+v", answer)
 	}
@@ -160,4 +166,33 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 		status != "done" || disposition != "cancelled_by_parent" || recordedReason != reason {
 		t.Fatalf("child cancellation returned status=%q disposition=%q reason=%q: %v", status, disposition, recordedReason, err)
 	}
+}
+
+func TestManagingParentCannotCancelAChildInAnUnlistedPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	createTestProject(t, rig.handler, "OTHER")
+	child := createdIssue(t, "create child in the other project",
+		createIssueUnder(t, rig.handler, "OTHER", "Child across projects", parent, nil)).Key
+	run := func(expected int) *httptest.ResponseRecorder {
+		t.Helper()
+		body := workLedgerBody(revision)
+		body["actions"] = []engineevent.EngineCloseAction{{
+			ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: child,
+			Reason: new("The parent takes the work."),
+		}}
+		answer := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", "architect", body))
+		requireTaken(t, "managing parent writes against the child's scope", answer, expected)
+		return answer
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility='private' where key='OTHER'`); err != nil {
+		t.Fatal(err)
+	}
+	if denied := run(http.StatusForbidden); !strings.Contains(denied.Body.String(), "PROJECT_SCOPE") {
+		t.Fatalf("cross-project close did not get the project scope refusal: %s", denied.Body)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility='public' where key='OTHER'`); err != nil {
+		t.Fatal(err)
+	}
+	run(http.StatusOK)
 }

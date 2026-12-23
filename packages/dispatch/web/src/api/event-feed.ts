@@ -11,7 +11,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import { askThreadsIssue, eventRefreshTargets, isQuietWorkFact, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -272,6 +272,8 @@ export function useEventFeed({
           queueRefresh(unknownEventTargets(raw));
           return;
         }
+        // The cursor still advances, but no dashboard read or activity entry uses these facts.
+        if (isQuietWorkFact(type)) return;
         // The socket hands the event over as the JSON Dispatch sent, whose type is now known.
         // `DispatchEvent`, not the route table's `Event`: the log this page keeps and every
         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the

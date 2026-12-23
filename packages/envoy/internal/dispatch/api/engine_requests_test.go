@@ -56,6 +56,11 @@ func TestEngineDecisionFencesHaveSuccessTwins(t *testing.T) {
 			if err := json.Unmarshal(refused.Body.Bytes(), &answer); err != nil || answer.Answer != "refused" || answer.Reason == nil || *answer.Reason != row.reason {
 				t.Fatalf("want %s; status=%d body=%s", row.reason, refused.Code, refused.Body)
 			}
+			var stored int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from engine_requests where request_id=$1 and reason=$2`,
+				bad["request_id"], row.reason).Scan(&stored); err != nil || stored != 1 {
+				t.Fatalf("refusal not durable: %d, %v", stored, err)
+			}
 			good := rig.serve(caller.presenting(t, http.MethodPost, path, "architect", workLedgerBody(revision)))
 			if err := json.Unmarshal(good.Body.Bytes(), &answer); good.Code != http.StatusOK || err != nil || answer.Answer != "committed" {
 				t.Fatalf("current holder: status=%d body=%s", good.Code, good.Body)
@@ -75,7 +80,9 @@ func TestADecisionCommitsOnceAndItsActionsKeepTheirIDsAcrossARetry(t *testing.T)
 		"brief": "Private launch brief", "inputs": []string{},
 		"checkout": map[string]any{"repo": "test/example", "ref": "main", "commit": nil, "base": nil, "copy_key": "shared", "pod_key": "isolated"},
 	}}
-	early := rig.serve(caller.presenting(t, http.MethodPost, path, "worker", body))
+	bad := workLedgerBody(revision)
+	bad["actions"] = body["actions"]
+	early := rig.serve(caller.presenting(t, http.MethodPost, path, "worker", bad))
 	if early.Code != http.StatusForbidden {
 		t.Fatalf("worker submitted holder's body: status=%d body=%s", early.Code, early.Body)
 	}
@@ -97,8 +104,9 @@ func TestADecisionCommitsOnceAndItsActionsKeepTheirIDsAcrossARetry(t *testing.T)
 	}
 	body["actions"] = []any{}
 	changed := rig.serve(caller.presenting(t, http.MethodPost, path, "architect", body))
-	if changed.Code == http.StatusOK {
-		t.Fatalf("different payload received a replay: %s", changed.Body)
+	if err := json.Unmarshal(changed.Body.Bytes(), &a); changed.Code != http.StatusConflict || err != nil ||
+		a.Reason == nil || *a.Reason != "request_id_reused" {
+		t.Fatalf("different payload did not get request_id_reused: %s", changed.Body)
 	}
 	var actions, requests, answers, facts int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select
@@ -108,7 +116,7 @@ func TestADecisionCommitsOnceAndItsActionsKeepTheirIDsAcrossARetry(t *testing.T)
 		(select count(*) from events where issue_key = $1 and type = 'request.answered')`, key).Scan(&actions, &requests, &answers, &facts); err != nil {
 		t.Fatal(err)
 	}
-	if actions != 1 || requests != 1 || answers != 1 || facts != 1 {
-		t.Fatalf("actions=%d requests=%d answers=%d answer facts=%d, want one each", actions, requests, answers, facts)
+	if actions != 1 || requests != 1 || answers != 2 || facts != 2 {
+		t.Fatalf("actions=%d requests=%d answers=%d answer facts=%d, want one action and two durable answers", actions, requests, answers, facts)
 	}
 }

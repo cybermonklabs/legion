@@ -218,7 +218,7 @@ type Claims struct {
 	// fixes the daemon session of another project or that names no project. No other decision
 	// sets it: a job entry, whose Project is empty, a read entry, a workflow, a machine, a
 	// person's sign-in and a dev box never do, whatever session they carry.
-	LegionStatus bool
+	LegionStatus  bool
 	LegionRuntime bool
 	// IssueCreate is true for the token of the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for
 	// its account, such as a project's controller pod among the project's issue pods: the token's

@@ -20,6 +20,9 @@ type engineRequest struct {
 	ID, Kind                              string
 	RunEpoch, ModeEpoch, ExpectedRevision int64
 	MayClose                              bool
+	CloseTargets                          []string
+	ClosePlacement                        map[string]*closeCheckPlacement
+	PublishEngineAnswer                   bool
 }
 
 type engineIssue struct {
@@ -40,11 +43,15 @@ func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 
 type engineCommitEventsKey struct{}
 
-func (s *server) appendEngineWorkEvent(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, kind string, payload any) error {
-	row, err := events.EngineWorkEvent(issueOwner(issue.Key).event(kind, actor.Recorded(), payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
-	if err != nil {
-		return err
-	}
+type engineCloseRequestKey struct{}
+
+type engineCloseRequestContext struct {
+	closes    issueCloseCoreCommit
+	placement map[string]*closeCheckPlacement
+}
+
+func (s *server) appendEngineWorkEvent(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, kind string, architect, engine any) error {
+	row := events.EngineWorkEvent(issueOwner(issue.Key).event(kind, actor.Recorded(), nil), architect, engine)
 	event, err := s.appendEvent(ctx, tx, row)
 	if err == nil {
 		if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
@@ -80,6 +87,9 @@ func (s *server) commitEngineRequest(
 	}
 	var pending []model.Event
 	ctx := context.WithValue(r.Context(), engineCommitEventsKey{}, &pending)
+	closeWork := engineCloseRequestContext{placement: req.ClosePlacement}
+	defer closeWork.closes.Discard()
+	ctx = context.WithValue(ctx, engineCloseRequestKey{}, &closeWork)
 	digest := sha256.Sum256(v2BodyBytes(r))
 	answer, committedNow, err := s.storeEngineRequest(ctx, key, req, actor, digest[:], authorize, apply)
 	if err != nil {
@@ -88,6 +98,7 @@ func (s *server) commitEngineRequest(
 	}
 	if committedNow {
 		s.publish(ctx, pending...)
+		closeWork.closes.Sweep(outlivingTheClient(r), s)
 	}
 	s.maybeLoseEngineAnswer(r, string(req.Kind), committedNow)
 	status := http.StatusOK
@@ -115,12 +126,33 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
-	if req.MayClose && s.deps.ParentStatusRule.On() {
+	owners := []store.Owner{store.IssueOwner(key)}
+	if req.MayClose {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
+		for _, target := range req.CloseTargets {
+			owners = append(owners, store.IssueOwner(target))
+		}
+		// The status write also emits child.status on the parent of each closed issue.
+		parents, err := tx.Query(ctx, `select distinct parent_key from issues where key=any($1) and parent_key is not null`, req.CloseTargets)
+		if err != nil {
+			return answer, false, err
+		}
+		for parents.Next() {
+			var parent string
+			if err := parents.Scan(&parent); err != nil {
+				parents.Close()
+				return answer, false, err
+			}
+			owners = append(owners, store.IssueOwner(parent))
+		}
+		parents.Close()
+		if err := parents.Err(); err != nil {
+			return answer, false, err
+		}
 	}
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return answer, false, err
 	}
 	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1 for update`, key))
@@ -142,14 +174,17 @@ func (s *server) storeEngineRequest(
 	if err != nil {
 		return answer, false, err
 	}
-	var matches bool
-	err = tx.QueryRow(ctx, `select issue_key = $2 and kind = $3 and requester = $4::jsonb and payload_digest = $5,
+	var sameRequester, sameBody bool
+	err = tx.QueryRow(ctx, `select issue_key = $2 and kind = $3 and requester = $4::jsonb, payload_digest = $5,
 		request_id::text, kind, answer, reason, current_revision, result
 		from engine_requests where request_id = $1`, req.ID, key, req.Kind, requester, digest).
-		Scan(&matches, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
+		Scan(&sameRequester, &sameBody, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
 	if err == nil {
-		if matches {
+		if sameRequester && sameBody {
 			return answer, false, nil
+		}
+		if sameRequester {
+			return engineRequesterRefusal(req, issue, "request_id_reused"), false, nil
 		}
 		return engineRequesterRefusal(req, issue, "writer_not_permitted"), false, nil
 	}
@@ -158,7 +193,8 @@ func (s *server) storeEngineRequest(
 	}
 
 	var reason string
-	if authorize != nil {
+	volatileHolder := req.Kind == "report" || req.Kind == "session_fact" || req.Kind == "obligation"
+	if volatileHolder && authorize != nil {
 		reason, err = authorize(ctx, tx, issue, actor)
 		if err != nil {
 			return answer, false, err
@@ -175,6 +211,12 @@ func (s *server) storeEngineRequest(
 		reason = "mode_epoch_stale"
 	case engineRequestFencesIssueRevision(req.Kind) && req.ExpectedRevision != issue.Revision:
 		reason = "revision_moved"
+	}
+	if reason == "" && !volatileHolder && authorize != nil {
+		reason, err = authorize(ctx, tx, issue, actor)
+		if err != nil {
+			return answer, false, err
+		}
 	}
 	if reason != "" {
 		answer = engineAnswerRefused(reason)
@@ -195,6 +237,9 @@ func (s *server) storeEngineRequest(
 		}
 		if answer.Answer == "refused" {
 			err = attempt.Rollback(ctx)
+			if closeWork, ok := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext); ok {
+				closeWork.closes.Discard()
+			}
 			if err == nil && refusedClose.issue.Key != "" {
 				err = s.saveEngineCloseBasis(ctx, tx, refusedClose.issue, actor, refusedClose.basis)
 			}
@@ -223,10 +268,21 @@ func (s *server) storeEngineRequest(
 		answer.Answer, answer.Reason, answer.CurrentRevision, answer.Result).Scan(&answer.Result); err != nil {
 		return answer, false, err
 	}
-	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventRequestAnswered, answer); err != nil {
+	var engine any
+	if req.PublishEngineAnswer && (answer.Reason == nil || *answer.Reason != "close_basis_unmet") {
+		engine = engineevent.RequestAnsweredEngine{Payload: answer, RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	}
+	architect := engineevent.RequestAnsweredArchitect{Payload: answer, RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventRequestAnswered, architect, engine); err != nil {
 		return answer, false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	closeWork, _ := ctx.Value(engineCloseRequestKey{}).(*engineCloseRequestContext)
+	if closeWork == nil {
+		err = tx.Commit(ctx)
+	} else {
+		err = closeWork.closes.Commit(ctx, tx)
+	}
+	if err != nil {
 		return answer, false, err
 	}
 	return answer, true, nil

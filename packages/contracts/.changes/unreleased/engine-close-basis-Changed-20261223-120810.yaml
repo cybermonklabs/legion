@@ -1,0 +1,5 @@
+kind: Changed
+body: Close basis events give a null verification revision when no verification revision is approved. Dispatch validates engine request bodies against the shared schema.
+time: 2026-12-23T12:08:10Z
+custom:
+  Issue: INFRA-3570

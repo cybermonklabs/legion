@@ -355,10 +355,10 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			// read-only token on the reads of its read class, a results token on the routes its
 			// results list names and an approve-only token on the routes its approve list names
 			// (cmd/dispatch, brokerTokenVerifier).
-			Address:           auth.ForwardedAddress,
-			ServesReadOnly:    true,
-			ServesResults:     true,
-			ServesApproveOnly: true,
+			Address:             auth.ForwardedAddress,
+			ServesReadOnly:      true,
+			ServesResults:       true,
+			ServesApproveOnly:   true,
 			ServesLegionRuntime: true,
 			// The rig's tests read what the broker answers, not the five-second introspection
 			// bound, and a runner busy enough to stall the whole test binary holds the stub's

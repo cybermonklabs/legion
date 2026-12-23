@@ -198,7 +198,7 @@ func testEngineCloseBasis(t *testing.T) {
 		decode(row.Payload, &fact)
 		holds = append(holds, fact.Holds)
 	}
-	if !slices.Equal(holds, []bool{false, false, true}) {
+	if len(holds) < 3 || !holds[len(holds)-1] || slices.Contains(holds[:len(holds)-1], true) {
 		t.Fatalf("close basis events before the status change: %v", holds)
 	}
 }

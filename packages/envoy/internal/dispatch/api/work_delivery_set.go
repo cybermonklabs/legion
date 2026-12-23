@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,12 +20,6 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 	body := v2Body[engineevent.EngineDeliverySetRequest](r)
 	if !s.requireWorkSession(w, r) {
 		return
-	}
-	for _, binding := range body.PullRequests {
-		if binding.Repo == "" || binding.Number <= 0 || binding.TaskID == "" || binding.CarrierIssue == "" {
-			writeError(w, r, apicode.StatusWriteInput, "each delivery pull request needs its repository, number, task and carrier issue")
-			return
-		}
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "delivery_set", RunEpoch: body.RunEpoch,
@@ -52,14 +46,49 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 			}
 			return cmp.Compare(a.Number, b.Number)
 		})
+		configured := make(map[string]bool)
 		for i, binding := range bindings {
 			if i > 0 && bindings[i-1].Repo == binding.Repo && bindings[i-1].Number == binding.Number {
 				return workBindingConflict()
 			}
+			allowed, found := configured[binding.Repo]
+			if !found {
+				allowed, err = delivery.ProjectConfiguresRepository(ctx, tx, issue.Project, binding.Repo)
+				if err != nil {
+					return zero, err
+				}
+				configured[binding.Repo] = allowed
+			}
+			if !allowed {
+				return workBindingConflict()
+			}
+			var attribution *string
+			err = tx.QueryRow(ctx, `select issue_key from pull_request_heads
+				where lower(repo)=$1 and number=$2 and read_via is null
+				order by (repo=$1) desc,repo limit 1`, binding.Repo, binding.Number).Scan(&attribution)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return zero, err
+			}
+			if attribution != nil && *attribution != binding.CarrierIssue {
+				return workBindingConflict()
+			}
+			if binding.CarrierIssue != issue.Key {
+				if attribution == nil {
+					return workBindingConflict()
+				}
+				project, _, err := issueProject(ctx, tx, binding.CarrierIssue)
+				if err != nil {
+					return zero, err
+				}
+				if project != issue.Project {
+					return workBindingConflict()
+				}
+			}
 			var bound int
-			err := tx.QueryRow(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue)
-				values ($1,$2,$3,$4,$5) on conflict (repo, number) do update set carrier_issue = excluded.carrier_issue
-				where work_pr_bindings.issue_key = excluded.issue_key and work_pr_bindings.task_id = excluded.task_id
+			err = tx.QueryRow(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue)
+				values ($1,$2,$3,$4,$5) on conflict (repo, number) do update set
+				    carrier_issue = excluded.carrier_issue, task_id = excluded.task_id
+				where work_pr_bindings.issue_key = excluded.issue_key
 				returning 1`, binding.Repo, binding.Number, issue.Key, binding.TaskID, binding.CarrierIssue).Scan(&bound)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return workBindingConflict()
@@ -71,16 +100,32 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 				return zero, err
 			}
 		}
+		if _, err := tx.Exec(ctx, `delete from work_pr_bindings b where b.issue_key=$1
+		    and not exists (select 1 from jsonb_to_recordset($2::jsonb) pr(repo text, number bigint)
+		                   where pr.repo=b.repo and pr.number=b.number)`, issue.Key, bindings); err != nil {
+			return zero, err
+		}
 		if _, err := tx.Exec(ctx, `insert into work_delivery_sets (issue_key, record_revision, verification_version, delivers, pull_requests)
 			values ($1,$2,$3,$4,$5) on conflict (issue_key) do update set record_revision = excluded.record_revision,
-			verification_version = excluded.verification_version, delivers = excluded.delivers, pull_requests = excluded.pull_requests`,
+			verification_version = excluded.verification_version, delivers = excluded.delivers, pull_requests = excluded.pull_requests,
+			invalidated_at_revision = null`,
 			issue.Key, revision, body.VerificationVersion, body.Delivers, bindings); err != nil {
 			return zero, err
+		}
+		refreshed, err := delivery.RefreshFinalizedBindings(ctx, tx, s.deps.Events, issue.Key)
+		if err != nil {
+			return zero, err
+		}
+		if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
+			*pending = append(*pending, refreshed...)
 		}
 		for _, hook := range bindingHooks {
 			if err := hook(ctx, s, tx, issue, actor, bindings); err != nil {
 				return zero, err
 			}
+		}
+		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {
+			return zero, err
 		}
 		return committedWorkResult(engineevent.EngineRequestDeliverySetResult{RecordRevision: revision})
 	})

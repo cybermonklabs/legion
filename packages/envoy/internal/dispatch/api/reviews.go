@@ -624,6 +624,14 @@ func (s *server) queueApprovalReviews(
 			return nil, nil, err
 		}
 		appended = append(appended, reviewEvent)
+		if reviewed.IssueKey != nil && reviewed.Role == "verification" {
+			key := *reviewed.IssueKey
+			if err := ledger.AfterWrites(func(_ *store.WriteBatch) error {
+				return s.refreshEngineCloseBasis(ctx, tx, key, actor)
+			}); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return named, appended, nil
 }

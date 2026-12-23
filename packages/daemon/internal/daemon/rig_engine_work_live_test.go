@@ -70,7 +70,9 @@ func testEngineWorkRecord(t *testing.T) {
 	decision := engineevent.EngineWorkDecisionRequest{RequestID: decisionID, RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
 		ObligationIDs: []string{}, Defer: []engineevent.EngineObligationDeferral{}, Actions: []json.RawMessage{action}}
 	decisions := path + "/work-record/decisions"
-	send(http.MethodPost, decisions, decision, worker, http.StatusForbidden)
+	wrongHolder := decision
+	wrongHolder.RequestID = uuid.NewString()
+	send(http.MethodPost, decisions, wrongHolder, worker, http.StatusForbidden)
 	wire, err := json.Marshal(decision)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +113,7 @@ func testEngineWorkRecord(t *testing.T) {
 	}
 	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 		SessionAttempt: attempt, RequestIDOfSession: request.RequestID, Role: "implementer", State: "running",
-		Cause: "first_turn", SessionID: &workerID, AgentKey: new("engine-implementer")}
+		Cause: "running", SessionID: &workerID, AgentKey: new("engine-implementer")}
 	send(http.MethodPost, path+"/session-facts", fact, worker, http.StatusForbidden)
 	send(http.MethodPost, path+"/session-facts", fact, daemon, http.StatusOK)
 	report := engineevent.EngineWorkReportRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,

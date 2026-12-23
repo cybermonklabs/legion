@@ -106,8 +106,8 @@ const (
 	// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
 	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), in a separate Go
 	// module, must use the same prefix.
-	LegionDaemonSessionPrefix = "legion-daemon:"
-	ScopeLegionRuntime = "legion-runtime"
+	LegionDaemonSessionPrefix  = "legion-daemon:"
+	ScopeLegionRuntime         = "legion-runtime"
 	LegionRuntimeSessionPrefix = "legion-runtime:"
 	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
 	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:

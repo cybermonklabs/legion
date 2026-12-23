@@ -2468,6 +2468,48 @@ describe("renderInbound with skipNothing", () => {
     }
   });
 
+  test("suppresses work facts for ordinary followers but keeps them for a session told everything", () => {
+    const kind = "work.task_terminal";
+    const topic = legacyDispatchIssueSubject("DSP-1", kind);
+    const payload = {
+      event_id: "dispatch-1",
+      event_seq: 7,
+      type: kind,
+      issue_key: "DSP-1",
+      project: "DSP",
+      revision: 7,
+      run_epoch: 1,
+      mode: "a2",
+      mode_epoch: 1,
+      committed_at: "2026-09-09T00:00:00Z",
+      payload: {
+        task_id: "compile",
+        outcome: "done",
+        reason: "verified",
+        decision_id: "1e7d2c7d-2814-4312-8fab-994d7eb6775c",
+        record_revision: 4,
+      },
+    };
+    for (const quiet of [true, false]) {
+      const raw = dispatchEvent(kind, payload, human, { quiet, notify: !quiet });
+      expect(renderInbound(raw, reader, topic).skip).toBe(true);
+      const rendered = told(raw, topic);
+      expect(rendered.skip).toBe(false);
+      expect(decode(rendered.content)).toMatchObject({
+        envoy: { dispatch: { type: kind, payload: { payload: { task_id: "compile" } } } },
+      });
+    }
+    const otherKind = "work.future";
+    const otherTopic = legacyDispatchIssueSubject("DSP-1", otherKind);
+    expect(
+      renderInbound(
+        dispatchEvent(otherKind, { record_revision: 5 }, human, { quiet: false }),
+        reader,
+        otherTopic
+      ).skip
+    ).toBe(false);
+  });
+
   test("renders the session's own event", () => {
     const raw = dispatchEvent(
       "message.created",

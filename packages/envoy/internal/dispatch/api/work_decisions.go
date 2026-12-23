@@ -22,20 +22,36 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds := make([]string, len(body.Actions))
 	ids := make([]string, len(body.Actions))
+	var targets []string
+	var verifiedTargets []string
 	for i, action := range body.Actions {
 		var head struct {
-			ActionID string `json:"action_id"`
-			Kind     string `json:"kind"`
+			ActionID    string `json:"action_id"`
+			Kind        string `json:"kind"`
+			TargetIssue string `json:"target_issue"`
+			Result      string `json:"result"`
 		}
 		if err := json.Unmarshal(action, &head); err != nil || !workUUID(head.ActionID) || head.Kind == "" {
 			writeError(w, r, apicode.StatusWriteInput, "each action must name its kind and action_id")
 			return
 		}
 		kinds[i], ids[i] = head.Kind, head.ActionID
+		if head.Kind == "close" {
+			targets = append(targets, head.TargetIssue)
+			if head.Result == "verified" {
+				verifiedTargets = append(verifiedTargets, head.TargetIssue)
+			}
+		}
+	}
+	placements, err := s.preloadWorkDecisionCloses(r, body.RequestID, verifiedTargets)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
-		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
+		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: len(targets) != 0, CloseTargets: targets,
+		ClosePlacement: placements, PublishEngineAnswer: true,
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
@@ -135,7 +151,6 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		Actions:      make([]engineevent.EngineDecisionActionResult, 0, len(ids)),
 		StepRequests: []engineevent.EngineDecisionStepRequest{},
 	}
-	bindingStillCurrent := true
 	for j, kind := range kinds {
 		if _, err := tx.Exec(ctx, `insert into work_actions (action_id, decision_id, issue_key, kind) values ($1,$2,$3,$4)`, ids[j], decision.DecisionID, issue.Key, kind); err != nil {
 			return zero, err
@@ -148,13 +163,6 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
 			continue
 		}
-		if kind != "task_terminal" {
-			var action engineevent.EngineSessionRequestAction
-			if kind != "session_request" || json.Unmarshal(body.Actions[j], &action) != nil ||
-				(action.Role != "retro" && action.Role != "merger") {
-				bindingStillCurrent = false
-			}
-		}
 		action, reason, err := s.applyWorkAction(ctx, tx, issue, actor, decision, kind, ids[j], body.AuthorityEpoch, body.Actions[j])
 		if err != nil {
 			return zero, err
@@ -164,9 +172,8 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		}
 		result.Actions = append(result.Actions, action)
 	}
-	if bindingStillCurrent {
-		if _, err := tx.Exec(ctx, `update work_delivery_sets set record_revision=$2 where issue_key=$1 and record_revision=$3`,
-			issue.Key, revision, body.ExpectedRecordRevision); err != nil {
+	if slices.Contains(kinds, "session_request") {
+		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {
 			return zero, err
 		}
 	}
@@ -194,18 +201,28 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs)); err != nil {
 			return result, "", err
 		}
+		if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3
+			where issue_key=$1 and invalidated_at_revision is null and record_revision < $3
+			and exists (select 1 from work_pr_bindings where issue_key=$1 and task_id=$2)`,
+			issue.Key, action.TaskID, decision.RecordRevision); err != nil {
+			return result, "", err
+		}
 		if _, err := tx.Exec(ctx, `update work_actions set request_id = $2 where action_id = $1`, id, requestID); err != nil {
 			return result, "", err
 		}
 		result.RequestID, result.RuntimeHandle = &requestID, &handle
-		payload := engineevent.WorkSessionRequestedArchitect{}.Payload
+		architect := engineevent.WorkSessionRequestedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		payload := &architect.Payload
 		payload.RequestID, payload.Role, payload.RuntimeHandle, payload.AgentKey = requestID, action.Role, handle, action.AgentKey
 		payload.RecordRevision, payload.DecisionID, payload.ActionID = decision.RecordRevision, decision.DecisionID, id
 		payload.TaskID, payload.WorkLabel, payload.Model = action.TaskID, action.WorkLabel, action.Model
 		if authorityEpoch != nil {
 			payload.AuthorityEpoch = *authorityEpoch
 		}
-		return result, "", s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionRequested, payload)
+		projected := engineevent.WorkSessionRequestedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		projected.Payload.RequestID, projected.Payload.Role, projected.Payload.RuntimeHandle, projected.Payload.AgentKey = payload.RequestID, payload.Role, payload.RuntimeHandle, payload.AgentKey
+		projected.Payload.RecordRevision, projected.Payload.AuthorityEpoch = payload.RecordRevision, payload.AuthorityEpoch
+		return result, "", s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionRequested, architect, projected)
 	case "task_terminal":
 		var action engineevent.EngineTaskTerminalAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || (action.Outcome != "done" && action.Outcome != "cancelled") {
@@ -216,10 +233,11 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 			issue.Key, action.TaskID, action.Outcome); err != nil {
 			return result, "", err
 		}
-		payload := engineevent.WorkTaskTerminalArchitect{}.Payload
+		architect := engineevent.WorkTaskTerminalArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		payload := &architect.Payload
 		payload.TaskID, payload.Outcome, payload.Reason = action.TaskID, action.Outcome, action.Reason
 		payload.DecisionID, payload.RecordRevision = decision.DecisionID, decision.RecordRevision
-		return result, "", s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkTaskTerminal, payload)
+		return result, "", s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkTaskTerminal, architect, nil)
 	default:
 		return result, "", errorf(apicode.StatusWriteInput, "unsupported work action")
 	}
@@ -238,7 +256,8 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 		if err != nil || !workUUID(deferral.ObligationID) {
 			return errorf(apicode.StatusWriteInput, "deferral needs an obligation and deadline")
 		}
-		payload := engineevent.WorkObligationOpenedArchitect{}.Payload
+		architect := engineevent.WorkObligationOpenedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		payload := &architect.Payload
 		payload.ObligationID, payload.Deadline = deferral.ObligationID, workTime(until)
 		var owed time.Time
 		err = tx.QueryRow(ctx, `update work_obligations set deadline = $3, record_revision = $4
@@ -252,7 +271,9 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 			return err
 		}
 		payload.OwedSince = workTime(owed)
-		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkObligationOpened, payload); err != nil {
+		projected := engineevent.WorkObligationOpenedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		projected.Payload.ObligationID, projected.Payload.OwedSince, projected.Payload.Deadline = payload.ObligationID, payload.OwedSince, payload.Deadline
+		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkObligationOpened, architect, projected); err != nil {
 			return err
 		}
 		deferred[deferral.ObligationID] = struct{}{}
@@ -272,9 +293,11 @@ func (s *server) disposeWorkObligations(ctx context.Context, tx pgx.Tx, issue en
 		if written.RowsAffected() == 0 {
 			return errorf(apicode.StatusWriteInput, "only an open obligation of this issue may be decided")
 		}
-		payload := engineevent.WorkObligationDecidedArchitect{}.Payload
-		payload.ObligationID, payload.DecisionID, payload.ActionIDs = id, decision.DecisionID, ids
-		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkObligationDecided, payload); err != nil {
+		architect := engineevent.WorkObligationDecidedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		architect.Payload.ObligationID, architect.Payload.DecisionID, architect.Payload.ActionIDs = id, decision.DecisionID, ids
+		projected := engineevent.WorkObligationDecidedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+		projected.Payload.ObligationID, projected.Payload.DecisionID = id, decision.DecisionID
+		if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkObligationDecided, architect, projected); err != nil {
 			return err
 		}
 	}

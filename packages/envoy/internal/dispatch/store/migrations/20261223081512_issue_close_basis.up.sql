@@ -8,26 +8,43 @@ CREATE TABLE issue_close_basis (
     unmet jsonb NOT NULL
 );
 
--- Both projections must agree on identity. Run after assign_engine_event_seq.
-CREATE FUNCTION attach_architect_event_identity() RETURNS trigger LANGUAGE plpgsql AS $$
+ALTER TABLE events ADD COLUMN architect_envelope boolean NOT NULL DEFAULT false;
+
+DROP TRIGGER assign_engine_event_seq ON events;
+
+CREATE OR REPLACE FUNCTION assign_engine_event_seq() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    event_project text;
+    event_identity jsonb;
 BEGIN
+    event_project := coalesce(new.project_key, (select project_key from issues where key = new.issue_key));
     IF new.engine_payload IS NOT NULL THEN
-        new.payload := (new.engine_payload - 'payload') || new.payload;
-    ELSE
-        new.payload := (new.payload - '_engine_architect_only') || jsonb_build_object(
-            'event_id', 'dispatch-' || new.id,
-            'event_seq', new.seq,
-            'type', new.type,
-            'issue_key', new.issue_key,
-            'project', (select project_key from issues where key = new.issue_key),
-            'revision', new.seq,
-            'committed_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-        );
+        new.engine_project := event_project;
+        INSERT INTO project_event_seq (project, last) VALUES (event_project, 1)
+        ON CONFLICT (project) DO UPDATE SET last = project_event_seq.last + 1
+        RETURNING last INTO new.event_seq;
+    END IF;
+
+    -- Architect-only events have an owner sequence, not a place in the engine stream.
+    event_identity := jsonb_build_object(
+        'event_id', 'dispatch-' || new.id,
+        'event_seq', coalesce(new.event_seq, new.seq),
+        'type', new.type,
+        'issue_key', new.issue_key,
+        'project', event_project,
+        'revision', new.seq,
+        'committed_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    );
+    IF new.engine_payload IS NOT NULL THEN
+        new.engine_payload := new.engine_payload || event_identity;
+    END IF;
+    IF new.architect_envelope THEN
+        new.payload := new.payload || event_identity;
     END IF;
     RETURN new;
 END
 $$;
 
-CREATE TRIGGER attach_architect_event_identity BEFORE INSERT ON events
-FOR EACH ROW WHEN ((new.engine_payload IS NOT NULL AND new.payload ? 'payload') OR new.payload ? '_engine_architect_only')
-EXECUTE FUNCTION attach_architect_event_identity();
+CREATE TRIGGER assign_engine_event_seq BEFORE INSERT ON events
+FOR EACH ROW WHEN (new.engine_payload IS NOT NULL OR new.architect_envelope)
+EXECUTE FUNCTION assign_engine_event_seq();

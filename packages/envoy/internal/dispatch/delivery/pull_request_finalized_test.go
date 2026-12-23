@@ -8,7 +8,150 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 623)
+	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key=$1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`insert into work_records(issue_key,record_revision) values ($1, 8)`,
+		`insert into work_tasks(issue_key,task_id) values ($1,'initial'),($1,'corrected')`,
+	} {
+		if _, err := pool.Exec(ctx, statement, issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broker := events.NewBroker()
+	commit := strings.Repeat("b", 40)
+	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+		Repo: "acme/widgets", Number: 623, HeadSHA: strings.Repeat("a", 40),
+		BaseRef: "release", State: "open", IssueKey: &issue, AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := FinalizeConfirmedMerge(ctx, tx, broker, "acme/widgets", 623, strings.Repeat("a", 40), commit, "release", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertReceipt := func(wantTask *string, wantProtected bool) {
+		t.Helper()
+		var task *string
+		var gotCommit, base string
+		var protected bool
+		var count int
+		err := pool.QueryRow(ctx, `select task_id,merged_commit,base_ref,protected_base,
+			(select count(*) from work_obligations where addressed_issue=$1 and kind='pull_request_finalized')
+			from work_pr_finalized where repo='acme/widgets' and number=623 and issue_key=$1`, issue).
+			Scan(&task, &gotCommit, &base, &protected, &count)
+		if err != nil || !sameText(task, wantTask) || gotCommit != commit || base != "release" || protected != wantProtected || count != 1 {
+			t.Fatalf("receipt: task=%v commit=%s base=%s protected=%t obligations=%d (%v), want task=%v protected=%t",
+				task, gotCommit, base, protected, count, err, wantTask, wantProtected)
+		}
+	}
+	setBinding := func(task *string) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+			t.Fatal(err)
+		}
+		if task == nil {
+			_, err = tx.Exec(ctx, `delete from work_pr_bindings where repo='acme/widgets' and number=623`)
+		} else {
+			_, err = tx.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
+				values ('acme/widgets',623,$1,$2,$1) on conflict (repo,number) do update set task_id=excluded.task_id`, issue, *task)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RefreshFinalizedBindings(ctx, tx, broker, issue); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putBases := func(bases []string) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := PutProtectedBases(ctx, tx, "acme/widgets", bases); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initial, corrected := "initial", "corrected"
+	assertReceipt(nil, false)
+	setBinding(&initial)
+	assertReceipt(&initial, false)
+	putBases([]string{"not-release"})
+	assertReceipt(&initial, false)
+	putBases([]string{"release"})
+	assertReceipt(&initial, true)
+	setBinding(&corrected)
+	assertReceipt(&corrected, true)
+	putBases([]string{})
+	setBinding(nil)
+	assertReceipt(nil, true)
+	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+		Repo: "acme/widgets", Number: 626, State: "merged", BaseRef: "release",
+		HeadSHA: strings.Repeat("c", 40), MergeCommitSHA: strings.Repeat("d", 40),
+		IssueKey: &issue, AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var protected bool
+	err = pool.QueryRow(ctx, `select protected_base from work_pr_finalized
+		where issue_key=$1 and repo='acme/widgets' and number=626`, issue).Scan(&protected)
+	if err != nil || protected {
+		t.Fatalf("new merge after removing protection: protected=%t (%v); want false", protected, err)
+	}
+}
+
+func TestFinalizationIgnoresABindingFromAnotherRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 624)
+	foreign := seedGadgetsIssue(t, ctx, pool, 624)
+	if _, err := pool.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
+		values ('acme/widgets',624,$1,'foreign-task',$1)`, foreign); err != nil {
+		t.Fatal(err)
+	}
+	err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), PullRequestHead{
+		Repo: "acme/widgets", Number: 624, State: "merged", BaseRef: "main",
+		HeadSHA: strings.Repeat("a", 40), MergeCommitSHA: strings.Repeat("b", 40),
+		IssueKey: &issue, AttributionComplete: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotIssue string
+	var task *string
+	if err := pool.QueryRow(ctx, `select issue_key,task_id from work_pr_finalized where repo='acme/widgets' and number=624`).
+		Scan(&gotIssue, &task); err != nil || gotIssue != issue || task != nil {
+		t.Fatalf("receipt issue=%s task=%v (%v), want attribution to %s with no task", gotIssue, task, err, issue)
+	}
+}
 
 func TestAMergeIntoMainIsProtectedDelivery(t *testing.T) {
 	t.Parallel()
@@ -30,7 +173,7 @@ func TestAnOrdinaryCloseRecordsClosedUnmerged(t *testing.T) {
 	testFinalizedWebhook(t, "main", "a2", "closed_unmerged", false, 1, false)
 }
 
-func TestAColdDefaultBranchReadCanRetryBeforeFinalizing(t *testing.T) {
+func TestAColdDefaultBranchReadRetriesWithoutLosingTheCanonicalMerge(t *testing.T) {
 	t.Parallel()
 	testFinalizedWebhook(t, "main", "a2", "merged", true, 1, true)
 }
@@ -73,9 +216,13 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	client := fake.newTestClient()
 	broker := events.NewBroker()
 	attributor := NewAttributor()
-	if !coldRetry {
-		NewReconcile(pool, client, broker, attributor).runOnce(ctx)
+	processSeed := func() {
+		t.Helper()
+		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	processSeed()
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, broker, nil, attributor)
 	at := time.Now().UTC().Truncate(time.Second)
 	commit := strings.Repeat("b", 40)
@@ -86,15 +233,26 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		"updated_at": at.Format(time.RFC3339), "merged_at": at.Format(time.RFC3339), "merge_commit_sha": commit,
 	}
 	if coldRetry {
-		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err == nil {
-			t.Fatal("temporary GitHub default-branch failure settled the merge instead of leaving it retryable")
+		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err != nil {
+			t.Fatalf("metadata failure prevented the canonical merge: %v", err)
 		}
-		var recorded bool
-		if err := pool.QueryRow(ctx, `select exists(select 1 from work_pr_finalized where issue_key=$1)`, issue).
-			Scan(&recorded); err != nil || recorded {
-			t.Fatalf("failed branch read recorded a finalization: %t (%v)", recorded, err)
+		var headState, headCommit string
+		var protected bool
+		if err := pool.QueryRow(ctx, `select h.state,h.merge_commit_sha,f.protected_base
+			from pull_request_heads h join work_pr_finalized f
+			on f.repo=lower(h.repo) and f.number=h.number
+			where h.repo='acme/widgets' and h.number=621`).Scan(&headState, &headCommit, &protected); err != nil ||
+			headState != "merged" || headCommit != commit || protected {
+			t.Fatalf("receipt before metadata recovery: %s %s protected=%t (%v)", headState, headCommit, protected, err)
 		}
 		failDefault.Store(false)
+		if _, err := processProtectedBaseSeed(ctx, pool, client, broker, time.Now().Add(10*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `select protected_base from work_pr_finalized where repo='acme/widgets' and number=621`).
+			Scan(&protected); err != nil || !protected {
+			t.Fatalf("persisted metadata retry did not promote the already recorded merge: %t (%v)", protected, err)
+		}
 	}
 	observations := []string{"false", "false"}
 	if wantOutcome == "merged" {
@@ -131,8 +289,8 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	var eventBase string
 	var eventProtected bool
 	if err := pool.QueryRow(ctx, `select payload->'payload'->>'base_ref',(payload->'payload'->>'protected_base')::boolean
-		from events where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != wantProtected {
-		t.Fatalf("event has base %q protected=%t (%v); want %q protected=%t", eventBase, eventProtected, err, base, wantProtected)
+		from events where issue_key=$1 and type='pull_request.finalized'`, issue).Scan(&eventBase, &eventProtected); err != nil || eventBase != base || eventProtected != (wantProtected && !coldRetry) {
+		t.Fatalf("event has base %q protected=%t (%v); want %q protected=%t at observation", eventBase, eventProtected, err, base, wantProtected && !coldRetry)
 	}
 	for _, row := range []struct {
 		query string
@@ -146,5 +304,61 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		if err := pool.QueryRow(ctx, row.query, issue).Scan(&got); err != nil || got != row.want {
 			t.Errorf("%s = %d, %v; want %d", row.query, got, err, row.want)
 		}
+	}
+}
+
+func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 625)
+	broker := events.NewBroker()
+	setBases := func(branches []string) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := PutProtectedBases(ctx, tx, "acme/widgets", branches); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setBases([]string{"release"})
+	commit := strings.Repeat("b", 40)
+	err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+		Repo: "acme/widgets", Number: 625, State: "merged", BaseRef: "release",
+		HeadSHA: strings.Repeat("a", 40), MergeCommitSHA: commit, AttributionComplete: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setBases([]string{})
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
+		values ('acme/widgets',625,$1,'late-binding',$1)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RefreshFinalizedBindings(ctx, tx, broker, issue); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var task, gotCommit string
+	var protected bool
+	err = pool.QueryRow(ctx, `select task_id,merged_commit,protected_base from work_pr_finalized
+		where issue_key=$1 and repo='acme/widgets' and number=625`, issue).Scan(&task, &gotCommit, &protected)
+	if err != nil || task != "late-binding" || gotCommit != commit || !protected {
+		t.Fatalf("late binding: task=%q commit=%q protected=%t (%v)", task, gotCommit, protected, err)
 	}
 }

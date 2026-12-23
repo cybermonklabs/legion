@@ -4,10 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,72 +31,259 @@ func ProjectConfiguresRepository(ctx context.Context, q store.Queryer, project, 
 	return configured, err
 }
 
-// PutProtectedBases replaces the explicitly configured refs without removing the seeded default.
-func PutProtectedBases(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]string, error) {
+// PutProtectedBases replaces the explicit refs and promotes matching prior merges.
+// Publish the returned events only after committing tx.
+func PutProtectedBases(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]string, []model.Event, error) {
 	repo = strings.ToLower(repo)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('repository-protected-bases:' || $1, 0))`, repo); err != nil {
-		return nil, err
+	if err := lockProtectionPromotion(ctx, tx, repo, bases); err != nil {
+		return nil, nil, err
 	}
 	if _, err := tx.Exec(ctx, `delete from repository_protected_bases
 		where repo = $1 and source = 'explicit' and not (base_ref = any($2))`, repo, bases); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into repository_protected_bases (repo, base_ref, source)
 		select $1, ref, 'explicit' from unnest($2::text[]) ref on conflict do nothing`, repo, bases); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := tx.Query(ctx, `select distinct base_ref from repository_protected_bases where repo = $1 order by base_ref`, repo)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	refs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, nil, err
+	}
+	written, err := promoteProtectedMerges(ctx, tx, repo, bases)
+	return refs, written, err
 }
 
-func (r *Reconcile) seedProtectedBases(ctx context.Context) error {
-	rows, err := r.pool.Query(ctx, `select distinct c.repo from (`+configuredRepositories+`) c
-		where c.repo <> '' and not exists (select 1 from repository_protected_bases b
-			where b.repo = c.repo and b.source = 'github_default') order by c.repo`)
-	if err != nil {
-		return err
+func lockRepositoryProtection(ctx context.Context, tx pgx.Tx, repo string) error {
+	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('repository-protected-bases:' || $1, 0))`, repo)
+	return err
+}
+
+// Finalization locks the issue before the repository. A merge committed while we
+// took those locks may bring in another issue, so retry the lock set under a savepoint.
+func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases []string) error {
+	const query = `select distinct issue_key from work_pr_finalized
+		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base and issue_key is not null`
+	readIssues := func(tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, query, repo, bases)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	repositories, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, repo := range repositories {
-		if err := seedProtectedDefault(ctx, r.pool, r.github, repo); err != nil && !cannotSeeRepository(err) {
-			failures = append(failures, fmt.Errorf("seed protected default for %s: %w", repo, err))
+	for {
+		issues, err := readIssues(tx)
+		if err != nil {
+			return err
+		}
+		save, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		owners := make([]store.Owner, 0, len(issues))
+		held := make(map[string]bool, len(issues))
+		for _, issue := range issues {
+			owners = append(owners, store.IssueOwner(issue))
+			held[issue] = true
+		}
+		err = store.LockOwners(ctx, save, owners...)
+		if err == nil {
+			err = lockRepositoryProtection(ctx, save, repo)
+		}
+		var current []string
+		if err == nil {
+			current, err = readIssues(save)
+		}
+		if err != nil {
+			_ = save.Rollback(ctx)
+			return err
+		}
+		complete := true
+		for _, issue := range current {
+			complete = complete && held[issue]
+		}
+		if complete {
+			return save.Commit(ctx)
+		}
+		if err := save.Rollback(ctx); err != nil {
+			return err
 		}
 	}
-	return errors.Join(failures...)
 }
 
-func ensureProtectedBase(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, base string) error {
-	if client == nil {
-		return nil
-	}
-	var needsSeed bool
-	err := pool.QueryRow(ctx, `select exists (select 1 from (`+configuredRepositories+`) c where c.repo=lower($1))
-		and not exists (select 1 from repository_protected_bases b
-			where b.repo=lower($1) and (b.source='github_default' or b.base_ref=$2))`, repo, base).Scan(&needsSeed)
-	if err != nil || !needsSeed {
-		return err
-	}
-	return seedProtectedDefault(ctx, pool, client, repo)
-}
-
-func seedProtectedDefault(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo string) error {
-	answer, err := readRepository(ctx, client, repo)
+func promoteProtectedMerges(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `update work_pr_finalized f set protected_base=true
+		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base
+		returning issue_key,number,task_id,base_ref,merged_commit,obligation_id::text,`+currentDeliveryMembership, repo, bases)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if answer.DefaultBranch == "" || !strings.EqualFold(answer.FullName, repo) {
-		return fmt.Errorf("repository metadata did not name a default branch for %s", repo)
+	type promotion struct {
+		issue *string
+		fact  engineevent.EngineWorkFinalized
 	}
-	_, err = pool.Exec(ctx, `insert into repository_protected_bases (repo, base_ref, source)
-		select lower($1), $2, 'github_default'
-		where exists (select 1 from (`+configuredRepositories+`) c where c.repo = lower($1))
-		on conflict do nothing`, repo, answer.DefaultBranch)
-	return err
+	protected := true
+	promotions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (promotion, error) {
+		p := promotion{fact: engineevent.EngineWorkFinalized{Repo: repo, Outcome: "merged", ProtectedBase: &protected}}
+		err := row.Scan(&p.issue, &p.fact.Number, &p.fact.TaskID, &p.fact.BaseRef, &p.fact.MergedCommit, &p.fact.ObligationID, &p.fact.InDeliverySet)
+		return p, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var written []model.Event
+	for _, p := range promotions {
+		if p.issue == nil {
+			continue
+		}
+		more, err := runFinalizedHooks(ctx, tx, *p.issue, p.fact)
+		if err != nil {
+			return nil, err
+		}
+		written = append(written, more...)
+	}
+	return written, nil
+}
+
+const ProtectedBaseReadsChannel = "dispatch_protected_base_reads"
+
+const protectedBaseRetry = time.Minute
+
+// RunProtectedBaseReads wakes on configured repository writes and at the next
+// persisted retry. There is no timer when the queue is empty.
+func RunProtectedBaseReads(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, wake <-chan struct{}) {
+	for ctx.Err() == nil {
+		now := time.Now()
+		next, err := processProtectedBaseSeed(ctx, pool, client, broker, now)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("dispatch delivery: seed protected base", "error", err)
+			due := now.Add(protectedBaseRetry)
+			next = &due
+		}
+		if next != nil && !next.After(now) {
+			continue
+		}
+		var timer *time.Timer
+		var due <-chan time.Time
+		if next != nil {
+			timer = time.NewTimer(time.Until(*next))
+			due = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-due:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
+const canReadProtectedBase = `($1 or exists (
+	select from merge_window_repositories w where lower(w.repo)=r.repo and w.default_branch <> ''
+))`
+
+func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, now time.Time) (*time.Time, error) {
+	var repo string
+	var claimedUntil time.Time
+	err := pool.QueryRow(ctx, `with due as (
+		select repo from repository_protected_base_reads r where retry_at <= $2 and `+canReadProtectedBase+`
+		order by retry_at,repo limit 1 for update skip locked
+	)
+	update repository_protected_base_reads r set retry_at=$3
+	from due where r.repo=due.repo returning r.repo,r.retry_at`, client != nil, now, now.Add(protectedBaseRetry)).
+		Scan(&repo, &claimedUntil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var next time.Time
+		err := pool.QueryRow(ctx, `select retry_at from repository_protected_base_reads r
+			where retry_at is not null and `+canReadProtectedBase+` order by retry_at,repo limit 1`, client != nil).Scan(&next)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return &next, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	branch, readErr, retry := protectedDefaultBranch(ctx, pool, client, repo)
+	if readErr != nil {
+		_, err = pool.Exec(ctx, `update repository_protected_base_reads set last_error=$3,
+			retry_at=case when $4 then retry_at end where repo=$1 and retry_at=$2`,
+			repo, claimedUntil, readErr.Error(), retry)
+		return &now, err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var written []model.Event
+	if branch != "" {
+		bases := []string{branch}
+		if err := lockProtectionPromotion(ctx, tx, repo, bases); err != nil {
+			return nil, err
+		}
+		tag, err := tx.Exec(ctx, `with claimed as (
+			select repo from repository_protected_base_reads where repo=$1 and retry_at=$3 for update
+		)
+		insert into repository_protected_bases as b(repo,base_ref,source)
+		select repo,$2,'github_default' from claimed where
+			exists (select from (`+configuredRepositories+`) c where c.repo=$1)
+			or exists (select from merge_window_repositories where lower(repo)=$1)
+		on conflict (repo) where source='github_default'
+			do update set base_ref=excluded.base_ref where b.base_ref <> excluded.base_ref`, repo, branch, claimedUntil)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() > 0 {
+			written, err = promoteProtectedMerges(ctx, tx, repo, bases)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if _, err := tx.Exec(ctx, `delete from repository_protected_base_reads where repo=$1 and retry_at=$2`, repo, claimedUntil); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	for _, event := range written {
+		broker.Publish(event)
+	}
+	return &now, nil
+}
+
+func protectedDefaultBranch(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo string) (branch string, readErr error, retry bool) {
+	var configured bool
+	err := pool.QueryRow(ctx, `select coalesce((select default_branch from merge_window_repositories
+		where lower(repo)=$1 and default_branch <> '' order by read_at desc limit 1),''),
+		exists (select from (`+configuredRepositories+`) c where c.repo=$1)`, repo).Scan(&branch, &configured)
+	if err != nil || branch != "" || !configured {
+		return branch, err, err != nil
+	}
+	if client == nil {
+		return "", githubapp.ErrNoAppKey, true
+	}
+	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
+		return "", err, false
+	}
+	readCtx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, "protected_base"), protectedBaseRetry/2)
+	defer cancel()
+	answer, err := readRepository(readCtx, client, repo)
+	if err != nil {
+		return "", err, !cannotSeeRepository(err)
+	}
+	if !strings.EqualFold(answer.FullName, repo) {
+		return "", fmt.Errorf("GitHub names %s as %s", repo, answer.FullName), false
+	}
+	if answer.DefaultBranch == "" {
+		return "", fmt.Errorf("GitHub did not name a default branch for %s", repo), true
+	}
+	return answer.DefaultBranch, nil, false
 }

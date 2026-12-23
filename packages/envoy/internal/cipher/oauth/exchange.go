@@ -1115,11 +1115,11 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 // asked after it.
 //
 // In order: the projects the request names, which must be a list (oauthwire.ParseProjects) before
-// anything else is read, and the cut, which only a trade asking for oauthwire.ScopeRead may name
-// (readCut); the subject token's audience, which the library never checks and which a token
-// minted for another service would fail; the policy's decision, which names the session, the
-// person or the service, the project scope, the projects and the principal; the refusal of a job
-// entry's trade that asks for read (exchange.Claims.Job); and then the claims themselves, onto
+// anything else is read; the subject token's audience, which the library never checks and which a
+// token minted for another service would fail; the policy's decision, which names the session,
+// the person or the service, the project scope, the projects and the principal; the cut, which
+// only a trade narrowed to reading may name (readCut); the refusal of a job entry's trade that
+// asks for read (exchange.Claims.Job); and then the claims themselves, onto
 // the session, where the row the token is stored in carries them and an introspection answers
 // from them, with the principal beside them for claimSession, the lifetime the token is held to
 // (oauthstore.ExchangeSession.AccessLifetime), and the OAuth scopes the decision carries granted
@@ -1132,8 +1132,8 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 // with no OAuth scope, and a result entry's run, which no trade narrows and whose trade that asks
 // for read is refused (writeProjectScope): the same decision, the same session, person, service,
 // machine and projects, under the narrowed word of its project scope, holding read and, for a
-// token that acts for its person, person beside it. A trade that asks for no scope gets the token
-// it always got.
+// token that acts for its person, person beside it. A configured project runtime ignores read
+// and gets only its runtime scope, whether or not it asks for read.
 //
 // The subject the library asks for is the principal, which every decision names: a token that
 // names a service and no person has no person to be the subject of, and a subject that is
@@ -1151,11 +1151,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	projects, err := oauthwire.ParseProjects(form.Get(oauthwire.FormProjects))
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The '%s' parameter was refused: %s.", oauthwire.FormProjects, err).WithWrap(err).WithDebugError(err)
-	}
-	read := oauthstore.NarrowedRequest(request)
-	cut, err := readCut(form, read, request.GetRequestedAt())
-	if err != nil {
-		return "", err
 	}
 	subjectTokenType := form.Get(FormSubjectTokenType)
 	name := form.Get(oauthwire.FormSession)
@@ -1220,6 +1215,18 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		// The refusal's own text is the hint: every sentence the exchange policy refuses with
 		// names what to fix, and repeats nothing of the token but the public identity it claimed.
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
+	}
+	read := oauthstore.NarrowedRequest(request)
+	if claims.LegionRuntime && read {
+		// Runtime credentials stay bound to the workload's proof and cannot carry a cut.
+		request.SetRequestedScopes(slices.DeleteFunc(request.GetRequestedScopes(), func(scope string) bool {
+			return scope == oauthwire.ScopeRead
+		}))
+		read = false
+	}
+	cut, err := readCut(form, read, request.GetRequestedAt())
+	if err != nil {
+		return "", err
 	}
 	if claims.PersonPod {
 		if refused := p.personPodKind(ctx, claims.Person); refused != nil {
@@ -1409,9 +1416,6 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 		len(claims.Projects) != 1 || claims.Session != oauthwire.LegionRuntimeSessionPrefix+claims.Projects[0] ||
 		claims.Person != "" || claims.Service == "" || claims.LegionStatus || claims.IssueCreate) {
 		return oauth2.ErrServerError.WithDebug("invalid project runtime identity")
-	}
-	if claims.LegionRuntime && read {
-		return oauth2.ErrInvalidScope.WithHint("A runtime credential already permits only runtime reads.")
 	}
 	if claims.IssueCreate && (claims.Consented != nil || claims.Scope != exchange.ProjectScopeNamed || len(claims.Projects) != 1 || claims.Person == "" || claims.LegionStatus) {
 		return oauth2.ErrServerError.WithDebugf("the exchange decided %s beside project scope %d (%s), %d projects, person %t, consented %t, %s %t for %s, and this broker grants %s to a named single-project person-backed token without %s alone",

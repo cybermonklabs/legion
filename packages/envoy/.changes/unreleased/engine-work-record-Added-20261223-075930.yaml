@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Dispatch records work decisions, task outcomes and pull request bindings in one issue record. Retrying a decision with the same request ID and body returns its recorded answer without creating more work. A project's runtime resolves session handles to their launch brief, checkout and current report inputs.
+  Dispatch credits a worker report only to its proven attempt. A finalized pull request records whether its base was protected. A verified close reports all unmet conditions, including checks and open requests.
 time: 2026-12-23T07:59:30Z
 custom:
     Issue: INFRA-3570
