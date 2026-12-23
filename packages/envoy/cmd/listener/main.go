@@ -657,24 +657,24 @@ func dependencyUnavailable(dependency string, err error) string {
 
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver) http.Handler
+	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error)) http.Handler
 }
 
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
-func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter, opts ...webhook.HandlerOption) []webhookRoute {
+func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter, copySizes *metrics.Histogram, opts ...webhook.HandlerOption) []webhookRoute {
 	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error)) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies,
 				webhook.WithCILane(lane, ciLane), webhook.WithCICopies(github.CICopies), webhook.WithStatusApp(github.MergeWindowAppID),
-				webhook.WithMergeState(mergeState),
-				webhook.WithBodies(github.Bodies))
+				webhook.WithMergeState(mergeState), webhook.WithCISessionFollowers(followers),
+				webhook.WithBodies(github.Bodies), webhook.WithCICopySizeHistogram(copySizes))
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver, _ func(context.Context, string) (bool, error)) http.Handler {
 			return webhook.SlackHandler(slack.Secret, publisher, bodies, opts...)
 		}})
 	}
@@ -704,10 +704,10 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) {
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error)) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
-		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState))
+		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers))
 	}
 	gate.open(routes)
 }
@@ -1044,7 +1044,8 @@ func main() {
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"))
+		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
+		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1097,6 +1098,13 @@ func main() {
 	var ciStore *cistore.Store
 	var ciLane webhook.CILane
 	var renames ghrename.Renames
+	if webhookCfg.GitHub == nil {
+		configured, err := ghrename.Parse(os.Getenv("ENVOY_GITHUB_REPOSITORY_RENAMES"))
+		if err != nil {
+			log.Fatalf("ENVOY_GITHUB_REPOSITORY_RENAMES: %v", err)
+		}
+		renames = configured
+	}
 	if webhookCfg.GitHub != nil {
 		renames = webhookCfg.GitHub.RepositoryRenames
 		verify, verifyErr := ciVerifySetting(os.Getenv(ciVerifyEnv))
@@ -1160,8 +1168,11 @@ func main() {
 		mergeStateReady = &mergeStateReadiness{}
 		mergeStateObserver = mergeStateReady
 	}
-	openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver)
-	logger.Info("envoy-listener webhooks open (NATS connected)")
+	copiesEnabled := webhookCfg.GitHub != nil && webhookCfg.GitHub.CICopies
+	if !copiesEnabled {
+		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, nil)
+		logger.Info("envoy-listener webhooks open (NATS connected)")
+	}
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
@@ -1178,6 +1189,12 @@ func main() {
 			slog.String("error", err.Error()))
 	}
 	cacheReadyCancel()
+	if copiesEnabled {
+		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
+			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
+		})
+		logger.Info("envoy-listener webhooks open (NATS connected)")
+	}
 
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
@@ -1293,6 +1310,7 @@ func main() {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
+		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
@@ -1392,6 +1410,7 @@ func main() {
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
 		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
+		repositories.renames = renames
 		relays.repositories = repositories
 		sockets.repositories = repositories
 		repositories.refresh(context.Background())

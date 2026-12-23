@@ -56,6 +56,7 @@ go_library(
         "recipients.go",
         "registration_memory.go",
         "registration_path.go",
+        "relay_ci_copy.go",
         "relay_receipt.go",
         "relay_socket.go",
         "relay_socket_caller.go",
@@ -93,6 +94,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/listener",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",

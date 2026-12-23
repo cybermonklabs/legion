@@ -1578,6 +1578,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
+	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	if err != nil {
+		return relayPaused
+	}
+	if !found {
+		return rewind(relayRewindMismatch)
+	}
 	if ctx.Err() != nil {
 		return relayEnded
 	}
@@ -1731,6 +1738,20 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason)
+			continue
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
+			if msg.Delivered <= 1 || nakErr != nil {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			continue
+		}
+		if !found {
+			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
 			continue
 		}
 		if owed == "" {

@@ -1,9 +1,8 @@
 // Command fixturebuckets provisions a test's or dev rig's NATS server with the buckets a
-// listener copies and marks it as a fixture (bustest.Provision). The optional -private-projects
-// flag also provisions the private-projects topology row.
+// listener copies and marks it as a fixture (bustest.Provision).
 //
-//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects]
-//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects]
+//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects] [-ci-evidence]
+//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects] [-ci-evidence]
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
@@ -39,6 +38,7 @@ func run(args []string, stdout io.Writer) error {
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
 	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
+	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -46,7 +46,7 @@ func run(args []string, stdout io.Writer) error {
 		*url = os.Getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
-		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N], or FIXTUREBUCKETS_URL in place of -url")
+		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
 	}
 	if strings.Contains(*url, ",") {
 		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
@@ -72,13 +72,20 @@ func run(args []string, stdout io.Writer) error {
 	if err := bustest.Provision(conn, *replicas); err != nil {
 		return err
 	}
-	if *privateProjects {
+	if *privateProjects || *ciEvidence {
 		js, err := conn.JetStream()
 		if err != nil {
 			return err
 		}
-		if err := bustest.ProvisionPrivateProjects(js, *replicas); err != nil {
-			return err
+		if *privateProjects {
+			if err := bustest.ProvisionPrivateProjects(js, *replicas); err != nil {
+				return err
+			}
+		}
+		if *ciEvidence {
+			if err := bustest.ProvisionCIEvidence(js, *replicas); err != nil {
+				return err
+			}
 		}
 	}
 	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)

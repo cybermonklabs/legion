@@ -60,6 +60,21 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
 }
 
+func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
+	for _, row := range topology.Declared() {
+		switch row.Name() {
+		case topology.CICopiesStream, topology.CIReceiptsStream:
+			config := row.Config()
+			config.Replicas = replicas
+			config.MaxBytes = 64 << 20
+			if _, err := js.AddStream(&config); err != nil {
+				return fmt.Errorf("provision fixture stream %s: %w", row.Name(), err)
+			}
+		}
+	}
+	return nil
+}
+
 type copiedOpen func(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error
 
 func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {

@@ -7,7 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
@@ -18,18 +19,15 @@ import (
 // is also published as job.<run_id>.completed.
 const GithubCIKind = "ci"
 
-// GitHubCICopyTTL leaves the stream's longer retention for evidence that can name an expired copy.
-const GitHubCICopyTTL = 12 * time.Hour
-
-// GitHubCIReceiptTTL bounds the recovery evidence while leaving ordinary notifications unchanged.
-const GitHubCIReceiptTTL = 24 * time.Hour
-
 const GitHubCIReceiptKind = "receipt"
 
 // GitHubCIReceiptFilter is the exact receipt subject filter for the Dispatch CI consumer.
 const GitHubCIReceiptFilter = GithubTopicPrefix + "*.*." + GithubCIKind + "." + GitHubCIReceiptKind
 
 func IsGitHubCIReceiptSubject(subject string) bool {
+	if rest, ok := strings.CutPrefix(subject, cievidence.ReceiptsSubjectPrefix); ok {
+		return strings.Count(rest, ".") == 3
+	}
 	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
 	if !ok {
 		return false
@@ -54,6 +52,7 @@ type GitHubCIReceipt struct {
 	Context      string                    `json:"context,omitempty"`
 	Attempt      uint64                    `json:"attempt,omitempty"`
 	DeliveryGUID string                    `json:"-"`
+	RawStream    string                    `json:"raw_stream,omitempty"`
 	RawSequence  uint64                    `json:"raw_sequence"`
 }
 
@@ -61,6 +60,19 @@ func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + d
 
 // GitHubCIReceiptFor names the object of the signed delivery whose raw copy the stream acknowledged.
 func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
+	return githubCIReceiptFor(input, "", rawSequence)
+}
+
+func GitHubCIReceiptForCopy(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
+	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence)
+}
+
+func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
+	receipt.Topic = cievidence.ReceiptsSubjectPrefix + strings.TrimPrefix(copy.Topic, cievidence.CopiesSubjectPrefix)
+	return receipt
+}
+
+func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64) (Envelope, error) {
 	id, context, attempt, head := githubCIObject(input.Event, input.Body)
 	switch input.Event {
 	case "status":
@@ -86,7 +98,7 @@ func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope
 	receipt := GitHubCIReceipt{
 		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
 		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
-		DeliveryGUID: input.Delivery, RawSequence: rawSequence,
+		DeliveryGUID: input.Delivery, RawStream: rawStream, RawSequence: rawSequence,
 	}
 	topic := githubCIReceiptSubject(owner, repo)
 	if err := receipt.validate(topic); err != nil {
@@ -130,12 +142,19 @@ var receiptHead = regexp.MustCompile(CommitIDPattern)
 func (r GitHubCIReceipt) validate(subject string) error {
 	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
 	_, kind := githubCICopyActions[r.Kind]
-	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") ||
-		!strings.EqualFold(subject, githubCIReceiptSubject(owner, repo)) {
+	matchesTopic := strings.EqualFold(subject, githubCIReceiptSubject(owner, repo))
+	if r.RawStream == cievidence.CopiesStream {
+		matchesTopic = matchesTopic || IsGitHubCIReceiptSubject(subject) &&
+			strings.HasPrefix(subject, cievidence.ReceiptsSubjectPrefix+SanitizeSubjectSegment(owner)+"."+SanitizeSubjectSegment(repo)+"."+r.Kind+".")
+	}
+	if !split || owner == "" || repo == "" || strings.Contains(repo, "/") || !matchesTopic {
 		return fmt.Errorf("GitHub CI receipt does not name the subject's repository")
 	}
 	if !kind || !receiptHead.MatchString(r.HeadSHA) || r.DeliveryGUID == "" || r.RawSequence == 0 {
 		return fmt.Errorf("GitHub CI receipt lacks kind, head, delivery or raw sequence")
+	}
+	if r.RawStream != "" && r.RawStream != cievidence.CopiesStream {
+		return fmt.Errorf("GitHub CI receipt names an unexpected copy stream %q", r.RawStream)
 	}
 	if r.Kind == GithubWorkflowRun && r.Attempt == 0 {
 		return fmt.Errorf("GitHub CI workflow run receipt must name the exact attempt")
@@ -176,6 +195,39 @@ var githubCICopyActions = map[string][]string{
 // a status with no action.
 func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
+}
+
+func GitHubCICopyReference(copy, receipt Envelope) Envelope {
+	receipt.Topic = copy.Topic
+	receipt.EventID = copy.EventID
+	receipt.DedupeKey = copy.DedupeKey
+	receipt.PayloadSummary = "CI copy reference"
+	return receipt
+}
+
+func GitHubCICopyReferenceStreamSubject(subject string) string {
+	rest, ok := strings.CutPrefix(subject, GithubTopicPrefix)
+	if !ok {
+		return ""
+	}
+	parts := strings.SplitN(rest, ".", 4)
+	if len(parts) != 4 || parts[2] != GithubCIKind || !strings.Contains(parts[3], ".") {
+		return ""
+	}
+	return cievidence.CopiesSubjectPrefix + parts[0] + "." + parts[1] + "." + parts[3]
+}
+
+func DecodeGitHubCICopyReference(subject string, envelope Envelope) (GitHubCIReceipt, bool) {
+	var reference GitHubCIReceipt
+	if envelope.Source != "envoy" || envelope.Topic != subject || envelope.DedupeKey != GithubCICopyDedupeKey(envelope.SourceEventID) ||
+		GitHubCICopyReferenceStreamSubject(subject) == "" || json.Unmarshal([]byte(envelope.Payload), &reference) != nil ||
+		reference.RawStream != cievidence.CopiesStream {
+		return GitHubCIReceipt{}, false
+	}
+	reference.DeliveryGUID = envelope.SourceEventID
+	owner, repo, ok := strings.Cut(reference.Repository.FullName, "/")
+	return reference, ok && strings.HasPrefix(subject, GithubRepositoryPrefix(owner, repo)+".") &&
+		reference.validate(githubCIReceiptSubject(owner, repo)) == nil
 }
 
 var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind}

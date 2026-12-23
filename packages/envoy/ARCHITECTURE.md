@@ -106,8 +106,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
-  The notification stream keeps non-CI messages for up to 72 hours, including while a session consumer is absent.
-  With interest retention enabled, the session listener's retention durable keeps every non-CI message to that age; a CI copy is stored only while a consumer covers it, and leaves once every consumer that covers it acknowledges it, or with the last deleted consumer that wanted it.
+  The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
+  With interest retention enabled, the session listener's retention durable keeps these messages to that age.
+  `ENVOY_CI_COPIES` stores full GitHub continuous integration bodies and oversize markers for up to 12 hours. `ENVOY_CI_RECEIPTS` stores a body-free receipt for Dispatch for up to 72 hours.
+  Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream. The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.

@@ -21,6 +21,7 @@ import (
 // (CreateCIDurable), and binds one the hub holds as it is, naming at WARN each setting that differs
 // from this build's declaration (CIDurableDifferences).
 const DispatchCIDurable = "dispatch-ci"
+const DispatchCINotificationsDurable = "dispatch-ci-notifications"
 
 // DispatchCIDurableConfig is Dispatch's CI durable as this build declares it: a pull consumer over
 // contracts.DispatchCIFilterSubjects, with explicit acknowledgements, replayed at once, with no
