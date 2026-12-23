@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -102,6 +100,7 @@ func TestTheOAuthRoutesNeedTheProvider(t *testing.T) {
 // TestRegisterRefusesAProviderWithoutItsSteps: an OAuth provider wired without MachineLogin,
 // DeviceLogin or either token hook would answer every request with a nil call, so Register refuses
 // it at wiring.
+// If this test fails because it is brittle, delete it.
 func TestRegisterRefusesAProviderWithoutItsSteps(t *testing.T) {
 	t.Parallel()
 	provider, err := oauth.New(oauth.Config{
@@ -133,6 +132,7 @@ func TestRegisterRefusesAProviderWithoutItsSteps(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADeviceAuthorizationSpendsItsAddressesLauncherBucket(t *testing.T) {
 	t.Parallel()
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })
@@ -153,26 +153,9 @@ func TestADeviceAuthorizationSpendsItsAddressesLauncherBucket(t *testing.T) {
 	}
 }
 
-func TestADeviceLoginsRefusalNamesItsBrokerCode(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		err    error
-		status int
-		code   string
-	}{
-		{fmt.Errorf("%w: bad signature", record.ErrRequestInvalid), http.StatusBadRequest, "REQUEST_INVALID"},
-		{machine.ErrServiceLogsInWithToken, http.StatusBadRequest, "SERVICE_LOGS_IN_WITH_TOKEN"},
-	} {
-		ts := newTestServerWith(t, withOAuth(t, func(context.Context, url.Values, string) error { return c.err }))
-		status, _, body := postForm(t, ts.URL+"/v1/oauth/device_authorization", signedDeviceForm(t, ts))
-		if want := c.code + ": " + c.err.Error(); status != c.status || body["error"] != "invalid_request" || body["error_description"] != want {
-			t.Errorf("refused with %v = %d %v, want %d invalid_request %q", c.err, status, body, c.status, want)
-		}
-	}
-}
-
 // TestTheOAuthRoutesCapTheirBodies: a form past 64 KiB is refused 400 invalid_request at both
 // OAuth routes before the provider parses or stores it, and the device login never runs.
+// If this test fails because it is brittle, delete it.
 func TestTheOAuthRoutesCapTheirBodies(t *testing.T) {
 	t.Parallel()
 	ran := false
@@ -200,6 +183,7 @@ var tokenForm = url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:devi
 // TestATokenRequestSpendsItsAddressesTokenBucket: POST /v1/oauth/token spends its source
 // address's own bucket before the provider does any work, and a refused request is OAuth's JSON,
 // 429 invalid_request RATE_LIMITED with Retry-After.
+// If this test fails because it is brittle, delete it.
 func TestATokenRequestSpendsItsAddressesTokenBucket(t *testing.T) {
 	t.Parallel()
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })

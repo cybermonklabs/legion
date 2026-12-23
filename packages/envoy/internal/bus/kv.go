@@ -504,8 +504,8 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 //
 // Get makes no read the stream's leader answers outside an edge listener, whose every read is one
 // (WithStreamMessageReads). Reads the stream's leader answers stand beside it, each for a caller
-// that decides a delete, a release or a write on what it reads (kv_leader_read.go names each read
-// and its callers). Each is js.GetLastMsg(stream, subject), or a get by sequence, without
+// that decides a delete, a release or a write on what it reads. Each is js.GetLastMsg(stream,
+// subject), or a get by sequence, without
 // nats.DirectGet: a STREAM.MSG.GET, which the leader answers and the listener's grant holds for
 // every bucket it opens ($JS.API.STREAM.MSG.GET.KV_<bucket>, infra/core's bucketPermissions). What
 // that read answers is a raw stream message rather than a KV entry, so a read of a key's newest

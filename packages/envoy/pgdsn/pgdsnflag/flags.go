@@ -31,7 +31,6 @@ func CheckFlag(name, dsn string) error {
 func FlagRefusal(command string, err error) string {
 	text := err.Error()
 	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {
-		// The flag package writes the name after the quoted value, which can also contain " for -".
 		at := strings.LastIndex(text, " for flag -")
 		skip := len(" for flag -")
 		if at < 0 {
