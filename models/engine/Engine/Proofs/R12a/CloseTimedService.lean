@@ -136,7 +136,7 @@ private theorem closeNoBaseNeed {merge : OpaqueMerge.State} {bad : Bool} {clock 
       cases ‹DispatchDuty›
       · obtain ⟨_, _, absent, _⟩ := ready
         cases bad <;> cases absent
-      · obtain ⟨_, _, _, _, _, _, _, _, absent, _⟩ := ready
+      · obtain ⟨_, _, _, _, _, _, absent, _⟩ := ready
         cases bad <;> cases absent
     all_goals cases bad <;> contradiction
   case terminal =>

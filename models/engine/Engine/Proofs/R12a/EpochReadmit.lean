@@ -82,7 +82,7 @@ private theorem releaseStep (merge : OpaqueMerge.State) (bad : Bool) :
   have changed : resumedRow.key 0 ≠ oldReservation.key := by decide
   have edge : Admission.Step (fleet (resumedAfterStop merge)).admission .daemon (.release 3) _ :=
     .release _ oldReservation (List.mem_cons_self ..) (.inr ⟨resumedRow, resumedFound merge, .inl changed⟩)
-  exact liftAdmission bad edge trivial trivial rfl rfl ⟨trivial, trivial⟩ (by
+  exact liftAdmission bad edge trivial trivial rfl rfl (by cases bad <;> exact ⟨trivial, trivial⟩) (by
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible

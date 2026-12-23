@@ -38,6 +38,7 @@ private theorem nativePermit (bad : Bool) {s : RuleRunner.State} {t : TimedFleet
     case base action =>
       cases action <;> try exact permit.2
       case admission action => cases action <;> exact permit.2
+      case work action => cases action <;> exact permit.2
       case engine action =>
         cases action <;> try exact permit.2
         case engine action => cases action <;> exact permit.2
