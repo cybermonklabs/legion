@@ -106,6 +106,25 @@ theorem capturedModeFence (r : Runner Original) (input : InputTrace) (n issue : 
   · simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using read.2.1
   · simpa [project, ProjectedModeLedger, still, NativeDrain.State.ledger, NativeDrain.address] using written
 
+private theorem capturedFromQueue (r : Runner Original) (input : InputTrace) (n issue : Nat)
+    (e : TimedFleet.Event) (effect : OpaqueModeDrain.Effect)
+    (configured : (r.state n).native.limits.isSome = true)
+    (label : (r.event n).capturedFleet = some e)
+    (commit : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1)))
+      e issue (NativeDrain.address effect) = true)
+    (queued : ((r.state n).native.drain.rows issue).effects (NativeDrain.address effect) = some effect) :
+    (project r input).effectAt n issue effect := by
+  have valid := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
+  have ⟨permits, moved, _⟩ := valid.captureEdge configured label
+  have fresh := ((permits.2.2 issue (NativeDrain.address effect) commit).1 effect queued).2.2.1
+  have receipt : ((r.state (n+1)).native.drain.rows issue).receipts
+      (NativeDrain.address effect) = some effect.epoch := by
+    rw [moved]
+    simp [NativeDrain.State.afterFleet, commit, queued]
+  change (if (r.state n).native.limits.isSome then CapturedModeCommit r n issue effect else _)
+  rw [if_pos configured]
+  exact ⟨⟨e, label, commit⟩, queued, fresh, receipt⟩
+
 theorem nativeFinishFence (r : Runner Original) (input : InputTrace) (n issue epoch : Nat)
     (mode : OpaqueModeDrain.Mode) (configured : (r.state n).native.limits.isSome = true)
     (taken : r.event n = .drain (.finishSwitch issue epoch mode)) :
@@ -208,7 +227,7 @@ private def DrainDispositionData (s : NativeDrain.State) (f g : TimedFleet.State
         (∀ deadline, dl = some deadline → owed.deadline = deadline)
 
 private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
-    (edge : NativeDrain.Step s f p event t) (issue : IssueId) (addr : NativeDrain.Addr)
+    (edge : NativeDrain.Step s f p event t g) (issue : IssueId) (addr : NativeDrain.Addr)
     (d : OpaqueModeDrain.Disposition)
     (present : (t.rows issue).dispositions addr = some d)
     (different : (s.rows issue).dispositions addr ≠ some d) :

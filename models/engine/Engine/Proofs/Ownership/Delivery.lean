@@ -87,7 +87,8 @@ private theorem answerDelivery (s : Admission.State) (res : Admission.Reservatio
   · exact deliveryRefl _
   · split <;> try exact deliveryRefl _
     split <;> try exact deliveryRefl _
-    exact replaceDelivery (‹s.world.dispatch.issues res.key.issue = some _›) rfl
+    rename_i _ prev prevAt _ _ _ _ _
+    exact replaceDelivery (x := prev) prevAt rfl
 
 private theorem admissionDelivery {s t : Admission.State} {p e} (move : Admission.Step s p e t)
     (ordinary : Fleet.allowAdmission e) : DeliveryFrame s.world.dispatch.issues t.world.dispatch.issues := by
@@ -218,7 +219,7 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
     all_goals first
-      | cases addressed
+      | (cases addressed <;> done)
       | exact unchangedProtected (replaceDelivery (by assumption) rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
@@ -239,14 +240,14 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
     case delivery => cases ‹False›
     case check => exact unchangedProtected (replaceDelivery (by assumption) rfl)
-    case finalized => exact finalizationCredit (by assumption) rfl
+    case finalized => expose_names; exact finalizationCredit recorded rfl
   case finalization => exact finalizationCredit (by assumption) rfl
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact unchangedProtected (timedDelivery (Audit.originalStep publish) (by intro i mismatch; cases mismatch))
     · exact unchangedProtected (deliveryRefl _)
-  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 theorem finalizedDelivery (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (fits : FitsInputs r input) : FinalizedDelivery r (project r input) := by

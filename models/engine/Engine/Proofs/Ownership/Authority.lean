@@ -139,7 +139,7 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
   case openChoice =>
     cases fact <;> first | rfl | exact (other rfl).elim | next f =>
       cases f <;> first | rfl | exact (other rfl).elim
-  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case retireOlder =>
     cases fact <;> first | rfl | exact (other rfl).elim | next f =>
       cases f <;> first | rfl | exact (other rfl).elim

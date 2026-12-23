@@ -39,7 +39,7 @@ private theorem nativeFinalizationFrame {s t : RuleRunner.State} {p e}
   case releaseEndInput =>
     unfold RuleRunner.NativeState.recordReleaseEnd
     split <;> exact Or.inl rfl
-  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 private theorem finalizationFrame (r : Runner Original) (n : Nat) :
     (r.state (n+1)).native.finalization = (r.state n).native.finalization ∨
