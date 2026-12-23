@@ -7,7 +7,9 @@ open Engine.V6 TimedFleet
 abbrev world := NativeDuties.world
 
 def idleScope (f : TimedFleet.State) (key : EscalationKey) : Prop :=
-  f.current key ∧ f.fleet.hasAdmittedSlot key ∧ ¬ (world f).openPersonWait key ∧
+  f.current key ∧ f.fleet.hasAdmittedSlot key ∧
+    (∀ id ask, (world f).daemon.personWaits key.issue = some id →
+      (world f).dispatch.personAsks id = some ask → ask.key ≠ key) ∧
     (∀ id req, f.fleet.finalRequests id = some req → req.key = key → f.fleet.finalReplies id ≠ none) ∧
     ∀ duty, ¬ NativeDuties.Open f key duty
 
@@ -36,9 +38,8 @@ def State.openChoice (s : State) (key : EscalationKey) (owed : Nat) : State :=
 
 def openOwed (f : TimedFleet.State) (key : EscalationKey) (owed since limit : Nat) : TimedFleet.State :=
   let w := world f
-  { f with fleet := { f.fleet with engine := { f.fleet.engine with world := { w with
-      dispatch := { w.dispatch with obligations := put w.dispatch.obligations owed
-        (some ⟨key, since, since + limit⟩) } } } } }
+  let updated := { w.dispatch with obligations := put w.dispatch.obligations owed (some ⟨key, since, since + limit⟩) }
+  { f with fleet := { f.fleet with engine := { f.fleet.engine with world := { w with dispatch := updated } } } }
 
 def observesFleet : TimedFleet.Event → Bool
   | .connected _ | .refusalDecided _ => true
@@ -60,6 +61,6 @@ theorem State.captureKeepsUnique {s : State} {before after : TimedFleet.State} (
 /-- An opened choice uses the canonical Dispatch work-obligation row. -/
 theorem openOwedRecordsChoice (f : TimedFleet.State) (key : EscalationKey) (owed since limit : Nat) :
     (world (openOwed f key owed since limit)).dispatch.obligations owed = some ⟨key, since, since + limit⟩ := by
-  simp [openOwed, world, NativeDuties.world, put]
+  simp [openOwed, NativeDuties.world, put]
 
 end Engine.V7.NativeChoice

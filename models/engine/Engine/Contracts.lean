@@ -628,11 +628,16 @@ def WakeProgress {rules : Rules} (r : Runner rules) : Prop :=
     (world (r.state n)).dispatch.personAnswers ask = some () →
     ∃ m ≥ n, IssueReplaced r m key ∨
       (Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
+        (world (r.state m)).daemon.personWaits key.issue = some ask ∧
         (world (r.state (m + 1))).daemon.personWaits key.issue = none ∧
         (fleet (r.state (m + 1))).hasAdmittedSlot key ∧
         (ArchitectOwed (r.state (m + 1)) key ∨
-          ∃ attempt id, (world (r.state (m + 1))).currentArchitect key attempt ∧
-            DutyOpen (r.state (m + 1)) key id))
+          (∃ attempt id, (world (r.state (m + 1))).currentArchitect key attempt ∧
+            DutyOpen (r.state (m + 1)) key id) ∨
+          ∃ attempt owed since, (world (r.state (m + 1))).currentArchitect key attempt ∧
+            (r.state m).native.duties.sources owed = some (.answer ask, key) ∧
+            (world (r.state m)).dispatch.decided owed ≠ none ∧
+            (r.state (m + 1)).native.choice.candidate key since))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
