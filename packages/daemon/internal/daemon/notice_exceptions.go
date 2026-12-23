@@ -570,10 +570,20 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
 				return err
 			}
-			attributes := append([]any{"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
-				"stopping", held.Stopping}, readStateAttributes(reported.readState)...)
+			// Each line here takes its attributes as arguments, never a spread []any: the
+			// architecture check's walk (scripts/e2e/lib/role-proof, elemNode) reads a spread []any
+			// as every value of that element type the program holds, a socket among them, which a
+			// synctest test that reaches the line would then hold.
+			readState := reported.readState
 			onceCommitted(ctx, func() {
-				r.log.Info("outbox notice not re-held: its architect stopped with its finished tree", attributes...)
+				const line = "outbox notice not re-held: its architect stopped with its finished tree"
+				if readState == nil {
+					r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
+						"stopping", held.Stopping)
+					return
+				}
+				r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State,
+					"stopping", held.Stopping, "read_state", *readState)
 			})
 			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
 		}
@@ -615,9 +625,14 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if err != nil || !fresh {
 			return false, err
 		}
-		attributes := append([]any{"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason}, readStateAttributes(reported.readState)...)
+		readState := reported.readState
 		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox notice re-held: the listener could not forward it to its architect's session", attributes...)
+			const line = "outbox notice re-held: the listener could not forward it to its architect's session"
+			if readState == nil {
+				r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason)
+				return
+			}
+			r.log.Info(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "read_state", *readState)
 		})
 		return true, nil
 	}
@@ -669,10 +684,16 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		attributes := append([]any{"issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
-			"reason", reason}, readStateAttributes(reported.readState)...)
+		readState := reported.readState
 		onceCommitted(ctx, func() {
-			r.log.Info("outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over", attributes...)
+			const line = "outbox catch-up not re-held: a newer catch-up supersedes it; what it named is handed over"
+			if readState == nil {
+				r.log.Info(line, "issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
+					"reason", reason)
+				return
+			}
+			r.log.Info(line, "issue", issue, "key", key, "generation", notice.CatchUp.Generation, "launch", notice.CatchUp.Launch,
+				"reason", reason, "read_state", *readState)
 		})
 	}
 	return nil
@@ -693,9 +714,15 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, reason, line, outcome string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice
-	attributes := append([]any{"issue", issue, "kind", notice.Kind, "topic", notify.RoleTopicPrefix + string(reported.architect), "key", key,
-		"reason", reason, "resends", notice.Resends}, readStateAttributes(reported.readState)...)
-	onceCommitted(ctx, func() { r.log.Warn(line, attributes...) })
+	topic, readState := notify.RoleTopicPrefix+string(reported.architect), reported.readState
+	onceCommitted(ctx, func() {
+		if readState == nil {
+			r.log.Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+			return
+		}
+		r.log.Warn(line, "issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends,
+			"read_state", *readState)
+	})
 	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 		return r.spentKept(ctx, issue, reported.claims, key)
 	}
@@ -833,15 +860,6 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect, readState: exception.ReadState}, true, nil
 }
 
-// readStateAttributes are the log attributes of a report's read state: none where its writer
-// wrote none, and the value whole where it wrote one, the empty string among them.
-func readStateAttributes(readState *string) []any {
-	if readState == nil {
-		return nil
-	}
-	return []any{"read_state", *readState}
-}
-
 // onceCommitted runs fn once the transaction ctx carries commits (pg.OnCommit), and at once on a
 // context no transaction scopes. A stored notice is settled inside its fact transaction
 // (settleStoredNotice), so a line of its outcome is written by the commit that applies it, and once
@@ -857,14 +875,18 @@ func onceCommitted(ctx context.Context, fn func()) {
 
 // unfamiliarReason logs a report or a stored notice whose reason this daemon does not know, a
 // later writer's, once (onceCommitted): the reason, the original message's dedupe key, the read
-// state where the writer gave one, then attributes, which name the report. Nothing else is done
+// state where the writer gave one, then idKey and id, which name the report. Nothing else is done
 // with it: no copy is queued and nothing ends, and its caller returns no error, so a stored notice
 // is acknowledged and the next one on the durable proceeds.
-func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.RoleLaneException, attributes ...any) {
-	attributes = append(append([]any{"reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic},
-		readStateAttributes(exception.ReadState)...), attributes...)
+func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.RoleLaneException, idKey, id string) {
 	onceCommitted(ctx, func() {
-		r.log.Warn("outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends", attributes...)
+		const line = "outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends"
+		if exception.ReadState == nil {
+			r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, idKey, id)
+			return
+		}
+		r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic,
+			"read_state", *exception.ReadState, idKey, id)
 	})
 }
 
@@ -946,13 +968,20 @@ func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice)
 	if !slices.ContainsFunc(daemonKeyPrefixes, func(prefix string) bool { return strings.HasPrefix(exception.DedupeKey, prefix) }) {
 		return
 	}
-	attributes := []any{"key", exception.DedupeKey, "reason", exception.Reason, "lane", exception.OriginalTopic}
-	if kind, issue, found := parseNoticeSummary(exception.PayloadSummary); found {
-		attributes = append(attributes, "issue", issue, "kind", kind)
-	}
-	attributes = append(append(attributes, readStateAttributes(exception.ReadState)...), "notice", stored.ID)
+	kind, issue, named := parseNoticeSummary(exception.PayloadSummary)
 	onceCommitted(ctx, func() {
-		r.log.Warn("stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends", attributes...)
+		const line = "stored notice of this daemon's own send that it does not settle: nothing is queued again and nothing ends"
+		key, reason, lane, readState := exception.DedupeKey, exception.Reason, exception.OriginalTopic, exception.ReadState
+		switch {
+		case named && readState != nil:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "issue", issue, "kind", kind, "read_state", *readState, "notice", stored.ID)
+		case named:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "issue", issue, "kind", kind, "notice", stored.ID)
+		case readState != nil:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "read_state", *readState, "notice", stored.ID)
+		default:
+			r.log.Warn(line, "key", key, "reason", reason, "lane", lane, "notice", stored.ID)
+		}
 	})
 }
 
