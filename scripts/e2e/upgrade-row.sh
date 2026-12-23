@@ -1218,7 +1218,7 @@ r2_setup() {
   start_process case_proxy bun "$root/scripts/e2e/upgrade-row-r2.ts" dispatch-proxy --upstream "$dispatch_url" \
     --log "$cev/dispatch-proxy.jsonl" --port-file "$cdir/proxy.url" --control-file "$cdir/proxy-control.url"
   until_true 30 "the case's Dispatch proxy" test -s "$cdir/proxy-control.url"
-  case_dispatch=$(cat "$cdir/proxy.url") proxy_control=$(cat "$cdir/proxy-control.url") receipt_rule=''
+  case_dispatch=$(cat "$cdir/proxy.url") proxy_control=$(cat "$cdir/proxy-control.url") receipt_rule='' bridge_claude=$claude_bin
   jq -n --arg envoy "$envoy_url" --arg nats "$nats_url" --arg dispatch "$case_dispatch" \
     '{envoy: {url: $envoy, natsUrls: [$nats]}, dispatch: {enabled: true, serverUrl: $dispatch}}' >"$cdir/config/envoy.json"
   # shellcheck disable=SC2016 # the wrapper expands these, not this shell
@@ -1395,7 +1395,7 @@ bridge_run() {
   start_process case_bridge sh -c 'in=$1 out=$2 dir=$3; shift 3; cd "$dir" && exec "$@" <"$in" >>"$out" 2>&1' _ \
     "$cdir/shim" "$cev/bridge.log" "$cdir/cwd" \
     env -i "${case_env[@]}" LEGION_ROLE=implementer LEGION_ISSUE=UPG-R2 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
-    "$legion" claude-bridge -- "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
+    "$legion" claude-bridge -- "$bridge_claude" -p --input-format stream-json --output-format stream-json --verbose \
     --replay-user-messages --thinking-display summarized --strict-mcp-config --mcp-config "$cdir/mcp.json" \
     --plugin-dir "$work/plugins/head" "$@"
   r2_live
@@ -1572,6 +1572,10 @@ past_gone_deadline() {
 }
 
 # ---- cases TW and TC: a terminal session whose mod polls no more ------------------------------------
+stopped_state() {
+  case $(proc_stat_field "$1" 3 state) in T | t) return 0 ;; esac
+  return 1
+}
 # stop_mod stops the terminal's Claude Code by its exact pid (freeze_if … STOP), so its mod polls no
 # more while the claude-envoy server below it runs on, samples both, and waits past the mod's held
 # poll (MOD_POLL_HOLD_MS, 5 s): the held poll has answered empty, and a request then waits in the
@@ -1588,6 +1592,10 @@ stop_mod() {
   server_pid=${server% *}
   freeze_if "$claude_pid" "${started_at[$claude_pid]}" STOP || fail "the terminal's Claude Code $claude_pid is not the process its pane started"
   stopped_at=$(now_ms)
+  # gVisor takes a SIGSTOP and runs the process on (state S or R in /proc), so its mod would poll on
+  # and take the Send: these cases need a host that holds a stopped process.
+  soft_wait 2 "Claude Code $claude_pid to read stopped (state T)" stopped_state "$claude_pid" ||
+    fail "Claude Code $claude_pid reads state $(proc_stat_field "$claude_pid" 3 state) after SIGSTOP: this host runs a stopped process on, as gVisor does, so its mod would poll on; run this case on a native class"
   fact stoppedAt "$stopped_at"
   fact processes "$(jq -cn --argjson claude "$claude_pid" --arg claudeStart "${started_at[$claude_pid]}" \
     --argjson server "$server_pid" --arg serverStart "${server#* }" \
@@ -1700,6 +1708,7 @@ run_case_TG() {
 run_case_VG() {
   local shim
   r2_setup VG
+  tee_claude_stream
   mkfifo "$cdir/shim"
   exec {shim}<>"$cdir/shim"
   bridge_start --session-id "$session"
@@ -1708,6 +1717,15 @@ run_case_VG() {
 }
 
 # ---- cases VN and VB: a Send the released bridge holds behind F's held turn ---------------------------
+# tee_claude_stream has the case's bridge run Claude Code through a wrapper that execs it, keeping
+# its pid, with its stdout copied into claude-stream.jsonl: the stream-json lines the bridge reads,
+# whose replayed user rows, command rows and results show which of them ended a Send's step.
+tee_claude_stream() {
+  # shellcheck disable=SC2016 # the wrapper expands these, not this shell
+  printf '#!/usr/bin/env bash\nexec %q "$@" > >(tee -a %q)\n' "$claude_bin" "$cev/claude-stream.jsonl" >"$cdir/claude-tee"
+  chmod 0755 "$cdir/claude-tee"
+  bridge_claude=$cdir/claude-tee
+}
 # behind_held_turn LABEL: F's turn is held at the stand-in; LABEL's Send goes during it, which the
 # released bridge holds for its next step, a step of F's turn, and the driver records that hold and
 # the Send's id in HELD_ID.
@@ -1737,6 +1755,7 @@ release_held_turn() {
 run_case_VN() {
   local shim
   r2_setup VN
+  tee_claude_stream
   mkfifo "$cdir/shim"
   exec {shim}<>"$cdir/shim"
   bridge_start --session-id "$session"
@@ -1757,6 +1776,7 @@ run_case_VN() {
 run_case_VB() {
   local shim
   r2_setup VB
+  tee_claude_stream
   mkfifo "$cdir/shim"
   exec {shim}<>"$cdir/shim"
   bridge_start --session-id "$session"
