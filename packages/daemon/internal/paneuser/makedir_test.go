@@ -7,27 +7,13 @@ import (
 	"testing"
 )
 
-// Each maker of a directory a pane uses does to a directory that already stands what its name
-// says. MakeDirIfMissing leaves one as it is, under a pane user and without: the layout above a
-// clone, which the workspace helper makes its own directories under as the pane user, so a
-// directory that user made is never taken over, and a chown of it, which the kernel refuses, never
-// fails the provision. MakeDir gives one the mode and the group of a directory just made, under a
-// pane user and without. MakeDirForPaneUser gives one the pane user's mode and group where there
-// is a pane user, and leaves it as it is where there is none.
-//
-// The pane user is stood in by an account whose uid is not this process's and whose group is
-// this process's own, since a process may give a path only to a group it is in and this pod has
-// one user; a directory that user's helper made is stood in by one at the 0700 the helper makes
-// its own at, which none of these makers gives a directory.
 func TestEachMakerDoesWhatItsNameSaysToADirectoryThatStands(t *testing.T) {
 	t.Parallel()
 	paneUser := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	var none Modes
 	for _, tc := range []struct {
-		name string
-		make func(path string) error
-		// stood is the mode of the directory that stands at the path before the maker runs, and
-		// 0 where nothing stands there.
+		name        string
+		make        func(path string) error
 		stood, want fs.FileMode
 	}{
 		{

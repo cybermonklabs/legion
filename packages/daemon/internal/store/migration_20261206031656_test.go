@@ -10,28 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nextChangeFollowsRepoVersion is the version of the migration that adds the repository of the
-// merge an issue's newest next change follows (issues.next_change_follows_repo), so a test can
-// migrate through everything before it whatever lands beside it.
 const nextChangeFollowsRepoVersion = 20261206031656
 
-// nextChangeFollowsRepoRelease names the migration whose way back the header of
-// nextChangeFollowsRepoVersion carries, and its release, as a failure to read that block names it.
 const nextChangeFollowsRepoRelease = "the repository of the merge a next change follows, of the pull requests by repository and number"
 
-// The way back that the header of 20261206031656 carries gives the release before the issues table
-// it reads: the database it runs over is migrated through every migration, and LEGION-208, whose
-// record spells its repository Acme/Widgets as GitHub does, follows acme/gadgets#7. After the way
-// back the repository of the merge each next change follows (issues.next_change_follows_repo) is
-// gone, the number beside it kept, since the release before reads the number; and the version row
-// is gone, so the roll-forward's Migrate runs the migration again and fills the column from the
-// issue's own repository, Acme/Widgets, and not from the acme/gadgets it held before. The block
-// runs a second time with no error, as its header says.
-//
-// The faults it catches: a way back that leaves the column, under which a change the release before
-// starts follows the repository of an earlier change after the roll-forward; one that drops the
-// number with it, under which the release before reads no merge a change follows; and one that
-// keeps the version row, under which the roll-forward adds the column no more.
 func TestTheWayBackOfTheNextChangeFollowsRepoMigrationDropsTheColumn(t *testing.T) {
 	t.Parallel()
 
@@ -83,19 +65,6 @@ func TestTheWayBackOfTheNextChangeFollowsRepoMigrationDropsTheColumn(t *testing.
 	}
 }
 
-// Before this release the merge a next change followed was always the issue's own pull request,
-// and the record kept its number alone (issues.next_change_follows). 20261206031656 adds its
-// repository beside it (next_change_follows_repo) and fills it, on each row that holds a number,
-// with the issue's own repository, GitHub's spelling of it where the record holds one: LEGION-208,
-// whose change follows #41 and whose record spells its repository Acme/Widgets as GitHub does,
-// takes Acme/Widgets; LEGION-209, an older record with no GitHub spelling, takes its own
-// repository acme/gadgets; LEGION-210, which started no change, takes none. The record reads
-// LEGION-208's change as following Acme/Widgets#41.
-//
-// The fault it catches: a column added with no fill, under which a change of the release before
-// follows a merge of no repository, and the merge it follows, recorded again after the change's
-// start, reads as a pull request the change opened, which holds the change open with nothing of
-// its own to merge.
 func TestTheNextChangeFollowsRepoMigrationNamesTheRepositoryOfTheMergeEachNextChangeFollows(t *testing.T) {
 	t.Parallel()
 

@@ -417,10 +417,10 @@ func TestHeadsStoredAtAnswersAsHeadStoredAtForEachCommit(t *testing.T) {
 
 // Within one read a pull request's row is written once for each set of its facts: an answer with
 // the facts the read last wrote for it, other than the read time the walk stamps, is no write
-// and counts as written. An answer whose head, base, state, updated_at, attribution or
-// completeness differs from the read's last write writes again, and so does one that returns to
-// facts an earlier write held after another write changed them. Another read's memo writes the row
-// again.
+// and counts as written. An answer whose head, base, state, updated_at, attribution, completeness
+// or the fork it was read through differs from the read's last write writes again, and so does
+// one that returns to facts an earlier write held after another write changed them. Another read's
+// memo writes the row again. The row keeps the fork of the read's last write that named one.
 func TestAReadWritesEachHeadRowOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -452,6 +452,8 @@ func TestAReadWritesEachHeadRowOnce(t *testing.T) {
 			later := at.Add(time.Minute)
 			head.CheckedAt = &later
 		}), false},
+		{"the same facts read through a fork", scope, answer(func(head *PullRequestHead) { head.ReadVia = "acme-fork/widgets" }), true},
+		{"the same facts read through another fork", scope, answer(func(head *PullRequestHead) { head.ReadVia = "other-fork/widgets" }), true},
 		{"another head", scope, answer(func(head *PullRequestHead) { head.HeadSHA = sha("2") }), true},
 		{"another base", scope, answer(func(head *PullRequestHead) { head.BaseRef = "release" }), true},
 		{"another state", scope, answer(func(head *PullRequestHead) { head.State = "closed" }), true},
@@ -482,6 +484,13 @@ func TestAReadWritesEachHeadRowOnce(t *testing.T) {
 		if want := map[bool]int{true: 1, false: 0}[row.writes]; upserts != want || written != 1 {
 			t.Errorf("%s: %d upserts and %d rows counted written, want %d upserts and the row counted written", row.name, upserts, written, want)
 		}
+	}
+	var readVia *string
+	if err := pool.QueryRow(ctx, `select read_via from pull_request_heads where repo = 'acme/widgets' and number = 61`).Scan(&readVia); err != nil {
+		t.Fatal(err)
+	}
+	if readVia == nil || *readVia != "other-fork/widgets" {
+		t.Errorf("the row's read_via = %v, want other-fork/widgets, the last fork written", readVia)
 	}
 }
 

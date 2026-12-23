@@ -50,13 +50,13 @@ func readScopeOf(ctx context.Context) *ReadScope {
 // (CheckedAt), which each answer of a read stamps anew. A time is held as its nanoseconds and
 // whether it is set, so two rows compare by moment.
 type writtenHead struct {
-	headSHA, headRef, baseRef, state, mergeCommit, before string
-	issueKey, source, reason, title, url                  string
-	historyKeys, incompleteBy, incompleteCause            string
-	credited, complete, fromEvent, reopened               bool
-	windowPending, historyDecided, keyed, stamped         bool
-	eventAt, mergedAt, incompleteAt                       moment
-	stamp                                                 stampedProof
+	headSHA, headRef, baseRef, state, mergeCommit, before, readVia string
+	issueKey, source, reason, title, url                           string
+	historyKeys, incompleteBy, incompleteCause                     string
+	credited, complete, fromEvent, reopened                        bool
+	windowPending, historyDecided, keyed, stamped                  bool
+	eventAt, mergedAt, incompleteAt                                moment
+	stamp                                                          stampedProof
 }
 
 // moment is a time as writtenHead compares it.
@@ -77,7 +77,7 @@ func writtenHeadOf(head PullRequestHead) writtenHead {
 	facts := writtenHead{
 		headSHA: head.HeadSHA, headRef: head.HeadRef, baseRef: head.BaseRef, state: head.State,
 		source: head.AttributionSource, reason: head.AttributionReason, title: head.Title, url: head.URL,
-		mergeCommit: head.MergeCommitSHA, before: head.Before,
+		mergeCommit: head.MergeCommitSHA, before: head.Before, readVia: head.ReadVia,
 		complete: head.AttributionComplete, fromEvent: head.FromEvent, reopened: head.Reopened,
 		windowPending: head.windowAttributionPending, historyDecided: head.historyDecided,
 		eventAt: momentOf(head.EventAt), mergedAt: momentOf(head.MergedAt),

@@ -139,16 +139,15 @@ const deliveryReconcileLease = "delivery-reconcile"
 // credentials logs once and stops.
 //
 // Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
-// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), and never a
-// row with a read_via, which the parent pull requests step reads instead, under its own caller
-// kind. After the head pass the parent pull requests step runs (ReadParentPullRequests), whatever
-// the settings say: it reads each open pull request of a fork's parent that Dispatch learned from
-// the fork's commit and keeps under the parent (pull_request_heads.read_via), once its last read
-// is an hour old (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation
-// token, since no event of the parent reaches Dispatch; one whose read failed is stamped and read
-// again an hour on. It also reads, once, each merged such row that no read has stamped, which a
-// read-through leaves where its attribution was incomplete; a merged row a read has stamped, and a
-// closed one, is never read again, so a raised attribution rule judges no such merged row again.
+// It first runs the parent pull requests step (ReadParentPullRequests), whatever the settings say:
+// it reads each open pull request of a fork's parent that Dispatch learned from the fork's commit
+// and keeps under the parent (pull_request_heads.read_via), once its last read is an hour old
+// (ParentPullRequestReadEvery), at most 50 a pass, with the fork's installation token, since no
+// event of the parent reaches Dispatch; one whose read failed is stamped and read again an hour on.
+// It also reads each merged such row that no read has stamped, which a read-through leaves where
+// its attribution was incomplete, a read leaves where its history went unanswered and this step
+// leaves where its read failed, at each pass until a read stamps it; a closed one is never read
+// again.
 // Before it reads, and only while every live process serves this build
 // (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
 // every other unstamped process), it moves to the parent's key each row the release before keyed
@@ -160,10 +159,15 @@ const deliveryReconcileLease = "delivery-reconcile"
 // does not fail the pass. Its calls count under the caller kind parent_pull_requests, and it logs
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
-// deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
+// deployment never sets it (ReadParentPullRequestsEvery). Then it refreshes only unread or
+// old-attribution head rows (ListStalePullRequestHeads): of the rows with a read_via, only a merged
+// one a read has stamped whose credit is unproven, as the whole-read migration and trigger leave
+// one, with the fork's installation token and under the pass's own caller kind; a raised
+// attribution rule judges no complete merged parent row a read has stamped again. The step runs
+// first so that no pass reads a row twice: a merged parent row the refresh leaves unread waits for
+// the next pass's step. Then it calls the optional stale-PR closer (PullRequestCloses.ClosePass)
+// under the same lease. None of the three steps needs delivery settings or the deploy repository
+// permission check. The remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -188,8 +192,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(WithReadID(ctx, uuid.NewString()), githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
-	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
+	headErr := r.reconcilePullRequestHeads(ctx, now)
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}

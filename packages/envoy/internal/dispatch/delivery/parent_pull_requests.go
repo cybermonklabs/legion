@@ -49,10 +49,12 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
-// returned wrapped; any other row's failure stamps the row read at now (MarkPullRequestHeadChecked),
-// so it falls due again a period on, as every parent row does, rather than at every pass ahead of
-// every row read longest ago, and is logged at WARN, noted on the attempt (githubreads.NoteFailuref)
-// and counted. It writes one INFO line where it moved or read anything.
+// returned wrapped. Any other row's failure stamps an open row read at now
+// (MarkPullRequestHeadChecked), so it falls due again a period on, as every open parent row does,
+// rather than at every pass ahead of every row read longest ago, and leaves a merged row unread, so
+// the next pass reads it again, as the head refresh leaves a row whose read failed; it is logged at
+// WARN, noted on the attempt (githubreads.NoteFailuref) and counted. It writes one INFO line where
+// it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)
@@ -73,8 +75,10 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := MarkPullRequestHeadChecked(ctx, r.logger(), r.pool, row.Repo, row.Number, now, err); stampErr != nil {
-				err = errors.Join(err, stampErr)
+			if row.State == "open" {
+				if stampErr := MarkPullRequestHeadChecked(ctx, r.logger(), r.pool, row.Repo, row.Number, now, err); stampErr != nil {
+					err = errors.Join(err, stampErr)
+				}
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
 			githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d: %w", row.Repo, row.Number, err)

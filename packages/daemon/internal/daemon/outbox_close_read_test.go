@@ -78,15 +78,6 @@ func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int)
 	return blocks, nil
 }
 
-// The read of an issue's checks for its close reads Dispatch's results, the results at the recorded
-// merge's final head where a before_merge check has no subject at that head, the issue's children,
-// and the Verification document's approved and current check blocks. It also collects directed
-// ancestry for a different selected after_merge basis. It carries one CloseChecksRead fact of the
-// issue: the generation from the last issue snapshot before its first Dispatch call, the moment
-// that call began, and the answer in the close's stored layout (record.CheckReadAnswer). A check
-// with a subject at the merge head is read once. A Dispatch or comparison error fails the row, so
-// the outbox retries it, and the fact says why the read failed. An upstream error page is cut to
-// its start.
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
@@ -426,8 +417,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 }
 
-// The real change transition keeps an older waiting row unchanged. A read started after creation
-// can end the withdrawn no-PR change; a read already in flight keeps its old identity and cannot.
 func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -544,11 +533,6 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 	}
 }
 
-// A backoff row queued before a production change reads the change's current generation when
-// its recovery event expedites that same row. A fresh bound assessment and all production-look
-// checks passing then end the change without a pull request. A read already in flight when the
-// change starts keeps its older snapshot's generation and cannot end that change, even when the
-// assessment passes before Dispatch returns the same passes.
 func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -649,11 +649,6 @@ type DepsInput struct {
 	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate *githubrate.Counter
-	// GitHubRequestTimeout bounds each call of the GitHub client (githubapp.WithRequestTimeout);
-	// zero keeps githubapp.RequestTimeout. A test sets it (testServerOptions' githubRequestTimeout),
-	// so a call its stand-in holds times out as a call GitHub never answers does, without waiting
-	// the production bound.
-	GitHubRequestTimeout time.Duration
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
 	BrokerTokens *ciphertoken.Verifier
@@ -798,9 +793,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
-	}
-	if input.GitHubRequestTimeout > 0 {
-		githubOptions = append(githubOptions, githubapp.WithRequestTimeout(input.GitHubRequestTimeout))
 	}
 	var github, resultsGitHub *githubapp.Client
 	var err error
@@ -2814,6 +2806,10 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
+			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
+		}
 		if introspection {
 			return
 		}
@@ -2856,6 +2852,15 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		next(w, r)
 	}
 }
+
+// The broker verifies the service name before this gate. A session name or an
+// HTTP header cannot give a caller the Legion publisher's permission.
+func legionPublisherRequest(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.err == nil && caller.actor.Service != nil && *caller.actor.Service == "legion-full-suite-publisher"
+}
+
+const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
 
 // signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
 func signInApproveRequest(r *http.Request) bool {

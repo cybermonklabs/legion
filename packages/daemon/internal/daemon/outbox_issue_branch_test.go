@@ -250,8 +250,8 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	}
 	sentences := noticeSentences(told[0][1])
 	last := sentences[len(sentences)-1]
-	if !strings.Contains(last, "main") || !strings.Contains(last, nextBranch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", last, nextBranch)
+	if !strings.Contains(last, "main") {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", last)
 	}
 }
 

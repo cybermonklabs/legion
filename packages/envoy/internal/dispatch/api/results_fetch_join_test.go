@@ -904,6 +904,55 @@ func TestAReadPastItsGitHubDeadlineTakesALandedFlightsAnswer(t *testing.T) {
 	}
 }
 
+func TestAJoinedReadNamesItsLeadersErrorCutToTheCauseLimit(t *testing.T) {
+	t.Parallel()
+	failed := errors.New(strings.Repeat("a", 1025))
+	want := strings.Repeat("a", 998) + " … (cut from 1025 bytes)"
+	for _, row := range []struct {
+		name    string
+		flight  commitPullFlight
+		earlier func(t *testing.T, read commitPullRead) delivery.EarlierRead
+	}{
+		{name: "the leader's ask failed", flight: commitPullFlight{err: failed},
+			earlier: func(t *testing.T, read commitPullRead) delivery.EarlierRead {
+				var earlier *delivery.EarlierReadError
+				if !errors.As(read.err, &earlier) {
+					t.Fatalf("the joined read's error %v names no earlier read", read.err)
+				}
+				return earlier.Read
+			}},
+		{name: "the leader's history read of a pull request failed", flight: commitPullFlight{
+			pulls:     delivery.CommitPulls{Heads: []delivery.PullRequestHead{{Repo: parityRepo, Number: 62, HeadSHA: unheadedCommit, State: "open"}}},
+			histories: map[int]error{62: failed},
+		}, earlier: func(t *testing.T, read commitPullRead) delivery.EarlierRead {
+			earlier, named := read.earlier[62]
+			if !named {
+				t.Fatalf("the joined read names no earlier read of #62's history: %v", read.earlier)
+			}
+			return earlier
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			flight := row.flight
+			flight.landed, flight.whole, flight.by = make(chan struct{}), true, raceA
+			close(flight.landed)
+			var read commitPullRead
+			if (&comparisonReader{}).joinFlight(t.Context(), &read, &flight) {
+				t.Fatal("the join read the landed whole flight as cut")
+			}
+			earlier := row.earlier(t, read)
+			if earlier.By != raceA {
+				t.Errorf("the joined read names %q as the earlier read, want the leader %s", earlier.By, raceA)
+			}
+			if earlier.Cause != want {
+				t.Errorf("the joined read names the leader's error as %d bytes ending %q, want %d bytes ending %q",
+					len(earlier.Cause), earlier.Cause[max(0, len(earlier.Cause)-40):], len(want), want[len(want)-40:])
+			}
+		})
+	}
+}
+
 // TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight: the failed mark of a claim names the read
 // whose answer failed it, with that read's error: the leader of the fetch the read joined, with the
 // errors the leader met, where every cause came from that fetch; and the read itself, at its claim,

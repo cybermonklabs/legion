@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The plugin's session-title and Esc-delivery tests receive tmux in the isolated test environment.
+time: 2026-12-23T20:13:00Z
+custom:
+    Issue: pr11645

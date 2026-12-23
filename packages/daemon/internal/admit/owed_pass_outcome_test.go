@@ -150,14 +150,6 @@ func (r *outcomeRig) wantCounts(t *testing.T, when string, owed, paid uint64) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A listed pass whose commit landed while the store could not say so hands the fact turn on with
-// its report still waiting for the store, and an owed pass the timer applies from the pass before
-// it takes the turn next. That owed pass runs no pass: the tick held the fact lock until its commit,
-// so the owed pass's start under the lock is the latest the tick can have ended, which its commit
-// reports to the timer with nothing paid and no line, where it would otherwise run its pass at
-// once, inside the tick's rest. Ordinary facts go on owing meanwhile; the next owed pass, measured
-// from that bound, runs and pays them; and the tick's own report, once the store answers, pays the
-// count it read, lowers nothing paid and replaces no newer pass.
 func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
@@ -238,11 +230,6 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// An owed pass whose commit's outcome the store could not say is the pass the next owed pass rests
-// from, whatever its event id: a newer owe makes the next owed pass a fact of its own, which ApplyFact
-// does not answer as a duplicate, and that fact takes the fact lock as the first owed pass's bound
-// and runs no pass. The first owed pass's report, once the store answers, replaces the bound with its
-// own end and pays the count it read, and the owed pass measured from it pays the newer owe.
 func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
@@ -284,10 +271,6 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 }
 
 // If this test fails because it is brittle, delete it.
-// A cut tick pays and reports nothing. The proxy closes the connection without sending COMMIT,
-// but the one-second status read can end before PostgreSQL finishes rolling back.
-// If the read confirms the abort, the owed pass runs at once. If the outcome is unknown, the
-// next owed pass bounds the tick's end and leaves the debt for the pass measured from that bound.
 func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
@@ -432,14 +415,6 @@ func (g *commitGate) rows(t *testing.T) int {
 }
 
 // If this test fails because it is brittle, delete it.
-// A listed pass whose transaction is still committing on the server when its connection is lost
-// leaves the store unable to say its outcome, so ApplyFact returns while the transaction still
-// holds the fact lock, and the moment it returned is no bound on its commit. The owed pass applied
-// next waits on that lock and takes it only once the transaction ends, so its start under the lock
-// is the latest the tick can have ended: it runs no pass and its commit reports that bound, not the
-// moment the tick returned. A tick that then commits reports itself once the store says so, and
-// pays; a tick that then aborts reports nothing, and the owed pass measured from the bound runs and
-// pays, so the bound leaves nothing behind.
 func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -512,11 +487,6 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 }
 
 // If this test fails because it is brittle, delete it.
-// A fact applied inside a transaction already open joins it under a savepoint, so the pass it runs
-// commits, or does not, with the open transaction, whose commit's outcome the store may not say. A
-// joined pass that committed with it is the pass the owed pass rests from, so the owed pass applied
-// next runs no pass and reports the joined pass's bound; a joined fact rolled back to its savepoint
-// ran no pass that can commit, so it leaves nothing to rest from, and the owed pass runs and pays.
 func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

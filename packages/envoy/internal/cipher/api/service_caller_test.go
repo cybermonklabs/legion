@@ -15,7 +15,6 @@ import (
 
 const serviceCallerRoleAccount = "system:serviceaccount:engineering:agent-session"
 
-// serviceCallerCluster returns a live, owned pod if asked, so the old path reaches the group read.
 type serviceCallerCluster struct {
 	reviews atomic.Int64
 	pods    atomic.Int64

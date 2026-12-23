@@ -1067,13 +1067,51 @@ export function historyStopProblems(lines: readonly LogFields[]): string[] {
     );
 }
 
+const clientTimeoutText = "The operation timed out.";
+
+export interface ClientRun {
+  readonly code: number;
+  readonly wall_ms: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export function clientTimeoutProblems(run: ClientRun, boundMs: number): string[] {
+  const printed = `${run.stdout}${run.stderr}`;
+  if (run.code === 0) {
+    return [`the negative control read completed in ${run.wall_ms} ms with exit 0`];
+  }
+  if (!printed.includes(clientTimeoutText)) {
+    return [
+      `it exited ${run.code} without "${clientTimeoutText}": ${printed.trim().slice(0, 300)}`,
+    ];
+  }
+  if (run.wall_ms < boundMs - 1_000) {
+    return [`it timed out after ${run.wall_ms} ms, before the client's ${boundMs}`];
+  }
+  return [];
+}
+
+function firstLineOf(run: ClientRun): string {
+  const line = [run.stderr, run.stdout]
+    .flatMap((text) => text.split("\n"))
+    .find((each) => each.trim() !== "");
+  return line === undefined ? "it printed nothing" : line.trim().slice(0, 300);
+}
+
 export function stopControlProblems(
   lines: readonly LogFields[],
-  answeredMs: number | null
+  run: (ClientRun & { readonly whole: boolean }) | undefined,
+  boundMs: number
 ): string[] {
-  if (historyStopProblems(lines).length > 0 || answeredMs === null) return [];
+  if (historyStopProblems(lines).length > 0) return [];
+  const stopped =
+    "the build before wrote no line of a history read stopped at the history deadline";
+  if (run === undefined) return [`${stopped} and the cell kept no read`];
+  if (run.whole) return [`${stopped} and answered whole in ${run.wall_ms} ms`];
+  if (clientTimeoutProblems(run, boundMs).length === 0) return [];
   return [
-    `the build before wrote no line of a history read stopped at the history deadline and answered whole in ${answeredMs} ms`,
+    `${stopped}, and its client did not stop at its own ${boundMs} ms timeout: it exited ${run.code} in ${run.wall_ms} ms: ${firstLineOf(run)}`,
   ];
 }
 
@@ -1208,6 +1246,7 @@ export interface IntakeWidthEvidence {
   readonly compare_pages: number;
   readonly want_pages: number;
   readonly last_history_ms: number | null;
+  readonly failed_read_errors: string[];
 }
 
 export function intakeWidthProblems(evidence: IntakeWidthEvidence): string[] {
@@ -1254,13 +1293,20 @@ export function intakeWidthControlProblems(evidence: IntakeWidthEvidence): strin
     );
   }
   if (last !== null && last - announced >= intakeHistoryDeadlineMs) return problems;
-  if (evidence.compare_pages < evidence.want_pages) return problems;
+  if (evidence.failed_read_errors.some((error) => error.includes(ownDeadlineText))) {
+    return problems;
+  }
   const ended =
     last === null
       ? "no history call of it ended"
       : `its last history call ended ${last - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline`;
+  const [error] = evidence.failed_read_errors;
+  const line =
+    error === undefined
+      ? "the intake wrote no line of a failed history read of it"
+      : `the intake's line of its failed history read holds no "${ownDeadlineText}": ${error.slice(0, 300)}`;
   problems.push(
-    `#${number}: ${ended}, and the intake asked all ${evidence.want_pages} compare pages, so nothing shows that deadline stopped its history read`
+    `#${number}: ${ended}, after ${evidence.compare_pages} of ${evidence.want_pages} compare pages, and ${line}, so nothing shows that deadline stopped its history read`
   );
   return problems;
 }

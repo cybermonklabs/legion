@@ -90,10 +90,12 @@ type stampedProof struct {
 
 // wholeReadJudgement is the cause pull_request_heads_whole_read stamps on a row it judges
 // incomplete, with no read's id and the moment of the write, and wholeReadJudgedRule the rule it
-// caps that row's at.
+// caps that row's at. wholeReadJudgedRule is the release before's AttributionRuleVersion: at or
+// above that release's rule, so its reconcile's rule arm never offers the row, and below this
+// build's, so this build's offers it.
 const (
 	wholeReadJudgement  = "judged before the whole commit-history read"
-	wholeReadJudgedRule = 14
+	wholeReadJudgedRule = 16
 )
 
 type headAttributionCheck struct {
@@ -225,9 +227,10 @@ func markHeadNotStored(err error) error {
 //
 //   - a write that carries no read: an envelope or a read-through that did not read every
 //     attribution source (AttributionComplete above), a refresh whose history read failed, though
-//     not for good (commitReadRefusedForGood), with no stored keys standing in for it, but a
-//     parent's pull request's, which only the timer reads again, an hour on (readPullRequestHead),
-//     and an envelope that does not say the pull request's state (envelopeHeadState);
+//     not for good (commitReadRefusedForGood), with no stored keys standing in for it, but an open
+//     parent's pull request's, which the parent pull requests step reads again an hour on
+//     (readPullRequestHead), and an envelope that does not say the pull request's state
+//     (envelopeHeadState);
 //   - an event's copy no newer than the row that says open where the row says closed, closed
 //     where it says open, or another head: two copies of one second delivered in the other
 //     order cannot be ordered (headLaidRules);
@@ -843,8 +846,8 @@ func upsertHeadKeys(column string) string {
 // to lock before it judges the attribution again (upsertPullRequestHeadInTx), which the write then
 // lands on. It is written incomplete: under the column's default, complete, the whole-read trigger
 // would read a row of a source a history can change as a complete write with no marker and cap its
-// rule at 14, which an event's write no newer than this row keeps (headLaidRules), so the
-// reconcile would read the pull request again.
+// rule at wholeReadJudgedRule, which an event's write no newer than this row keeps (headLaidRules),
+// so the reconcile would read the pull request again.
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
 		event_at, checked_at, attribution_rule, issue_key, attribution_source, attribution_complete)
@@ -2063,14 +2066,20 @@ const PullRequestHeadBatch = 200
 // no whole read proved, and an open row's head decides a live result and was stamped recently by
 // its own events, so read-time order alone would leave it behind the merged backlog.
 //
-// Neither select offers a row with a read_via, a pull request of a fork's parent: the parent pull
-// requests step reads it, with the fork's installation token (readPullRequestHead mints
-// read_via's, whoever reads the row) and under its own caller kind (Reconcile.ReadParentPullRequests):
-// an open one once its last read is ParentPullRequestReadEvery old, and a merged one no read has
+// A row with a read_via, a pull request of a fork's parent, is read with the fork's installation
+// token whoever reads it (readPullRequestHead mints read_via's). The parent pull requests step
+// (Reconcile.ReadParentPullRequests) reads such a row under its own caller kind: an open one once
+// its last read is ParentPullRequestReadEvery old, whatever its rule, and a merged one no read has
 // stamped, as a read-through leaves one where its attribution was incomplete (ReadCommitPulls
-// stores no read time then). An offer here would read the row a second time, counted under
-// delivery_reconcile. A raised AttributionRuleVersion judges no merged parent row a read has
-// stamped again.
+// stores no read time then), a read where its history went unanswered (readPullRequestHead), and
+// the step where its read failed. So the unread term takes no row with a read_via, and the rule
+// term only a merged one that is incomplete, as the whole-read migration and trigger leave an
+// unproven one with its read time, and as a refresh whose read failed leaves it; a raised
+// AttributionRuleVersion judges no complete merged parent row a read has stamped again. The
+// rule term's `checked_at is not null` keeps it off every row the step takes, and the step runs
+// before this pass's refresh (Reconcile.runOnce): a row the refresh leaves unread waits for the
+// next pass's step, and the step leaves each row it reads unread or at AttributionRuleVersion, so
+// no pass reads a row twice. A parent row the rule term offers counts under delivery_reconcile.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -2089,7 +2098,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 	}
 	rejudged, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
-		where read_via is null
+		where (read_via is null or (state = 'merged' and not attribution_complete))
 		  and ((state = 'open' and attribution_rule < $1 and checked_at is not null)
 		    or (state = 'merged' and attribution_rule < $1 and checked_at is not null))
 		order by attribution_complete, state <> 'open', checked_at, repo, number
@@ -2954,12 +2963,14 @@ func (a *Attributor) readPullRequestHead(
 	// A history read that failed is judged from the stored keys where they stand in (headStandIn),
 	// which leaves the commit read neither refused nor unanswered, and the recheck
 	// (leaveUnreadIfOvertaken) judges with those keys, which facts carry.
-	checkedAt := &now
-	if attributed.commitReadUnanswered && readVia == "" {
-		checkedAt = nil
-	}
 	facts.CommitMessages = attributed.messages
-	head := headRow(repoFull, "", payload, attributed, checkedAt, ReadIDOf(ctx), now)
+	head := headRow(repoFull, "", payload, attributed, &now, ReadIDOf(ctx), now)
+	// An unanswered history leaves the row unread, so a pass reads it again: the head refresh a row
+	// with no read_via, the parent pull requests step a merged parent row. An open parent row stays
+	// stamped, since that step reads it again a period on whatever its read left.
+	if attributed.commitReadUnanswered && (readVia == "" || head.State == "merged") {
+		head.CheckedAt = nil
+	}
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
 		head.windowClaimKey, head.windowClaimRead = dispatchClaimKey(payload.Body), true
 		head.windowClaimInRepo = headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull))

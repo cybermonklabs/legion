@@ -75,7 +75,7 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
 			head_before_sha, attribution_complete)
-		values ('acme/widgets', $1, $2, '', 'main', 'open', $3, $4, '', '', $5, null, 14, '', null, null, $6)
+		values ('acme/widgets', $1, $2, '', 'main', 'open', $3, $4, '', '', $5, null, 16, '', null, null, $6)
 		on conflict (repo, number) do update set
 			(head_sha, state, issue_key, event_at, checked_at, attribution_rule, attribution_complete) =
 			(excluded.head_sha, excluded.state,
@@ -131,7 +131,7 @@ func TestThePullRequestIncompleteStampMigration(t *testing.T) {
 		exec("this build's incomplete write", thisBuildsIncompleteWrite, 10, "h10", start, "read-a", "status 502", readAt)
 		stamped(t, 10, "this build's incomplete write", "read-a", "status 502", readAt)
 		exec("the release before stamps the row read", `
-			update pull_request_heads set checked_at = $2, attribution_rule = 14 where repo = 'acme/widgets' and number = $1`,
+			update pull_request_heads set checked_at = $2, attribution_rule = 16 where repo = 'acme/widgets' and number = $1`,
 			10, start.Add(2*time.Minute))
 		stamped(t, 10, "the release before's stamp of checked_at alone", "read-a", "status 502", readAt)
 		exec("the release before's incomplete write of a newer event", releaseBeforeUpsert, 10, "h10", nil, "none", start.Add(3*time.Minute), false)
