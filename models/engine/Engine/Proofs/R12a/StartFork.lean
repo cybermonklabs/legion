@@ -1,5 +1,8 @@
 import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.R12a.StopClock
+import Engine.Proofs.R12a.StopContinuation
+import Engine.Proofs.R12a.SenderReceipt
+import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.StartFork
 
@@ -143,7 +146,9 @@ private theorem startDrainUnchanged (s : NativeDrain.State) (f : TimedFleet.Stat
     rintro ⟨kind, id⟩
     refine ⟨?_, ?_⟩
     · cases kind <;> try rfl
-      simp [NativeDrain.captureQueue, NativeDrain.authors, empty]
+      change (if decide (3 = id ∧ key.issue = i ∧ f.starts id = none) &&
+          (f.starts id).any (fun q => decide (q.key = key)) then _ else none) = none
+      simp [empty]
     · cases kind <;> rfl
   cases s with
   | mk control table => exact congrArg (NativeDrain.State.mk control) rows
@@ -220,5 +225,230 @@ theorem suppressedTailKeepsNoTicket (merge : OpaqueMerge.State) (sender : Sender
 #print axioms suppressedTail
 #print axioms skippedHandlerRecurs
 #print axioms suppressedTailKeepsNoTicket
+
+private def architectStop : TerminalRequest := .stop key (.architect 0) 0 3
+private def architectStopFeed : StopReceipt := ⟨key, .architect 0, 1⟩
+
+private def startStopSubmitted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  StopContinuation.submit (architectRunning merge) 2 architectStop
+
+private noncomputable def startStopCommitted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  StopContinuation.commit (startStopSubmitted merge) 2 key issue (.architect 0)
+
+private noncomputable def startStopBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := startStopCommitted merge
+  { s with native := s.native.ingest s.fleet.now (.stopFeed architectStopFeed) }
+
+private noncomputable def startStopApplied (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := startStopBuffered merge
+  { s with fleet := NativeTiming.applyStop s.fleet architectStopFeed
+           native := { s.native with pendingInput := none } }
+
+private def startSlot : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+
+private noncomputable def startReleased (merge : OpaqueMerge.State) : RuleRunner.State :=
+  StopContinuation.releaseReservation (startStopApplied merge) startSlot
+
+theorem startOriginalSettlement (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (architectRunning merge) .agent (.fleet (.base (.terminal (.submit 2))))
+      (startStopSubmitted merge) ∧
+    RuleRunner.Step Original (startStopSubmitted merge) .dispatch (.fleet (.base (.terminal (.answer 2))))
+      (startStopCommitted merge) ∧
+    RuleRunner.Step Original (startStopCommitted merge) .daemon (.ingress (.stopFeed architectStopFeed))
+      (startStopBuffered merge) ∧
+    RuleRunner.Step Original (startStopBuffered merge) .daemon (.applyStop architectStopFeed)
+      (startStopApplied merge) ∧
+    RuleRunner.Step Original (startStopApplied merge) .daemon (.fleet (.base (.admission (.release 3))))
+      (startReleased merge) := by
+  let s := architectRunning merge
+  have phase : StopContinuation.phaseRow s 2 key 0 := ⟨rfl, rfl, rfl, rfl, issue, rfl, rfl, rfl⟩
+  have moves := StopContinuation.terminalStopEdges Original s 2 key issue (.architect 0) 3 {}
+    rfl rfl (Or.inl rfl) rfl (fun _ _ => (architectReadyFromSent merge).2.2)
+    rfl rfl phase rfl rfl rfl rfl rfl trivial
+  have released := StopContinuation.releaseStoppedReservation Original (startStopApplied merge)
+    startSlot (List.mem_cons_self ..) ⟨issue.withStop key (.architect 0), rfl, by decide⟩
+    rfl rfl rfl {} rfl trivial
+  exact ⟨moves.1, moves.2.1, .ingress _ _ rfl, .applyStop _ _ rfl, released⟩
+
+theorem architectStopCannotBeAuthoredWithoutStart (merge : OpaqueMerge.State) (clock : Nat) :
+    ¬ architectStop.submittable (world (idleAt merge clock)) := by
+  rintro ⟨x, found, _, _, _, authority⟩
+  obtain ⟨_, noAttempt⟩ := authority 0 rfl
+  cases noAttempt
+
+#print axioms startOriginalSettlement
+#print axioms architectStopCannotBeAuthoredWithoutStart
+
+private def grantPayload : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+
+private noncomputable def recoveringState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 8 then architectTapeState merge n else
+    match n with
+    | 9 => startStopSubmitted merge
+    | 10 => startStopCommitted merge
+    | 11 => startStopBuffered merge
+    | 12 => startStopApplied merge
+    | _ => startReleased merge
+
+private def recoveringOwner (n : Nat) : Part :=
+  if n < 8 then architectTapeOwner n else
+    match n with
+    | 8 => .agent
+    | 9 => .dispatch
+    | 10 | 11 | 12 => .daemon
+    | _ => grantAndStopOwner (n - 13)
+
+private def recoveringEvent (n : Nat) : RuleRunner.Event :=
+  if n < 8 then architectTapeEvent n else
+    match n with
+    | 8 => .fleet (.base (.terminal (.submit 2)))
+    | 9 => .fleet (.base (.terminal (.answer 2)))
+    | 10 => .ingress (.stopFeed architectStopFeed)
+    | 11 => .applyStop architectStopFeed
+    | 12 => .fleet (.base (.admission (.release 3)))
+    | _ => grantAndStopEvent (n - 13)
+
+private def recoveringTag (n : Nat) : Option SenderAction :=
+  if n < 13 then none else grantAndStopTag (n - 13)
+
+private theorem recoveryStartStep (merge : OpaqueMerge.State) (n : Nat) (early : n < 8) :
+    ComposedStep Original (recoveringState merge n) (grantAndStop grantPayload (n - 13))
+      (recoveringOwner n) (recoveringEvent n) (recoveringTag n)
+      (recoveringState merge (n + 1)) (grantAndStop grantPayload (n + 1 - 13)) := by
+  have first : n ≤ 8 := by omega
+  have second : n + 1 ≤ 8 := by omega
+  have noTag : n < 13 := by omega
+  have profile : LaunchProfile.original.rules = Original := rfl
+  simpa only [recoveringState, recoveringOwner, recoveringEvent, recoveringTag, first, second,
+    early, noTag, ite_true, show n - 13 = 0 by omega, show n + 1 - 13 = 0 by omega, grantAndStop, profile]
+    using architectTapeStep merge .original n early
+
+private theorem recoveryStopStep (merge : OpaqueMerge.State) (n : Nat) (started : 8 ≤ n) (before : n < 13) :
+    ComposedStep Original (recoveringState merge n) (grantAndStop grantPayload (n - 13))
+      (recoveringOwner n) (recoveringEvent n) (recoveringTag n)
+      (recoveringState merge (n + 1)) (grantAndStop grantPayload (n + 1 - 13)) := by
+  have sample : n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 := by omega
+  have steps := startOriginalSettlement merge
+  rcases sample with j | j | j | j | j <;> subst n
+  · exact ⟨steps.1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨steps.2.1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨steps.2.2.1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨steps.2.2.2.1, rfl, Or.inr (Or.inr ⟨.stopFeed architectStopFeed, rfl, rfl⟩)⟩
+  · exact ⟨steps.2.2.2.2, rfl, Or.inr (Or.inl trivial)⟩
+
+private theorem recoveringReleased (merge : OpaqueMerge.State) (n : Nat) (late : 13 ≤ n) :
+    recoveringState merge n = startReleased merge := by
+  unfold recoveringState
+  rw [ite_eq_right (by omega)]
+  split <;> first | rfl | (exfalso; omega)
+
+private theorem recoveryReplyStep (merge : OpaqueMerge.State) (n : Nat) (late : 13 ≤ n) (before : n < 19) :
+    ComposedStep Original (recoveringState merge n) (grantAndStop grantPayload (n - 13))
+      (recoveringOwner n) (recoveringEvent n) (recoveringTag n)
+      (recoveringState merge (n + 1)) (grantAndStop grantPayload (n + 1 - 13)) := by
+  let s := startReleased merge
+  have grant : s.fleet.fleet.grants 3 = some startSlot := rfl
+  have stop : s.fleet.fleet.finalRequests 2 = some architectStop := rfl
+  have actual := grantAndStopEdges Original s grantPayload rfl
+    (by intro missing; cases grant.symm.trans missing) (by intro missing; cases stop.symm.trans missing)
+    rfl rfl (n - 13) (by omega)
+  have owner : recoveringOwner n = grantAndStopOwner (n - 13) := by
+    unfold recoveringOwner
+    rw [ite_eq_right (by omega)]
+    split <;> first | rfl | (exfalso; omega)
+  have label : recoveringEvent n = grantAndStopEvent (n - 13) := by
+    unfold recoveringEvent
+    rw [ite_eq_right (by omega)]
+    split <;> first | rfl | (exfalso; omega)
+  rw [recoveringReleased merge n late, recoveringReleased merge (n + 1) (by omega), owner, label]
+  simpa only [recoveringTag, show ¬ n < 13 by omega, ite_false, show n + 1 - 13 = (n - 13) + 1 by omega] using actual
+
+noncomputable def recoveringPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 19 where
+  state := recoveringState merge
+  sender n := grantAndStop grantPayload (n - 13)
+  owner := recoveringOwner
+  event := recoveringEvent
+  senderEvent := recoveringTag
+  valid n before :=
+    if early : n < 8 then recoveryStartStep merge n early
+    else if cleanup : n < 13 then recoveryStopStep merge n (by omega) cleanup
+    else recoveryReplyStep merge n (by omega) before
+
+#print axioms recoveringPrefix
+
+private def missedState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 4 then grantLaunchState merge n
+  else idleAt merge ((min n 13 - 4) / 2)
+
+private def missedEvent (n : Nat) : RuleRunner.Event :=
+  if n < 4 then grantLaunchEvent n
+  else if n < 13 then startRoundLabel (n - 4)
+  else settleOneEvent (.grant 3) (n - 13)
+
+private def missedOwner (n : Nat) : Part :=
+  if n < 4 then grantLaunchOwner n
+  else if n < 13 then .daemon
+  else settleOnePart (.grant 3) (n - 13)
+
+private def missedTag (n : Nat) : Option SenderAction :=
+  if n < 13 then none else settleOneTag (.grant 3) (n - 13)
+
+private theorem missedLoopState (merge : OpaqueMerge.State) (n : Nat) (lo : 4 ≤ n) (hi : n ≤ 13) :
+    missedState merge n = idleAt merge ((n - 4) / 2) := by
+  by_cases initial : n = 4
+  · subst n; rfl
+  · simp only [missedState, show ¬ n ≤ 4 by omega, ite_false, Nat.min_eq_left hi]
+
+private theorem missedLoopStep (merge : OpaqueMerge.State) (n : Nat) (lo : 4 ≤ n) (hi : n < 13) :
+    ComposedStep fault (missedState merge n) (settleOne {} (.grant 3) grantPayload (n - 13))
+      (missedOwner n) (missedEvent n) (missedTag n)
+      (missedState merge (n + 1)) (settleOne {} (.grant 3) grantPayload (n + 1 - 13)) := by
+  have k : n + 1 - 4 = (n - 4) + 1 := by omega
+  rw [missedLoopState merge n lo (by omega), missedLoopState merge (n + 1) (by omega) (by omega), k]
+  have actual := (suppressedTail merge {}).valid (n - 4)
+  simpa only [missedOwner, missedEvent, missedTag, hi, show ¬ n < 4 by omega, ite_true, ite_false,
+    show n - 13 = 0 by omega, show n + 1 - 13 = 0 by omega, settleOne, suppressedTail,
+    Nat.not_lt_zero] using actual
+
+private theorem missedReplyStep (merge : OpaqueMerge.State) (n : Nat) (lo : 13 ≤ n) (hi : n < 16) :
+    ComposedStep fault (missedState merge n) (settleOne {} (.grant 3) grantPayload (n - 13))
+      (missedOwner n) (missedEvent n) (missedTag n)
+      (missedState merge (n + 1)) (settleOne {} (.grant 3) grantPayload (n + 1 - 13)) := by
+  let s := idleAt merge 4
+  have existsGrant : s.fleet.fleet.grants 3 = some startSlot := rfl
+  have actual := settleOneEdge fault s {} (.grant 3) grantPayload rfl
+    (by intro _ impossible; cases impossible) (by intro missing; cases existsGrant.symm.trans missing)
+    rfl rfl rfl rfl (n - 13) (by omega)
+  have sample : n = 13 ∨ n = 14 ∨ n = 15 := by omega
+  rcases sample with same | same | same <;> subst n <;> exact actual
+
+noncomputable def missedPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix fault 16 where
+  state := missedState merge
+  sender n := settleOne {} (.grant 3) grantPayload (n - 13)
+  owner := missedOwner
+  event := missedEvent
+  senderEvent := missedTag
+  valid n before := by
+    if early : n < 4 then
+      have original := (configuredStartRecoveryFork merge).1 n early
+      simpa only [missedState, missedOwner, missedEvent, missedTag, early, show n ≤ 4 by omega,
+        show n + 1 ≤ 4 by omega, show n < 13 by omega, show n - 13 = 0 by omega,
+        show n + 1 - 13 = 0 by omega, ite_true, settleOne] using original
+    else if repeatStart : n < 13 then exact missedLoopStep merge n (by omega) repeatStart
+    else exact missedReplyStep merge n (by omega) before
+
+def recoveryScript : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 8 => some (.agent (.base (.terminal (.submit 2))))
+  | 10 => some (.stopFeed architectStopFeed)
+  | 14 => some (.senderAccepted (.grant 3))
+  | 17 => some (.senderAccepted (.terminal 2))
+  | _ => none
+
+def missedTakes (n : Nat) : Bool := !(n == 6 || n == 10 || n == 17)
+
+#print axioms missedPrefix
 
 end Engine.V7.Contracts.Proofs.R12a.StartFork

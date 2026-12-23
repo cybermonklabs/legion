@@ -857,18 +857,18 @@ private theorem resumedVerdictLabel : resumedVerdict.event = .base (.admission (
 
 local macro "check_epoch_fields" : tactic =>
   `(tactic|
-    (constructor <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+    constructor <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
       FiniteInputs.launchVerdictLabel, resumedVerdictLabel, nativeInputAt, Input.isNativeIntake,
-      DispatchCommand, settledReadmissionScript, readmissionPrefixScript, releaseEdge, reserveEdge, grantEdge];
-    all_goals first
-    | exact ⟨6, by decide, rfl⟩
-    | (intro entry typed listed; cases entry <;> simp_all [Input.isNativeIntake])))
+      DispatchCommand, settledReadmissionScript, readmissionPrefixScript, releaseEdge, reserveEdge, grantEdge])
 
 local macro "epoch_sample" name:ident index:num "(" part:term ")" "(" label:term ")" "(" tag:term ")" : command =>
   `(set_option linter.unusedSimpArgs false in
     private theorem $name (bad : Bool) : EpochPoint bad $index := by
       change FiniteInputs.WirePoint settledReadmissionScript $index $part $label $tag
-      check_epoch_fields)
+      check_epoch_fields
+      all_goals first
+      | exact ⟨6, by decide, rfl⟩
+      | (intro entry typed listed; cases entry <;> simp_all [Input.isNativeIntake]))
 
 epoch_sample epochWire0 0 (.dispatch) (.fleet (.base (.engine (.engine (.create 0))))) (none)
 epoch_sample epochWire1 1 (.dispatch) (.eligibility RuleRunner.grantLaunchVerdict) (none)
