@@ -46,6 +46,54 @@ debian_image_debs = repository_rule(
     },
 )
 
+_TAR = "@tar.bzl//tar/toolchain:type"
+
+def _merged_usr_tar_impl(ctx):
+    tar = ctx.toolchains[_TAR]
+    out = ctx.actions.declare_file(ctx.label.name + ".tar")
+    ctx.actions.run_shell(
+        command = 'bash "$@"',
+        arguments = [ctx.file._move.path, tar.tarinfo.binary.path, ctx.file.src.path, out.path],
+        inputs = [ctx.file._move, ctx.file.src],
+        tools = tar.default.files,
+        outputs = [out],
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
+        mnemonic = "MergedUsrTar",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+_merged_usr_tar = rule(
+    implementation = _merged_usr_tar_impl,
+    attrs = {
+        "src": attr.label(allow_single_file = [".tar"], mandatory = True),
+        "_move": attr.label(default = "//bazel/images:merged-usr.sh", allow_single_file = True),
+    },
+    toolchains = [_TAR],
+)
+
+def _merged_usr_test_impl(ctx):
+    tar = ctx.toolchains[_TAR]
+    run = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        output = run,
+        content = "#!/usr/bin/env bash\nexec bash %s\n" % " ".join(
+            [ctx.file._check.short_path, tar.tarinfo.binary.short_path] + [layer.short_path for layer in ctx.files.layers],
+        ),
+        is_executable = True,
+    )
+    runfiles = ctx.runfiles(files = [ctx.file._check] + ctx.files.layers, transitive_files = tar.default.files)
+    return [DefaultInfo(executable = run, runfiles = runfiles)]
+
+_merged_usr_test = rule(
+    implementation = _merged_usr_test_impl,
+    attrs = {
+        "layers": attr.label_list(allow_files = True, mandatory = True),
+        "_check": attr.label(default = "//bazel/images:merged-usr-check.sh", allow_single_file = True),
+    },
+    toolchains = [_TAR],
+    test = True,
+)
+
 def debian_layers(name, base, repos):
     """Make the package payload, trust bundle and combined dpkg status layers."""
     for target in ["data", "controls", "ca"]:
@@ -54,9 +102,13 @@ def debian_layers(name, base, repos):
             actual = select({constraint: "@" + repos[arch] + "//:" + target for arch, constraint in _ARCHES.items()}),
         )
     pkg_tar(
-        name = name + "_packages",
+        name = name + "_debian_paths",
         deps = [":" + name + "_data"],
         create_parents = False,
+    )
+    _merged_usr_tar(
+        name = name + "_packages",
+        src = ":" + name + "_debian_paths",
     )
     cacerts(
         name = name + "_cacerts",
@@ -82,4 +134,10 @@ def debian_layers(name, base, repos):
         mode = "0644",
         create_parents = False,
     )
-    return [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]
+    layers = [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]
+    _merged_usr_test(
+        name = name + "_merged_usr_test",
+        size = "small",
+        layers = layers,
+    )
+    return layers

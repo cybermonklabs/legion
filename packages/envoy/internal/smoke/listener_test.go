@@ -41,6 +41,25 @@ func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	})
 }
 
+// failInContainer ends the test with the container's state and output beside its message: an exec
+// into a container that stopped answers only that it stopped, and those say why.
+func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Container, format string, args ...any) {
+	t.Helper()
+	if state, err := c.State(ctx); err != nil {
+		t.Logf("read the container's state: %v", err)
+	} else {
+		t.Logf("the container is %s, exit code %d, out of memory %t, error %q", state.Status, state.ExitCode, state.OOMKilled, state.Error)
+	}
+	if logs, err := c.Logs(ctx); err != nil {
+		t.Logf("read the container's output: %v", err)
+	} else {
+		printed, err := io.ReadAll(logs)
+		logs.Close()
+		t.Logf("the container's output (read error %v):\n%s", err, printed)
+	}
+	t.Fatalf(format, args...)
+}
+
 func TestSmoke(t *testing.T) {
 	t.Parallel()
 	image := smokeImage(t)

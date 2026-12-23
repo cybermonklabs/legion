@@ -62,7 +62,7 @@ func TestEnvoyInfraInImage(t *testing.T) {
 		"envoy-infra", "buckets", "create", "--nats", smokeNATSURL, "--replicas", "1", "--bucket", "envoy_sessions",
 	}, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatalf("run envoy-infra buckets create in the image: %v", err)
+		failInContainer(t, ctx, container, "run envoy-infra buckets create in the image: %v", err)
 	}
 	printed, err := io.ReadAll(output)
 	if err != nil {
