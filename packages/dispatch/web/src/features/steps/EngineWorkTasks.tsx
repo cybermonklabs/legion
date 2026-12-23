@@ -16,7 +16,11 @@ type WorkAttempt = {
 
 function attemptsByTask(record: EngineWorkRecord): Map<string, Map<string, WorkAttempt>> {
   const taskOf = new Map(
-    (record.session_requests ?? []).map((request) => [request.request_id, request.task_id] as const)
+    (record.session_requests ?? [])
+      .filter(
+        (request) => request.task_issue_key == null || request.task_issue_key === record.issue_key
+      )
+      .map((request) => [request.request_id, request.task_id] as const)
   );
   const reports = new Map((record.reports ?? []).map((report) => [report.session_attempt, report]));
   const tasks = new Map<string, Map<string, WorkAttempt>>();

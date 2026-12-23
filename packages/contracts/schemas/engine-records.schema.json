@@ -813,6 +813,7 @@
       ],
       "properties": {
         "issue_key": { "$ref": "engine-events.schema.json#/$defs/IssueKey" },
+        "architect_kind": { "enum": ["root", "child"] },
         "record_revision": { "type": "integer", "minimum": 0 },
         "run_epoch": { "type": "integer", "minimum": 0 },
         "mode": { "$ref": "engine-events.schema.json#/$defs/EngineMode" },

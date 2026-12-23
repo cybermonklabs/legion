@@ -19,6 +19,9 @@
         "null"
       ]
     },
+    "architect_kind": {
+      "type": "string"
+    },
     "authority_epoch": {
       "format": "int64",
       "type": "integer"

@@ -338,11 +338,7 @@ type EngineRequestModeAbortResult = {
 
 type EngineRequestRefusalReason = ("revision_moved" | "run_epoch_stale" | "mode_epoch_stale" | "authority_stale" | "not_custodian" | "request_id_reused" | "record_revision_moved" | "plan_cannot_run" | "close_basis_unmet" | "not_eligible" | "status_not_todo" | "writer_not_permitted" | "round_already_decided");
 
-type EngineRequestWorkClaimRefusalResult = ({
-  readonly "holder_issue": IssueKey;
-} | {
-  readonly "condition": ("source_approval_pending" | "prerequisites_not_done" | "task_not_open");
-}) & {
+type EngineRequestWorkClaimRefusalResult = {
   readonly "holder_issue"?: IssueKey;
   readonly "condition"?: ("source_approval_pending" | "prerequisites_not_done" | "task_not_open");
 };
@@ -865,6 +861,7 @@ export type ArchitectEngineEvent =
   readonly "state": EngineSessionState;
   readonly "agent_key"?: AgentKey;
   readonly "task_id"?: TaskKey;
+  readonly "task_issue_key"?: IssueKey;
   readonly "step_id"?: StepKey;
   readonly "cause": ("starting" | "running" | "waiting" | "start_timeout" | "process_lost" | "stale_handle" | "role_unavailable" | "checkout_mismatch" | "voluntary" | "cancelled" | "epoch_raised" | "obligation_overdue" | "stalled" | "budget_spent" | "keyed_session_lost");
 } & (({
@@ -874,6 +871,7 @@ export type ArchitectEngineEvent =
 }) | { readonly "cause": Exclude<("starting" | "running" | "waiting" | "start_timeout" | "process_lost" | "stale_handle" | "role_unavailable" | "checkout_mismatch" | "voluntary" | "cancelled" | "epoch_raised" | "obligation_overdue" | "stalled" | "budget_spent" | "keyed_session_lost"), "stalled"> }) }
   | { readonly type: "work.session_requested"; readonly payload: {
   readonly "request_id": UUID;
+  readonly "task_issue_key"?: IssueKey;
   readonly "role": RoleKey;
   readonly "runtime_handle": RuntimeHandleKey;
   readonly "agent_key": (AgentKey | null);
@@ -887,6 +885,7 @@ export type ArchitectEngineEvent =
 } }
   | { readonly type: "work.session_cancelled"; readonly payload: {
   readonly "request_id": UUID;
+  readonly "task_issue_key"?: IssueKey;
   readonly "record_revision": number;
   readonly "reason": string;
   readonly "decision_id": UUID;

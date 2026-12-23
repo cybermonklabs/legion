@@ -312,6 +312,7 @@ type EngineWorkAskAnswer struct {
 
 type EngineWorkRecord struct {
 	IssueKey        IssueKey                   `json:"issue_key"`
+	ArchitectKind   *string                    `json:"architect_kind,omitempty"`
 	RecordRevision  int64                      `json:"record_revision"`
 	RunEpoch        int64                      `json:"run_epoch"`
 	Mode            EngineMode                 `json:"mode"`

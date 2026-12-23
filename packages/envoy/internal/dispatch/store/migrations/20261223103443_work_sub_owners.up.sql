@@ -40,7 +40,7 @@ alter table work_reports add column task_issue_key text references issues(key) o
 create index work_reports_original_task on work_reports (task_issue_key, task_id)
     where task_issue_key is not null;
 
--- The cancel reason is stored as a direct message; only a taken delivery earns a fact.
+-- Dispatch records a receipt event only when the listener takes the direct cancel reason.
 create table work_cancel_messages (
     request_id uuid primary key references work_session_requests(request_id) on delete cascade,
     session_id text not null,

@@ -237,9 +237,10 @@ func TestAChangedAnswerReopensWorkAfterTheFirstAnswerWasDecided(t *testing.T) {
 	}
 	firstAt := timestampValue(first.Answer.At)
 	answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
-	var open, decided int
-	if err := db.Pool.QueryRow(t.Context(), `select count(*) filter (where state='open'),count(*) filter (where state='decided')
-		from work_obligations where addressed_issue=$1 and kind='ask_answer'`, issue).Scan(&open, &decided); err != nil || open != 1 || decided != 1 {
+	var open, decided, names int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) filter (where state='open'),count(*) filter (where state='decided'),
+		count(*) filter (where source_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:/#-]*$' and split_part(source_id,'#',1)=$2 and split_part(source_id,'#',2)<>'')
+		from work_obligations where addressed_issue=$1 and kind='ask_answer'`, issue, ask.ID).Scan(&open, &decided, &names); err != nil || open != 1 || decided != 1 || names != 2 {
 		t.Fatalf("changed answer produced %d open and %d decided obligations (%v)", open, decided, err)
 	}
 }

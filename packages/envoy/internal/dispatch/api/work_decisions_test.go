@@ -192,32 +192,41 @@ func TestA2ArchitectClaimsCustodyBeforeReadingOrDeciding(t *testing.T) {
 
 func TestAWorkCancellationCommitsOneReasonToTheAssignedSession(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"starting", "running"} {
-		t.Run(state, func(t *testing.T) {
+	for _, row := range []struct {
+		name, state string
+		delivered   bool
+	}{
+		{"starting", "starting", true}, {"running", "running", true}, {"undelivered", "running", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			testCancellationWithSessionState(t, state)
+			testCancellationWithSessionState(t, row.state, row.delivered)
 		})
 	}
 }
 
-func testCancellationWithSessionState(t *testing.T, sessionState string) {
+func testCancellationWithSessionState(t *testing.T, sessionState string, delivered bool) {
 	var options testServerOptions
 	wantReceipt := 0
-	if sessionState == "starting" {
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/v1/registry/worker":
-				_, _ = w.Write([]byte(`{"session_id":"worker","title":"Assigned worker","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["steer"],"last_seen":42}`))
-			case "/v1/messages/send":
-				_, _ = w.Write([]byte(`{"event_id":"cancel-reason","recipient":"worker"}`))
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		t.Cleanup(listener.Close)
-		options.envoyURL = listener.URL
+	if delivered {
 		wantReceipt = 1
 	}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/registry/worker":
+			_, _ = w.Write([]byte(`{"session_id":"worker","title":"Assigned worker","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["steer"],"last_seen":42}`))
+		case "/v1/messages/send":
+			if !delivered {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"event_id":"cancel-reason","recipient":"worker"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	options.envoyURL = listener.URL
 	rig, caller, key, revision := newWorkLedgerRigOn(t, options)
 	path := "/api/v2/issues/" + key
 	decision := workLedgerBody(revision)
@@ -268,11 +277,11 @@ func testCancellationWithSessionState(t *testing.T, sessionState string) {
 	if state != "cancelled" || messages != 1 || facts != 1 || !projected {
 		t.Fatalf("request state=%s, reason deliveries=%d, cancel events=%d, reason-free engine projection=%t", state, messages, facts, projected)
 	}
-	var delivered int
+	var receipts int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key=$1
 		and type='work.session_cancel_delivered' and engine_payload->'payload' = jsonb_build_object('request_id',$2::text,'record_revision',2)`,
-		key, requestID).Scan(&delivered); err != nil || delivered != wantReceipt {
-		t.Fatalf("the cancel reason produced %d take receipts, want %d (%v)", delivered, wantReceipt, err)
+		key, requestID).Scan(&receipts); err != nil || receipts != wantReceipt {
+		t.Fatalf("the cancel reason produced %d take receipts, want %d (%v)", receipts, wantReceipt, err)
 	}
 }
 
@@ -346,6 +355,12 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	requireWorkEngineStatus(t, send(parent, "architect", "plan_select", 0, need()), http.StatusOK)
 	requireWorkEngineStatus(t, send(other, "other", "plan_select", 0, need()), http.StatusOK)
 	refusedStart(send(other, "other", "session_request", 1, qualified()), "holder_issue", parent)
+	subChild := createChildIssue(t, rig.handler, "WORK", source, "Requested child").Key
+	subPlan := plan(map[string]any{"task_id": "original", "sub_owner": map[string]any{"child_issue": subChild}})
+	refusedStart(send(source, "source", "plan_select", 1, subPlan), "holder_issue", parent)
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from work_task_claims where source_issue=$1 and task_id='original'`, source); err != nil {
+		t.Fatal(err)
+	}
 	refusedRewrite := send(source, "architect", "plan_select", 1, plan(map[string]any{"task_id": "not-the-original-plan"}))
 	requireWorkEngineStatus(t, refusedRewrite, http.StatusForbidden)
 	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set gated_steps = array['spec'] where key = 'WORK'`); err != nil {
@@ -409,10 +424,17 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_task_claims (source_issue, task_id, claimant_issue) values ($1, 'original', $2)`, source, parent); err != nil {
 		t.Fatal(err)
 	}
-	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", "worker", report)), http.StatusOK)
+	postReport := func() *httptest.ResponseRecorder {
+		return rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", "worker", report))
+	}
+	committed := postReport()
+	requireWorkEngineStatus(t, committed, http.StatusOK)
 	read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/issues/"+source+"/work-record", "source", nil))
 	requireWorkEngineStatus(t, read, http.StatusOK)
 	record := decodeBody[engineevent.EngineWorkRecord](t, read)
+	if record.ArchitectKind == nil || *record.ArchitectKind != "child" {
+		t.Fatalf("the issue's parent did not determine its architect kind: %s", read.Body)
+	}
 	if len(record.Reports) != 1 || record.Reports[0].TaskID != "original" || record.Reports[0].RequestID != *requestID ||
 		len(record.Tasks) != 2 || record.Tasks[1].TaskID != "unrelated" || record.Tasks[1].LastMovementAt != nil ||
 		len(record.SessionRequests) != 1 || len(record.SessionFacts) != 1 {
@@ -421,11 +443,19 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	claimant := rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", "architect", nil))
 	requireWorkEngineStatus(t, claimant, http.StatusOK)
 	claimed := decodeBody[engineevent.EngineWorkRecord](t, claimant)
-	if len(claimed.Tasks) != 1 || claimed.Tasks[0].TaskID != "dependent" || len(claimed.Reports) != 1 {
+	if claimed.ArchitectKind == nil || *claimed.ArchitectKind != "root" {
+		t.Fatalf("the issue without a parent is not a root: %s", claimant.Body)
+	}
+	if len(claimed.Tasks) != 1 || claimed.Tasks[0].TaskID != "dependent" || len(claimed.Reports) != 1 || len(claimed.Tasks[0].Steps) != 0 {
 		t.Fatalf("claimant copied original work into its own tasks: %s", claimant.Body)
+	}
+	if len(claimed.SessionRequests) != 1 || claimed.SessionRequests[0].RequestID != *requestID ||
+		claimed.SessionRequests[0].TaskIssueKey == nil || *claimed.SessionRequests[0].TaskIssueKey != source {
+		t.Fatalf("claimant cannot resume the request it made: %s", claimant.Body)
 	}
 	dropNeed(4)
 	readClaim(false)
+	requireSameWorkAnswer(t, committed, postReport())
 }
 
 func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T) {

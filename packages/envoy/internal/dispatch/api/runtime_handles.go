@@ -61,8 +61,8 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 	var requested []string
 	err := tx.QueryRow(ctx, `select w.issue_key, w.request_id::text, w.task_id, w.role, w.model, w.brief, w.checkout, w.inputs,
 		w.run_epoch, w.mode_epoch, w.state, w.run_epoch = i.run_epoch and w.mode_epoch = i.mode_epoch, w.task_issue_key,
-		(select role from work_plans p cross join lateral jsonb_array_elements(p.roles) role
-		     where p.issue_key=w.issue_key and role->>'name'=w.role limit 1)
+		(select d.definition from work_plans p cross join lateral jsonb_array_elements(p.roles) as d(definition)
+		     where p.issue_key=w.issue_key and d.definition->>'name'=w.role limit 1)
 		from work_session_requests w join issues i on i.key = w.issue_key
 		where w.runtime_handle = $1 and i.project_key = $2`, handle, project).
 		Scan(&result.IssueKey, &result.RequestID, &result.TaskID, &result.Role, &result.Model, &result.Brief, &result.Checkout,

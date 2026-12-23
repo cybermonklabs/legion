@@ -1696,21 +1696,6 @@
       }
     }
   ],
-  "session.fact_recorded.engine": [
-    {
-      "event_id": "dispatch-27",
-      "event_seq": 27,
-      "type": "session.fact_recorded",
-      "issue_key": "DEMO-1",
-      "project": "DEMO",
-      "revision": 33,
-      "run_epoch": 2,
-      "mode": "a2",
-      "mode_epoch": 3,
-      "committed_at": "2026-01-01T00:00:00Z",
-      "payload": {}
-    }
-  ],
   "work.ci_failure.architect": [
     {
       "event_id": "dispatch-18",

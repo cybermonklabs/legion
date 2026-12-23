@@ -79,7 +79,7 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 		      and f.payload->>'request_id' = $2 and f.payload->>'session_attempt' = $3
 		      and f.payload->>'role' = r.role and (f.proves_running or f.payload->>'state' = 'starting')
 		      and nullif(f.payload->>'session_id', '') is not null
-		    order by f.proves_running desc, f.recorded_at, f.fact_id
+		    order by f.proves_running desc, `+newestSessionReservation+`
 		    limit 1
 		) f on true
 		where r.issue_key = $1 and r.request_id = $2::text::uuid and r.role <> 'architect'
@@ -111,13 +111,14 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 
 func readSubOwnerReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineWorkReportRequest, session string) (workReportProof, error) {
 	var proof workReportProof
+	var state string
 	err := tx.QueryRow(ctx, `
 		select r.task_id, coalesce((
 		    select f.agent_key from issue_session_facts f
 		    where f.issue_key = c.key and f.run_epoch = c.run_epoch and f.payload->>'role' = 'architect'
 		      and f.payload->>'session_id' = $3 and f.payload->>'state' = 'running'
 		    order by f.recorded_at desc, f.fact_id desc limit 1
-		), r.request_id::text)
+		), r.request_id::text), r.state
 		from work_session_requests r
 		join issues c on c.key = r.sub_owner_issue and c.parent_key = r.issue_key
 		where r.issue_key = $1 and r.request_id = $2::text::uuid
@@ -125,11 +126,14 @@ func readSubOwnerReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, 
 		  and r.state in ('wanted', 'reported')
 		  and c.claimed_by->>'kind' = 'session' and c.claimed_by->>'id' = $3
 		for no key update of r for share of c
-	`, issue.Key, in.SessionRequestID, session, issue.RunEpoch, issue.ModeEpoch).Scan(&proof.task, &proof.agent)
+	`, issue.Key, in.SessionRequestID, session, issue.RunEpoch, issue.ModeEpoch).Scan(&proof.task, &proof.agent, &state)
 	if err != nil {
 		return workReportProof{}, err
 	}
 	proof.state = workReportCredited
+	if state == "reported" {
+		proof.state = workReportLate
+	}
 	return proof, nil
 }
 

@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -45,28 +44,14 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 		for i := range bindings {
 			bindings[i].Repo = strings.ToLower(bindings[i].Repo)
 		}
-		// Different issues can name the same pull requests. Take their uniqueness locks in one order.
-		slices.SortFunc(bindings, func(a, b engineevent.EngineDeliveryPullRequest) int {
-			if order := cmp.Compare(a.Repo, b.Repo); order != 0 {
-				return order
-			}
-			return cmp.Compare(a.Number, b.Number)
-		})
-		for i, binding := range bindings {
-			if i > 0 && bindings[i-1].Repo == binding.Repo && bindings[i-1].Number == binding.Number {
-				return workBindingConflict()
-			}
-			var bound int
-			err := tx.QueryRow(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue)
-				values ($1,$2,$3,$4,$5) on conflict (repo, number) do update set carrier_issue = excluded.carrier_issue
-				where work_pr_bindings.issue_key = excluded.issue_key and work_pr_bindings.task_id = excluded.task_id
-				returning 1`, binding.Repo, binding.Number, issue.Key, binding.TaskID, binding.CarrierIssue).Scan(&bound)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return workBindingConflict()
-			}
-			if err != nil {
-				return zero, err
-			}
+		bound, err := bindWorkPullRequests(ctx, tx, issue.Key, bindings, true)
+		if err != nil {
+			return zero, err
+		}
+		if !bound {
+			return workBindingConflict()
+		}
+		for _, binding := range bindings {
 			if err := moveWorkTask(ctx, tx, issue.Key, binding.TaskID); err != nil {
 				return zero, err
 			}
@@ -91,4 +76,28 @@ func workBindingConflict() (engineevent.EngineHTTPAnswer, error) {
 	result, err := encodeJSON(engineevent.EngineRequestPlanCannotRunResult{Detail: "pull_request_bound_twice"})
 	answer.Result = result
 	return answer, err
+}
+
+func bindWorkPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest, updateCarrier bool) (bool, error) {
+	// Different issues can name the same pull requests. Take their uniqueness locks in one order.
+	slices.SortFunc(bindings, func(a, b engineevent.EngineDeliveryPullRequest) int {
+		if order := cmp.Compare(a.Repo, b.Repo); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Number, b.Number)
+	})
+	for i, binding := range bindings {
+		if i > 0 && bindings[i-1].Repo == binding.Repo && bindings[i-1].Number == binding.Number {
+			return false, nil
+		}
+		tag, err := tx.Exec(ctx, `insert into work_pr_bindings (repo, number, issue_key, task_id, carrier_issue)
+			values ($1,$2,$3,$4,$5) on conflict (repo, number) do update
+			set carrier_issue = case when $6 then excluded.carrier_issue else work_pr_bindings.carrier_issue end
+			where work_pr_bindings.issue_key = excluded.issue_key and work_pr_bindings.task_id = excluded.task_id`,
+			binding.Repo, binding.Number, issue, binding.TaskID, binding.CarrierIssue, updateCarrier)
+		if err != nil || tag.RowsAffected() == 0 {
+			return false, err
+		}
+	}
+	return true, nil
 }

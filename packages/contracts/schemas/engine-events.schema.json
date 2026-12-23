@@ -2898,41 +2898,6 @@
         }
       }
     },
-    "session.fact_recorded.engine": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "event_id",
-        "event_seq",
-        "type",
-        "issue_key",
-        "project",
-        "revision",
-        "run_epoch",
-        "mode",
-        "mode_epoch",
-        "committed_at",
-        "payload"
-      ],
-      "properties": {
-        "event_id": { "$ref": "#/$defs/DispatchEventID" },
-        "event_seq": { "type": "integer", "minimum": 1 },
-        "type": { "const": "session.fact_recorded" },
-        "issue_key": { "$ref": "#/$defs/IssueKey" },
-        "project": { "$ref": "#/$defs/ProjectKey" },
-        "revision": { "type": "integer", "minimum": 0 },
-        "run_epoch": { "type": "integer", "minimum": 0 },
-        "mode": { "$ref": "#/$defs/EngineMode" },
-        "mode_epoch": { "type": "integer", "minimum": 0 },
-        "committed_at": { "type": "string", "format": "date-time" },
-        "payload": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [],
-          "properties": {}
-        }
-      }
-    },
     "session.fact_recorded.architect": {
       "type": "object",
       "additionalProperties": false,
@@ -2971,6 +2936,7 @@
             "state": { "$ref": "#/$defs/EngineSessionState" },
             "agent_key": { "$ref": "#/$defs/AgentKey" },
             "task_id": { "$ref": "#/$defs/TaskKey" },
+            "task_issue_key": { "$ref": "#/$defs/IssueKey" },
             "step_id": { "$ref": "#/$defs/StepKey" },
             "cause": {
               "enum": [
@@ -3091,6 +3057,7 @@
           ],
           "properties": {
             "request_id": { "$ref": "#/$defs/UUID" },
+            "task_issue_key": { "$ref": "#/$defs/IssueKey" },
             "role": { "$ref": "#/$defs/RoleKey" },
             "runtime_handle": { "$ref": "#/$defs/RuntimeHandleKey" },
             "agent_key": { "anyOf": [{ "$ref": "#/$defs/AgentKey" }, { "type": "null" }] },
@@ -3176,6 +3143,7 @@
           "required": ["request_id", "record_revision", "reason", "decision_id"],
           "properties": {
             "request_id": { "$ref": "#/$defs/UUID" },
+            "task_issue_key": { "$ref": "#/$defs/IssueKey" },
             "record_revision": { "type": "integer", "minimum": 0 },
             "reason": { "type": "string" },
             "decision_id": { "$ref": "#/$defs/UUID" }
@@ -4029,26 +3997,14 @@
     "EngineRequestWorkClaimRefusalResult": {
       "type": "object",
       "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
       "properties": {
         "holder_issue": { "$ref": "#/$defs/IssueKey" },
         "condition": {
           "enum": ["source_approval_pending", "prerequisites_not_done", "task_not_open"]
         }
-      },
-      "oneOf": [
-        {
-          "required": ["holder_issue"],
-          "properties": { "holder_issue": { "$ref": "#/$defs/IssueKey" } }
-        },
-        {
-          "required": ["condition"],
-          "properties": {
-            "condition": {
-              "enum": ["source_approval_pending", "prerequisites_not_done", "task_not_open"]
-            }
-          }
-        }
-      ]
+      }
     },
     "EngineRequestAnswerPayload": {
       "type": "object",

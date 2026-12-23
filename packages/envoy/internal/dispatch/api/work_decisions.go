@@ -23,20 +23,24 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds := make([]string, len(body.Actions))
 	ids := make([]string, len(body.Actions))
+	locksWorkTree := false
 	for i, action := range body.Actions {
 		var head struct {
-			ActionID string `json:"action_id"`
-			Kind     string `json:"kind"`
+			ActionID     string  `json:"action_id"`
+			Kind         string  `json:"kind"`
+			TaskIssueKey *string `json:"task_issue_key"`
 		}
 		if err := json.Unmarshal(action, &head); err != nil || !workUUID(head.ActionID) || head.Kind == "" {
 			writeError(w, r, apicode.StatusWriteInput, "each action must name its kind and action_id")
 			return
 		}
 		kinds[i], ids[i] = head.Kind, head.ActionID
+		locksWorkTree = locksWorkTree || head.Kind == "plan_select" || (head.Kind == "session_request" && head.TaskIssueKey != nil)
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
 		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
+		LocksWorkTree: locksWorkTree,
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
@@ -192,7 +196,7 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 	switch kind {
 	case "session_request":
 		if issue.Mode != "a2" {
-			return result, "writer_not_permitted", nil
+			return result, "", &workActionRefusal{reason: "writer_not_permitted"}
 		}
 		var action engineevent.EngineSessionRequestAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.TaskID == "" || action.Role == "" || action.Checkout.Repo == "" {
@@ -227,6 +231,7 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		payload.RequestID, payload.Role, payload.RuntimeHandle, payload.AgentKey = requestID, action.Role, handle, action.AgentKey
 		payload.RecordRevision, payload.DecisionID, payload.ActionID = decision.RecordRevision, decision.DecisionID, id
 		payload.TaskID, payload.WorkLabel, payload.Model = action.TaskID, action.WorkLabel, action.Model
+		payload.TaskIssueKey = taskIssue
 		if authorityEpoch != nil {
 			payload.AuthorityEpoch = *authorityEpoch
 		}

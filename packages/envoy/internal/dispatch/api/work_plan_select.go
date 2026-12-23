@@ -31,10 +31,12 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 	var keep []string
 	var bindings []engineevent.EngineDeliveryPullRequest
 	seen := make(map[engineevent.EngineEventPullRequest]string)
+	selected := make(map[string]struct{}, len(plan.Tasks))
 	for _, task := range plan.Tasks {
 		if task.TaskID == "" {
 			return errorf(apicode.StatusWriteInput, "each selected task needs a task ID")
 		}
+		selected[task.TaskID] = struct{}{}
 		if _, err := tx.Exec(ctx, `insert into work_tasks (issue_key, task_id) values ($1, $2) on conflict do nothing`, issue.Key, task.TaskID); err != nil {
 			return err
 		}
@@ -54,16 +56,6 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 				continue
 			}
 			seen[pr] = task.TaskID
-			bound, err := tx.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)
-				values ($1,$2,$3,$4,$3) on conflict (repo,number) do update set repo=excluded.repo
-				where work_pr_bindings.issue_key=excluded.issue_key and work_pr_bindings.task_id=excluded.task_id`,
-				pr.Repo, pr.Number, issue.Key, task.TaskID)
-			if err != nil {
-				return err
-			}
-			if bound.RowsAffected() == 0 {
-				return planActionRefusal("pull_request_bound_twice")
-			}
 			bindings = append(bindings, engineevent.EngineDeliveryPullRequest{Repo: pr.Repo, Number: pr.Number, TaskID: task.TaskID, CarrierIssue: issue.Key})
 		}
 		if task.SubOwner == nil {
@@ -77,16 +69,34 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			keep = append(keep, requestID)
 		}
 	}
+	bound, err := bindWorkPullRequests(ctx, tx, issue.Key, bindings, false)
+	if err != nil {
+		return err
+	}
+	if !bound {
+		return planActionRefusal("pull_request_bound_twice")
+	}
 	for _, item := range plan.Dispositions {
 		if item.TaskID == "" || strings.TrimSpace(item.Reason) == "" || (item.Disposition != "cancelled" && item.Disposition != "transferred") {
 			return errorf(apicode.StatusWriteInput, "each disposition needs a task, disposition and reason")
 		}
+		if _, remains := selected[item.TaskID]; remains {
+			return planActionRefusal("unresolved_need")
+		}
 		updated, err := tx.Exec(ctx, `update work_tasks set state='cancelled',disposition=$3,last_movement_at=clock_timestamp()
-			where issue_key=$1 and task_id=$2`, issue.Key, item.TaskID, item)
+			where issue_key=$1 and task_id=$2 and state='open'`, issue.Key, item.TaskID, item)
 		if err != nil {
 			return err
 		}
 		if updated.RowsAffected() == 0 {
+			var dispositionAlreadyRecorded bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from work_tasks where issue_key=$1 and task_id=$2
+				and state='cancelled' and disposition=$3::jsonb)`, issue.Key, item.TaskID, item).Scan(&dispositionAlreadyRecorded); err != nil {
+				return err
+			}
+			if dispositionAlreadyRecorded {
+				continue
+			}
 			return planActionRefusal("unresolved_need")
 		}
 		payload := engineevent.WorkTaskTerminalArchitect{}.Payload
@@ -122,20 +132,23 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 }
 
 func requestChildWork(ctx context.Context, tx pgx.Tx, issue engineIssue, task engineevent.EnginePlanSelectionTask) (string, error) {
-	var child, claimed bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issues c where c.key=$3 and c.parent_key=$1 and c.project_key=$4),
-		exists (select 1 from live_work_task_claims c where c.source_issue=$1 and c.task_id=$2)`,
-		issue.Key, task.TaskID, task.SubOwner.ChildIssue, issue.Project).Scan(&child, &claimed); err != nil {
+	var child bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues c where c.key=$2 and c.parent_key=$1 and c.project_key=$3)`,
+		issue.Key, task.SubOwner.ChildIssue, issue.Project).Scan(&child); err != nil {
 		return "", err
 	}
 	if !child {
 		return "", planActionRefusal("unresolved_need")
 	}
-	if claimed {
-		return "", nil
+	holder, err := workTaskHolder(ctx, tx, issue.Key, task.TaskID, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	if holder != "" && holder != issue.Key {
+		return "", heldWorkClaimRefusal(holder)
 	}
 	var requestID string
-	err := tx.QueryRow(ctx, `select request_id::text from work_session_requests
+	err = tx.QueryRow(ctx, `select request_id::text from work_session_requests
 		where issue_key=$1 and task_id=$2 and sub_owner_issue=$3 and run_epoch=$4 and mode_epoch=$5 and state<>'cancelled'`,
 		issue.Key, task.TaskID, task.SubOwner.ChildIssue, issue.RunEpoch, issue.ModeEpoch).Scan(&requestID)
 	if !errors.Is(err, pgx.ErrNoRows) {

@@ -41,7 +41,7 @@ func EngineWorkEvent(row model.Event, runEpoch int64, mode string, modeEpoch int
 			architectOnly = true
 		}
 		fields = []string{"request_id", "request_kind", "answer", "reason", "current_revision", "result"}
-	case engineevent.EngineEventSessionFactRecorded:
+	case engineevent.EngineEventSessionFactRecorded, engineevent.EngineEventWorkTaskTerminal:
 		architectOnly = true
 	case engineevent.EngineEventPullRequestFinalized:
 	default:

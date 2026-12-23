@@ -73,9 +73,14 @@ func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
 
 func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineevent.EngineWorkRecord, error) {
 	key := issue.Key
+	architectKind := "root"
+	if issue.Parent != nil {
+		architectKind = "child"
+	}
 	record := engineevent.EngineWorkRecord{
 		IssueKey: key, RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch,
-		Tasks: []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
+		ArchitectKind: &architectKind,
+		Tasks:         []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
 		Decisions: []engineevent.EngineWorkDecision{}, SessionRequests: []engineevent.EngineWorkSessionRequest{},
 		Reports: []engineevent.EngineWorkReport{}, Answers: []engineevent.EngineWorkAskAnswer{}, Checks: []engineevent.EngineWorkCheck{},
 		Obligations: []engineevent.EngineWorkObligation{}, Finalized: []engineevent.EngineWorkFinalized{},
@@ -163,9 +168,12 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 	}{
 		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports
 			where (issue_key = $1 or task_issue_key = $1) and state <> 'awaiting_receipt'`, &record.Reports},
-		{`select coalesce(jsonb_agg(f.payload order by f.recorded_at, f.fact_id), '[]'::jsonb) from issue_session_facts f
-			where f.issue_key = $1 or exists (select 1 from work_session_requests r
-				where r.owning_issue = $1 and r.issue_key = f.issue_key and r.request_id::text = f.payload->>'request_id')`, &record.SessionFacts},
+		{`select coalesce(jsonb_agg(f.payload order by f.recorded_at, f.fact_id), '[]'::jsonb)
+			from (select payload, recorded_at, fact_id from issue_session_facts where issue_key=$1
+			      union all
+			      select f.payload, f.recorded_at, f.fact_id from work_session_requests r
+			      join issue_session_facts f on f.issue_key=r.issue_key and f.payload->>'request_id'=r.request_id::text
+			      where r.owning_issue=$1 and r.issue_key<>$1) f`, &record.SessionFacts},
 		{`select coalesce(jsonb_agg(jsonb_build_object(
 			'ask_id', answer.ask_id, 'asker_session', answer.asker_session, 'obligation_id', answer.obligation_id,
 			'answered_at', answer.answered_at) order by answer.seq), '[]'::jsonb)
@@ -236,7 +244,8 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 	rows, err := tx.Query(ctx, `select r.request_id::text, r.task_id, r.role, r.state, r.current_attempt::text, r.session_id,
 		r.runtime_handle,r.agent_key,r.run_epoch,r.mode_epoch,r.sub_owner_issue,r.task_issue_key,
 		r.run_epoch=i.run_epoch and r.mode_epoch=i.mode_epoch
-		from work_session_requests r join issues i on i.key=r.issue_key where r.owning_issue=$1 order by r.request_id`, record.IssueKey)
+		from work_session_requests r join issues i on i.key=r.issue_key
+		where r.issue_key=$1 or r.owning_issue=$1 order by r.request_id`, record.IssueKey)
 	if err != nil {
 		return err
 	}
@@ -270,6 +279,9 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 		}
 		item.State = workRequestState(item.State, current)
 		record.SessionRequests = append(record.SessionRequests, item)
+		if item.TaskIssueKey != nil && *item.TaskIssueKey != record.IssueKey {
+			continue
+		}
 		task := tasks[item.TaskID]
 		if task == nil {
 			continue

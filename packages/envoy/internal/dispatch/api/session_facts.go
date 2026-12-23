@@ -18,10 +18,14 @@ type sessionFactHook func(*server, context.Context, pgx.Tx, engineIssue, enginee
 
 var sessionFactHooks = []sessionFactHook{(*server).resolveHeldWorkReport}
 
+const newestSessionReservation = `f.recorded_at desc, f.fact_id desc`
+
 func (s *server) postSessionFact(w http.ResponseWriter, r *http.Request) {
 	in := v2Body[engineevent.EngineSessionFactRequest](r)
 	if !validWorkUUID(in.RequestID) || !validWorkUUID(in.SessionAttempt) ||
-		(in.RequestIDOfSession != nil && !validWorkUUID(*in.RequestIDOfSession)) || in.Role == "" || !validWorkSessionState(in.State) {
+		(in.RequestIDOfSession != nil && !validWorkUUID(*in.RequestIDOfSession)) ||
+		(in.State == "starting" && in.Cause == "keyed_session_lost" && in.RequestIDOfSession == nil) ||
+		in.Role == "" || !validWorkSessionState(in.State) {
 		writeError(w, r, apicode.InvalidJSON, "Name a request, an attempt, a role and a session state.")
 		return
 	}
@@ -89,20 +93,16 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	recorded.Payload.Role = fact.Role
 	recorded.Payload.State = fact.State
 	recorded.Payload.Cause = fact.Cause
-	if in.State == "starting" && in.Cause == "keyed_session_lost" {
-		if in.RequestIDOfSession == nil {
-			return engineAnswerRefused("writer_not_permitted"), nil
-		}
-		err := tx.QueryRow(ctx, `select r.agent_key,r.task_id,to_jsonb(r)->>'step_id'
-			from work_session_requests r where r.issue_key=$1 and r.request_id=$2::text::uuid
-			  and r.run_epoch=$3 and r.mode_epoch=$4 and r.role=$5 and r.state='wanted'`,
-			issue.Key, *in.RequestIDOfSession, issue.RunEpoch, issue.ModeEpoch, in.Role).
-			Scan(&recorded.Payload.AgentKey, &recorded.Payload.TaskID, &recorded.Payload.StepID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return engineAnswerRefused("writer_not_permitted"), nil
-		}
-		if err != nil {
+	if in.RequestIDOfSession != nil {
+		var agentKey, taskID *string
+		err := tx.QueryRow(ctx, `select r.agent_key,r.task_id,r.task_issue_key
+			from work_session_requests r where r.issue_key=$1 and r.request_id=$2::text::uuid`,
+			issue.Key, *in.RequestIDOfSession).Scan(&agentKey, &taskID, &recorded.Payload.TaskIssueKey)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return engineevent.EngineHTTPAnswer{}, err
+		}
+		if in.State == "starting" && in.Cause == "keyed_session_lost" {
+			recorded.Payload.AgentKey, recorded.Payload.TaskID = agentKey, taskID
 		}
 	}
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded); err != nil {
@@ -132,7 +132,7 @@ func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, i
 		        and f.payload->>'request_id' = $2 and f.payload->>'session_attempt' = $3
 		        and f.payload->>'role' = $6 and f.payload->>'state' = 'starting'
 		        and nullif(f.payload->>'session_id', '') is not null
-		      order by f.recorded_at desc, f.fact_id desc
+		      order by `+newestSessionReservation+`
 		      limit 1
 		  ), $4) = $4
 		  and ((r.current_attempt = $3::text::uuid and r.session_id = $4) or

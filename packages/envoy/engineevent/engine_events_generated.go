@@ -1037,20 +1037,6 @@ type WorkTaskTerminalArchitect struct {
 	} `json:"payload"`
 }
 
-type SessionFactRecordedEngine struct {
-	EventID     DispatchEventID `json:"event_id"`
-	EventSeq    int64           `json:"event_seq"`
-	Type        string          `json:"type"`
-	IssueKey    IssueKey        `json:"issue_key"`
-	Project     ProjectKey      `json:"project"`
-	Revision    int64           `json:"revision"`
-	RunEpoch    int64           `json:"run_epoch"`
-	Mode        EngineMode      `json:"mode"`
-	ModeEpoch   int64           `json:"mode_epoch"`
-	CommittedAt string          `json:"committed_at"`
-	Payload     struct{}        `json:"payload"`
-}
-
 type SessionFactRecordedArchitect struct {
 	EventID     DispatchEventID `json:"event_id"`
 	EventSeq    int64           `json:"event_seq"`
@@ -1069,6 +1055,7 @@ type SessionFactRecordedArchitect struct {
 		State          EngineSessionState `json:"state"`
 		AgentKey       *AgentKey          `json:"agent_key,omitempty"`
 		TaskID         *TaskKey           `json:"task_id,omitempty"`
+		TaskIssueKey   *IssueKey          `json:"task_issue_key,omitempty"`
 		StepID         *StepKey           `json:"step_id,omitempty"`
 		Cause          string             `json:"cause"`
 	} `json:"payload"`
@@ -1108,6 +1095,7 @@ type WorkSessionRequestedArchitect struct {
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
 		RequestID      UUID             `json:"request_id"`
+		TaskIssueKey   *IssueKey        `json:"task_issue_key,omitempty"`
 		Role           RoleKey          `json:"role"`
 		RuntimeHandle  RuntimeHandleKey `json:"runtime_handle"`
 		AgentKey       *AgentKey        `json:"agent_key"`
@@ -1150,10 +1138,11 @@ type WorkSessionCancelledArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		RequestID      UUID   `json:"request_id"`
-		RecordRevision int64  `json:"record_revision"`
-		Reason         string `json:"reason"`
-		DecisionID     UUID   `json:"decision_id"`
+		RequestID      UUID      `json:"request_id"`
+		TaskIssueKey   *IssueKey `json:"task_issue_key,omitempty"`
+		RecordRevision int64     `json:"record_revision"`
+		Reason         string    `json:"reason"`
+		DecisionID     UUID      `json:"decision_id"`
 	} `json:"payload"`
 }
 
@@ -1693,8 +1682,6 @@ func NewEngineEvent(definition string) any {
 		return new(WorkTaskTerminalEngine)
 	case "work.task_terminal.architect":
 		return new(WorkTaskTerminalArchitect)
-	case "session.fact_recorded.engine":
-		return new(SessionFactRecordedEngine)
 	case "session.fact_recorded.architect":
 		return new(SessionFactRecordedArchitect)
 	case "work.session_requested.engine":
