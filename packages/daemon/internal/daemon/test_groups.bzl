@@ -1228,7 +1228,6 @@ GROUPS = [
         "TestTwoPromptsThatEndTogetherOpenOneWindow",
         "TestWithNoPacingTheDisplacedWaveGoesOutInOneTick",
         "TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain",
-        "TestWorkflowBootLogsItsDependencyOrder",
     ],
     [
         "TestABranchAtAHeadTheMergeJoinedMovesToTheBase",
