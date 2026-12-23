@@ -224,7 +224,7 @@ func TestACopyStartedAsAMainHelperRunsAsTheHelper(t *testing.T) {
 //
 // So a test waits for a child it re-entered to end with no bound of its own (cmd.Wait,
 // CombinedOutput), or with one that ends after the child's own deadline (runAsPIDOne's ends 30 s
-// after its helper's): the child's -test.timeout ends it, its alarm's
+// before this test's deadline, after its helper's): the child's -test.timeout ends it, its alarm's
 // goroutine dump in its output, and each child of its own that is re-entered ends before it, so
 // its failure, its cleanups and its alarm all reach the test while the test still waits, within
 // reentrySpan of the child's start. A bound of the test's own there, waitBound say, would give up
