@@ -100,7 +100,8 @@ itest_service(
         http_health_check_address = "http://%s:%s/ping" % ("[::1]" if host == "::1" else host, named_port(":" + name, "http")),
         hygienic = False,
         named_ports = ["http", "interserver"] + ([] if replica else ["keeper", "native", "raft"]),
-        shutdown_timeout = "30s",
+        # A replica can still have a reader insert in flight when the test sends SIGTERM.
+        shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
     )

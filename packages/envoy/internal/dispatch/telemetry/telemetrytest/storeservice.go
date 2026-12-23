@@ -49,7 +49,7 @@ func serviceReplicaRequest(t testing.TB, name, action, signal string) {
 		params.Set("signal", signal)
 	}
 	endpoint := "http://127.0.0.1:" + os.Getenv("SVCCTL_PORT") + "/v0/" + action + "?" + params.Encode()
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	if err := serviceRequest(ctx, endpoint); err != nil {
 		t.Fatalf("service controller %s %s: %v", action, service, err)

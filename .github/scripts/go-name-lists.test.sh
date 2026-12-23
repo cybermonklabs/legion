@@ -633,8 +633,11 @@ printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T
   > "$root/$telemetry_dir/telemetry_test.go"
 telemetry_part() {
   local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
-  rule "$telemetry_pkg:$name" sh_test - "$tags" \
-    "$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_inner)" -test.run "$run"
+  RULE_SERVICE="$telemetry_pkg:${name}_service" rule "$telemetry_pkg:$name" timed_service_test - "$tags" \
+    "$telemetry_pkg:${name}_service,$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_service)" -test.run "$run"
+  RULE_TEST="$telemetry_pkg:${name}_run" rule "$telemetry_pkg:${name}_service" service_test - "manual,ci-service-inner" \
+    "$telemetry_pkg:${name}_inner" -test.run "$run"
+  rule "$telemetry_pkg:${name}_run" sh_test - "manual,ci-service-inner" "$telemetry_pkg:${name}_inner"
   rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
     "$telemetry_pkg:all_files" -test.run "$run"
 }
