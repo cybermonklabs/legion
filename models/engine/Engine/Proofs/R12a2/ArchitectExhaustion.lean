@@ -1,0 +1,147 @@
+import Engine.NativeDrainControls
+import Engine.Proofs.R12a2.ReleaseRetry
+import Engine.Proofs.R12b.Quiet
+
+namespace Engine.V7.Contracts.Proofs.R12a2.ArchitectExhaustion
+
+open Engine.V6 TimedFleet RuleRunner
+open Engine.V7.Proofs.R12b (atClock settledClockStep)
+
+private def key : EscalationKey := ⟨0, 0⟩
+private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def firstTicket : StartClock := ⟨key, .architect, 1⟩
+private def mutant : Rules := { fleet := .skipsArchitectRecovery }
+private def sent (merge : OpaqueMerge.State) : RuleRunner.State := grantLaunchState merge 6
+private def due (merge : OpaqueMerge.State) : RuleRunner.State := atClock (sent merge) 1
+private def failed (merge : OpaqueMerge.State) : RuleRunner.State := ReleaseRetry.timedOut (due merge) 3 firstTicket
+private def retryDue (merge : OpaqueMerge.State) : RuleRunner.State := atClock (failed merge) 2
+
+private theorem noWorkerAtSend (merge : OpaqueMerge.State) (id : SessionId) (k : EscalationKey) :
+    (world (sent merge)).daemon.attempts id ≠ some ⟨k, .worker, .running⟩ := by
+  intro worker
+  by_cases exactId : id = 3
+  · subst id
+    cases congrArg Attempt.role (Option.some.inj worker)
+  · change put (fun _ : SessionId => none) 3 (some ⟨key, .architect, .pending⟩) id = some ⟨k, .worker, .running⟩ at worker
+    simp [put, exactId] at worker
+
+private theorem noWorkerAfterFailure (merge : OpaqueMerge.State) (id : SessionId) (k : EscalationKey) :
+    (world (failed merge)).daemon.attempts id ≠ some ⟨k, .worker, .running⟩ := by
+  intro worker
+  rw [failed, ReleaseRetry.expiredAttemptFrame] at worker
+  by_cases exactId : id = 3
+  · subst id
+    cases congrArg Attempt.role (Option.some.inj worker)
+  · exact noWorkerAtSend merge id k (by simpa [put, exactId] using worker)
+
+private theorem expiredMove (merge : OpaqueMerge.State) (rules : Rules)
+    (normal : rules.allowsNormal (due merge).native) (mode : rules.mode = .original)
+    (parent : rules.parent = .original) :
+    RuleRunner.Step rules (due merge) .daemon (.fleet (.timeout 3)) (failed merge) := by
+  let s := due merge
+  let t := (failed merge).fleet
+  have timeout : TimedFleet.Step s.fleet .daemon (.timeout 3) t :=
+    .timeout _ _ firstTicket ⟨rfl, rfl, rfl⟩ (Nat.le_refl _)
+  refine .fleet _ (.native timeout) (by intro _ impossible; cases impossible) rfl trivial (.inl parent) ?_ ?_
+  · exact ⟨normal, rfl⟩
+  · have configured : s.native.limits = some {} := rfl
+    rw [Rules.permitsDrainFleet, configured, mode]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+private theorem fromSentToRetry (merge : OpaqueMerge.State) (rules : Rules)
+    (mode : rules.mode = .original) (parent : rules.parent = .original) :
+    RuleRunner.Path rules (sent merge) (retryDue merge) := by
+  have tick : RuleRunner.Step rules (sent merge) .daemon (.fleet .tick) (due merge) :=
+    settledClockStep (sent merge) 0 rfl rfl rfl rfl (noWorkerAtSend merge)
+  have backoff : RuleRunner.Step rules (failed merge) .daemon (.fleet .tick) (retryDue merge) :=
+    settledClockStep (failed merge) 1 rfl rfl rfl rfl (noWorkerAfterFailure merge)
+  exact .next (.next (.next .initial tick) (expiredMove merge rules trivial mode parent)) backoff
+
+private theorem cut (merge : OpaqueMerge.State) : ReleaseRetry.RetryCut (retryDue merge) key 4 row := by
+  refine {
+    configured := rfl
+    quiet := rfl
+    ungapped := rfl
+    unattached := rfl
+    queuePermit := trivial
+    openRelease := ⟨0, rfl⟩
+    slot := ⟨⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, .inr ⟨⟨0, 2⟩, rfl⟩⟩
+    listedSlot := List.mem_cons_self ..
+    issue := rfl
+    current := rfl
+    active := .inl rfl
+    unborn := rfl
+    noPriorTicket := rfl
+    unanswered := rfl
+    noPriorEffect := rfl
+    modeGuard := Rules.permitsEpochZero _ _ _ rfl
+    openMode := ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+    notWorking := ?_
+    notWaiting := by rintro ⟨_, _, absent, _⟩; cases absent
+    due := Nat.le_refl _ }
+  rintro ⟨id, a, found, _, _, live⟩
+  change put (put (fun _ : SessionId => none) 3 (some ⟨key, .architect, .pending⟩))
+    3 (some ⟨key, .architect, .ended⟩) id = some a at found
+  by_cases old : id = 3
+  · subst id
+    have phase : AttemptPhase.ended = a.phase := congrArg Attempt.phase (Option.some.inj found)
+    rcases live with running | pending
+    · cases phase.trans running
+    · cases phase.trans pending
+  · simp [put, old] at found
+
+private def missed (s : RuleRunner.State) : RuleRunner.State :=
+  { s with native := s.native.captureFleet s.fleet (.start key 4) s.fleet }
+
+private theorem skipDueRetry (merge : OpaqueMerge.State) :
+    RuleRunner.Step mutant (retryDue merge) .daemon (.fleet (.start key 4)) (missed (retryDue merge)) := by
+  let s := retryDue merge
+  have c := cut merge
+  have actual : ∃ t, TimedFleet.Step s.fleet .daemon (.start key 4) t :=
+    ⟨_, .start s.fleet key 4 _ (.engine _ _ _ _
+      (.retryArchitect _ key 4 row s.fleet.now c.issue c.current c.active c.listedSlot c.unborn c.notWaiting c.due)
+      trivial ⟨c.openRelease, c.slot⟩) c.due c.notWorking c.noPriorTicket c.unanswered⟩
+  obtain ⟨t, allocate⟩ := actual
+  refine .fleet _ (.skipsArchitectRecovery _ t key 4 rfl allocate)
+    (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl⟩
+    ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, j⟩ e queued
+    cases kind <;> try cases queued
+    change (if decide (4 = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
+        (s.fleet.starts j).any (fun timer => decide (timer.key = key)) then
+      ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some e at queued
+    cases current : s.fleet.starts j <;> simp [current] at queued
+  · rintro _ ⟨kind, _⟩ wrote
+    cases kind <;> cases wrote
+
+/-- Both policies record the actual failure of attempt 3. At the same due
+sample the original retries attempt 4 and sends it; the fault takes the
+start label without creating that attempt. -/
+theorem configuredExhaustionFork (merge : OpaqueMerge.State) :
+    let s := retryDue merge
+    let a := ReleaseRetry.allocated s key 4
+    RuleRunner.Path Original (sent merge) s ∧ RuleRunner.Path mutant (sent merge) s ∧
+    (fleet s).engine.failures 3 = some .firstTurnTimedOut ∧
+    (world s).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ ∧
+    ArchitectOwed s key ∧
+    RuleRunner.Step Original s .daemon (.fleet (.start key 4)) a ∧
+    RuleRunner.Step Original a .daemon (.fleet (.send 4)) (ReleaseRetry.transmitted a key 4) ∧
+    RuleRunner.Step mutant s .daemon (.fleet (.start key 4)) (missed s) ∧
+    (world (missed s)).daemon.attempts 4 = none := by
+  have c := cut merge
+  have owed : ArchitectOwed (retryDue merge) key :=
+    ⟨⟨row, ⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, c.issue, c.current.symm,
+      c.active, c.notWaiting, .inr ⟨⟨0, 2⟩, rfl⟩⟩, c.notWorking⟩
+  obtain ⟨retry, send⟩ := ReleaseRetry.retryThenSend c rfl rfl rfl rfl rfl rfl rfl
+  exact ⟨fromSentToRetry merge Original rfl rfl, fromSentToRetry merge mutant rfl rfl, rfl, rfl, owed,
+    retry, send, skipDueRetry merge, rfl⟩
+
+#print axioms configuredExhaustionFork
+
+end Engine.V7.Contracts.Proofs.R12a2.ArchitectExhaustion

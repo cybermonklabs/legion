@@ -323,7 +323,7 @@ private theorem takeDirectReservation (merge : OpaqueMerge.State) :
     ⟨⟨rfl, rfl, rfl⟩, .inl rfl, by intro r impossible; cases impossible⟩
   have move : TimedFleet.Step s.fleet .daemon reserveDirect (reservedFleet merge) :=
     .base _ _ _ _ (.admission _ _ _ _
-      (.reserve _ 0 9 active .alreadyWorking candidate (by decide) rfl (directPriority merge))
+      (.reserve _ 0 9 active .alreadyWorking candidate (Nat.zero_lt_succ 0) rfl (directPriority merge))
       trivial ⟨0, rfl⟩) trivial trivial
   exact .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial⟩ (directReserveDrain merge)

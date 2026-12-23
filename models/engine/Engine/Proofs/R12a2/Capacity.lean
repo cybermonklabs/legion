@@ -171,7 +171,8 @@ private theorem createSecondEdge (merge : OpaqueMerge.State) :
     · subst i; cases found
     · refine ⟨x, ?_, rfl, rfl⟩
       change put (world s).dispatch.issues 1 (some contender) i = some x
-      simpa only [put, ite_eq_right same] using found
+      rw [put, ite_eq_right same]
+      exact found
   · rintro _ ⟨kind, _⟩ _ impossible
     cases kind <;> cases impossible
   · rintro _ ⟨kind, _⟩ impossible
@@ -227,7 +228,7 @@ private theorem authoredReservation {s : RuleRunner.State} {r : Admission.Reserv
       by_cases address : i = r.key.issue
       · subst i
         have same : (⟨r.id, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = e := by
-          simpa [fresh, row] using captured
+          simpa [fresh, row, NativeDrain.issueMode, contender] using captured
         subst e
         exact ⟨rfl, blank, contender, row, allowed⟩
       · simp [Ne.symm address] at captured
@@ -258,7 +259,7 @@ private theorem reserveFirstSlot (merge : OpaqueMerge.State) :
     · exact Nat.le_refl _
     · exact Nat.zero_le _
   have move : TimedFleet.Step s.fleet .daemon (.base (.admission (.reserve 3))) (reserveComponent s.fleet firstHold) :=
-    .base _ _ _ _ (.admission _ _ _ _ (.reserve _ 0 3 contender .needsGrant candidate (by decide) rfl order)
+    .base _ _ _ _ (.admission _ _ _ _ (.reserve _ 0 3 contender .needsGrant candidate (Nat.zero_lt_succ 0) rfl order)
       trivial ⟨0, rfl⟩) trivial trivial
   exact .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial⟩ (authoredReservation rfl rfl rfl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩)
@@ -332,8 +333,7 @@ private theorem grantRecorded {s : RuleRunner.State} {r : Admission.Reservation}
       put (world s).dispatch.issues r.key.issue (some { contender with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }) := by
   have current : (fleet s).admission.world.dispatch.issues r.key.issue = some contender := h.issue
   have basis : (fleet s).admission.eligibility r.key.issue = some ⟨contender.row.basis, true⟩ := h.eligible
-  rw [Admission.State.answer, current, ite_eq_left basis, h.basis]
-  exact ⟨rfl, rfl⟩
+  simp only [Admission.State.answer, current, basis, ite_true, h.basis] <;> exact ⟨rfl, rfl⟩
 
 private theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation}
     (h : ToldGrant s r) (mode : rules.mode = .original) (parent : rules.parent = .original) :
@@ -362,7 +362,10 @@ private theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r 
       · subst i
         have known := Option.some.inj (h.issue.symm.trans seen)
         subst x
-        exact ⟨_, (by rw [frame]; simp [put]), rfl, rfl⟩
+        let activated : Issue := { contender with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+        refine ⟨activated, ?_, rfl, rfl⟩
+        rw [frame]
+        simp [put, activated]
       · exact ⟨x, (by rw [frame, put, ite_eq_right same]; exact seen), rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ _ captured
       cases kind <;> cases captured
