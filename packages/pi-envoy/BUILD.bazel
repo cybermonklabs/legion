@@ -61,9 +61,36 @@ _OMP_NATS = [
 ]
 
 _OMP_PARTS = {
-    "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
-    "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
+    "extensions/card-answer-lists-omp.test.ts": {
+        "steering": "a person's Send that waits in the steering queue",
+        "resume": "a (Send and a message on an issue whose frames have not reached|session the release before left)",
+        "commands": "a (command Send is in no list|`/` command)",
+        "compatibility": "a (list served without the targeted field|Send a host without typed input|plugin carries a response with the targeted field)",
+    },
+    "extensions/card-delivery-omp.test.ts": {
+        "subagent": "a task subagent",
+        "interrupts": "an RPC abort",
+        "lifecycle": "a card that (arrives while the session starts|lands during a run)|a card sent while a prompt is set up",
+    },
+    "extensions/session-surface-context-omp.test.ts": {
+        "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
+    },
+    "extensions/session-surface-omp.test.ts": {
+        "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
+        "home_profile": "a Send of `!pwd -P` answers the session's directory",
+        "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
+        "replay": "the brief a role message brings|after omp (restarts|moves off the session)",
+    },
 }
+
+def _omp_filters(src):
+    parts = _OMP_PARTS.get(src)
+    if parts == None:
+        return [("", [])]
+    return [
+        ("_" + name, ["-t", "'^(?:%s)'" % pattern])
+        for name, pattern in parts.items()
+    ] + [("", ["-t", "'^(?!%s)'" % "|".join(parts.values())])]
 
 bun_test(
     name = "bun_test",
@@ -142,22 +169,7 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
-) for src in _OMP for part, rows in ([
-    (
-        "_" + _OMP_PARTS[src][0],
-        [
-            "-t",
-            "'^%s'" % _OMP_PARTS[src][1],
-        ],
-    ),
-    (
-        "",
-        [
-            "-t",
-            "'^(?!%s)'" % _OMP_PARTS[src][1],
-        ],
-    ),
-] if src in _OMP_PARTS else [("", [])])]
+) for src in _OMP for part, rows in _omp_filters(src)]
 
 bun_test(
     name = "bun_test_pack",
