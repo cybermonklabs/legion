@@ -168,6 +168,11 @@ const validCalls = {
   dispatch_next_issue: { project: "CORE" },
   dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
+  dispatch_work_read: { issue: "DSP-1" },
+  dispatch_work_decide: { issue: "DSP-1", file: "decision.json" },
+  dispatch_work_delivery_set: { issue: "DSP-1", file: "delivery.json" },
+  dispatch_work_report: { issue: "DSP-1", file: "-" },
+  dispatch_work_close: { issue: "DSP-1", result: "verified" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
@@ -320,6 +325,11 @@ describe("dispatchToolSpecs", () => {
       "dispatch_next_issue",
       "dispatch_delivery_rank",
       "dispatch_issues",
+      "dispatch_work_read",
+      "dispatch_work_decide",
+      "dispatch_work_delivery_set",
+      "dispatch_work_report",
+      "dispatch_work_close",
       "dispatch_project",
       "dispatch_projects",
       "dispatch_project_update",
@@ -479,10 +489,16 @@ describe("dispatchToolSpecs", () => {
       false
     );
     for (const project of ["core", ""]) {
-      const refused = schema.safeParse({ project, default_mode: "a2" });
-      expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
-        `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,
-      ]);
+      for (const settings of [
+        { default_mode: "a2" },
+        { proven_sessions: "on" },
+        { proven_sessions: "off" },
+      ]) {
+        const refused = schema.safeParse({ project, ...settings });
+        expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
+          `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,
+        ]);
+      }
     }
   });
 

@@ -97,10 +97,10 @@ type Function struct {
 // OwnTransactionFunctions are the functions that run in a transaction of their own, never their
 // caller's, and commit it before they return: each settlement settleOwedNow runs opens and
 // commits its own, and SettleIssueDocuments, which settleIssueBeforeClose calls, refuses a joined
-// context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
-// runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
-// back, so what one attempt or one call takes does not order the next attempt or its caller's
-// later calls; the parent status repair reads its candidates without a transaction and reopens
+// scope; sweepClosedIssueAsks begins and commits its own. writeIssue calls the PATCH
+// core with no held transaction, so each attempt completes before it returns. An
+// engine close can call writeIssueAttempt with a held transaction instead.
+// The parent status repair reads its candidates without a transaction and reopens
 // each through writeIssue, so it holds nothing between reopens. Each
 // wording restoration commits or rolls back one ask before it starts the next
 // (docs.Service.restoreDecidedWording); the issue ask repair likewise owns one transaction per
@@ -111,11 +111,15 @@ type Function struct {
 // finish their own transactions, the schema read rolls back before install, delivery.DrainPending
 // drains in standalone statements, and releasePass.run ends each pass's transactions. Later
 // startup actions receive the pool, not an open transaction.
+// preloadWorkDecisionCloses reads through GitHub before the request starts, using the
+// pool only. Its cache writes finish before it returns and hold no locks for the close.
 var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
-	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
+	{"internal/dispatch/api/close_requests.go", "server.preloadWorkDecisionCloses"},
+	{"internal/dispatch/api/engine_requests.go", "server.storeEngineRequest"},
+	{"internal/dispatch/api/issue_patch_rank.go", "server.writeStandaloneIssueAttempt"},
 	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},

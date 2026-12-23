@@ -681,6 +681,13 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	}); err != nil {
 		return err
 	}
+	if artifact.IssueKey != nil {
+		if ledger := ledgerFrom(ctx); ledger != nil {
+			if err := ledger.RefreshVerification(artifactID, review.Actor); err != nil {
+				return err
+			}
+		}
+	}
 	// The carry's own approval is this document's newest review from here on, and no read of the
 	// table sees it until the write phase runs, so the read of the newest review that the write
 	// advice makes later in this transaction (supersededApprovalAdvice) takes it off the ledger.

@@ -136,6 +136,7 @@ type MergeLayer struct {
 	Head     string    `json:"head"`
 	Commit   string    `json:"commit"`
 	LandedAt time.Time `json:"landed_at,omitzero"`
+	BaseRef  string    `json:"-"`
 }
 
 // MergeAction is one row of the bot's merge journal: one unit of a staging, a pull request or a

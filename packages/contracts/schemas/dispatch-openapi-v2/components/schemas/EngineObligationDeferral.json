@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "obligation_id": {
+      "type": "string"
+    },
+    "until": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "obligation_id",
+    "until"
+  ],
+  "type": "object"
+}

@@ -3912,6 +3912,66 @@ export const dispatchToolSpecs = [
     }),
   },
   {
+    name: "dispatch_work_read",
+    example: { issue: "CORE-1" },
+    description:
+      "Read the issue's work record as JSON, including requests, obligations and delivery.",
+    arguments: (z) => ({ issue: z.string().describe("Issue key.") }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_decide",
+    example: { issue: "CORE-1", file: "decision.json" },
+    description:
+      "Apply one architect decision from a JSON file. Read the current work record first.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the decision JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_delivery_set",
+    example: { issue: "CORE-1", file: "delivery.json" },
+    description:
+      "Bind the pull requests that deliver the work to their tasks and the approved verification revision.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the delivery set JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_report",
+    example: { issue: "CORE-1", file: "report.json" },
+    description: "Record the outcome and evidence for the calling worker's assigned attempt.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the report JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_close",
+    example: { issue: "CORE-1", result: "verified" },
+    description:
+      "Request a verified close after the delivery and checks hold. A managing parent can cancel a child with a reason.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue whose architect is making the request."),
+      result: z.enum(["verified", "cancelled"]).describe("The close result."),
+      child: z
+        .string()
+        .describe("Child issue to close, if different from the architect's issue.")
+        .optional(),
+      reason: z.string().describe("Reason for cancellation.").optional(),
+      request_id: z
+        .string()
+        .describe("Request ID printed by an earlier close. Reuses that request.")
+        .optional(),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_project",
     example: { key: "CORE", name: "Core" },
     description:

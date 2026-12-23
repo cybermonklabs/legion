@@ -193,6 +193,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	s.publish(r.Context(), written.event)
+	s.publish(r.Context(), written.closeBasis...)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
@@ -480,10 +481,11 @@ const checkContendedRetryAfter = 1
 // row with the reason it took none. That check is not the one the route resolved when a redo
 // made the resolution again, so the pull-request body line is written from this one.
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  resolvedCheck
-	role   issueActorRole
+	result     displaymodel.CheckResult
+	event      model.Event
+	closeBasis []model.Event
+	check      resolvedCheck
+	role       issueActorRole
 }
 
 // recordResultWithFreshWords records one result against the check as the transaction that writes
@@ -648,14 +650,19 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
+	refreshed, err := s.captureCloseBasis(ctx, tx, check.IssueKey, actor)
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:     result,
+		event:      event,
+		closeBasis: refreshed,
+		check:      resolvedCheck{checkBlockRef: check, checkResolution: resolved},
+		role:       role,
 	}, indexed, nil
 }
 

@@ -186,6 +186,7 @@ type startupWakes struct {
 	mergeWindow                                       []<-chan struct{}
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
+	protectedBaseReads                                <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}

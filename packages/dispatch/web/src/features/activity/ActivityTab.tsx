@@ -30,7 +30,6 @@ interface ActivityTabProps {
 
 /**
  * The issue's ordinary event history, newest first, with day and unread dividers.
- * Engine copies of ordinary issue updates do not add rows.
  * This tab has no composer or filters and does not mark events as read.
  */
 export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {

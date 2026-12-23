@@ -18,7 +18,7 @@ type RepositoryKey = string;
 type EngineMode = ("a1" | "a2");
 
 type EngineCloseCondition = {
-  readonly "condition": ("check" | "after_merge" | "delivery_set" | "delivery" | "defect" | "request");
+  readonly "condition": ("check" | "after_merge" | "delivery_set" | "delivery" | "defect" | "request" | "open_child");
   readonly "ref": RecordKey;
 };
 
@@ -379,7 +379,7 @@ export type ArchitectEngineEvent =
   readonly "basis_revision": number;
   readonly "unmet": ReadonlyArray<EngineCloseCondition>;
   readonly "work_record_revision": number;
-  readonly "verification_version": number;
+  readonly "verification_version": (number | null);
 } }
   | { readonly type: "rank.committed"; readonly payload: {
   readonly "rank_revision": number;

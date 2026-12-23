@@ -218,6 +218,24 @@ export type RouteAnswer =
   | { readonly payload: unknown }
   | { readonly body: Uint8Array; readonly type: string | undefined };
 
+function isEngineRefusal(value: unknown): value is { answer: "refused" } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "answer" in value &&
+    value.answer === "refused" &&
+    "request_id" in value &&
+    typeof value.request_id === "string" &&
+    "request_kind" in value &&
+    typeof value.request_kind === "string" &&
+    "reason" in value &&
+    typeof value.reason === "string" &&
+    "current_revision" in value &&
+    typeof value.current_revision === "number" &&
+    "result" in value
+  );
+}
+
 /** The members of Dispatch's refusal beside its code and its message that `DispatchServiceError`
  *  keeps: one list, which the refusal reader (`DispatchRefusal`) and the error's own details
  *  both name, so a member one of them carries cannot be dropped by the other. Each keeps its name
@@ -2738,8 +2756,13 @@ export class DispatchClient {
    *  more after Dispatch answers that the token it presented is not live (Dispatch authenticated
    *  nothing, so nothing ran). A caller that repeats it after any other answer decides that
    *  itself. */
-  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
-    return this.#route(method, path, body);
+  async sendRoute(
+    method: DispatchApiMethod,
+    path: string,
+    body?: string,
+    options?: { readonly engineAnswer?: boolean }
+  ): Promise<RouteAnswer> {
+    return this.#route(method, path, body, {}, options?.engineAnswer === true);
   }
 
   /** `GET /api/v2/me/inbox?state=unread`: the caller's whole Inbox in one read, every entry
@@ -2800,12 +2823,12 @@ export class DispatchClient {
   }
 
   async updateProjectDefaultMode(project: string, mode: "a1" | "a2", provenSessions?: boolean) {
-    const answer = await this.sendRoute(
-      "PATCH",
-      `/api/v2/projects/${encodeURIComponent(project)}`,
-      JSON.stringify({ default_mode: mode, proven_sessions: provenSessions })
-    );
-    return WRITE_ROWS.updateProjectDefaultMode.parse("payload" in answer ? answer.payload : null);
+    return this.#write<
+      Pick<Project, "key" | "name" | "proven_sessions"> & { default_mode: "a1" | "a2" }
+    >("PATCH", ["api", "v2", "projects", project], WRITE_ROWS.updateProjectDefaultMode, {
+      default_mode: mode,
+      proven_sessions: provenSessions,
+    });
   }
 
   /** `GET /api/v1/projects/{key}/architecture-sources`: the project's architecture sources, one
@@ -4601,7 +4624,8 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {}
+    read: CutlessRead = {},
+    engineAnswer = false
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
     const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
@@ -4619,14 +4643,17 @@ export class DispatchClient {
       undefined,
       writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined
     );
-    if (!response.ok) return { payload: await this.#response(method, url, response, writes) };
+    if (!response.ok && !(engineAnswer && (response.status === 403 || response.status === 409))) {
+      return { payload: await this.#response(method, url, response, writes) };
+    }
     const answer = await this.#routeAnswer(
       method,
       url,
       response,
       presented,
       earlierPresentations,
-      writes
+      writes,
+      engineAnswer
     );
     // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
     // told once the answer passed every check above.
@@ -4643,7 +4670,8 @@ export class DispatchClient {
     response: Response,
     presented: Readonly<Record<string, string>>,
     earlierPresentations: readonly Readonly<Record<string, string>>[],
-    writes: boolean
+    writes: boolean,
+    engineAnswer: boolean
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
@@ -4668,9 +4696,25 @@ export class DispatchClient {
         if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
           throw new DispatchCredentialEchoError(response.status);
         }
+        if (engineAnswer && !response.ok && isEngineRefusal(json.value)) {
+          return { payload: json.value };
+        }
         return { payload: this.#payloadOf(method, url, { response, text, json }, writes) };
       }
     }
+    if (!response.ok)
+      return {
+        payload: await this.#response(
+          method,
+          url,
+          new Response(bytes, {
+            headers: response.headers,
+            status: response.status,
+            statusText: response.statusText,
+          }),
+          writes
+        ),
+      };
     return { body: bytes, type: response.headers.get("Content-Type") ?? undefined };
   }
 

@@ -51,6 +51,7 @@ const (
 	// person approve shape, a verifier accepts this token only under Options.ServesApproveOnly.
 	shapeApproveOnly
 	shapeDelegated
+	shapeLegionRuntime
 )
 
 // shapeOf is the one rule that says what a read-only token, a results token, an approve-only
@@ -101,6 +102,17 @@ const (
 // slice built of them, because this runs on every request a verifier decides, an answer served
 // from the cache included.
 func shapeOf(answer Introspection) (tokenShape, *oauthwire.Run) {
+	for word := range strings.FieldsSeq(answer.Scope) {
+		if word == oauthwire.ScopeLegionRuntime {
+			if answer.Scope == oauthwire.ScopeLegionRuntime && answer.ProjectScope == ProjectScopeNamed &&
+				len(answer.Projects) == 1 && answer.Projects[0] != "" &&
+				answer.Session == oauthwire.LegionRuntimeSessionPrefix+answer.Projects[0] &&
+				answer.AsOf == "" && answer.CI == nil && answer.Act == nil {
+				return shapeLegionRuntime, nil
+			}
+			return shapeNotASession, nil
+		}
+	}
 	if answer.ProjectScope == ProjectScopeDelegated {
 		if delegatedToken(answer) {
 			return shapeDelegated, nil

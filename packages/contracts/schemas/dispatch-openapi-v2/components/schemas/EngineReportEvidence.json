@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "end_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "link": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePullRequestHead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "start_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "start_commit",
+    "end_commit",
+    "link",
+    "pull_requests"
+  ],
+  "type": "object"
+}

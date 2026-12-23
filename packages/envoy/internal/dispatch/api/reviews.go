@@ -624,6 +624,11 @@ func (s *server) queueApprovalReviews(
 			return nil, nil, err
 		}
 		appended = append(appended, reviewEvent)
+		if reviewed.IssueKey != nil && documentPlays(reviewed, model.ArtifactRoleVerification) {
+			if err := ledger.RefreshVerification(reviewed.ID, actor); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return named, appended, nil
 }

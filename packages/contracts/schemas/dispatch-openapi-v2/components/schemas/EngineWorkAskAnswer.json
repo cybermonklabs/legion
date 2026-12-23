@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answered_at": {
+      "type": "string"
+    },
+    "ask_id": {
+      "type": "string"
+    },
+    "asker_session": {
+      "type": "string"
+    },
+    "obligation_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "ask_id",
+    "asker_session",
+    "obligation_id",
+    "answered_at"
+  ],
+  "type": "object"
+}

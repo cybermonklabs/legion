@@ -558,6 +558,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	var finalization finalizationRead
+	if broker != nil && head.State != "open" {
+		// Take the issue and repository locks before appending an attribution
+		// event takes the project's sequence lock.
+		finalization, err = lockHeadFinalization(ctx, tx, head.Repo, head.Number, left, head.IssueKey)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
 	written := headWritten{repo: head.Repo}
 	if applied {
 		if head.windowClaimRead {
@@ -596,6 +605,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
+	}
+	if finalization.base != "" {
+		finalized, err := writeFinalization(ctx, tx, broker, strings.ToLower(head.Repo), head.Number, finalization)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		written.moved = append(written.moved, finalized...)
 	}
 	// The last statement before the commit: the delivery row's change trigger takes the change
 	// log's lock, which a writer takes only in its last statement (lockChangesStatement).
@@ -3554,7 +3570,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// whether this event's stamp can replace the one the row holds.
 	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
-	if attributed.complete && stated {
+	if attributed.complete && stated && (state != "merged" || (payload["base_ref"] != "" && payload["merge_commit_sha"] != "")) {
 		now := time.Now()
 		checkedAt = &now
 	}

@@ -279,6 +279,9 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
+	if err := ledger.RefreshVerification(artifactID, actor); err != nil {
+		return WrittenText{}, err
+	}
 	// The version credits the writer alone, and holds the write to the document, which clears the
 	// credit of every edit that write read when it changed the document.
 	ledger.WroteVersion(artifactID, version)

@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_refs": {
+      "description": "Protected branch names, including the seeded GitHub default if one is known.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "base_refs"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,61 @@
+{
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "authority_epoch": {},
+    "cause": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "obligation": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineSessionFactObligation"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "request_id_of_session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "role": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_attempt": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
