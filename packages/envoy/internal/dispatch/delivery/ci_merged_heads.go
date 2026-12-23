@@ -30,11 +30,11 @@ const (
 
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
 
-func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
+func newMergedHeadRecords(natsClient *bus.Client, verificationApps []string) CIRecords {
 	if natsClient == nil {
 		return nil
 	}
-	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
+	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup(), cistore.WithReaderVerificationApps(verificationApps))
 }
 
 // keepMergedHeadCI keeps the runs the listener's record holds of pull request number of repo at
@@ -78,8 +78,9 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 // back after another writer has kept the corrected result.
 //
 // The live reader has already ordered the physical records of Dispatch verification.
-// Keep its result for the newest run, but do not let another pull request's older copy
-// replace a newer dated archive result. Other checks keep the ordinary fold.
+// Keep only its admitted result, unless the archive holds a newer admitted run or
+// observation. Repair any older archive row excluded by the current App list.
+// Other checks keep the ordinary fold.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, records CIRecords, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -113,16 +114,29 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	}
 	folded := cistore.MergeStates(stored, cistore.State{Checks: record.Checks})
 	const verification = checknames.DispatchVerificationCheck
-	if live := record.Checks[verification]; live.CheckRunID != 0 {
-		held := stored.Checks[verification]
-		switch {
-		case live.CheckRunID > held.CheckRunID:
-			folded.Checks[verification] = live
-		case live.CheckRunID == held.CheckRunID:
-			folded.Checks[verification] = held
-			if archiveVerificationMayReplace(live.ObservedAt, held.ObservedAt) {
-				folded.Checks[verification] = live
-			}
+	// The generic fold above is only for ordinary checks. In a point read the raw
+	// verification primary could come from an App Dispatch doesn't admit.
+	live, admitted := record.VerificationCheck()
+	held, hasHeld := stored.Checks[verification]
+	foreignHeld := hasHeld && !record.AdmitsVerificationApp(held.AppID)
+	if foreignHeld {
+		held, hasHeld = cistore.Check{}, false
+	}
+	switch {
+	case admitted && (live.CheckRunID > held.CheckRunID ||
+		live.CheckRunID == held.CheckRunID && archiveVerificationMayReplace(live.ObservedAt, held.ObservedAt)):
+		folded.Checks[verification] = live
+	case hasHeld:
+		folded.Checks[verification] = held
+	default:
+		delete(folded.Checks, verification)
+	}
+	removeForeign := foreignHeld && !admitted
+	if removeForeign {
+		if _, err := tx.Exec(ctx, `
+			delete from ci_merged_head_runs where lower(repo) = lower($1) and head_sha = $2 and check_key = $3`,
+			repo, sha, verification); err != nil {
+			return fmt.Errorf("remove the unadmitted verification run of %s#%d at %s: %w", repo, number, sha, err)
 		}
 	}
 	var keys, names, statuses, conclusions, urls, appIDs, observed []string
@@ -137,9 +151,10 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		appIDs, observed = append(appIDs, check.AppID), append(observed, check.ObservedAt)
 	}
 	if len(keys) == 0 {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `
+		if !removeForeign {
+			return nil
+		}
+	} else if _, err := tx.Exec(ctx, `
 		insert into ci_merged_head_runs
 		  (repo, head_sha, check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source)
 		select $1, $2, r.check_key, r.name, r.check_run_id, r.status, r.conclusion, r.url, r.app_id, r.observed_at, $3, $4

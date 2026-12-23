@@ -61,6 +61,9 @@ go packages/daemon/internal/daemon ^TestConflictBaseRulesKeepVerificationPublish
 go packages/envoy/internal/cistore ^TestConfiguredReadersIgnoreVerificationStoredWithoutAnAppList$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAllowedVerificationReplacingAForeignPrimaryKeepsTheVerifiedSnapshot$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/dispatch/delivery ^TestWindowReconcileDropsVerificationFromAnUnlistedAppAfterEnabling$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestWindowIntakeFiltersVerificationRunsUsingProcessApps$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAMergeKeepsOnlyDispatchAdmittedVerificationRuns$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
+go packages/envoy/internal/cistore ^TestSettlementSizeIncludesExplicitVerificationPolicy$ packages/envoy/internal/cistore/settlement_size_test.go
 go packages/envoy/internal/dispatch/mergewindow ^TestThePublisherAdvancesCompletionWhenFailureBecomesSuccess$ packages/envoy/internal/dispatch/mergewindow/publisher_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAKeptVerificationRunTakesTheLiveFoldedCorrection$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAnOlderArchiveWriterReadsAgainAfterTheNewerWriterCommits$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go

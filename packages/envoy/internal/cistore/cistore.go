@@ -462,9 +462,20 @@ func (s State) readsConcludedRun(name string, run ConcludedRun) bool {
 
 // VerificationMarked reports whether the admitted primary Dispatch verification run is marked.
 func (s State) VerificationMarked() bool {
-	const name = checknames.DispatchVerificationCheck
-	check, _ := s.readPrimaryCheck(name, s.Checks[name])
+	check, _ := s.VerificationCheck()
 	return check.Verification
+}
+
+// VerificationCheck returns the newest admitted Dispatch verification run.
+func (s State) VerificationCheck() (Check, bool) {
+	const name = checknames.DispatchVerificationCheck
+	check, ok := s.readPrimaryCheck(name, s.Checks[name])
+	return check, ok && check.CheckRunID != 0
+}
+
+// AdmitsVerificationApp reports whether the current reader allows a stored verification App.
+func (s State) AdmitsVerificationApp(app string) bool {
+	return !s.ignoresVerificationRun(checknames.DispatchVerificationCheck, app)
 }
 
 func (s State) readPrimaryCheck(name string, check Check) (Check, bool) {

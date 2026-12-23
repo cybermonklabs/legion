@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -212,6 +213,97 @@ func TestAMergeKeepsTheCIRunsOfItsFinalHead(t *testing.T) {
 	}
 	if kept := keptRuns(t, r.ctx, r.pool, closed); len(kept) != 0 {
 		t.Fatalf("the close of #102, which was not merged, kept %v, want nothing", kept)
+	}
+}
+
+func TestAMergeKeepsOnlyDispatchAdmittedVerificationRuns(t *testing.T) {
+	t.Parallel()
+	const name = "Dispatch verification"
+	const foreignApp = "5341305"
+	r := newRecordWatchRig(t, testnats.URL(t))
+	// The listener has no list, so it can still hold observations from before the cutover.
+	r.openBucket()
+	WithRecordVerificationApps([]string{keptAppID})(tuningFor(t))
+	client := r.startKeyedIntake()
+	awaitBoundDurable(t, client)
+
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unlike the intake's settling reader, a point reader leaves the raw primary in Checks.
+	pointReader, err := cistore.OpenReader(r.conn, js, cistore.WithReaderVerificationApps([]string{keptAppID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyReader, err := cistore.OpenReader(r.conn, js)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		number  int
+		head    string
+		allowed bool
+	}{
+		{108, sha("a"), true},
+		{109, sha("b"), false},
+	} {
+		if tc.allowed {
+			r.recordRun("acme", "tools", tc.number, tc.head, name, 4001, "completed", "success")
+		}
+		if err := writeRecord(t, func() error {
+			return r.listener.Record(r.ctx, contracts.CIObservation{
+				Owner: "acme", Repo: "tools", Number: strconv.Itoa(tc.number), SHA: tc.head,
+				AppID: foreignApp, CheckName: contracts.CheckNameKey(name), CheckRunID: 4002,
+				Status: "completed", Conclusion: "failure", ObservedAt: "2026-12-01T09:00:02Z",
+			})
+		}); err != nil {
+			t.Fatalf("record foreign run on #%d: %v", tc.number, err)
+		}
+		r.recordRun("acme", "tools", tc.number, tc.head, "unit", 4003, "completed", "success")
+		if raw := r.settlerRecord(tc.number, tc.head).Checks[name]; raw.CheckRunID != 4002 || raw.AppID != foreignApp {
+			t.Fatalf("fixture for #%d: unfiltered verification is %+v, want foreign run 4002", tc.number, raw)
+		}
+
+		deliverClose(t, client, tc.number, testID(t), tc.head, true)
+		kept := keptRuns(t, r.ctx, r.pool, tc.head)
+		wantCount := 1
+		verify, exists := kept[name]
+		if tc.allowed {
+			wantCount++
+			if !exists || verify.id != 4001 || verify.appID != keptAppID || verify.conclusion != "success" {
+				t.Errorf("#%d archived verification %+v (present %t), want allowed successful run 4001 from App %s",
+					tc.number, verify, exists, keptAppID)
+			}
+		} else if exists {
+			t.Errorf("#%d archived foreign-only verification %+v, want no verification row", tc.number, verify)
+		}
+		if len(kept) != wantCount || kept["unit"].id != 4003 {
+			t.Errorf("#%d archived %v, want %d rows including unit run 4003", tc.number, kept, wantCount)
+		}
+		if err := RecordMergedHeadCI(r.ctx, r.pool, marksRepo, tc.number, tc.head, pointReader, "backfill"); err != nil {
+			t.Fatalf("archive a point read of #%d: %v", tc.number, err)
+		}
+		if after := keptRuns(t, r.ctx, r.pool, tc.head); !maps.Equal(after, kept) {
+			t.Errorf("#%d archive changed after a point read: before %v, after %v", tc.number, kept, after)
+		}
+
+		if err := RecordMergedHeadCI(r.ctx, r.pool, marksRepo, tc.number, tc.head, legacyReader, "backfill"); err != nil {
+			t.Fatalf("seed #%d archive from before the App list was set: %v", tc.number, err)
+		}
+		if legacy := keptRuns(t, r.ctx, r.pool, tc.head)[name]; legacy.id != 4002 || legacy.appID != foreignApp {
+			t.Fatalf("#%d legacy verification row = %+v, want foreign run 4002", tc.number, legacy)
+		}
+		settleChecks(t, client, tc.number, tc.head)
+		repaired := keptRuns(t, r.ctx, r.pool, tc.head)
+		if got, ok := repaired[name]; ok != tc.allowed || tc.allowed && (got.id != 4001 || got.appID != keptAppID || got.conclusion != "success") {
+			t.Errorf("#%d retained the wrong result after settlement: %+v (present %t), want allowed run 4001 present %t",
+				tc.number, got, ok, tc.allowed)
+		}
+		if repaired["unit"] != kept["unit"] {
+			t.Errorf("#%d rewrote unrelated unit run: before %+v, after %+v", tc.number, kept["unit"], repaired["unit"])
+		}
 	}
 }
 
