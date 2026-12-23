@@ -78,6 +78,22 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 	if !slices.Contains(windowAppRuns(view), want) {
 		t.Fatalf("a recreated record displaced the current result: %+v", view)
 	}
+
+	// A generation is local to one CI record. Another spelling of the repository can report
+	// the same run failing at an independently lower generation.
+	olderCasing := report("o/R", "success", 200, 5341305, 9, 100)
+	newerCasing := report("o/r", "failure", 200, 5341305, 3, 300)
+	view = reduceWindowChecks(nil, olderCasing)
+	view = reduceWindowChecks(&view, newerCasing)
+	if !slices.Contains(windowAppRuns(view), want) {
+		t.Fatalf("another spelling's generation fenced a newer failure for the same primary run: %+v", view)
+	}
+	view = reduceWindowChecks(&view, olderCasing)
+	recreated = report("o/r", "success", 200, 5341305, 0, 400)
+	view = reduceWindowChecks(&view, recreated)
+	if !slices.Contains(windowAppRuns(view), want) {
+		t.Fatalf("a replay or a recreated record restored the pinned success: %+v", view)
+	}
 }
 
 type windowChecksWriter struct {
