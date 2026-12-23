@@ -53,9 +53,9 @@ Each concern goes through one module (paths under `web/src/`):
 
 ## Build and deploy
 
-`bun run build:web` generates the OpenAPI documents and TypeScript declarations from the Go route
-table, then writes `web/dist`. Bazel passes the outputs of `//packages/contracts:api_generated`
-to the web build instead of running Go in the Bun action.
+`bun run build:web` generates the OpenAPI documents and TypeScript declarations from the Go route table,
+then writes `web/dist`.
+Bazel passes the outputs of `//packages/contracts:api_generated` to the web build instead of running Go in the Bun action.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 

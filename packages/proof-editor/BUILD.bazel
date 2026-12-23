@@ -76,16 +76,9 @@ test_suite(
     ],
 )
 
-# Job test-arm64: the package typecheck over src/, tests/ and scripts/, with the generated
-# Dispatch API types from the overlay.
+# Job test-arm64: run `bun run typecheck` with the generated Dispatch API types in its overlay.
 bun_script_test(
     name = "typecheck",
-    command = [
-        "bun",
-        "x",
-        "tsc",
-        "--noEmit",
-    ],
     data = glob(["**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/contracts:srcs",

@@ -2958,7 +2958,8 @@ class StagingSetupSteps(unittest.TestCase):
     the push runs fails too."""
 
     WORK = {
-        # targets: the route, the base and the selection.
+        # targets: the checkout's tracking guard, route, base and selection.
+        "Refuse tracked Dispatch OpenAPI outputs",
         "Refuse a run no route admits", "Find the commit this run's change is measured against",
         "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok",
         "Check the graph, its inputs, the image triggers and the Go test name lists",

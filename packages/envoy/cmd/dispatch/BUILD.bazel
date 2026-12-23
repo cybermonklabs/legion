@@ -1393,6 +1393,7 @@ go_srcs(
 
 # Exercise the production emitter without a database and compare its bytes to both contracts
 # build outputs. The test also checks the exit status and diff for a stale or missing file.
+# This part has its own inner because its binary manifest differs from dispatch_test's.
 # keep
 go_test_part(
     name = "openapi_check",
@@ -1417,7 +1418,6 @@ go_test_part(
         }),
     },
     services = [],
-    shared = True,
     tags = ["x86_64"],
     tools = [],
 )

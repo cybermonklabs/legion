@@ -298,7 +298,6 @@ step_test(
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
-        "//:go_work",
         "//packages/contracts:all_files",
         "//packages/design:src/theme.css",
         "//packages/dispatch:all_files",

@@ -17,7 +17,8 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `bun run gen:api` in this package writes both whole OpenAPI documents with Dispatch's Go emitter,
-  then renders their TypeScript types. Bazel supplies the same documents as inputs to the renderer.
+  then renders their TypeScript types.
+  Bazel supplies the same documents as inputs to the renderer.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 

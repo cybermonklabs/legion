@@ -78,7 +78,11 @@ for (const [name, labels, fault, calls] of [
     ];
     for (const [i, path] of artifacts.entries()) {
       const source = join(tree, `bazel-output-${i}`);
-      const output = join(tree, "bazel-bin/packages/contracts/api_generated/packages/contracts", path);
+      const output = join(
+        tree,
+        "bazel-bin/packages/contracts/api_generated/packages/contracts",
+        path
+      );
       mkdirSync(dirname(output), { recursive: true });
       writeFileSync(source, `${path}\n`, { mode: 0o444 });
       symlinkSync(source, output);

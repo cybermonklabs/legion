@@ -226,9 +226,15 @@
           "contracts/generated/dispatch-api-v1/openapi.json",
           "\"/api/v1/artifacts/{id}/versions/{number}/reviews\""
         ],
-        ["contracts/generated/dispatch-api-v1/openapi.json", "\"/api/v1/artifacts/{id}/plan-reviews\""],
+        [
+          "contracts/generated/dispatch-api-v1/openapi.json",
+          "\"/api/v1/artifacts/{id}/plan-reviews\""
+        ],
         ["contracts/generated/dispatch-api-v2/openapi.json", "\"/api/v2/artifacts/{id}/reviews\""],
-        ["contracts/generated/dispatch-api-v2/openapi.json", "\"/api/v2/artifacts/{id}/plan-reviews\""],
+        [
+          "contracts/generated/dispatch-api-v2/openapi.json",
+          "\"/api/v2/artifacts/{id}/plan-reviews\""
+        ],
         [
           "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
           "Response: model.ArtifactReview{}"
@@ -260,10 +266,7 @@
           "contracts/src/approval-readers.test.ts",
           "a document whose review route answers another shape or none fails the route check"
         ],
-        [
-          "envoy/cmd/dispatch/BUILD.bazel",
-          "name = \"openapi_check\""
-        ]
+        ["envoy/cmd/dispatch/BUILD.bazel", "name = \"openapi_check\""]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
     },
@@ -301,10 +304,7 @@
           "contracts/src/approval-readers.test.ts",
           "a document whose reviews chain names another schema or drops a member fails the chain check"
         ],
-        [
-          "envoy/cmd/dispatch/BUILD.bazel",
-          "name = \"openapi_check\""
-        ]
+        ["envoy/cmd/dispatch/BUILD.bazel", "name = \"openapi_check\""]
       ],
       "later": ["api#TestMyReviewsFilters with carries_version"]
     },

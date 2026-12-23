@@ -143,6 +143,7 @@ func legSetup(job string) []Check {
 var RequiredChecks = func() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
+		owed("dispatch-openapi-tracking", "targets", "Refuse tracked Dispatch OpenAPI outputs", true, recorded("dispatch-openapi-tracking")),
 		owed("route", "targets", "Refuse a run no route admits", true, recorded("route")),
 		setup("targets", "Fetch HEAD's and main's history, without their files"),
 		notNeeded("setup", "targets", "Record dispatch inputs", dispatchOnlyReason, true),
