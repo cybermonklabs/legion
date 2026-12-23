@@ -743,12 +743,11 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
-/** `SearchResponse.degraded` when a search of the present ran its meaning half without the
- *  document and comment meaning arm of a project it reads: the project's meaning graph was not
- *  ready (in the seconds after a server starts, the minutes after its database restarts, and the
- *  minute after a rebuild of the graph), so that project's documents and comments were ranked by
- *  their keywords and the meaning of the keyword hits' own text. Every other part of the search
- *  ran. Takes precedence over `indexes_building`. */
+/** `SearchResponse.degraded` when a search of the present ran its meaning half without one of its
+ *  slices: a document or comment slice whose project's graph was missing or not yet read into
+ *  memory, a slice whose walk outran its share of the search's time, a reach read that failed, or
+ *  a graph that a rebuild swapped in while the search ran. The search record's `degraded_cause`
+ *  names which. Every other part of the search ran. Takes precedence over `indexes_building`. */
 export const SEARCH_DEGRADED_MEANING_PARTIAL = "meaning_partial";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in

@@ -253,12 +253,12 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 // marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
-// SearchDegradedMeaningPartial marks the answer of a search of the present whose document and
-// comment meaning arms skipped a project whose meaning graph no search may walk yet (the api
-// package's meaningVectorReach): that project's documents and comments were ranked by their
-// keywords and their own windows' meaning. runMeaningSearch marks the answer, and
-// SearchDegradedIndexesBuilding does not replace the mark. Generated from
-// SEARCH_DEGRADED_MEANING_PARTIAL.
+// SearchDegradedMeaningPartial marks the answer of a search of the present whose meaning half
+// left out a slice: a document or comment slice whose graph no search may walk yet, a slice whose
+// walk outran its share of the search's time, a failed reach read or a graph a rebuild swapped in
+// (the api package's meaningQueue.degraded, whose causes the search record keeps).
+// runMeaningSearch marks the answer, and SearchDegradedIndexesBuilding does not replace the mark.
+// Generated from SEARCH_DEGRADED_MEANING_PARTIAL.
 const SearchDegradedMeaningPartial = "meaning_partial"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms

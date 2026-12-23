@@ -28,16 +28,17 @@ body: |-
   the kind is read exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
   the median and 55.6 ms at the p95 on a loaded box). A larger one is walked through the project's
   graph of its kind and re-ranked by each window's full half-precision vector, once the prewarm has
-  read the graph into shared buffers with pg_prewarm and recorded it in the unlogged
-  meaning_vectors_residency (migration 20261221080933) by its files under the epoch of the server's
-  start. A larger one whose graph is not built, or not recorded so - after a database restart, and
-  until the pass after a rebuild of the graph - is left out, and the search's answer is marked
-  degraded: meaning_partial. No path walks a graph of every project's vectors for documents or
-  comments. A comment of no project is read exactly, its owner rule tested before any limit. In a
-  reached project a keyword candidate the arm can find takes its meaning from the arm, and one it
-  cannot find keeps the meaning of its own windows. A search locks each searched partition and its
-  indexes before it reads the record, and keeps no walk of a graph a concurrent rebuild swapped in
-  after that read. The search shape gets the suffix +vectors when the arms ran.
+  read the graph into shared buffers with pg_prewarm and recorded it, one row for each graph, in the
+  unlogged meaning_vectors_residency (migrations 20261221080933 and 20261223070100) under the epoch
+  of the server's start. A larger document or comment slice whose graph is not built, or not
+  recorded so - after a database restart, and until the pass after a rebuild of the graph - is left
+  out, and the search's answer is marked degraded: meaning_partial; a larger issue, ask or message
+  slice whose graph is not built is read exactly. No path walks a graph of every project's vectors
+  for documents or comments. A comment of no project is read exactly, its owner rule tested before
+  any limit. In a reached project a keyword candidate the arm can find takes its meaning from the
+  arm, and one it cannot find keeps the meaning of its own windows. A search locks each searched
+  partition and its indexes before it reads the record, and keeps no walk of a graph a concurrent
+  rebuild swapped in after that read. The search shape gets the suffix +vectors when the arms ran.
 
   A search runs its arms beside its keyword (BM25) read, rather than after it in one statement.
   The search's transaction exports its snapshot as its first statement, and each helper connection

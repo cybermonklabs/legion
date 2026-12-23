@@ -13,7 +13,7 @@ body: |-
   itself `dispatch-maintenance:<kind>` in `application_name`, and the lock watch of a migration
   and of the server's own index builds and drops cancels one that holds the upkeep's key, and logs
   `dispatch: index upkeep gave way`. Each statement of the upkeep runs on one direct connection
-  of its own, so the lease pool holds 37 connections and a process opens at most 130. Another
+  of its own, so the lease pool holds 39 connections and a process opens at most 132. Another
   part of the server can want a rebuild of a named table's HNSW indexes (`store.WantIndexUpkeep`)
   and read the table's clean horizon (`store.IndexUpkeepCleanHorizon`): each rebuild records the
   snapshot xmin it read before its `REINDEX`, and a wanted table's rebuilds take turns with a due
