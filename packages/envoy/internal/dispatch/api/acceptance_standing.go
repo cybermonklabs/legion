@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,6 +17,7 @@ type workAcceptance struct {
 	Number        int64
 	SettledHead   *string
 	Head, BaseRef *string
+	Merged        bool
 	Stored        string
 	Standing      engineevent.EngineAcceptanceStanding
 }
@@ -98,7 +98,7 @@ func evidenceStandingEnvelopes(issue engineIssue, kind, id, state, task string, 
 	return architect, engine
 }
 
-const workAcceptanceHead = `select head_sha,base_ref from pull_request_heads h
+const workAcceptanceHead = `select head_sha,base_ref,state from pull_request_heads h
 	where lower(h.repo)=b.repo and h.number=b.number and h.read_via is null and h.state in ('open','merged')
 	order by (h.repo=b.repo) desc,h.repo limit 1`
 
@@ -124,7 +124,7 @@ func readWorkAcceptances(ctx context.Context, q queryer, issue string) ([]workAc
 }
 
 func readWorkAcceptanceRows(ctx context.Context, q queryer, issue, repo string, number int, receipts string) ([]workAcceptance, error) {
-	rows, err := q.Query(ctx, `select b.repo,b.number,h.head_sha,h.base_ref,b.task_id,
+	rows, err := q.Query(ctx, `select b.repo,b.number,h.head_sha,h.base_ref,coalesce(h.state='merged',false),b.task_id,
 		coalesce(a.work_round,1),a.evidence_id::text,a.accepted_commit,a.receipt_revision,coalesce(a.standing,''),a.standing_head,
 		coalesce(a.effective,'unread')
 		from work_pr_bindings b join issues i on i.key=b.issue_key
@@ -138,7 +138,7 @@ func readWorkAcceptanceRows(ctx context.Context, q queryer, issue, repo string, 
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (workAcceptance, error) {
 		var item workAcceptance
 		a := &item.Standing
-		err := r.Scan(&item.Repo, &item.Number, &item.Head, &item.BaseRef, &a.TaskID, &a.WorkRound, &a.EvidenceID, &a.AcceptedCommit, &a.ReceiptRevision,
+		err := r.Scan(&item.Repo, &item.Number, &item.Head, &item.BaseRef, &item.Merged, &a.TaskID, &a.WorkRound, &a.EvidenceID, &a.AcceptedCommit, &a.ReceiptRevision,
 			&item.Stored, &item.SettledHead, &a.Standing)
 		return item, err
 	})
@@ -248,9 +248,19 @@ func (g *GateReader) engineAcceptanceAt(ctx context.Context, issue, head, repo, 
 	if rows[0].Head == nil || !strings.EqualFold(*rows[0].Head, head) {
 		return "unread", true, nil
 	}
-	holds := func(r workAcceptance) bool { return r.Standing.Standing == "holds" }
-	if slices.ContainsFunc(rows, holds) {
-		return "holds", true, nil
+	merged := rows[0].Merged
+	for i := range rows {
+		item := &rows[i].Standing
+		if merged {
+			if item.Standing == "holds" {
+				return "holds", true, nil
+			}
+			continue
+		}
+		if item.AcceptedCommit != nil && strings.EqualFold(*item.AcceptedCommit, head) {
+			return "holds", true, nil
+		}
+		item.Standing = "unread"
 	}
 	g.classifyWorkAcceptances(ctx, issue, repo, rows[0].Head, &base, rows)
 	state = "stale"

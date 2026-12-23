@@ -31,7 +31,7 @@ func prepareAcceptanceStanding(ctx context.Context, c *checkStatesSettler, issue
 			continue
 		}
 		state := row.Standing.Standing
-		if state == "unread" && c.standing.worker != nil {
+		if state == "unread" && row.Head != nil && c.standing.worker != nil {
 			computed.retry = true
 		}
 		targetChanged := state != "unread" && row.Head != nil && (row.SettledHead == nil || *row.SettledHead != *row.Head)

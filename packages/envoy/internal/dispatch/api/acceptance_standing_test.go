@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func TestEngineAcceptancesFollowTheBoundPullRequestHead(t *testing.T) {
@@ -336,6 +340,189 @@ func testFormerHeadAcceptance(t *testing.T, order string) {
 	standing("holds")
 	checkGate(settler.standing, third)
 	checkGate(withoutWorker.standing, third)
+}
+
+func TestEngineAcceptanceGateRevalidatesCarryAgainstDestination(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	ctx := t.Context()
+	pool := rig.database.Pool
+	path := "/api/v2/issues/" + key
+	const repo, number = mergewindowtest.Repo, 11
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	y := o.SHA("main")
+	x := o.Commit(t, work, y, "advance X", map[string]string{"x-only.txt": "X's change\n"})
+	yWithX := o.Commit(t, work, x, "advance Y with X", map[string]string{"y.txt": "Y's change\n"})
+	h1 := o.Git(t, work, "rev-parse", o.SHA("p11")+"^")
+	h2 := o.SHA("p11")
+	o.Git(t, work, "checkout", "--quiet", "--detach", h2)
+	o.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", x)
+	h3 := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, h3)
+
+	now := time.Now()
+	pushHead(t, rig.database, repo, number, "", h1, key, now)
+	pushHead(t, rig.database, repo, number, h1, h2, key, now.Add(time.Second))
+	set := engineevent.EngineDeliverySetRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: 1, VerificationVersion: 1,
+		Delivers: "repository", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: number, TaskID: "build", CarrierIssue: key}},
+	}
+	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "architect", set)), http.StatusOK)
+	accept := func(commit, want string) string {
+		t.Helper()
+		in := engineevent.EngineAcceptanceRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+			AuthorityEpoch: new(int64(1)), TaskID: "build", WorkRound: 1, AcceptedCommit: commit}
+		resp := rig.serve(caller.presenting(t, http.MethodPost, path+"/acceptances", "architect", in))
+		requireWorkEngineStatus(t, resp, http.StatusOK)
+		var result engineevent.EngineRequestAcceptanceResult
+		if err := json.Unmarshal(decodeBody[engineevent.EngineHTTPAnswer](t, resp).Result, &result); err != nil || result.EvidenceID == nil || result.Standing != want {
+			t.Fatalf("acceptance of %s: want evidence ID and %s, got %s (%v)", commit, want, resp.Body, err)
+		}
+		return *result.EvidenceID
+	}
+	firstID := accept(h2, "holds")
+	secondID := accept(h2, "holds")
+	lateID := accept(h1, "unread")
+	pushHead(t, rig.database, repo, number, h2, h3, key, now.Add(2*time.Second))
+	storeBase := func(base string) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, `update pull_request_heads set base_ref=$1 where repo=$2 and number=$3 and head_sha=$4`, base, repo, number, h3)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set the stored base at H3: rows=%d (%v)", tag.RowsAffected(), err)
+		}
+	}
+	storeBase(x)
+
+	reads := make(chan conflicts.ForwardMergeRequest, 16)
+	handler := conflicts.NewHandler(t.TempDir(), o.URL(), 4)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		var in conflicts.ForwardMergeRequest
+		if err != nil || json.Unmarshal(body, &in) != nil {
+			t.Error("could not record the worker request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reads <- in
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(worker.Close)
+	deps := rig.deps
+	deps.ConflictWorker = conflicts.NewClient(worker.URL, nil)
+	settler := newCheckStatesSettler(&server{deps: deps}, nil, checkStatesSchedule{}, checkStatesHooks{})
+	gate := settler.standing
+	gate.contents = map[string]gateContentsToken{repo: {value: "test-only-fixture", expires: now.Add(time.Hour)}}
+	checkBatch := func(t *testing.T, base string) {
+		t.Helper()
+		if n := len(reads); n != 1 {
+			t.Errorf("base %s: worker requests=%d, want one batch", base, n)
+		}
+		for len(reads) > 0 {
+			in := <-reads
+			pairs := make(map[conflicts.ForwardMergePair]bool)
+			for _, pair := range in.Pairs {
+				pairs[pair] = true
+			}
+			if in.Repo != repo || in.Base != base || len(in.Pairs) != 2 ||
+				!pairs[conflicts.ForwardMergePair{From: h1, To: h3}] || !pairs[conflicts.ForwardMergePair{From: h2, To: h3}] {
+				t.Errorf("want one pair per source commit against destination %s: %+v", base, in.Pairs)
+			}
+		}
+	}
+	settle := func(t *testing.T, marks []int64, wantRetry bool) map[string]string {
+		t.Helper()
+		var computed checkStatesComputed
+		if err := settler.prepareEngineCheckStateHooks(ctx, key, &computed); err != nil {
+			t.Fatal(err)
+		}
+		if computed.retry != wantRetry {
+			t.Errorf("settlement retry=%t, want %t", computed.retry, wantRetry)
+		}
+		written, err := settler.publish(ctx, key, marks, 0, computed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := make(map[string]string)
+		for _, event := range written {
+			if item, ok := event.Engine.(engineevent.EvidenceStandingChangedEngine); ok {
+				changed[item.Payload.EvidenceID] = item.Payload.Standing
+			}
+		}
+		return changed
+	}
+	settled := settle(t, nil, false)
+	checkBatch(t, x)
+	if len(settled) != 1 || settled[lateID] != "stale" {
+		t.Fatalf("settlement on X must publish the late receipt as stale: %v", settled)
+	}
+	for _, id := range []string{firstID, secondID} {
+		var standing, head string
+		if err := pool.QueryRow(ctx, `select standing,standing_head from work_acceptance_receipts where evidence_id=$1`, id).
+			Scan(&standing, &head); err != nil || standing != "holds" || head != h3 {
+			t.Fatalf("receipt %s must already hold at H3 against X: %q at %q (%v)", id, standing, head, err)
+		}
+	}
+	for _, row := range []struct {
+		name                    string
+		storedBase, destination string
+		want                    bool
+	}{
+		{"retarget before webhook", x, y, false},
+		{"retarget after webhook", y, y, false},
+		{"retarget to a base containing X", y, yWithX, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			storeBase(row.storedBase)
+			got, err := gate.ResultsAt(ctx, key, h3, repo, row.destination, number, mergebot.SnapshotChecks{})
+			if err != nil || !got.AcceptanceRequired || got.AcceptancePassed != row.want {
+				t.Errorf("gate acceptance=%t required=%t (%v), want required and pass=%t (worker requests=%d)",
+					got.AcceptancePassed, got.AcceptanceRequired, err, row.want, len(reads))
+			}
+			checkBatch(t, row.destination)
+		})
+	}
+	exactID := accept(h3, "holds")
+	t.Run("exact acceptance needs no worker", func(t *testing.T) {
+		withoutWorker := NewGateReader(deps, nil)
+		got, err := withoutWorker.ResultsAt(ctx, key, h3, repo, y, number, mergebot.SnapshotChecks{})
+		if err != nil || !got.AcceptanceRequired || !got.AcceptancePassed {
+			t.Fatalf("exact acceptance did not pass after retarget: %+v (%v)", got, err)
+		}
+	})
+	t.Run("closed without a merge does not retry", func(t *testing.T) {
+		closed := now.Add(3 * time.Second)
+		if err := delivery.UpsertPullRequestHead(ctx, pool, deps.Events, delivery.PullRequestHead{
+			Repo: repo, Number: number, HeadSHA: h3, HeadRef: "legion/work", BaseRef: y, State: "closed",
+			IssueKey: &key, AttributionSource: "title", AttributionComplete: true, EventAt: &closed, FromEvent: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var marks []int64
+		if err := pool.QueryRow(ctx, `select coalesce(array_agg(id), '{}') from check_states_owed where issue_key=$1`, key).
+			Scan(&marks); err != nil || len(marks) == 0 {
+			t.Fatalf("expected settlement work for %s: %v (%v)", key, marks, err)
+		}
+		changed := settle(t, marks, false)
+		var owed int
+		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key=$1`, key).Scan(&owed); err != nil || owed != 0 {
+			t.Errorf("closed pull request left %d settlement marks (%v)", owed, err)
+		}
+		if len(reads) != 0 {
+			t.Errorf("closed pull request reached the worker %d times", len(reads))
+		}
+		if len(changed) != 4 {
+			t.Errorf("expected a disposition on each of four receipt IDs, got %v", changed)
+		}
+		for _, id := range []string{firstID, secondID, lateID, exactID} {
+			var standing string
+			if err := pool.QueryRow(ctx, `select standing from work_acceptance_receipts where evidence_id=$1`, id).
+				Scan(&standing); err != nil || standing != "unread" || changed[id] != "unread" {
+				t.Errorf("receipt %s: want persisted and published unread, got row=%q event=%q (%v)", id, standing, changed[id], err)
+			}
+		}
+	})
 }
 
 func TestAcceptanceCarryDistinguishesBaseMergesOwnChangesAndUnread(t *testing.T) {
