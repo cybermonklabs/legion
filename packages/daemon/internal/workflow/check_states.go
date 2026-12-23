@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -97,6 +98,19 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	testing, err := e.standsInTesting(ctx, tx, *issue)
 	if err != nil || !testing {
 		return intake.Result{}, err
+	}
+	if fact.State == "no" {
+		row, err := e.phaseRow(ctx, tx, *issue, claim.RoleTester)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !row.Completed() {
+			s, err := e.standingScope(ctx, tx, *issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			return intake.Result{}, e.transition(ctx, tx, s, TriggerTesterFailed, record.TaskPlace{}, row, nil, fact.Check+" reads no")
+		}
 	}
 	key := fmt.Sprintf("testing:%s:%s:%d:%d", coreworkflow.CauseState, fact.Key, fact.Mark.Seq, fact.Serial)
 	return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseState, record.TestingWait{})
