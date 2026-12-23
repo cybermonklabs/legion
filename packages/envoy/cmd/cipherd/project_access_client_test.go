@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldRounds is a stand-in Dispatch that holds every answer until a whole round of
-// requests.MaySeeAtOnce questions has arrived, so each round is that many questions at once, and
-// counts the connections opened to it. Each answer is a public project's.
 type heldRounds struct {
 	server  *httptest.Server
 	opened  atomic.Int32
@@ -73,10 +70,6 @@ func newHeldRounds(t *testing.T) *heldRounds {
 	return h
 }
 
-// round asks requests.MaySeeAtOnce questions at once through ask, releases them once all have
-// arrived or an ask fails early, keeps the release channel closed until every goroutine finishes so
-// late-starting handlers never block on the next round, fails t if any ask returned an error, and
-// answers how many connections the round opened.
 func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	t.Helper()
 	before := h.opened.Load()
@@ -121,11 +114,6 @@ func (h *heldRounds) round(t *testing.T, ask func(i int) error) int {
 	return int(h.opened.Load() - before)
 }
 
-// TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound: the client the broker reads
-// Dispatch's project access with (projectAccessHTTPClient) asks requests.MaySeeAtOnce questions at
-// once, the most one row or one list asks, twice over, and the second round opens no connection:
-// each of the first round's is kept and taken again. Go's default client keeps two, so its second
-// round opens all but two again, which the control row shows.
 func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -157,12 +145,6 @@ func TestTheProjectAccessClientReusesItsConnectionsRoundAfterRound(t *testing.T)
 	}
 }
 
-// TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections: main's project access is the
-// one projectAccessClient builds, and its questions go over projectAccessHTTPClient: two rounds
-// of requests.MaySeeAtOnce questions at once, each about projects the client has not asked about,
-// and the second round opens no connection. Built on Go's default client, as a nil client would
-// build it, the second round opens all but two again, and this test fails. With no
-// BROKER_PROJECT_ACCESS_URL there is no client: a nil *projectaccess.Client.
 func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing.T) {
 	t.Parallel()
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -202,10 +184,7 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 }
 
-// TestEndUnrecordedSignInsFollowsProjectAccess holds the production choice that a trade ends a
-// pre-0047 sign-in only where the broker can ask Dispatch. The setting's project-access client is
-// nil without BROKER_PROJECT_ACCESS_URL and non-nil with it; dropping either half of that choice
-// ends old sign-ins on every broker or on none.
+
 func TestEndUnrecordedSignInsFollowsProjectAccess(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

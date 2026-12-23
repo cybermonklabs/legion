@@ -832,7 +832,6 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           sent = true;
         }
         if (options.busUnansweredStands === true && isBusUnanswered(error)) busUnanswered = error;
-        // An explicit refusal of this attempt stands rather than the earlier bus error.
         end = () =>
           error.reason === undefined &&
           !(response.status === 503 && error.code === "agent_token_unanswered")

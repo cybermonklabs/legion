@@ -14,7 +14,6 @@ const (
 	refusalMeasureAccount = "example-measure@example-project.iam.gserviceaccount.com"
 )
 
-// requireRefusal fails unless err is a refusal naming every one of names.
 func requireRefusal(t *testing.T, err error, names ...string) {
 	t.Helper()
 	if err == nil {
@@ -27,10 +26,6 @@ func requireRefusal(t *testing.T, err error, names ...string) {
 	}
 }
 
-// TestAnAccountOfAKindThisBuildLacksIsRefused: an API caller or a NATS service of a kind no
-// provider of this build verifies could never authenticate, so Serves refuses it, naming the
-// setting and the kind, rather than letting the start take it and refuse every one of its calls
-// with nothing naming the cause (a build that left the provider out with -tags cipher_no_<kind>).
 func TestAnAccountOfAKindThisBuildLacksIsRefused(t *testing.T) {
 	settings := settingsOf(t, everyIssuer(newIssuers(t)))
 	for _, use := range []identity.Use{identity.UseAPI, identity.UseNATS} {
@@ -38,10 +33,6 @@ func TestAnAccountOfAKindThisBuildLacksIsRefused(t *testing.T) {
 	}
 }
 
-// TestEachProviderSaysWhatItsCallersNeed: a caller of a kind a provider holds, where the
-// variable its tokens need is unset, is refused in that provider's own words, naming the setting
-// and the variable; with the variable set, it is served. An edge listener's refusal names its
-// entry too, since the broker's API serves one whether or not the NATS auth service runs.
 func TestEachProviderSaysWhatItsCallersNeed(t *testing.T) {
 	i := newIssuers(t)
 	for _, c := range []struct {
@@ -84,9 +75,6 @@ func TestEachProviderSaysWhatItsCallersNeed(t *testing.T) {
 	}
 }
 
-// TestPodsServedNeedsTheClustersIssuer: a setting about pods needs the pod provider to trust a
-// cluster, since a pod's token could be verified against nothing; it names the setting and the
-// variables.
 func TestPodsServedNeedsTheClustersIssuer(t *testing.T) {
 	requireRefusal(t, settingsOf(t, nil).PodsServed("BROKER_SERVICE_LOGINS"), "BROKER_SERVICE_LOGINS", "BROKER_K8S_OIDC_ISSUER")
 	if err := settingsOf(t, everyIssuer(newIssuers(t))).PodsServed("BROKER_SERVICE_LOGINS"); err != nil {
@@ -94,7 +82,6 @@ func TestPodsServedNeedsTheClustersIssuer(t *testing.T) {
 	}
 }
 
-// withEnv is base with each entry of extra set.
 func withEnv(base, extra map[string]string) map[string]string {
 	merged := make(map[string]string, len(base)+len(extra))
 	for name, value := range base {

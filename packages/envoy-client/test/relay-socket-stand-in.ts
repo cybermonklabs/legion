@@ -124,7 +124,6 @@ export interface RelaySocketStandInOptions {
     request: Request,
     standIn: RelaySocketStandIn
   ) => Response | undefined | Promise<Response | undefined>;
-  /** When set, upgrades admit this exact bearer and no proof of possession. */
   readonly agentToken?: string;
 }
 

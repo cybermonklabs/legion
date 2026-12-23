@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A deny list narrows a direction and never opens one: a grant whose publish allow list is empty
-// is refused even with a publish deny entry beside it, since the user it would encode may publish
-// to every subject the deny does not name.
 func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -37,8 +34,6 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	require.Empty(t, response.Jwt)
 }
 
-// The edge deny list must survive encoding and take precedence over an allow rule. Both test
-// grants allow all notifications to isolate the deny list: the control removes only that list.
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 	t.Parallel()
 	edge, err := natsgrant.Edge("edge-a")

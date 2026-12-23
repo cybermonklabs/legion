@@ -1702,7 +1702,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       stopping: () => shuttingDown,
     },
   )
-  // Only an accepted registration ends an outage reported by the relay or registration.
   options.reportOutagesTo?.(inboundOutage)
 
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined

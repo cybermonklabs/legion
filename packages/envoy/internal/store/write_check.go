@@ -64,7 +64,6 @@ func (r *Registry) TakeBack(ctx context.Context, w RowWrite) {
 	r.tookBack(w, restored.Stored, err)
 }
 
-// tookBack logs the end of TakeBack's write back of w that landed as landed, or failed with err.
 func (r *Registry) tookBack(w RowWrite, landed bool, err error) {
 	switch {
 	case err != nil:
@@ -91,9 +90,6 @@ func (w RowWrite) Over(earlier RowWrite) RowWrite {
 	return w
 }
 
-// run runs check once its write landed and, where check refuses, undo, and answers check's error.
-// Both run on a context that keeps ctx's deadline and not its cancel (claimCleanupContext), so a
-// write the caller's request made is taken back whether or not the caller still waits.
 func (check WriteCheck) run(r *Registry, ctx context.Context, undo func(context.Context)) error {
 	checked, cancel := r.claimCleanupContext(ctx)
 	defer cancel()
@@ -104,20 +100,6 @@ func (check WriteCheck) run(r *Registry, ctx context.Context, undo func(context.
 	return refused
 }
 
-// putInterestLanded is putInterestAt for a write of sessionID's row whose caller checks it once it
-// landed or may take it back (RemoveChecked's check, UpsertPlannedWrite's RowWrite), which must not
-// stand unchecked for want of its answer. Its head is stored under a fresh id of its own, its
-// Nats-Msg-Id (putInterestWithMsgID), and the write runs under the tries' part of ctx's budget
-// (claimTriesContext). Where its answer did not come, or came as a failure that may still have
-// stored it, the row the bucket stream's leader holds is read in the reserve that leaves
-// (claimCleanupContext, landedRow): a head stored under that id is this write's, landed at the
-// revision the leader holds it at, and it is answered as a write the bucket took, so its caller
-// checks it and takes it back as it does one whose answer came. Any other row - none, another
-// writer's, or one a read that did not answer leaves unknown - answers the write's own failure, as
-// putInterestAt does. Another writer's row is that writer's however its bytes read: a removal of a
-// topic already gone stores the very row this write stored, stamped in the same millisecond
-// (Interest.UpdatedAt), whether it landed over this write or beat it, and this write taken back over
-// it would undo a later writer. A failure that stored nothing (storedNothing) is answered at once.
 func (r *Registry) putInterestLanded(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, sent kvchunk.Sent) (kvchunk.Written, uint64, error) {
 	msgID := rand.Text()
 	tries, cancelTries := r.claimTriesContext(ctx)
@@ -137,19 +119,11 @@ func (r *Registry) putInterestLanded(ctx context.Context, sessionID string, row 
 	return written, epoch, err
 }
 
-// storedNothing reports whether err, the failure of a write to a bucket, says the write stored
-// nothing: a refusal the server answered (*nats.APIError), a conflict at the revision the write
-// named among them, or one this client made before sending (bus.ErrRefused), as kvchunk.Write reads
-// them. Any other failure, a wait whose answer did not come among them, may have stored the write.
 func storedNothing(err error) bool {
 	var refused *nats.APIError
 	return errors.As(err, &refused) || errors.Is(err, bus.ErrRefused)
 }
 
-// landedRow confirms that the leader holds the head of this write by its Nats-Msg-Id.
-// A direct get may still answer a copy that has not applied the write. Joining chunks may
-// read a newer head if a replacement removed some of them, so verify the revision as well as
-// the joined bytes before returning the write's revision and layout.
 func (r *Registry) landedRow(ctx context.Context, sessionID string, record []byte, msgID string) (kvchunk.Written, uint64, bool) {
 	kv, epoch := r.watcher.Handle()
 	leader, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {

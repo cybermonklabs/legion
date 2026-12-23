@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// On a real nats-server holding the CI events stream as its topology row declares it, a
-// workflow_job published directly on the CI lane is stored only under the webhook listener's two
-// grants and Dispatch's. A listener's, a listener host's, an edge listener's and a host's shared
-// user, which every session on the host holds, send the same publish and are refused it by name.
-// The refused users publish first, each flushed before the next user publishes, so a stream that
-// holds more than the three accepted messages fails the test before it waits for any refusal. The
-// host's user, subscribed to notifications.> before the publishes, takes the webhook listener's
-// next notification and none of the CI messages, and its own subscription to notifications.ci.>
-// is refused by name.
 func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
@@ -126,8 +117,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 		}
 	}
 
-	// The server queues each delivery to the host in the order the publishes reached it, so a CI
-	// message handed to the host would arrive before this notification.
 	agent := "notifications.agent.ses_ci_lane"
 	if err := conns["webhook listener"].Publish(agent, []byte(`{"from":"webhook listener"}`)); err != nil {
 		t.Fatalf("webhook listener: publish %s: %v", agent, err)
@@ -136,8 +125,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	if err != nil || taken.Subject != agent {
 		t.Fatalf("the host's notifications.> subscription took %v (%v) first, want %s and no CI message before it", taken, err, agent)
 	}
-	// Last: without the deny no refusal comes and this wait runs to the test's bound, so the
-	// checks above fail first.
 	if _, err := host.SubscribeSync(contracts.CITopicPrefix + ">"); err != nil {
 		t.Fatalf("host: subscribe %s>: %v", contracts.CITopicPrefix, err)
 	}
@@ -153,8 +140,6 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	}
 }
 
-// ciEventsConfig is the CI events stream as its row of topology.Declared() declares it, on one
-// replica and with a byte limit of 1 MiB, which a single test server takes.
 func ciEventsConfig(t *testing.T) natsgo.StreamConfig {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -168,12 +153,6 @@ func ciEventsConfig(t *testing.T) natsgo.StreamConfig {
 	return natsgo.StreamConfig{}
 }
 
-// On a real nats-server with no CI events stream, the webhook listener's user reads that the
-// stream is absent and creates it from its topology row, and the webhook listener host's user
-// reads it and sends the same create, which the server answers with the stream it holds, as the
-// listener's start does. Each is refused the stream's update by name. A listener's user, the
-// control, is refused the stream's info and create by name. Each request waits for its answer or
-// its refusal, whichever the server sends, so a grant that lacks a call fails at the refusal.
 func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
@@ -242,15 +221,11 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 	}
 }
 
-// ciEventsAnswer is the part of a JetStream API answer ciEventsAPI reads.
 type ciEventsAnswer struct {
 	Type  string           `json:"type"`
 	Error *natsgo.APIError `json:"error"`
 }
 
-// ciEventsAPI sends request on the JetStream API subject as role's connection conn and returns
-// the server's answer. A permissions violation naming subject on refusals fails the test at once,
-// rather than at the end of a wait for an answer that never comes.
 func ciEventsAPI(t *testing.T, role string, conn *natsgo.Conn, refusals <-chan error, subject string, request []byte) ciEventsAnswer {
 	t.Helper()
 	answers := make(chan *natsgo.Msg, 1)

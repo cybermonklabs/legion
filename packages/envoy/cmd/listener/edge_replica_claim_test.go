@@ -41,14 +41,6 @@ func edgeProcessCall(t *testing.T, edge *listenerProcess, token, method, path, b
 	return response.StatusCode, string(answer)
 }
 
-// Two edge replicas, A and B, serve PRIV beside a shared listener, which takes the role lane. An
-// edge session registers through A, and A relays its agent messages. The session then claims a
-// role of PRIV through B: the claim renews the session's record with B's machine, which moves the
-// session's relay from A to B, and B relays the session on the projects of the claim's own token,
-// so its next agent message and a message to its role, which the shared listener forwards to its
-// agent subject, both reach it before it registers again. The controls: the session's agent
-// message reaches it through A before the claim, and a claim through B of a role of another
-// project is refused and moves nothing.
 func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -90,8 +82,6 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	publish(t, publisher, before)
 	frames := standIn.collect(t, 1, 20*time.Second)
 	requireFrames(t, frames, before)
-	// B must take over after A's acknowledgement and saved consumer state reach NATS;
-	// otherwise a legitimate redelivery of the "before" frame can mask the move.
 	awaitAcked(t, consumers, sessionID, frames[0].seq)
 	awaitSessionConsumerStored(t, publisher.Conn, sessionID)
 
@@ -103,15 +93,10 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	if status, body := edgeProcessCall(t, b, token, http.MethodPost, "/v1/roles/set", claim); status != http.StatusOK {
 		t.Fatalf("the session's claim of %s through B: status %d %s", role, status, body)
 	}
-	// A gives the session up once its copy of the record names B, so a message stored from here
-	// on is B's to relay or nobody's.
 	a.WaitForOutput(t, `"reason":"session_not_ours"`)
 
 	after := newEnvelope("agent", agentSubject, "after the claim")
 	publish(t, publisher, after)
-	// The claim moved the relay from A to B, and B's restart kept the consumer past the "before"
-	// frame the session acknowledged, so the "after" frame is the next one to reach the session:
-	// no frame is lost across the relay handoff, and none the session already wrote comes again.
 	requireEventuallyDelivered(t, standIn, after, 20*time.Second)
 
 	const summary = "to the role claimed through B"

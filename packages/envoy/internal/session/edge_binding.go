@@ -1,14 +1,5 @@
 package session
 
-// The binding of a session to the Dispatch agent token that registered it through an edge
-// listener: an agent token names a person, not a session, so the session's record is the one
-// place that says which token's session it is (SessionEntry.Edge). The first edge-forwarded
-// registration creates the record bound to its token before it changes anything else of the
-// session (ReserveRegistration). Registration and claim refresh write over a binding only on behalf of
-// the bound token (write, PutClaimRefresh), so another credential cannot move the session onto
-// unbound delivery. Deleting the record removes the binding; a conditional delete for an edge
-// token can remove only its own binding (DeleteConditions.EdgeToken).
-
 import (
 	"context"
 	"errors"
@@ -77,16 +68,12 @@ func (e SessionEntry) BoundTo(token string) bool {
 	return e.Edge != nil && e.Edge.token == token
 }
 
-// edgeKeys are the keys a record stores its binding under (SessionEntry.Edge), flat beside the
-// entry's own keys, as every build that knows the binding stores it: encodeSessionEntry writes
-// them, none for an entry with no binding, and DecodeEntry reads them (binding).
 type edgeKeys struct {
 	EdgeToken     string `json:"edge_token,omitempty"`
 	EdgeOwner     string `json:"edge_owner,omitempty"`
 	EdgeCheckedAt int64  `json:"edge_checked_at,omitempty"`
 }
 
-// edgeKeysOf is the keys b is stored under, none for no binding.
 func edgeKeysOf(b *EdgeBinding) edgeKeys {
 	if b == nil {
 		return edgeKeys{}
@@ -144,8 +131,6 @@ func (r *SessionRegistry) EdgeBound(sessionID string) bool {
 	return ok && !cs.expired(now) && cs.entry.Edge != nil
 }
 
-// First registrations finish or release their slots within the request budget. A slot that
-// survives this long can be reclaimed without a live request still using it.
 const registrationPlaceholderAbandoned = 30 * time.Second
 
 // ErrRegistrationPending means a first registration holds the session ID but has

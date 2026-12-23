@@ -2,13 +2,6 @@
 
 package main
 
-// The server writes a session record or an interest row itself when a request names that record's
-// subject as its reply subject (testnats.ServerWritesKey): any user who may send a direct get of a
-// bucket, or any JetStream API request, can make it. These rows hold the edge to what a session's
-// own registration wrote: a copy of another session's record or row lends no session another's
-// projects or topics, and a JetStream answer stored at a session's keys reads as no record and is
-// replaced by the session's next registration.
-
 import (
 	"context"
 	"encoding/json"
@@ -36,7 +29,6 @@ const (
 	forgePubEvent  = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 )
 
-// listedSessions is the ids GET /v1/sessions answers token.
 func (r *edgeRig) listedSessions(t *testing.T, token string) []string {
 	t.Helper()
 	recorder := r.call(t, http.MethodGet, token, "/v1/sessions", "")
@@ -52,8 +44,6 @@ func (r *edgeRig) listedSessions(t *testing.T, token string) []string {
 	return ids
 }
 
-// requireMissingSend fails the test unless a send from sender under token to target is answered
-// as a send to a missing session is: 404, naming no last registration.
 func (r *edgeRig) requireMissingSend(t *testing.T, token, sender, target, when string) {
 	t.Helper()
 	recorder := r.call(t, http.MethodPost, token, "/v1/messages/send",
@@ -65,8 +55,6 @@ func (r *edgeRig) requireMissingSend(t *testing.T, token, sender, target, when s
 	}
 }
 
-// requireHidden fails the test unless the session under token neither lists nor reads any of
-// others, and its send to each is answered as to a missing session.
 func (r *edgeRig) requireHidden(t *testing.T, token, sender, when string, others ...string) {
 	t.Helper()
 	listed := r.listedSessions(t, token)
@@ -81,9 +69,6 @@ func (r *edgeRig) requireHidden(t *testing.T, token, sender, when string, others
 	}
 }
 
-// awaitCachedRecordReplaced waits until the listener's session registry no longer answers the
-// record placed for sessionID on machine: its watcher has applied what the server wrote over it,
-// whether it kept that as a record or read it as none.
 func (r *edgeRig) awaitCachedRecordReplaced(t *testing.T, sessionID, machine string) {
 	t.Helper()
 	testwait.Eventually(t, "the session registry to apply the write over "+sessionID+"'s record", func() bool {
@@ -92,8 +77,6 @@ func (r *edgeRig) awaitCachedRecordReplaced(t *testing.T, sessionID, machine str
 	})
 }
 
-// heals registers sessionID again under token, requires a PRIV event to be the next frame to reach
-// it, and returns that frame's stream sequence.
 func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionStandIn, after string) uint64 {
 	t.Helper()
 	wantPrincipal := edgeTokenPrincipalPrefix + "token-" + sessionID
@@ -114,8 +97,6 @@ func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionS
 	return frames[0].seq
 }
 
-// relayStops is how many relay runs of sessionID have stopped: each run that loses its session
-// while it holds a pull writes one hand-over line, whatever the reason (sessionRelays.handOver).
 func (r *edgeRig) relayStops(sessionID string) int {
 	stops := 0
 	for line := range strings.SplitSeq(r.harness.logs.String(), "\n") {
@@ -130,12 +111,6 @@ func (r *edgeRig) relayStops(sessionID string) int {
 	return stops
 }
 
-// G4 checks that copying a settled registration cannot write to a different key.
-// A copy from a create fixture can land, but the session ID in its body binds it
-// to a different key and the edge must hide it. A1 and N1 replace a registered
-// session's record with server answers. The edge must not read either as a
-// registration, and the token that owns the session must be able to register
-// again and receive frames.
 func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -147,8 +122,6 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	rig.placeElsewhere(t, none)
 	conn := rig.harness.client.Conn
 
-	// The control: before any write of the server's, the edge already hides both, and S_priv
-	// receives its own project's frames.
 	rig.requireHidden(t, token, priv, "before the copies", pub, none)
 	first, _ := rig.storeEvent(t, forgePrivEvent)
 	frames := standIn.collect(t, 1, 10*time.Second)
@@ -156,12 +129,8 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	acked := frames[0].seq
 
 	t.Run("G4 a copy of S_priv's bound record onto a key no session has used", func(t *testing.T) {
-		// A settled registration replaces its reservation with a conditional update.
-		// Its nonzero expected revision prevents even a copy onto an unused key.
 		const phantom = "ses_forge_phantom"
 		testnats.ServerCopyRefused(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, priv)
-		// Preserve the original reader-side control with a record whose create
-		// expectation allows a copy onto a never-used key.
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
@@ -187,8 +156,6 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	})
 
 	t.Run("the same copy onto S_pub's occupied key is refused by the server", func(t *testing.T) {
-		// The conditional update's expected revision is not S_pub's revision.
-		// The server must refuse it and leave S_pub's own record unchanged.
 		testnats.ServerCopyRefused(t, conn, bus.SessionBucket, pub, bus.SessionBucket, priv)
 		entry, err := rig.deps.sessions.Refresh(context.Background(), pub)
 		if err != nil || entry.MachineID == "" || !slices.Contains(entry.Projects, "PUB") {
@@ -197,11 +164,6 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	})
 
 	t.Run("an earlier build's record copied onto S_pub's occupied key reads as no project's", func(t *testing.T) {
-		// A record an earlier build wrote names no key and is stored by a plain put, so it carries
-		// no expectation and its copy overwrites S_pub's key. The edge reads a record naming no key
-		// as no project's (the no-key rule, TestAnEdgeGrantsNoScopeToARecordNamingNoKey), so S_pub
-		// is listed to no one and a send to it answers as to a missing session, while every other
-		// listener reads it as before.
 		const legacy = "ses_forge_legacy"
 		rig.placeElsewhere(t, legacy, "PRIV")
 		rewriteAsEarlierBuild(t, conn, legacy)
@@ -215,14 +177,11 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	})
 
 	t.Run("a copy of S_pub's own interest row onto its session key", func(t *testing.T) {
-		// The row was created with no previous revision, and its copy carries that expectation,
-		// so the stream stores it only on a session key that holds no record yet.
 		const victim = "ses_forge_pub_row"
 		if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: victim, MachineID: "shared-listener"}, []string{contracts.LegacyAgentSubject(victim)}); err != nil {
 			t.Fatalf("write %s's interest row: %v", victim, err)
 		}
 		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, victim, bus.InterestBucket, victim)
-		// A Refresh applies what it read to the registry's copy, as the watcher would.
 		if entry, err := rig.deps.sessions.Refresh(context.Background(), victim); err == nil {
 			t.Errorf("Refresh(%s) reads the copy of its interest row as %+v, want no record", victim, entry)
 		}
@@ -232,13 +191,6 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 		rig.requireHidden(t, token, priv, "after the copy of its interest row", victim)
 	})
 
-	// A write over S_priv's record stops its relay, which gives the server back every frame it
-	// holds unacknowledged, and the next relay delivers such a frame again ahead of the row's new
-	// event. A stop can also come late, once the heal registered and its event went out through
-	// the old relay. So a row writes only once the server has taken the session's ack of every
-	// frame so far and holds its consumer's state, and heals only once the old relay has stopped:
-	// the next relay then starts past every frame the session acknowledged, and the old one
-	// delivers nothing more.
 	for _, write := range []struct{ name, request string }{
 		{"A1 a stream info answer onto S_priv's record", testnats.StreamInfo(bus.Stream)},
 		{"N1 a pull's empty status answer onto S_priv's record", ""},
@@ -268,9 +220,6 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	}
 }
 
-// placeFollowing writes sessionID's entry as another listener's registration under a token listing
-// projects would, and its interest row following topics, in one write: the row's first, which
-// the bucket stores with no previous revision.
 func (r *edgeRig) placeFollowing(t *testing.T, sessionID string, projects []string, topics ...string) {
 	t.Helper()
 	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Title: sessionID, Projects: projects}); err != nil {
@@ -281,7 +230,6 @@ func (r *edgeRig) placeFollowing(t *testing.T, sessionID string, projects []stri
 	}
 }
 
-// requireOwnAnswer fails the test unless a registration's answer names sessionID and no PUB topic.
 func requireOwnAnswer(t *testing.T, recorder *httptest.ResponseRecorder, sessionID, when string) {
 	t.Helper()
 	requireStatus(t, recorder, http.StatusOK, when)
@@ -294,15 +242,6 @@ func requireOwnAnswer(t *testing.T, recorder *httptest.ResponseRecorder, session
 	}
 }
 
-// G3pre and A2 at the edge. S_pub, registered elsewhere, follows a PUB topic. The server copies
-// S_pub's row onto the key of S_priv, which has never registered: read plainly, S_priv's first
-// registration merged into that row and wrote it under S_pub's key, so it was answered S_pub's id
-// and topic, relayed PUB frames, and wrote PRIV's topics into S_pub's row. The copy names S_pub's
-// key, so the registration replaces it with S_priv's own row and S_pub's row is not touched. Then
-// the server writes a stream info answer over another PRIV session's row (A2): read plainly that
-// row named the session id "", and every later registration was refused naming key "". The next
-// registration replaces it.
-//
 //nolint:paralleltest // it holds a quiet window: no second frame reaches S_priv's stand-in within 1 s of its PRIV event (sessionStandIn.none).
 func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 	rig := newEdgeRig(t)

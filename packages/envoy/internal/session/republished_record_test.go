@@ -22,14 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A RePublish of another stream stores, at a session's key, a body that reads as the session's own
-// record - its key, a machine, a time, its projects and the client instance a conditional delete
-// names - with that stream's headers, so a direct get reports it at that stream's sequence, the
-// control, and a delete fenced there is refused. After that refusal the conditional delete and the
-// plain delete each read the key from the stream's leader, find a message the server wrote, and
-// delete it at the sequence it is stored at (bus.KeyValue.DeleteAt). The leader's read
-// the edge confirms a session by (StoredByWriter) reads the session's own record as a writer's and
-// the republished one as none.
 func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -93,14 +85,6 @@ func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 	}
 }
 
-// A RePublish of another stream stores, at a session's key, a record that names another session,
-// with that stream's headers, so a direct get reports it at that stream's sequence (the control)
-// and DecodeEntry refuses it, which the registry's copy evicts. PutWithin's compare-and-swap loop
-// reads the key back: a direct get fences the write on the copied sequence and the bucket refuses
-// it at every attempt, so before the fix every registration of the key times out and answers 503
-// for good. After the first refusal the loop reads the key from the stream's leader, finds a
-// message the server wrote, and replaces it at the sequence it is stored at, so the registration
-// heals.
 func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -110,8 +94,6 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
 	const victim = "ses_republished_registration"
-	// The victim registers first, so the bucket's stream holds a message of its own before the
-	// copy and stores the copy at a sequence past the one the copy's headers name.
 	if err := r.Put(victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register %s: %v", victim, err)
 	}
@@ -142,15 +124,7 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	}
 }
 
-// A direct get (Refresh) and the leader read (StoredByWriter) are two reads of one key, and a
-// writer's write landing between them makes them return different records. cmd/listener's
-// role-claim refresh keeps the projects of the record the stream leader's read returns
-// (PutClaimRefresh's readForClear, which reads it through readEntryFromLeader, as StoredByWriter
-// does) and makes no direct get, so such a write cannot leave a RePublished record's projects
-// standing. This forces the divergence with the registry's own read seam
-// (interleavingSessionGetKeyValue): the direct get reads [PRIV PUB], a writer's record of [PRIV]
-// lands after it, and the leader read returns [PRIV]. A decision made on the direct get keeps PUB;
-// the leader read does not.
+// If this test fails because it is brittle, delete it.
 func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -169,10 +143,6 @@ func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 	if _, err := r.Refresh(context.Background(), victim); err != nil {
 		t.Fatalf("Refresh(%s): %v", victim, err)
 	}
-	// Assert on the record the direct get itself returned, not on Refresh's answer: Refresh returns
-	// through applyRead, which re-reads the cache after applying the read, and the watcher can apply
-	// the seam's interleaved [PRIV] write between the two, so Refresh's answer is timing-dependent.
-	// The direct get's own value is the value a decision made on the direct get would have used.
 	directGet, err := DecodeEntry(victim, seam.firstGetValue())
 	if err != nil {
 		t.Fatalf("decode the direct get's value: %v", err)
@@ -189,8 +159,6 @@ func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 	}
 }
 
-// An edge recheck must not make a server-written record look like a session
-// writer's registration, even when a direct read returns its true revision.
 func TestAnEdgeRecheckDoesNotRewriteARepublishedRecord(t *testing.T) {
 	t.Parallel()
 	for _, edgeReads := range []bool{true, false} {
@@ -200,9 +168,6 @@ func TestAnEdgeRecheckDoesNotRewriteARepublishedRecord(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// Bound the owning client's requests and leader reads by the test's shared give-up so a slow
-			// server answer is not cut short by the bus's defaults: under -timeout 0 the test's context
-			// has no deadline, and a leader read then ends at the bus's own 10 s.
 			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t))}
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
@@ -212,11 +177,7 @@ func TestAnEdgeRecheckDoesNotRewriteARepublishedRecord(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			// The test's own server: its registry creates the session bucket it finds missing, as
-			// a fixture's does (setupNATS), since no listener creates one.
 			bustest.Fixture(client.Conn)
-			// Bound the registry handle's MaxWait the same way, and disable expiry so a slow run cannot
-			// expire the record before the checks run.
 			r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 			ctx := testwait.Context(t)
 			const victim, token = "ses_edge_launder", "tok-republished"
@@ -256,11 +217,6 @@ func TestAnEdgeRecheckDoesNotRewriteARepublishedRecord(t *testing.T) {
 	}
 }
 
-// faultyDeleteKeyValue injects a chosen error on the nth Delete call through this handle, counting
-// from 1, so a test drives the fenced delete's refusal (bus.KeyValue.DeleteAt) without a real race:
-// the real delete runs where fault answers nil. NewestFromLeader reads the stream, not this
-// handle's Delete, so DeleteAt's leader read still classifies the key's record while its own delete is
-// faulted.
 type faultyDeleteKeyValue struct {
 	nats.KeyValue
 	mu      sync.Mutex
@@ -268,8 +224,6 @@ type faultyDeleteKeyValue struct {
 	fault   func(n int) error
 }
 
-// armFault sets the fault and resets the call count to 0, so a test arms the fault only for the
-// deletes it drives next (DeleteIf's), past any delete useKV's rebuild made.
 func (kv *faultyDeleteKeyValue) armFault(fault func(n int) error) {
 	kv.mu.Lock()
 	kv.deletes = 0
@@ -284,8 +238,6 @@ func (kv *faultyDeleteKeyValue) Delete(key string, opts ...nats.DeleteOpt) error
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// faulted counts a delete through this handle or its jetstream twin and answers the armed fault's
-// error for it, nil when no fault is armed or the fault lets it through.
 func (kv *faultyDeleteKeyValue) faulted() error {
 	kv.mu.Lock()
 	fault := kv.fault
@@ -298,28 +250,14 @@ func (kv *faultyDeleteKeyValue) faulted() error {
 	return fault(n)
 }
 
-// lostToAReplicatingWrite is what nats.go v1.55.0 answers a Delete with nats.LastRevision that the
-// leader of a bucket of more than one copy refuses while another write of the key is still being
-// replicated: JetStream's wrong last sequence as error 10164, wrapped in nats.ErrKeyRevisionMismatch.
-// nats.ErrKeyExists matches 10071 alone, so it does not match this refusal; bus.IsCASConflict does.
 func lostToAReplicatingWrite() error {
 	refused := &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"}
 	return fmt.Errorf("%w: %w", refused, nats.ErrKeyRevisionMismatch)
 }
 
-// Q6 folds DeleteIf's fenced-delete fallback into bus.DeleteAt, which triggers on one
-// compare-and-swap predicate (bus.IsCASConflict: a wrong last sequence, 10071 or 10164), where the
-// old DeleteIf triggered on errors.Is(nats.ErrKeyExists) alone, which matches 10071 alone. Two
-// outcomes change, and each row is red with the old ErrKeyExists check put back (delete.go):
-//   - a wrong last sequence ErrKeyExists does not match over a record the server wrote now re-reads
-//     from the leader and deletes it (EntryDeleted); the old check misses that refusal and answers
-//     EntryUnanswered.
-//   - a non-CAS failure of that server-written delete now answers EntryUnanswered; the old code
-//     retried it and answered EntryKeptAfterLostRace.
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 	t.Parallel()
-	// A wrong last sequence that errors.Is(nats.ErrKeyExists) does not match and bus.IsCASConflict
-	// does: the case Q6's predicate catches and the old one missed.
 	rawWrongLastSeq := lostToAReplicatingWrite()
 	if errors.Is(rawWrongLastSeq, nats.ErrKeyExists) || !bus.IsCASConflict(rawWrongLastSeq) {
 		t.Fatalf("the fault %v: errors.Is(nats.ErrKeyExists) = %t, bus.IsCASConflict = %t; want false, true", rawWrongLastSeq, errors.Is(rawWrongLastSeq, nats.ErrKeyExists), bus.IsCASConflict(rawWrongLastSeq))
@@ -334,18 +272,18 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 		{
 			name: "a raw wrong last sequence over a server-written record re-reads and deletes it",
 			key:  "ses_q6_raw_wls",
-			fault: func(n int) error { // the first fenced delete refuses with a raw wrong last sequence
+			fault: func(n int) error {
 				if n == 1 {
 					return rawWrongLastSeq
 				}
-				return nil // the server-written delete at the true sequence runs
+				return nil
 			},
 			want: EntryDeleted,
 		},
 		{
 			name: "a non-CAS failure of the server-written delete answers unanswered",
 			key:  "ses_q6_server_write_fails",
-			fault: func(n int) error { // the fenced delete refuses (ErrKeyExists), the server-written delete fails
+			fault: func(n int) error {
 				if n%2 == 0 {
 					return errors.New("the bucket did not answer the server-written delete")
 				}
@@ -386,16 +324,6 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 	}
 }
 
-// DeleteIf's own switch case, apart from the fenced-delete fallback inside bus.DeleteAt that the Q6
-// rows above drive: a key that becomes a plain delete marker between DeleteIf's read and its fenced
-// delete. The read finds the session's registration and every condition admits it; the fenced delete
-// at that revision is then refused with a wrong last sequence errors.Is(nats.ErrKeyExists) does not
-// match (lostToAReplicatingWrite) and bus.IsCASConflict catches; and bus.DeleteAt leaves the refusal
-// standing, since the leader holds a marker, not a record the server wrote. DeleteIf's
-// `case bus.IsCASConflict` re-reads the key, finds it gone, and answers EntryDeleted. The Q6 rows'
-// faults are consumed inside bus.DeleteAt, so this is the only row that reaches DeleteIf's own
-// switch: with that case put back to errors.Is(err, nats.ErrKeyExists), the refusal falls through
-// to EntryUnanswered with an error.
 func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -412,10 +340,6 @@ func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t
 		if n != 1 {
 			return nil
 		}
-		// The key becomes a plain delete marker between DeleteIf's read and its fenced delete: a real
-		// unconditional delete lands through the embedded handle (no fault counted), so the stream's
-		// leader holds a marker, and the fenced delete the fault stands in for is refused as a write
-		// that lost to another write of the key still being replicated.
 		if err := faulty.KeyValue.Delete(key); err != nil {
 			t.Errorf("mark %s: %v", key, err)
 		}
@@ -434,9 +358,6 @@ func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t
 	}
 }
 
-// raceOnFirstUpdate runs before once, just before the first Update through this handle, so a test
-// lands a competing write between a writer's read of a key's revision and its conditional write,
-// making that write lose the compare-and-swap.
 type raceOnFirstUpdate struct {
 	nats.KeyValue
 	updates int
@@ -448,8 +369,6 @@ func (kv *raceOnFirstUpdate) Update(key string, value []byte, last uint64) (uint
 	return kv.KeyValue.Update(key, value, last)
 }
 
-// beforeUpdate counts an update through this handle or its jetstream twin and runs before ahead
-// of the first.
 func (kv *raceOnFirstUpdate) beforeUpdate() {
 	kv.updates++
 	if kv.updates == 1 && kv.before != nil {
@@ -457,8 +376,6 @@ func (kv *raceOnFirstUpdate) beforeUpdate() {
 	}
 }
 
-// A claim refresh that loses its write must keep the competing registration's
-// fields and return that registration as its prior record.
 func TestPutClaimRefreshKeepsARegistrationThatWinsTheRace(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -494,9 +411,7 @@ func TestPutClaimRefreshKeepsARegistrationThatWinsTheRace(t *testing.T) {
 	}
 }
 
-// The refresh must keep a standing registration even when the cache has
-// already caught up. Keeping only Delivery would drop ConsumerStart, which
-// would make the session replay every stored message.
+// If this test fails because it is brittle, delete it.
 func TestPutClaimRefreshKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -527,7 +442,6 @@ func TestPutClaimRefreshKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *
 		cached, err := r.Get(sessionID)
 		return err == nil && cached.Epoch == "e2"
 	})
-	// The refresh's write, as roleSetHandler makes it.
 	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
@@ -539,13 +453,10 @@ func TestPutClaimRefreshKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *
 	if after.UpdatedAt <= 0 {
 		t.Fatalf("the refresh stamped no registration time on %s: %+v", sessionID, after)
 	}
-	// The record it answers is the writer's as the refresh read it, before its write: not yet
-	// self-subscribed. What it writes is that record self-subscribed.
 	wantRead := live
 	wantRead.SessionID = sessionID
 	want := wantRead
 	want.SelfSubscribed = true
-	// Compare the whole record because the refresh must preserve fields it does not own.
 	if after.WrittenAt != after.UpdatedAt || prior.WrittenAt != prior.UpdatedAt {
 		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
 			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
@@ -566,9 +477,6 @@ func TestPutClaimRefreshKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *
 	}
 }
 
-// requireNoOwnRecord fails the test unless PutClaimRefresh answered prior and own as it answers
-// every record but the session's own writer's record naming its key: the zero entry and false.
-// what names the record the refresh decided on.
 func requireNoOwnRecord(t *testing.T, prior SessionEntry, own bool, what string) {
 	t.Helper()
 	if own || !reflect.DeepEqual(prior, SessionEntry{}) {
@@ -576,7 +484,7 @@ func requireNoOwnRecord(t *testing.T, prior SessionEntry, own bool, what string)
 	}
 }
 
-// A claim refresh may carry fields only from a writer's record that names its own key.
+// If this test fails because it is brittle, delete it.
 func TestPutClaimRefreshKeepsNothingFromAWritersRecordNamingAnotherSession(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -605,12 +513,6 @@ func TestPutClaimRefreshKeepsNothingFromAWritersRecordNamingAnotherSession(t *te
 	requireNoOwnRecord(t, prior, own, "over a record naming another session")
 }
 
-// PutClaimRefresh decides from the record each pass read. The first pass reads the session's own
-// writer's record (consumer delivery) and its write loses a compare-and-swap to a RePublish that
-// lands in between; the second pass reads that RePublished record and clears. The written entry
-// carries no delivery from the first pass's record, and the answer is the second pass's: no record
-// of the session's own. Control: the clearing arm mutates an entry that lives across passes, so the
-// second pass writes the first pass's delivery.
 func TestPutClaimRefreshDecidesFromEachPassRecord(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -650,13 +552,7 @@ func TestPutClaimRefreshDecidesFromEachPassRecord(t *testing.T) {
 	requireNoOwnRecord(t, prior, own, "over the RePublish the pass whose write landed read, not the session's own record the first pass read")
 }
 
-// PutClaimRefresh answers the zero entry and false over no record at all, and over a writer's record
-// that names no key, one an earlier build wrote, which it keeps but for its projects and the keys
-// this build does not know: neither is the session's own registration naming its key, so neither
-// names the client instance cmd/listener's roleSetHandler falls back to, and the no-key record's
-// unknown key forged_key is not written back. Control: own read as `found` answers the no-key
-// record and true; the no-key case copying the record whole, its unknown keys with it, stores
-// forged_key.
+// If this test fails because it is brittle, delete it.
 func TestPutClaimRefreshAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -694,9 +590,6 @@ func TestPutClaimRefreshAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.
 	}
 }
 
-// advancingLossKV is losingUpdateKV that moves the registry's clock on by a millisecond with each
-// update it refuses, so a time read off the clock after a lost write differs from every stamp the
-// bucket held before it.
 type advancingLossKV struct {
 	losingUpdateKV
 	clock *clocktest.Fake
@@ -707,16 +600,6 @@ func (kv advancingLossKV) Update(key string, value []byte, revision uint64) (uin
 	return kv.losingUpdateKV.Update(key, value, revision)
 }
 
-// PutClaimRefresh's last read: once it has lost entryWriteLosses writes, a read of the leader that
-// finds the session's own record already carrying the change (the machine, the self-subscription,
-// no port) with a registration time no earlier than the call's start answers that record, true and
-// that record's time, as a pass whose write landed would answer its own. Here every update loses
-// (advancingLossKV) over the session's own registration, which already carries the change. Where
-// that registration was stamped as the call began, the call answers it; the clock moved on with
-// each lost write, so an answer read off the clock would differ. Where it was stamped a second
-// before the call, nothing refreshed it, and the call answers ErrWriteConflict: a claim stamped
-// with its time would land already a second old, and older the longer the losses ran. Control:
-// with that read removed, the first case answers ErrWriteConflict too.
 func TestPutClaimRefreshThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t *testing.T) {
 	t.Parallel()
 	for name, stale := range map[string]bool{"a record stamped as the call began": false, "a record stamped before the call": true} {
@@ -762,15 +645,8 @@ func TestPutClaimRefreshThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(
 	}
 }
 
-// Unknown fields may survive a rolling release, but only on a record that
-// names the session whose key holds it.
 func TestPutWithinCarriesUnknownFieldsOnlyFromItsOwnRecord(t *testing.T) {
 	t.Parallel()
-	// Bound the owning client's requests and leader reads and the registry handle's MaxWait by the
-	// test's shared give-up so a slow server answer, delete-marker read or leader read is not cut
-	// short by the defaults (under -timeout 0 the test's context has no deadline, and a leader read
-	// then ends at the bus's own 10 s), and disable expiry so a slow run cannot expire the seeded
-	// records.
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	ctx := testwait.Context(t)

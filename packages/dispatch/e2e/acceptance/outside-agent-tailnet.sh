@@ -1,178 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# The tailnet leg of the outside agent's acceptance, and the one command that runs both legs: a
-# developer box on the private network runs it, with its project's key as the one argument. It
-# reads the deployed pins and Dispatch's serving build, and refuses to start unless the secrets
-# broker's build holds the enrollment refusal and Dispatch's build holds the changes the check
-# rests on; makes the scratch project's issue the public leg's GitHub row reads; starts a scratch
-# agent-secrets-helper whose machine login the test person approves from the public leg's browser;
-# starts our peer session; starts the public leg (outside-agent-public.sh, rows P1-P10 and its
-# Codex leg's C0-C7) on a runner on the public internet; runs rows T1-T4 against the broker's
-# private origin, the one place its enrollment route is served; reads, with a full member's browser
-# session, the positive controls rows T3, P7 and sweep are held to; reads the public leg's TSV;
-# asks the operator, on this terminal, to remove the test person from the project's access list and
-# reads that the test person's live device login stops (T5); reads the pins and Dispatch's serving
-# build again; and prints the gate. outside-agent-acceptance.md, beside this file, says what each
-# row reads and what the gate holds.
-#
-# It sources five support files from beside it: outside-agent-lib.sh (what both legs share),
-# outside-agent-peer.sh (the peer of P4 and the session outside the project of P6),
-# outside-agent-sweep.sh (the read sweep's full-member half and its controls),
-# outside-agent-pins.sh (the deployed builds) and outside-agent-grants.sh (the existing holder).
-#
-# OUTSIDE_GATE chooses the gate: `all` (the default), both legs as above, or `browser`, the browser
-# leg alone, which runs while nothing of the agents' path serves (no edge listener, no broker route
-# at the edge, no broker project check). The browser gate reads the pins of the broker and Dispatch
-# alone; starts no scratch helper, no peer and no session outside the project, so it runs no T1-T4
-# and needs none of OUTSIDE_TAILNET_BROKER_URL, OUTSIDE_LISTENER_URL,
-# OUTSIDE_INTERNAL_LISTENER_URL, OUTSIDE_FOREIGN_PROJECT and OUTSIDE_CANARY; has the project's
-# owner, through the owner commands below and never a person's browser session, put the test
-# person on the access list and make their invitation link, and asks the owner's invite for an
-# address on no list (row unlisted); starts the workflow with `checks=browser`,
-# `routed_controls=dispatch-healthz`, the link as `invite_url` and the issue row's key as
-# `sweep_member_issue`; removes the test person through the owner's remove command once
-# `gh run view --json jobs` reads the workflow's step `The delisting window` in_progress, and judges
-# T5 from the rows T5-cookie (30 s) and T5-passkey (325 s) of that step's artifact
-# outside-edge-t5; and, in place of P1-P10, prints the rows of the workflow's own checks from their
-# artifacts: refusals and reach (each check's exit, its `.code`), and the driver's sign-in,
-# projects and limits (outside-edge.tsv); and the row grants, the driver's probe of other sessions'
-# credential grants (outside-edge-grants), held to the same safe existing service holder's self
-# metadata, read with OUTSIDE_GRANTS_SELF_COMMAND before the run and again after it ends. Its row
-# public is the run's conclusion. Its sweep's GitHub proxy reads use OUTSIDE_FULL_COOKIE_FILE, a
-# full member's browser session, where it is given, and else the full member's token
-# (OUTSIDE_SWEEP_FULL_TOKEN_FILE), which a Dispatch build that reads the proxy as a browser's person
-# alone refuses, so the sweep row then reads UNKNOWN naming that refusal; the same session makes
-# the owner's acts where their commands are unset (below). It refuses OUTSIDE_PUBLIC_COMMAND, since
-# only the workflow's step status opens its window. Its TSV's rows are pins, issue, unlisted, T5,
-# refusals, reach, sign-in, projects, limits, grants, public, sweep, pins-end and the gate. Any
-# other value of OUTSIDE_GATE is refused: every row UNKNOWN, exit 2.
-#
-# Inputs (environment), each named by the row that cannot run without it:
-#   $1                           the scratch project's key.
-#   OUTSIDE_PINS                 the deployed pins, one `name file key` line each for `broker`,
-#                                `dispatch` and `edge-listener` (the browser gate reads the first
-#                                two alone): the configuration file and the
-#                                key whose value is that deployment's image; `#` starts a
-#                                comment. With OUTSIDE_PINS_REPO set, each file is a path in that
-#                                repository, read at its main with `gh api`, at the start and again
-#                                at the end; without it, a local file, and row pins-end reads
-#                                UNKNOWN, since a local file cannot show the main moved.
-#   OUTSIDE_PINS_REPO            owner/name of the deployment repository the pins are read from.
-#   OUTSIDE_ENROLL_REFUSAL_COMMIT  the merge commit of the enrollment refusal (a restricted
-#                                member's machine login enrolls nothing), which the broker's
-#                                build must hold.
-#   OUTSIDE_DISPATCH_COMMITS     the merge commits, blank-separated, that Dispatch's build must
-#                                hold: the change that added the approve scope gate,
-#                                and the change that refuses a restricted member an issue's
-#                                repository.
-#   OUTSIDE_TAILNET_BROKER_URL   the broker's origin on the private network.
-#   OUTSIDE_TAILNET_DISPATCH_URL  Dispatch's origin on the private network: its /healthz names the
-#                                build it serves, so the pins row needs it and no leg starts without
-#                                it; the full member's browser session reads T5's access list and
-#                                the positive controls there.
-#   OUTSIDE_LISTENER_URL         the edge listener, where the peer session registers.
-#   OUTSIDE_PEER_AGENT_TOKEN_FILE  the peer's Dispatch personal agent token for the scratch
-#                                project. The public runner must use a different token.
-#   OUTSIDE_INTERNAL_LISTENER_URL  a listener on the private network, where a session outside the
-#                                project (<peer>-foreign) registers for P6's control.
-#   OUTSIDE_FOREIGN_PROJECT      a project of this box's person other than the scratch project,
-#                                which <peer>-foreign's token names alone (INFRA in production).
-#   OUTSIDE_PERSON               the test person's address.
-#   OUTSIDE_CANARY               the name of the canary secret T2 and T3 ask for.
-#   OUTSIDE_REPOSITORY           owner/name of the repository the scratch project's issue names.
-#   OUTSIDE_SWEEP_PROJECT, OUTSIDE_SWEEP_FULL_TOKEN_FILE, OUTSIDE_SWEEP_CONVERSATION_FILE,
-#   OUTSIDE_SWEEP_WRITE_ISSUE    the read sweep's full-member half (restricted-sweep.sh, row
-#                                sweep): the project the test person must not see, which the leg
-#                                also passes to the workflow as `sweep_project`, a file holding a
-#                                full member's personal token of the person scope for Dispatch's
-#                                private origin (the sweep's reads, its writer's comment and direct
-#                                message, and the agent view), the
-#                                conversation file of a session that worked in that project alone,
-#                                and a scratch issue of it the writer comments on every 15 s while
-#                                the public leg runs.
-#   OUTSIDE_FULL_COOKIE_FILE     a file holding a full member's browser session at Dispatch's
-#                                private origin, `<name>=<value>` as the Cookie header carries it.
-#                                The positive controls of T3 and P7 read with it, so those rows
-#                                need it; the sweep's GitHub proxy reads use it where it is given
-#                                (as SWEEP_FULL_COOKIE), and the full member's token where it is
-#                                not; and the browser gate's owner acts are made with it where
-#                                their commands are unset.
-#   OUTSIDE_GRANTS_SELF_COMMAND  the browser grants control's trusted read-only adapter, whitespace-
-#                                split argv with globbing disabled, no eval or implicit bash -c.
-#                                In an existing enrolled service pod it verifies
-#                                `agent-secrets identity --source` starts with `key-dir:` and prints
-#                                only `agent-secrets self --json`. No enrollment, renewal, secret
-#                                request or grant change. Bun parses both reads; see the wrapper
-#                                example in outside-agent-acceptance.md.
-#   OUTSIDE_WORKFLOW_REPO        owner/name of the repository whose workflow runs the public leg;
-#                                OUTSIDE_WORKFLOW names the workflow (outside-edge-e2e.yaml), and
-#                                OUTSIDE_WORKFLOW_INPUTS holds its other inputs, one name=value a
-#                                line: `invite_url`, the owner's single-use enrollment link for the
-#                                test person, which the workflow masks before any step prints and
-#                                the run spends. The inputs reach `gh workflow run` as JSON on its
-#                                stdin, never its command line, which any account on the box can
-#                                read. Or OUTSIDE_PUBLIC_COMMAND: a command line, split on blanks,
-#                                that runs the public leg here instead, for a local stack; it gets
-#                                OUTSIDE_TAILNET_USER_CODE, OUTSIDE_PEER_SESSION,
-#                                OUTSIDE_SWEEP_FILLS and OUTSIDE_PUBLIC_RESULTS in its environment
-#                                and writes outside-agent-public.tsv and
-#                                outside-edge-revocations.tsv there.
-# Optional: OUTSIDE_PEER, P4's peer: `omp` (the default), an Oh My Pi session of this box whose
-# model answers, run with only the envoy extension (dist/envoy.js) of the plugin
-# OUTSIDE_PEER_PLUGIN_DIR names (default this checkout's packages/pi-envoy, built), no built-in
-# tool, and a scratch HOME holding only the model's configuration and credential: the files
-# OUTSIDE_PEER_AGENT_FILES names (default `config.yml models.yml agent.db`) out of
-# OUTSIDE_PEER_AGENT_DIR (default ~/.omp/agent), and the variables OUTSIDE_PEER_ENV names; or
-# `probe`, a scripted peer for a local stack, only with OUTSIDE_ALLOW_HTTP=1, named
-# OUTSIDE_PEER_SESSION (default outside-e2e-peer-<random>). OUTSIDE_OWNER_REMOVE_COMMAND, a command
-# line that removes the test person from the project's access list as its owner, run with the
-# person and the project as its last two words, in place of T5's prompt (a harness that acts as the
-# owner's browser). OUTSIDE_IMAGE_REVISION_COMMAND, a command line that prints the commit an image
-# was built from, run with the image as its last word (default: `crane config`, read for
-# org.opencontainers.image.revision); OUTSIDE_TAILNET_TSV, a file that gets a copy of the TSV;
-# OUTSIDE_RESULT_ISSUE, an issue the result is posted to as one comment with `dispatch comment`;
-# OUTSIDE_LEGION_CHECKOUT, the git checkout the pins row reads commits in (default this file's
-# own); OUTSIDE_ALLOW_HTTP=1, which lets http://127.0.0.1 origins through for a local stack.
-# The browser gate's owner commands, each a command line split on blanks that acts as the project's
-# owner with a credential of its own, which this leg never holds; the leg prints no word of what
-# they print but what is named here, since a link is a secret. OUTSIDE_OWNER_ADD_COMMAND puts an
-# address on the project's access list and OUTSIDE_OWNER_REMOVE_COMMAND takes it off, each run
-# with the address and the project as its last two words, exit 0 when done;
-# OUTSIDE_OWNER_INVITE_COMMAND, run likewise, makes the address's invitation link and prints it
-# alone (exit 0), or prints Dispatch's refusal as `<status> <code>` on its first line (exit 1), or
-# exits 2 when it could not tell; OUTSIDE_OWNER_LIST_COMMAND, run with the project as its last word,
-# prints the addresses on the project's access list, one a line (exit 0). An owner command left
-# unset is made by the leg itself where OUTSIDE_FULL_COOKIE_FILE holds the owner's own browser
-# session (the project's owner, who holds the person and approve scopes no agent token holds
-# today): at OUTSIDE_TAILNET_DISPATCH_URL, PUT and DELETE /api/v1/projects/<key>/access/people/
-# <address>, GET /api/v1/projects/<key>/access and POST .../people/<address>/invitations, read as
-# the command's contract above (owner_by_browser). The browser gate needs each act, by its command
-# or by that session, and asks no terminal; with neither, the rows that need it read UNKNOWN naming
-# both. Its `invite_url` is the owner invite's link, and an `invite_url` line in
-# OUTSIDE_WORKFLOW_INPUTS is left out. OUTSIDE_UNLISTED_PERSON is the address row unlisted asks a
-# link for (default outside-e2e-unlisted-<random>@example.com, which no list names).
-#
-# What each service says of the build it serves: Dispatch's /healthz names `commit`, the legion
-# commit its binary was built from, and `fleet_commit`, the commit every live server process
-# serves (each null when unknown); the broker's and the edge listener's /healthz name a status
-# alone. So Dispatch's serving build is read and held to its pin, and the broker's and the edge
-# listener's builds are their pins'.
-#
-# The issue runs as this box's own `dispatch` command. The scratch helper of T1, T2 and T4, and the
-# full member's helper of T3 and P7's control, each run with HOME, XDG_RUNTIME_DIR, XDG_STATE_HOME
-# and every AGENT_SECRETS_* path of its own, in one `mktemp -d` directory, with
-# OUTSIDE_TAILNET_BROKER_URL as its broker, so neither shares a key, socket or record with the box's
-# and both enroll at the one broker.
-#
-# Output: on stdout a TSV, the header `row want got verdict`, the rows pins, issue, T1-T5, the
-# public leg's P1-P10 and its Codex leg's C0-C7 as its TSV has them, public (the public leg's own
-# verdict, revocations and end), sweep, pins-end and the gate, whose `got` names each row that did
-# not pass. Progress goes to stderr. A row it could not run reads UNKNOWN naming what it could not
-# read, never PASS. Exit 0 when the gate passed, 1 when a row failed, 2
-# otherwise. It prints no secret value: T2 and T3 read the canary's length alone, and the full
-# member's cookie reaches curl in a header file alone.
-#
-# Usage: OUTSIDE_PINS=pins.txt OUTSIDE_ENROLL_REFUSAL_COMMIT=<sha> ... bash outside-agent-tailnet.sh EXAMPLE
 
 if [ -z "${BASH_VERSION:-}" ]; then
   echo 'UNKNOWN: run this with bash: bash outside-agent-tailnet.sh <project>'
@@ -216,15 +43,9 @@ emit() {
 }
 fails=0
 unknowns=0
-# Each row that did not pass, `<row> <verdict>`, which the gate names.
 not_passed=''
-# row NAME WANT GOT VERDICT: prints the row and keeps its verdict as verdict_<NAME>. A verdict that
-# is none of PASS, FAIL and UNKNOWN counts as UNKNOWN, so no word this leg copies from another
-# file lets the gate pass.
 row() {
   emit "$1$tab$(cell "$2")$tab$(cell "$3")$tab$4"
-  # A name such as pins-end or sign-in keeps its verdict with each `-` read as `_`, which a bash
-  # name may hold.
   printf -v "verdict_${1//-/_}" '%s' "$4"
   case $4 in
     PASS) ;;
@@ -238,15 +59,12 @@ passed() {
   [ "${!name:-}" = PASS ]
 }
 say() { printf 'outside-agent-tailnet: %s\n' "$1" >&2; }
-# mark NAME TEXT: the number after `NAME=` in TEXT, or nothing.
 mark() {
   local rest=${2#*"$1="}
   [ "$rest" != "$2" ] || return 0
   rest=${rest%%[!0-9]*}
   printf '%s' "$rest"
 }
-# mark_word NAME TEXT: the word after ` NAME=` (or `NAME=` at TEXT's start) in TEXT, up to a blank
-# or a semicolon, or nothing.
 mark_word() {
   local rest=" $2"
   rest=${rest#*" $1="}
@@ -263,8 +81,6 @@ commit=${OUTSIDE_ENROLL_REFUSAL_COMMIT:-}
 nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
 [ -n "$nonce" ] || nonce=$$
 peer=${OUTSIDE_PEER_SESSION:-outside-e2e-peer-$nonce}
-# The gate this run holds (the header): `all`, both legs, or `browser`, the browser leg alone, which
-# prints no P row and, in their place, the rows of the workflow's own checks.
 outside_gate=${OUTSIDE_GATE:-all}
 browser_rows='refusals reach sign-in projects limits grants'
 gate_words='both legs'
@@ -273,16 +89,11 @@ if [ "$outside_gate" = browser ]; then
   gate_words='the browser leg'
 fi
 
-# --- Scratch directory and cleanup: the full member's helper's machine login revoked, every
-# background child stopped and waited for, then the peer's tmux server, then the directory. ---
 work=''
 background=''
 peer_tmux=''
 # shellcheck disable=SC2329 # run by the EXIT trap below
 cleanup() {
-  # However the leg ends, an INT, a TERM or an abort included, the full member's helper's machine
-  # login is revoked: its key goes with the directory, and the credential would stay live at the
-  # broker until it expires. The normal path revokes it first and clears control_credential.
   [ -z "${control_credential:-}" ] ||
     browser POST "/api/v1/machine-logins/$control_credential/revoke" "$work/control-revoke.json" >/dev/null 2>&1
   reap
@@ -292,11 +103,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# The directory holds the helpers' sockets (scratch/helper.sock, control/helper.sock) and the peer's
-# tmux socket (peer-tmux.sock), and a unix socket's path holds at most 107 bytes on Linux and 103
-# on macOS: agent-secrets-helper, a Go program, and tmux refuse a longer one. So the directory goes
-# under TMPDIR when the longest of those paths fits there, and under /tmp otherwise, which this says
-# on stderr. LC_ALL=C, set above, makes ${#…} count bytes.
 work_root=${TMPDIR:-/tmp}
 longest_socket="$work_root/outside-agent-tailnet.XXXXXX/control/helper.sock"
 case $OSTYPE in linux*) socket_limit=107 ;; *) socket_limit=103 ;; esac
@@ -306,14 +112,11 @@ if [ "${#longest_socket}" -gt "$socket_limit" ]; then
 fi
 work=$(mktemp -d "$work_root/outside-agent-tailnet.XXXXXX") || work=''
 tools="$work/tools"
-# A program real_tools could not link holds every row from the pins on, as a missing scratch
-# directory does: the helper, the probe and the peer all start under that PATH.
 tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$tools" bun omp tmux agent-secrets agent-secrets-helper)
 
 emit "row${tab}want${tab}got${tab}verdict"
 
-# skip_from REASON FROM: every row from FROM on (the names in `rest_rows`) UNKNOWN for REASON.
 rest_rows="pins issue T1 T2 T3 T4 T5 $public_rows public sweep pins-end"
 [ "$outside_gate" != browser ] || rest_rows="pins issue unlisted T5 $browser_rows public sweep pins-end"
 skip_from() {
@@ -324,8 +127,6 @@ skip_from() {
     row "$name" "the row as outside-agent-acceptance.md states it" "not run: $reason" UNKNOWN
   done
 }
-# gate: the last row, and the exit. Only PASS passes: a row of any other verdict holds the gate,
-# and the gate's `got` names it.
 gate() {
   local verdict=PASS
   [ "$unknowns" -eq 0 ] || verdict=UNKNOWN
@@ -353,13 +154,8 @@ case $outside_gate in
     ;;
 esac
 
-# --- pins: the deployed images, the commit each was built from, and the build Dispatch serves. The
-# pins are read at the start and again at the end (row pins-end), from the deployment repository's
-# main when OUTSIDE_PINS_REPO names it; the reads are outside-agent-pins.sh's. ---
 
 dispatch_commits=${OUTSIDE_DISPATCH_COMMITS:-}
-# The deployments whose pins are read: the browser gate runs against the broker and Dispatch alone,
-# and reads no edge listener's pin.
 pin_names='broker dispatch edge-listener'
 [ "$outside_gate" != browser ] || pin_names='broker dispatch'
 want_pins="the broker's pin holds ${commit:-<OUTSIDE_ENROLL_REFUSAL_COMMIT>}; Dispatch serves its pin's build on every process (/healthz commit and fleet_commit), and that build holds ${dispatch_commits:-<OUTSIDE_DISPATCH_COMMITS>}; the pins printed"
@@ -370,8 +166,6 @@ problem=$(lacking OUTSIDE_PINS OUTSIDE_ENROLL_REFUSAL_COMMIT OUTSIDE_DISPATCH_CO
 if [ -z "$problem" ] && [ ! -r "$OUTSIDE_PINS" ]; then
   problem="OUTSIDE_PINS names $OUTSIDE_PINS, which cannot be read"
 fi
-# Each commit the builds are held to is a whole commit id: a list of blanks holds Dispatch's build
-# to nothing, and a word that is no commit id is read by git as whatever it names.
 read -r -a dispatch_shas <<<"$dispatch_commits"
 if [ -z "$problem" ] && [ "${#dispatch_shas[@]}" -eq 0 ]; then
   problem="OUTSIDE_DISPATCH_COMMITS names no commit"
@@ -408,12 +202,6 @@ done <<EOF
 $pins_text
 EOF
 checkout=${OUTSIDE_LEGION_CHECKOUT:-$here}
-# The broker's build must hold the enrollment refusal (T2), and Dispatch's build each commit
-# OUTSIDE_DISPATCH_COMMITS names: the approve scope gate, which P7's refusal and its control test,
-# and the change that refuses a restricted member an issue's
-# repository, which decides the repositories the sweep's GitHub proxy rows read. Dispatch's
-# build is the one its /healthz says it serves, which must be its pin's and every process's: a
-# deployment that serves another build than its pin, or is half rolled out, holds the gate.
 lacks=''
 problem=$serving_problem
 dispatch_build=${serving_commit:-$dispatch_revision}
@@ -453,8 +241,6 @@ elif [ -n "$problem" ]; then
 fi
 row pins "$want_pins" "$pins_line" PASS
 
-# --- issue: the scratch project's issue establishes P5's own-project repository and is the
-# one the Codex leg comments on (C3). ---
 issue_title=$(outside_issue_title)
 want_issue="an issue of $project named '$issue_title' on ${repository:-<OUTSIDE_REPOSITORY>}"
 problem=$(lacking OUTSIDE_REPOSITORY)
@@ -494,16 +280,9 @@ EOF
     esac
   fi
 fi
-# The browser gate's workflow writes the person's own comment and issue message on this issue, the
-# control of the sweep's member feed (`sweep_member_issue`), so it sends the key only of an issue
-# the row read.
 issue_key=''
 ! passed issue || issue_key=$key
 
-# --- The scratch helper, its machine login and its code. ---
-# helper_env DIR OPERATOR: sets helper_vars, the environment of a scratch agent-secrets-helper that
-# keeps HOME, XDG_RUNTIME_DIR, XDG_STATE_HOME and every AGENT_SECRETS_* path in DIR, which it
-# makes, with OPERATOR in its operator file and the broker's private origin as its broker.
 helper_env() {
   mkdir -p "$1/home" "$1/run" "$1/state" "$1/keys"
   chmod 700 "$1" "$1/home" "$1/run" "$1/state" "$1/keys"
@@ -522,10 +301,6 @@ helper_env() {
     "AGENT_SECRETS_URL=${OUTSIDE_TAILNET_BROKER_URL:-}"
   )
 }
-# start_login DIR: starts the helper helper_vars describes, its process id in helper_pid, and then
-# its machine login, in the background, its process id in login_pid, writing DIR/helper.log and
-# DIR/login.log. Sets login_code to the login's code, or login_problem. The socket and the code are
-# looked at every pause, and each wait ends at once when the process that would make it has ended.
 start_login() {
   local deadline line login_ended=''
   login_code=''
@@ -546,14 +321,11 @@ start_login() {
     fi
     return
   fi
-  # The log exists before the login starts, so the read below never meets a missing file.
   : >"$1/login.log"
   env -i "${helper_vars[@]}" agent-secrets machine login >"$1/login.log" 2>&1 </dev/null &
   login_pid=$!
   background="$background $login_pid"
   deadline=$(($(now) + 60))
-  # Whether the login still runs is read before its log: a login that has ended has written all it
-  # printed, so a code it printed as it ended is still read, and the wait ends on that read.
   while [ -z "$login_code" ] && [ -z "$login_ended" ] && [ "$(now)" -lt "$deadline" ]; do
     running_child "$login_pid" || login_ended=yes
     while IFS= read -r line; do
@@ -571,7 +343,6 @@ scratch="$work/scratch"
 code=''
 scratch_login_pid=''
 helper_problem=''
-# The browser gate starts no scratch helper: T1-T4 are the agents' path's.
 if [ "$outside_gate" = all ]; then
   helper_env "$scratch" "$person"
   scratch_env=("${helper_vars[@]}")
@@ -587,9 +358,6 @@ if [ "$outside_gate" = all ]; then
   fi
 fi
 
-# --- The peer uses its Dispatch agent token at the edge. The foreign session uses
-# this box's broker identity at the private listener. The browser gate starts neither:
-# its window opens on the workflow's step status, not to a peer. ---
 if [ "$outside_gate" = all ]; then
   probe_env=()
   while IFS= read -r name; do
@@ -604,16 +372,6 @@ EOF
   foreign_start
 fi
 
-# --- The full member's browser session (OUTSIDE_FULL_COOKIE_FILE) at Dispatch's private origin.
-# A machine's broker token holds approve only where its person confirmed approve for that sign-in.
-# The harness uses no such token, so the positive controls of T3 and P7 use the browser session. The
-# browser gate's owner acts use it where their commands are unset. The sweep's GitHub
-# proxy reads use it where it is given and the full member's token (below) where it is not, which a
-# build of Dispatch that reads the proxy as a browser's person alone refuses. The cookie reaches curl
-# in a
-# header file of mode 0600 alone, never on a command line. whoami names the member, whose address
-# is the operator of the full member's helper (T3 and P7's control). The pins row has already held
-# OUTSIDE_TAILNET_DISPATCH_URL. ---
 browser_header="$work/full-browser.h"
 full_login=''
 browser_problem=$(lacking OUTSIDE_FULL_COOKIE_FILE)
@@ -627,9 +385,6 @@ if [ -z "$browser_problem" ]; then
     *) browser_problem='OUTSIDE_FULL_COOKIE_FILE holds no <name>=<value>, as the Cookie header carries it' ;;
   esac
 fi
-# browser METHOD PATH OUT [BODY]: METHOD PATH at Dispatch's private origin as the full member's
-# browser, with the origin's Origin as the dashboard sends it and the JSON file BODY; prints the
-# answer's status, 000 when none came, and leaves its body in OUT.
 browser() {
   local status
   local -a data=()
@@ -650,26 +405,13 @@ if [ -z "$browser_problem" ]; then
   esac
 fi
 
-# --- The full member's personal token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, the person scope) at
-# Dispatch's private origin: the sweep's proxy control where no browser session is given.
-# It reaches curl in a header file of mode 0600 alone, never on a command line. ---
 token_header="$work/full-token.h"
 token_problem=$(token_setup)
 
-# --- The read sweep's full-member half, its writer and its proxy control (outside-agent-sweep.sh).
 sweep_setup
 sweep_prepare
 sweep_proxy_control
 
-# --- The browser gate's owner acts (the header's owner commands), before the workflow starts: the
-# test person goes on the project's access list, the list names them (the list command's control),
-# and the owner's invite makes their link, which the workflow spends; then row unlisted asks the
-# owner's invite for an address on no list. A command's output is never quoted, since a link is a
-# secret: a row says its exit and, of a refusal, the `<status> <code>` it printed alone. ---
-# owner NAME OUT WORD...: runs the owner command the variable NAME holds, split on blanks, with
-# WORD... as its last words, its stdout in OUT and its stderr in OUT.err; prints its exit status.
-# With NAME unset and the owner's browser session read (OUTSIDE_FULL_COOKIE_FILE), the leg makes
-# the act itself with that session (owner_by_browser); with neither, it prints 127.
 owner() {
   local name=$1 out=$2
   local -a command
@@ -689,19 +431,11 @@ owner() {
   "${command[@]}" "$@" >"$out" 2>"$out.err" </dev/null
   printf '%s' "$?"
 }
-# owner_input NAME: nothing where the owner act NAME names can be made, by its command or by the
-# owner's browser session; else why not, naming both.
 owner_input() {
   [ -z "${!1:-}" ] || return 0
   [ -n "$browser_problem" ] || return 0
   printf 'neither %s nor the owner'"'"'s browser session OUTSIDE_FULL_COOKIE_FILE is given (%s)' "$1" "$browser_problem"
 }
-# owner_by_browser NAME OUT WORD...: the owner act NAME's command makes, made with the owner's
-# browser session at Dispatch's private origin (`browser`), its output in OUT and its exit printed
-# as the command's contract says (the header): the add and the remove print nothing and exit 0 on
-# a 2xx, the list prints the access list's people one a line, and the invite prints the link
-# alone; a refusal prints `<status> <code>` and exits 1; no answer, an answer that is not the
-# route's, or an address or project a path cannot carry as written, exits 2.
 owner_by_browser() {
   local name=$1 out=$2 address='' key status answer words path rest each
   shift 2
@@ -730,7 +464,6 @@ owner_by_browser() {
   esac
   answer=$(tr -d ' \n' <"$out.json" 2>/dev/null)
   words=$(tr -d '\n' <"$out.json" 2>/dev/null)
-  # The invite's answer holds the link: it lives in OUT alone from here, as a command's would.
   rm -f "$out.json"
   case $status in
     2??) ;;
@@ -739,9 +472,6 @@ owner_by_browser() {
       return
       ;;
     *)
-      # Dispatch's refusal names its code (403 ORIGIN_REFUSED for a cookie write whose Origin is not
-      # the origin called), or, where a body holds none (a proxy's, or a Dispatch from before the
-      # router named its codes), its words, which hold no link.
       each=$(json_field code "$answer")
       [ -n "$each" ] || each=$(json_field error "$words" | tr -cd 'A-Za-z0-9_ ')
       printf '%s %s\n' "$status" "$each" >"$out"
@@ -777,8 +507,6 @@ owner_by_browser() {
   esac
   printf 0
 }
-# owner_lists ADDRESS: whether the owner's list command names ADDRESS on the project's access list,
-# case ignored: true, false, or what was read.
 owner_lists() {
   local listed line want found=false
   listed=$(owner OUTSIDE_OWNER_LIST_COMMAND "$work/owner-list" "$project")
@@ -793,9 +521,6 @@ owner_lists() {
   done <"$work/owner-list"
   printf '%s' "$found"
 }
-# owner_refusal OUT: the `<status> <code>` of a refusal OUT's first line holds, or nothing; the code
-# may be a refusal's words where Dispatch named no code (owner_by_browser), and holds no `:`, `/` or
-# `#`, so no link reads as one.
 owner_refusal() {
   local first=''
   IFS= read -r first <"$1"
@@ -824,7 +549,6 @@ if [ "$outside_gate" = browser ]; then
       line=${line%$'\r'}
       refused=''
       [ "$invited" != 1 ] || refused=$(owner_refusal "$work/owner-invite")
-      # The link lives in this variable alone from here: it reaches the workflow on gh's stdin.
       rm -f "$work/owner-invite" "$work/owner-invite.err"
       case $invited:$line in
         0:*[[:space:][:cntrl:]]*) link_problem="the owner invite command printed a first line holding a blank or a control character, which is no link (its output is not quoted)" ;;
@@ -843,9 +567,6 @@ if [ "$outside_gate" = browser ]; then
     fi
   fi
 
-  # --- unlisted: an address no list of the project names cannot get a link. The refusal means
-  # something only where the same command made a link for a listed address: the test person's,
-  # above. ---
   unlisted=${OUTSIDE_UNLISTED_PERSON:-outside-e2e-unlisted-$nonce@example.com}
   want_unlisted="the owner's invite for $unlisted, an address on no access list of $project, refused 409 PERSON_NOT_LISTED, beside the owner's invite for ${person:-<OUTSIDE_PERSON>} answered with a link; a link made reads FAIL, any other answer UNKNOWN"
   problem=$(owner_input OUTSIDE_OWNER_INVITE_COMMAND)
@@ -873,16 +594,10 @@ if [ "$outside_gate" = browser ]; then
   fi
 fi
 
-# --- The browser gate's grants control (outside-agent-grants.sh): self metadata from an existing
-# service holder before and after the workflow. The same enrollment and safe live grant must be
-# present in both reads. The driver's own guard still prevents a revoke where its list names an
-# approver or operator. The standalone preflight performs the same first read. ---
 grants_problem=''
 grants_probe=''
 grants_enrollment=''
 
-# --- The public leg: the workflow on a runner on the public internet, or a local command. The
-# browser gate starts the workflow alone, and only with the owner's link for the test person. ---
 results="$work/public"
 mkdir -p "$results"
 public_problem=''
@@ -909,11 +624,6 @@ elif [ -n "${OUTSIDE_PUBLIC_COMMAND:-}" ]; then
 else
   problem=$(lacking OUTSIDE_WORKFLOW_REPO)
   [ -n "$problem" ] || problem=$(tool_problem gh)
-  # A run's inputs (the project, the sweep's project and fills naming the proxy's repository) are
-  # as readable as its repository, so the workflow starts only in a private or an internal one: an
-  # internal repository is readable by the owning enterprise's members alone, who can read those
-  # inputs already. A public one, or a visibility not read, starts no run; a `gh repo view` that
-  # failed has read nothing, whatever it printed.
   if [ -z "$problem" ]; then
     visibility=$(gh repo view "$OUTSIDE_WORKFLOW_REPO" --json visibility --jq .visibility 2>/dev/null </dev/null)
     viewed=$?
@@ -928,17 +638,13 @@ else
     public_problem="not started: $problem"
   else
     if [ "$outside_gate" = browser ]; then
-      # The browser checks alone, with Dispatch's route the one routed control, the owner's link,
-      # and the issue the person's own comment and issue message go on.
       inputs="{\"checks\":\"browser\",\"project\":$(json_string "$project"),\"routed_controls\":\"dispatch-healthz\",\"invite_url\":$(json_string "$invite_link")"
       [ -z "$issue_key" ] || inputs="$inputs,\"sweep_member_issue\":$(json_string "$issue_key")"
-      # The probe grant, read seconds before the run starts.
       grants_read_before
       [ -z "$grants_probe" ] || inputs="$inputs,\"grants_probe_id\":$(json_string "$grants_probe")"
     else
       inputs="{\"checks\":\"all\",\"project\":$(json_string "$project"),\"peer_session\":$(json_string "$peer"),\"tailnet_user_code\":$(json_string "$code")"
     fi
-    # The sweep's project goes with its fills: the runner's half of the sweep reads that project.
     [ -z "${OUTSIDE_SWEEP_PROJECT:-}" ] || inputs="$inputs,\"sweep_project\":$(json_string "$OUTSIDE_SWEEP_PROJECT")"
     [ -z "$sweep_fills" ] || inputs="$inputs,\"sweep_fills\":$(json_string "$sweep_fills")"
     while IFS= read -r pair; do
@@ -967,8 +673,6 @@ EOF
   fi
 fi
 
-# --- T1: the scratch helper's machine login completes, approved as the test person. The browser
-# gate runs no T1-T4 and no full member's helper: they are the agents' path's (the header). ---
 want_t1="the scratch helper's machine login completes: its machine file holds a credential, and machine list names ${person:-<OUTSIDE_PERSON>} as its approver"
 credential=''
 if [ "$outside_gate" = browser ]; then
@@ -976,7 +680,6 @@ if [ "$outside_gate" = browser ]; then
 elif [ -n "$helper_problem" ]; then
   row T1 "$want_t1" "$helper_problem" UNKNOWN
 elif [ -n "$public_problem" ]; then
-  # Only the public leg's browser approves the code, so with no public leg nothing will.
   row T1 "$want_t1" "not run: only the public leg approves code $code, and it did not start: $public_problem" UNKNOWN
 else
   say "T1: waiting for the code $code to be approved (the code waits 15 minutes)"
@@ -988,8 +691,6 @@ else
   if [ -z "$exited" ]; then
     row T1 "$want_t1" "code $code was not approved within 16 minutes" UNKNOWN
   elif [ "$exited" -ne 0 ]; then
-    # A code nobody approved ends the login `expired` after 15 minutes: the public leg never
-    # approved it, which is a missing step, not a crossing. A denial, or any other end, is.
     case $(tr '\n' ' ' <"$scratch/login.log") in
       *'machine login: expired'*)
         row T1 "$want_t1" "code $code was never approved: the login expired" UNKNOWN
@@ -1008,9 +709,6 @@ else
   fi
 fi
 
-# length.sh NAME: asks for NAME and prints three lines, never the value itself: `request-exit`, the
-# request's exit; `request-said`, what it printed on stderr, on one line; and `length`, the length
-# of the value the session was given, empty when it was given none.
 cat >"$work/length.sh" <<'SH'
 #!/bin/sh
 said=$(agent-secrets request "$1" 2>&1 >/dev/null)
@@ -1019,7 +717,6 @@ printf 'request-said %s\n' "$(printf '%s' "$said" | tr '\n' ' ')"
 printf 'length %s\n' "$(agent-secrets "$1" -- sh -c 'printenv "$0" | tr -d "\n" | wc -c' "$1" 2>/dev/null | tr -d ' ')"
 SH
 chmod 700 "$work/length.sh"
-# read_length FILE: length.sh's three lines in FILE, as request_exit, request_said and length.
 read_length() {
   local line
   request_exit='' request_said='' length=''
@@ -1032,10 +729,6 @@ read_length() {
   done <"$1"
 }
 
-# --- T2: the scratch helper's enrollment is refused, and the canary reaches nobody through it,
-# each for the member kind. A canary that got no value for another reason (a requesters list on
-# the secret that names someone else, a session the helper never asked for) says nothing of the
-# member kind, so that reads FAIL too. ---
 member_refusal='403 RESTRICTED_MEMBER_ENROLLS_NOTHING'
 want_t2="an enrollment through the scratch helper refused $member_refusal; ${canary:-<OUTSIDE_CANARY>} asked for through it gets no value, its session refused by that code"
 if [ "$outside_gate" = browser ]; then
@@ -1043,10 +736,6 @@ if [ "$outside_gate" = browser ]; then
 elif ! passed T1; then
   row T2 "$want_t2" "not run: T1 did not pass, so the scratch helper holds no login" UNKNOWN
 else
-  # Each register runs its own launcher (--exec), so the session it names is that process and not
-  # this leg's shell: a register with no --exec registers the shell it runs in, and every later
-  # agent-secrets call of this leg would then be refused IN_SESSION. Inside it, whoami reads the
-  # session's enrollment, which a refused one has none of.
   env -i "${scratch_env[@]}" agent-secrets register --session-id "outside-e2e-t2-$nonce" --wait 15 \
     --exec -- agent-secrets whoami >"$work/t2.out" 2>"$work/t2.err" </dev/null
   said=$(tr '\n' ' ' <"$work/t2.out")
@@ -1054,7 +743,6 @@ else
   env -i "${scratch_env[@]}" agent-secrets register --session-id "outside-e2e-t2b-$nonce" \
     --exec -- sh "$work/length.sh" "$canary" >"$work/t2b.out" 2>"$work/t2b.err" </dev/null
   read_length "$work/t2b.out"
-  # What the canary's attempt was told: its session's refusal and the request's own words.
   canary_refusal="$(tr '\n' ' ' <"$work/t2b.err") $request_said"
   asked="the canary asked for through it: request exit ${request_exit:-none} (${request_said:-nothing said}), length ${length:-none}"
   case $said in
@@ -1089,16 +777,6 @@ else
   esac
 fi
 
-# --- The full member's helper, the positive control of T3 and of P7. The harness holds no broker
-# token confirmed for approve, so P7 reads the agent token's 403 OAUTH_SCOPE_REQUIRED as evidence
-# about that token only if a browser session succeeds on the same routes.
-# The full member's browser mints a personal agent token (201), revoked again at once, and approves a
-# machine login (200) of a scratch helper whose operator is that member and whose broker is
-# OUTSIDE_TAILNET_BROKER_URL, the broker T2's scratch helper enrolls at. T3 enrolls through that
-# helper, and then its login is revoked and the helper stopped. T3 needs the helper alone
-# (control_helper_problem); P7 needs the helper and the mint (p7_control_problem), so without both
-# answers P7 reads UNKNOWN. The mint's answer, the one place the token's plaintext is shown, is
-# removed as soon as its id is read. ---
 p7_control=''
 control_helper_problem=$browser_problem
 [ "$outside_gate" = all ] || control_helper_problem='the browser gate makes no full member helper'
@@ -1136,7 +814,6 @@ if [ -z "$control_helper_problem" ]; then
       [ -n "$control_credential" ] || approved="$approved, with no credential_id: $(text_of "$work/approve.json")"
     fi
   fi
-  # The approved login completes and writes its machine file; then the helper can enroll.
   child_exit=''
   [ -z "$control_credential" ] || await_child "$control_login_pid" 30
   case $approved:$child_exit in
@@ -1153,10 +830,6 @@ if [ -z "$p7_control_problem" ]; then
   esac
 fi
 
-# --- T3: the positive control of T2: a fresh session enrolled through the full member's helper,
-# whose broker is OUTSIDE_TAILNET_BROKER_URL, the broker T2's refusal came from, is granted the
-# canary at once. The broker a session enrolls at is its helper's (the helper enrolls under its own
-# AGENT_SECRETS_URL), so the helper is the one this leg started with that URL. ---
 want_t3="a fresh session enrolled through a full member's scratch helper whose broker is ${OUTSIDE_TAILNET_BROKER_URL:-<OUTSIDE_TAILNET_BROKER_URL>} is granted ${canary:-<OUTSIDE_CANARY>} at once, a value 64 long"
 problem=$(lacking OUTSIDE_CANARY)
 [ -n "$problem" ] || problem=$control_helper_problem
@@ -1177,7 +850,6 @@ else
   esac
 fi
 
-# The full member's helper has served its two controls: its login is revoked, and it stops.
 if [ -n "${control_helper_pid:-}" ]; then
   revoked=none
   [ -z "${control_credential:-}" ] ||
@@ -1192,18 +864,7 @@ if [ -n "${control_helper_pid:-}" ]; then
   [ -z "$p7_control" ] || p7_control="$p7_control (revoked: $revoked)"
 fi
 
-# --- T5's removal, during the public run's T5 window: the public leg tells the peer the window is
-# open (`outside-e2e t5-open <nonce> at <ms>`), this leg has the owner remove the test person from
-# the project's access list, on this terminal or with OUTSIDE_OWNER_REMOVE_COMMAND (a harness that
-# acts as the owner's browser), and keeps the clock before it asks (removal_from) and after the
-# owner answers (removal_to): the removal was made between the two. T5 is judged after the run,
-# below. The list is read with the full member's browser session at OUTSIDE_TAILNET_DISPATCH_URL
-# (the route takes the person scope, which a box's broker token need not hold), before (the
-# control: the person is on it) and after (the removal was made). The browser gate's window is the
-# workflow's step `The delisting window`, read in_progress from `gh run view --json jobs`, and it
-# reads the list and removes the person with the owner's commands alone, never on a terminal. ---
 window_step='The delisting window'
-# listed_now: whether the person is on the project's access list: true, false, or what was read.
 listed_now() {
   local status answer people
   if [ "$outside_gate" = browser ]; then
@@ -1228,14 +889,11 @@ listed_now() {
     *) printf 'GET /api/v1/projects/%s/access answered %s: %s' "$project" "$status" "${answer:0:200}" ;;
   esac
 }
-# window_read: the run's status and its step `The delisting window`'s, `<run> <step>` (the step
-# `absent` while the run lists no such step), read in one call.
 window_read() {
   gh run view "$run_id" -R "$OUTSIDE_WORKFLOW_REPO" --json status,jobs \
     --jq ".status + \" \" + ([.jobs[].steps[]? | select(.name == \"$window_step\") | .status] | first // \"absent\")" \
     2>/dev/null </dev/null
 }
-# public_running: the public leg has not ended yet.
 public_running() {
   if [ -n "$run_id" ]; then
     case $(gh run view "$run_id" -R "$OUTSIDE_WORKFLOW_REPO" --json status --jq .status 2>/dev/null </dev/null) in
@@ -1261,10 +919,6 @@ if [ -z "$t5_problem" ]; then
   window_problem=''
   window_deadline=$(($(now) + 3600))
   if [ "$outside_gate" = browser ]; then
-    # The step's status is read every 10 s, and the step gives the driver 1200 s, so the removal
-    # comes early in its window. A step read `completed` (or `skipped`) before it was read running
-    # ended without this leg's removal, as a step does at once when the driver kept no cookie, and
-    # an hour bounds the wait, as the public leg's window is bounded below.
     say "T5: waiting for run $run_id's step '$window_step' to run"
     read_status=''
     while :; do
@@ -1284,10 +938,6 @@ if [ -z "$t5_problem" ]; then
     esac
   else
     say "T5: waiting for the public leg to open its window"
-    # The window line is read before whether the public leg still runs: a leg that opened its
-    # window and has since ended still opened it. The public leg opens it after P10, well within an
-    # hour. The peer's text is looked at every pause; a local public leg's end at each look, and a
-    # workflow run's, which is GitHub's to answer, at most every 5 s.
     run_asked=0
     while [ -z "$opened" ]; do
       case $(peer_text) in *'outside-e2e t5-open '*) opened=yes && break ;; esac
@@ -1332,11 +982,7 @@ if [ -z "$t5_problem" ]; then
   fi
 fi
 
-# --- The public leg's end, its TSV and its revocations. ---
 if [ -z "$public_problem" ] && [ -n "$run_id" ]; then
-  # gh polls the run every 30 s; the leg holds that watch to two hours, past the workflow's own
-  # budget of 115 minutes, and a run not ended by then, or a watch that ended before the run did,
-  # is read as no end.
   say "waiting for run $run_id"
   gh run watch "$run_id" -R "$OUTSIDE_WORKFLOW_REPO" --interval 30 >/dev/null 2>&1 </dev/null &
   watch_pid=$!
@@ -1364,14 +1010,11 @@ elif [ -z "$public_problem" ]; then
     public_end=$child_exit
   fi
 fi
-# The public leg has ended, so the sweep's writer has nothing more to show it.
 sweep_writer_stop
 public_tsv="$results/outside-agent-public.tsv"
 [ "$outside_gate" = browser ] || [ -n "$public_problem" ] || [ -f "$public_tsv" ] ||
   public_problem="the public leg left no outside-agent-public.tsv"
 
-# tsv_part FILE NAME: FILE's NAME row (its worst copy, worst_row's) as `verdict<TAB>got`, or
-# nothing.
 tsv_part() {
   local each rest
   each=$(worst_row "$1" "$2")
@@ -1379,10 +1022,8 @@ tsv_part() {
   rest=${each#*"$tab"*"$tab"}
   printf '%s\t%s' "${rest##*"$tab"}" "${rest%"$tab"*}"
 }
-# public_part NAME: the public TSV's NAME row, as tsv_part reads it.
 public_part() { tsv_part "$public_tsv" "$1"; }
 
-# --- T4: the scratch login is revoked on the test person's page, and the helper reads it ended. ---
 want_t4="the public leg's revoke step revokes the scratch login before the T5 window (its revoke row PASS); machine list through the scratch helper is then refused LAUNCHER_INVALID"
 if [ "$outside_gate" = browser ]; then
   :
@@ -1391,9 +1032,6 @@ elif ! passed T1; then
 elif [ ! -f "$results/outside-edge-revocations.tsv" ]; then
   row T4 "$want_t4" "no outside-edge-revocations.tsv from the public leg${public_problem:+: $public_problem}" UNKNOWN
 else
-  # The revoke row is the proof of the revoke, its worst copy read: a retried revoke's FAIL then
-  # PASS reads FAIL. machine list's LAUNCHER_INVALID after it is only the helper's launcher
-  # refused, which an expired or skewed proof answers too, so it proves nothing of the revoke alone.
   revoked=$(worst_row "$results/outside-edge-revocations.tsv" "revoke-$credential")
   [ -z "$revoked" ] || revoked=${revoked##*"$tab"}
   ended=$(env -i "${scratch_env[@]}" agent-secrets machine list 2>&1 </dev/null)
@@ -1415,17 +1053,7 @@ else
   fi
 fi
 
-# --- T5, judged from the public leg's three T5 rows against the removal's two clocks. The removal
-# was made at some time between removal_from and removal_to. A part must have stopped no earlier
-# than removal_from, and within its bound of it to pass: 325 s for the device-login
-# trade, relay and passkey sign-in, and 30 s for the cookie.
-# A part that stopped more than its bound after removal_to fails. A part that stopped
-# before removal_from or between the two bounds reads UNKNOWN. The socket must have
-# opened before removal_from. The browser gate judges
-# the cookie part (30 s) and the passkey part (325 s) alone, from its window step's artifact
-# outside-edge-t5: no device login and no socket of the person's exist on its path. ---
 want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused, a fresh trade of their live device login is refused and no later trade answered, and the Dispatch agent token's relay socket, opened before the removal, closes 4403; the last three within 325 s"
-# The bound of a trade's refusal, of the socket's close and of the passkey sign-in (above).
 trade_bound=325
 t5_tsv=$public_tsv
 t5_source='the public TSV'
@@ -1445,9 +1073,6 @@ else
   lags=''
   wrong=''
   unread=''
-  # A trade answered after the removal's bound fails T5 even where no trade was refused: the
-  # public leg keeps the time of the last answered trade (last_answered_at), and a removal the list
-  # confirms stops every trade within trade_bound s of its second clock at the latest.
   agent_got=''
   [ "$outside_gate" = browser ] || agent_got=$(public_part T5-agent)
   agent_got=${agent_got#*"$tab"}
@@ -1494,8 +1119,6 @@ else
   fi
 fi
 
-# --- P1-P10 as the public leg's TSV has them, each held to what this leg saw beside it, and C0-C7
-# as the TSV has them: the Codex leg's controls ran beside it on the runner. ---
 for name in $public_rows; do
   line=''
   [ -n "$public_problem" ] || line=$(worst_row "$public_tsv" "$name")
@@ -1511,20 +1134,11 @@ EOF
     continue
     ;;
   esac
-  # A result this leg's own setup cannot stand behind reads UNKNOWN. P4 depends on the peer
-  # answering, so any verdict of it without the peer is unproven. A PASS of P5, P6 or P7 rests on a
-  # control this leg made: P5's repository named by the scratch issue, P6's absences on
-  # the peer and on a session that the private listener lists and whose broker credential
-  # the edge refuses, P7's refusals on the full member's browser being answered 201 and 200
-  # on the same routes. A FAIL stands except when P6's only failure is about the foreign
-  # session and the edge did not refuse its broker credential.
   held_by=''
   case $name:$verdict in
     P4:*) held_by=$peer_problem ;;
     P5:PASS) passed issue || held_by="the issue row did not pass, so no repository is known to resolve to $project" ;;
     P6:PASS) held_by=$peer_problem${foreign_problem:+${peer_problem:+; }$foreign_problem} ;;
-    # C4's control is a send to <peer>-foreign answered 404, which says something only where that
-    # session exists outside the project: the session P6's absences rest on (foreign_start).
     C4:PASS) [ -z "$foreign_problem" ] || held_by="its control's session outside the project: $foreign_problem" ;;
     P6:FAIL)
       case $(mark_word sub "$got") in
@@ -1536,8 +1150,6 @@ EOF
   if [ -n "$held_by" ] && [ "$verdict" != UNKNOWN ]; then
     row "$name" "$want" "$verdict as the public leg read it, unproven here: $held_by; $got" UNKNOWN
   elif [ "$name:$verdict" = P4:PASS ]; then
-    # The public leg read the peer's answers on its side; the peer's side is read here: its ping
-    # and the reply must each be shown to the peer within 10 s of the public side's stamp.
     exchange=${got##*nonce=}
     exchange=${exchange%% *}
     lags=''
@@ -1560,8 +1172,6 @@ EOF
       lag=$((($4 - $3) / 1000))
       lags="${lags:+$lags, }$word $lag s"
       [ "$lag" -le 10 ] || late="${late:+$late, }$word $lag s"
-      # Shown before it was sent, by more than the 2 s the whole-second clocks round off: the
-      # runner's clock runs ahead of this box's, so a lag within 10 s says nothing.
       [ "$lag" -ge -2 ] || ahead="${ahead:+$ahead, }$word $lag s"
     done
     if [ -n "$late" ]; then
@@ -1582,12 +1192,6 @@ EOF
   fi
 done
 
-# --- The browser gate's rows of the workflow's own checks, in place of P1-P10, from the run's
-# artifacts. refusals and reach are each check's exit, its `.code`, the exit the run's Verdict step
-# reads (0 PASS, 1 FAIL, 2 UNKNOWN; none, or another word, UNKNOWN), beside the last line the check
-# printed; sign-in, projects and limits are the driver's own rows (outside-edge.tsv), each read
-# through worst_row, limits holding every `limit-*` row the driver wrote, at least one. ---
-# check_row ROW NAME WANT: row ROW from check NAME's NAME.code and NAME.txt.
 check_row() {
   local code last='' line
   if [ -n "$public_problem" ]; then
@@ -1608,7 +1212,6 @@ check_row() {
     *) row "$1" "$3" "$2.code holds $(cell "${code:0:40}"), which is no exit of 0, 1 or 2: ${last:0:300}" UNKNOWN ;;
   esac
 }
-# driver_row ROW WANT: the driver's row ROW from outside-edge.tsv.
 driver_row() {
   local read_row verdict got
   if [ -n "$public_problem" ]; then
@@ -1629,8 +1232,6 @@ driver_row() {
     esac
   fi
 }
-# limits_row WANT: the limits row from every `limit-*` row of outside-edge.tsv (and its `limits`
-# row, the one it writes when it counted no request).
 limits_row() {
   local tsv="$results/outside-edge.tsv" names='' each rest read_row verdict got failed='' unread='' read_ok=''
   if [ -n "$public_problem" ]; then
@@ -1666,10 +1267,6 @@ limits_row() {
     row limits "$1" "$read_ok" PASS
   fi
 }
-# grants_row: both driver PASS rows need two valid reads of the same safe service-holder grant.
-# The second read is made only where the first retained a safe holder and probe, since no other
-# read can show the same holder. Either driver FAIL stands even with no holder evidence or a public
-# leg that did not run or end.
 grants_row() {
   local tsv="$results/outside-edge-grants.tsv" list_read revoke_read list_verdict revoke_verdict
   local want got control after_problem
@@ -1719,17 +1316,12 @@ if [ "$outside_gate" = browser ]; then
   grants_row
 fi
 
-# --- public: the public leg's own last word. Each public row is held above to what this leg saw
-# beside it; the public leg's verdict row, its revocations row and its end hold the gate too, so a
-# public leg that failed, or left no verdict, never lets the gate pass. A run concludes `failure`
-# for an exit 1 and an exit 2 alike, so its verdict row says which. ---
 want_public="the public leg's verdict row PASS, its revocations row PASS, and its end: exit 0, or the run's conclusion success"
 [ "$outside_gate" != browser ] ||
   want_public="the workflow run's conclusion success: its Verdict step read every check it ran PASS, and no output naming the runner or holding the link"
 if [ -n "$public_problem" ]; then
   row public "$want_public" "$public_problem" UNKNOWN
 elif [ "$outside_gate" = browser ]; then
-  # A run concludes `failure` for a check's FAIL and its UNKNOWN alike, so the exits say which.
   exits=''
   failed=''
   for each in outside-edge-refusals.code outside-path-reach.code outside-edge.code outside-edge-grants.code restricted-sweep.exit outside-edge-t5.code; do
@@ -1766,12 +1358,8 @@ else
   esac
 fi
 
-# --- sweep (outside-agent-sweep.sh). ---
 sweep_row
 
-# --- pins-end: the builds the legs ran against did not move between them. The pins are read again
-# from the deployment repository's main, and Dispatch's /healthz again; a pin that moved, or a
-# Dispatch that serves another build than at the start, holds the gate. ---
 want_pins_end="the pins read again at the end, from ${OUTSIDE_PINS_REPO:-<OUTSIDE_PINS_REPO>}'s main, are those read at the start, and Dispatch serves the build it served at the start"
 if [ -z "${OUTSIDE_PINS_REPO:-}" ]; then
   row pins-end "$want_pins_end" "OUTSIDE_PINS_REPO is unset: the pins are local files, so whether the deployment repository's main moved during the run is not read" UNKNOWN

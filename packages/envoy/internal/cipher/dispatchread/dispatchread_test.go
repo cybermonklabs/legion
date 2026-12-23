@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// An unreadable token file reports its setting and path without asking Dispatch.
-// A readable file makes one request carrying the token.
 func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	const token = "broker-account-token"

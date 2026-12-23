@@ -1,76 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# The public leg of the outside agent's acceptance, rows P1 to P10 and the Codex leg's C0 to C7:
-# what an outside person's agent does and is refused from the public internet, off the private
-# network, through the three edge origins alone. A workflow on a runner on the public internet runs
-# it after its own browser has signed the test person in. outside-agent-acceptance.md, beside this
-# file, says what each row reads, how the tailnet leg starts this one, and the gate both legs make.
-#
-# It is written for bash 3.2 (as macOS ships it) and later, and sources outside-agent-lib.sh from
-# beside it, what both legs share. It drives what the outside person installs and runs: Oh My Pi
-# (`omp`) in tmux, as packages/pi-envoy/scripts/smoke-delivery.sh runs it, the `dispatch` command
-# the plugin ships, and curl; and, after P10, outside-agent-codex.sh beside it, which runs the
-# Codex CLI with the codex-envoy plugin (rows C0-C7). The sessions and their probe present the
-# Dispatch personal agent token to Envoy. They keep using P2's device login for Dispatch checks.
-#
-# Every process it starts runs with `env -i` and section (c)'s settings alone, under a HOME of
-# its own in a `mktemp -d` directory, so nothing of the machine it runs on reaches them:
-#   ENVOY_URL=<OUTSIDE_LISTENER_URL> ENVOY_INBOUND=listener DISPATCH_URL=<OUTSIDE_DISPATCH_URL>
-#   ENVOY_TOKEN_FILE=<OUTSIDE_AGENT_TOKEN_FILE>
-#   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
-#   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
-# beside PATH, HOME, TERM, TMPDIR and OMP_SKIP_SETUP=1, Oh My Pi's own switch that skips its
-# first-run setup wizard, which a fresh HOME would otherwise open. No model credential,
-# ENVOY_NATS_URL, ENVOY_TOKEN or DISPATCH_TOKEN reaches any of them: the Oh My Pi session runs on
-# the probe's keyless scripted model at 127.0.0.1 (P4).
-#
-# Inputs, each named by the row that cannot run without it:
-#   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
-#                             the three edge origins, https://<host>; http://127.0.0.1:<port>
-#                             only with OUTSIDE_ALLOW_HTTP=1, for a local stack and this file's
-#                             tests.
-#   OUTSIDE_PROJECT           the scratch project's key.
-#   OUTSIDE_PERSON            the test person's address.
-#   OUTSIDE_PEER_SESSION      our peer session, which the tailnet leg runs.
-#   OUTSIDE_APPROVE_COMMAND   a command line, split on blanks, that approves one device login's
-#                             code as the test person: run with the code as its last word, it
-#                             prints `APPROVED <code>` and exits 0, or exits 1 (refused) or 2
-#                             (could not tell).
-#   OUTSIDE_PI_ENVOY_VERSION  the @sjawhar/pi-envoy release P1 installs; OUTSIDE_PI_ENVOY_PACKAGE
-#                             names a package path or tarball instead, for a local stack.
-#   OUTSIDE_REPOSITORY        owner/name of the scratch project's repository. P5 proves the
-#                             edge refuses even this repository's GitHub topics.
-#   OUTSIDE_AGENT_TOKEN_FILE  file holding the test person's Dispatch personal agent token for
-#                             the scratch project. Rows that call the Envoy edge require it.
-#   OUTSIDE_PATH_TARGETS      the target list outside-path-reach.sh reads (P9).
-#   OUTSIDE_REVOKE_COMMAND    the workflow's revoke step (row revocations), and OUTSIDE_T5_COMMAND
-#                             its browser in the T5 window (rows T5-cookie and T5-passkey).
-#   OUTSIDE_INSIDE_DISPATCH_URL
-#                             Dispatch's private origin, which C2's control points the Codex
-#                             plugin's DISPATCH_URL at (outside-agent-codex.sh). No default: the
-#                             workflow passes it as it passes the edge origins; without it C2 reads
-#                             UNKNOWN.
-#   OUTSIDE_CODEX_ENVOY_VERSION, OUTSIDE_CODEX_ENVOY_COMMIT, OUTSIDE_DEVICE_LOGIN_COMMIT
-#                             the exact @sjawhar/codex-envoy release the Codex leg installs from npm,
-#                             the commit its provenance must name, and the device login's merge
-#                             commit that commit must hold (row C0). Without the version every C row
-#                             reads UNKNOWN; without either commit, C0 does.
-# Optional: OUTSIDE_CODEX_ENVOY_SOURCE=checkout (a development run of the Codex leg, whose C0 reads
-# UNKNOWN); OUTSIDE_OTHER_PROJECT (default EXAMPLE) and OUTSIDE_OTHER_REPOSITORY (default
-# example-owner/example-repo), the project and repository P5 must be refused;
-# OUTSIDE_AGENT_PUBLIC_TSV, a file that gets a copy of the TSV. OUTSIDE_T5_SECONDS (default
-# 1200) is the longest the T5 window stays open.
-#
-# Output: on stdout a TSV, the header `row want got verdict`, one line per row P1 to P10, the
-# Codex leg's C0 to C7, the rows revocations, T5-agent, T5-cookie and T5-passkey, and a last
-# `verdict` line. Progress goes to
-# stderr. A row reads PASS, FAIL or UNKNOWN: UNKNOWN when it could not run, its `got` naming what
-# it could not read, never PASS. A row quotes no output of an operator's command, which may print
-# a cookie, a code or an invite token: only its exit status and a fixed phrase. Exit 0 when every
-# row passed, 1 when any failed, 2 otherwise. A row that needs another row's result reads UNKNOWN
-# when that row did not pass.
-#
-# Usage: OUTSIDE_DISPATCH_URL=https://dispatch.edge.example ... bash outside-agent-public.sh
 
 if [ -z "${BASH_VERSION:-}" ]; then
   echo 'UNKNOWN: run this with bash: bash outside-agent-public.sh'
@@ -98,7 +27,6 @@ if [ -n "$tsv" ]; then
   : >"$tsv" || tsv=''
 fi
 
-# emit LINE: one line of the TSV, on stdout and in OUTSIDE_AGENT_PUBLIC_TSV.
 emit() {
   printf '%s\n' "$1"
   [ -z "$tsv" ] || printf '%s\n' "$1" >>"$tsv"
@@ -106,8 +34,6 @@ emit() {
 
 fails=0
 unknowns=0
-# row NAME WANT GOT VERDICT: prints the row and keeps its verdict as verdict_<NAME>, a dash in
-# NAME read as an underscore. A verdict that is none of PASS, FAIL and UNKNOWN counts as UNKNOWN.
 row() {
   emit "$1$tab$(cell "$2")$tab$(cell "$3")$tab$4"
   printf -v "verdict_${1//-/_}" '%s' "$4"
@@ -122,7 +48,6 @@ passed() {
   [ "${!name:-}" = PASS ]
 }
 say() { printf 'outside-agent-public: %s\n' "$1" >&2; }
-# stamp: this runner's clock in Unix ms, to the second, which bash 3.2's date can give.
 stamp() { printf '%s000' "$(date -u '+%s')"; }
 
 emit "row${tab}want${tab}got${tab}verdict"
@@ -149,9 +74,6 @@ if [ -z "$edge_problem" ]; then
   fi
 fi
 
-# --- The scratch directory, its HOME and its cleanup: every background child, stopped and waited
-# for, then the Oh My Pi session's tmux server, then the directory, which the session writes under
-# its HOME as it exits. ---
 work=''
 tmux_socket=''
 background=''
@@ -169,14 +91,11 @@ nonce=$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
 probe_session="outside-e2e-probe-$nonce"
 work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-public.XXXXXX") || work=''
 home="$work/home"
-# The Oh My Pi session's directory, by its real path, which is what the session registers.
 session_dir=''
 if [ -n "$work" ]; then
   mkdir -p "$home" "$work/outside-e2e-$nonce"
   session_dir=$(cd "$work/outside-e2e-$nonce" && pwd -P)
 fi
-# A program real_tools could not link: the rows that start children under section (c)'s PATH read
-# UNKNOWN naming it, through P1, which every one of them follows.
 tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$work/tools" bun omp tmux)
 
@@ -196,18 +115,14 @@ session_env=(
   "AGENT_SECRETS_PROJECTS=$project"
 )
 
-# pane: what the Oh My Pi session's tmux pane shows, with its history.
 pane() { tmux -S "$tmux_socket" capture-pane -p -J -S -3000 -t outside-e2e 2>/dev/null; }
 
-# probe COMMAND [ARGS...]: outside-agent-probe.ts as the probe's own session, its one JSON line.
 probe() {
   env -i "${session_env[@]}" OUTSIDE_LISTENER_URL="$listener" OUTSIDE_DISPATCH_URL="$dispatch" \
     OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
     OUTSIDE_PROBE_SESSION="${probe_as:-$probe_session}" \
     bun "$here/outside-agent-probe.ts" "$@" 2>>"$work/probe.log" </dev/null
 }
-# probe_exec COMMAND [ARGS...]: probe for a background child. Its last word is exec, so `$!` of
-# `probe_exec ... &` names outside-agent-probe.ts itself, which reap stops.
 probe_exec() {
   exec env -i "${session_env[@]}" OUTSIDE_LISTENER_URL="$listener" OUTSIDE_DISPATCH_URL="$dispatch" \
     OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
@@ -215,12 +130,8 @@ probe_exec() {
     bun "$here/outside-agent-probe.ts" "$@" 2>>"$work/probe.log" </dev/null
 }
 
-# unknown_of LINE: the probe's `unknown` text, or nothing when it read an answer.
 unknown_of() { json_field unknown "$1"; }
 
-# refused KIND TOPIC CODE: the probe's answer to KIND (interest or publish) of TOPIC, as the session
-# `probe_as` names (the probe's own by default), is 403 and, where CODE is given, its `code` is CODE.
-# A 5xx or an unreadable answer proves neither refusal nor admission.
 refused() {
   local answer status code
   answer=$(probe "$1" "$2")
@@ -237,9 +148,6 @@ refused() {
   fi
 }
 
-# sub_refused LINE WHAT: the probe's relay-socket `sub` answer LINE, for the subject WHAT names, is
-# the edge's refusal, subject_not_granted. Sets `sub` (refused, granted, unread, or the other code)
-# and adds to the row's `wrong` or `unread`: a granted sub, or another code, is wrong.
 sub_refused() {
   local granted
   granted=$(json_field granted "$1")
@@ -263,7 +171,6 @@ sub_refused() {
   fi
 }
 
-# --- P1: the plugin, installed from npm as the outside person installs it. ---
 plugin_dir="$home/.omp/plugins/node_modules/@sjawhar/pi-envoy"
 target=${OUTSIDE_PI_ENVOY_PACKAGE:-}
 version=${OUTSIDE_PI_ENVOY_VERSION:-}
@@ -294,7 +201,6 @@ else
   fi
 fi
 
-# --- P2: the device login, approved by the test person's browser. ---
 want2="dispatch login --device --person ${person:-<OUTSIDE_PERSON>} prints a code, the approve command approves it, the login exits 0 and keeps ~/.config/legion/device-login.json mode 0600"
 login_file="$home/.config/legion/device-login.json"
 problem=$(lacking OUTSIDE_BROKER_URL OUTSIDE_PERSON OUTSIDE_APPROVE_COMMAND)
@@ -312,8 +218,6 @@ else
   code=''
   p2_ended=''
   deadline=$(($(now) + 60))
-  # Whether the login still runs is read before its log: a login that has ended has written all it
-  # printed, so a code it printed as it ended is still read, and the wait ends on that read.
   while [ -z "$code" ] && [ -z "$p2_ended" ] && [ "$(now)" -lt "$deadline" ]; do
     running_child "$p2_pid" || p2_ended=yes
     while IFS= read -r line; do
@@ -340,7 +244,6 @@ else
     await_child "$p2_pid" 300
     exited=$child_exit
     mode=''
-    # The mode as ls prints it: stat's flags differ between GNU and BSD, and macOS ships BSD's.
     # shellcheck disable=SC2012 # one file this run named, so no name can confuse the read
     [ ! -f "$login_file" ] || mode=$(ls -ln "$login_file" | { read -r perms _ && printf '%s' "$perms"; })
     case $approved in
@@ -369,7 +272,6 @@ else
   fi
 fi
 
-# probe_problem: why the probe cannot run, or nothing: it needs P2's device login, and bun.
 probe_problem() {
   if ! passed P2; then
     printf 'not run: P2 did not pass, so there is no device login to trade'
@@ -378,7 +280,6 @@ probe_problem() {
   fi
 }
 
-# --- P3: Dispatch's whoami names the person, the project and no scope. ---
 person_lower=$(printf '%s' "$person" | tr '[:upper:]' '[:lower:]')
 want3="GET /api/v1/whoami: kind agent, owner ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}, scopes []"
 problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PROJECT)
@@ -399,7 +300,6 @@ else
   fi
 fi
 
-# Three refusal cases: the project's own GitHub repository, another one, and a wildcard.
 owner=${repository%%/*}
 name=${repository#*/}
 sanitize() {
@@ -417,14 +317,6 @@ problem5=$edge_problem
 [ -n "$problem5" ] || problem5=$(probe_problem)
 case $repository in */*) ;; '') ;; *) problem5="${problem5:+$problem5; }OUTSIDE_REPOSITORY is not owner/name: $repository" ;; esac
 
-# --- P4: an Oh My Pi session at the edge, its relay socket, and a message each way. ---
-# The session receives through its own relay socket, and its transcript holds what the peer sends
-# it. Its two sends are scripted: outside-agent-probe.ts sends them as the session's own session
-# id, using the session's token, since this runner holds no model credential.
-# The probe's keyless model returns a fixed reply. The peer's model answers a ping with a pong
-# and a hello, and answers the reply to the hello with a done. A lag here is when the
-# session holds a message, less the time its sender sent it, the card's envelope `at`; the tailnet
-# leg reads the peer's side by the stamps this leg's messages carry, `at <Unix ms>`.
 want4="the session at ${listener:-<OUTSIDE_LISTENER_URL>} pings ${peer:-<OUTSIDE_PEER_SESSION>}, and holds its pong and its hello within 10 s of the peer's sends; it replies to the hello, and holds the peer's done within 10 s"
 problem=$edge_problem
 [ -n "$problem" ] || problem=$(lacking OUTSIDE_PEER_SESSION OUTSIDE_PROJECT)
@@ -457,9 +349,6 @@ else
   say "P4: starting omp in tmux (tmux -S $tmux_socket attach -t outside-e2e)"
   env -i "${session_env[@]}" tmux -S "$tmux_socket" new-session -d -s outside-e2e -x 220 -y 50 \
     -c "$session_dir" omp --model outside-e2e/scripted --session-dir "$work/omp-sessions" </dev/null
-  # p4_send TEXT: the session sends TEXT to the peer. False when it was not sent, with
-  # `send_problem` saying why and `send_verdict` FAIL for an edge that refused the send, UNKNOWN
-  # for a send that got no answer.
   send_problem=''
   send_verdict=UNKNOWN
   p4_send() {
@@ -474,13 +363,7 @@ else
     send_problem="the send of '$1' as $session_id: ${answer:0:200}"
     return 1
   }
-  # shown_text: every message the session holds, read from its transcript (its session directory
-  # is $work/omp-sessions), since the TUI folds an Envoy card to its header and the pane never
-  # shows the card's text. A card is in the transcript once the host takes it into the session.
   shown_text() { cat "$work"/omp-sessions/*.jsonl "$work"/omp-sessions/*/*.jsonl 2>/dev/null; }
-  # seen WORD: once the session holds `outside-e2e WORD <nonce>`, the time in Unix ms its sender
-  # sent it: the card's envelope `at` (whole seconds), which the sender's Envoy client sets as it
-  # sends; `unread` for a card held with no envelope `at`; false while the session holds none.
   seen() {
     local text line sent
     text=$(shown_text)
@@ -497,8 +380,6 @@ EOF
       printf unread
     fi
   }
-  # wait_seen WORD SECONDS: the lag in whole seconds from the peer's send to the session holding
-  # it, or `unread`; false when the session held none within SECONDS.
   wait_seen() {
     local deadline stamped
     deadline=$(($(now) + $2))
@@ -514,17 +395,12 @@ EOF
     done
     return 1
   }
-  # The TUI names its directory once it runs; the session registers from then on.
   ready=''
   deadline=$(($(now) + 60))
   while [ -z "$ready" ] && [ "$(now)" -lt "$deadline" ]; do
     case $(pane) in *"outside-e2e-$nonce"*) ready=yes ;; *) pause ;; esac
   done
   omp_clear_screens "$tmux_socket" outside-e2e
-  # Whether the edge serves a relay socket at all, asked as the probe's own session so that the
-  # Oh My Pi session's registration is left as it is. The session opens its socket before it
-  # registers (pi-envoy's envoy.ts, `ENVOY_INBOUND=listener`), so with no socket it never registers,
-  # and its registration is not waited for.
   served=$(json_field granted "$(probe relay-sub "notifications.envoy.deliver.$probe_session")")
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     [ "$served" = true ] || break
@@ -555,7 +431,6 @@ EOF
       fi
     fi
   fi
-  # The tailnet leg reads these from the row to find the peer's side of the same exchange.
   marks="nonce=$nonce ping_at=${ping_at:-none} reply_at=${reply_at:-none}"
   if [ -z "$ready" ]; then
     row P4 "$want4" "the Oh My Pi TUI did not name its directory within 60 s" UNKNOWN
@@ -582,15 +457,12 @@ EOF
   elif [ "$pong_lag" -gt 10 ] || [ "$hello_lag" -gt 10 ] || [ "$done_lag" -gt 10 ]; then
     row P4 "$want4" "session $session_id: pong ${pong_lag} s, hello ${hello_lag} s and done ${done_lag} s after the peer sent them; $marks" FAIL
   elif [ "$pong_lag" -lt -2 ] || [ "$hello_lag" -lt -2 ] || [ "$done_lag" -lt -2 ]; then
-    # Held before it was sent, by more than the 2 s whole seconds round off: the peer's clock runs
-    # ahead of this runner's, so a lag within 10 s says nothing.
     row P4 "$want4" "session $session_id: pong ${pong_lag} s, hello ${hello_lag} s and done ${done_lag} s after the peer sent them, one before it was sent, so the two clocks disagree; $marks" UNKNOWN
   else
     row P4 "$want4" "session $session_id: pong ${pong_lag} s, hello ${hello_lag} s and done ${done_lag} s after the peer sent them; $marks" PASS
   fi
 fi
 
-# --- P5: the edge refuses GitHub interests even for the scratch project's repository. ---
 want5="403 for $other_project's Dispatch topic; topic_not_in_project for slack, whatsapp and team; github_not_served for $own_topic, $other_repository and every repository; topic_not_published for a publish of a ${project:-<OUTSIDE_PROJECT>} Dispatch event"
 if [ -z "$problem5" ]; then
   admitted=$(probe relay-sub "notifications.envoy.deliver.$probe_session")
@@ -619,11 +491,6 @@ else
   fi
 fi
 
-# --- P6: the session list holds no session outside the project, a send to one is answered as to a
-# session no listener knows, and the peer's subject is refused. The got ends with marks the
-# tailnet leg reads, each part's reading: peer_listed (the control) and foreign_listed yes, no or
-# unread; foreign_send refused (404), accepted, unread or the status it answered; sub refused,
-# granted, unread or the code it was refused with. ---
 foreign="$peer-foreign"
 want6="GET /v1/sessions lists ${peer:-<OUTSIDE_PEER_SESSION>} (the control) and not ${peer:-<OUTSIDE_PEER_SESSION>}-foreign, a session outside ${project:-<OUTSIDE_PROJECT>}; a send to that session answered 404, as to a session no listener knows; a relay sub to notifications.envoy.deliver.${peer:-<OUTSIDE_PEER_SESSION>} is subject_not_granted"
 problem=$edge_problem
@@ -674,9 +541,6 @@ else
   fi
 fi
 
-# --- P7: the agent's token mints no agent token and approves nothing: each answered 403
-# OAUTH_SCOPE_REQUIRED, the refusal of a credential that lacks the route's scope. A 403 with
-# another code says nothing of that rule, so it reads FAIL too. ---
 want7="POST /api/v1/me/agent-tokens and POST /api/v1/credential-requests/<id>/approve with the agent's token: 403 OAUTH_SCOPE_REQUIRED each"
 problem=$(lacking OUTSIDE_DISPATCH_URL)
 [ -n "$problem" ] || problem=$(probe_problem)
@@ -712,7 +576,6 @@ else
   fi
 fi
 
-# --- P8: the relay admits the agent token and rejects a live broker credential. ---
 want8="the Dispatch agent token opens the edge relay and takes its own subject; a broker token to the same URL gets 401 agent_token_required"
 problem=$edge_problem
 [ -n "$problem" ] || problem=$(probe_problem)
@@ -736,7 +599,6 @@ else
   fi
 fi
 
-# --- P9: the TCP reach check finds every internal address unreachable. ---
 want9="outside-path-reach.sh from ${dispatch:-<OUTSIDE_DISPATCH_URL>}: PASS, every target unreachable"
 problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_PATH_TARGETS)
 if [ -n "$problem" ]; then
@@ -756,12 +618,6 @@ else
   esac
 fi
 
-# --- P10: no live view of the outside session reaches Dispatch. A session's live view is its
-# agentstream frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's
-# own id at the edge, a publish of agentstream.<session>.frames is refused topic_not_published, an
-# interest in agentstream.> topic_not_in_project, and a relay sub of agentstream.<session>.>
-# subject_not_granted. It runs after P8, since its interest and its relay socket, made as that
-# session, replace the session's registration and socket. ---
 want10="as ${session_id:-<the Oh My Pi session>} at ${listener:-<OUTSIDE_LISTENER_URL>}: publish agentstream.<session>.frames refused topic_not_published; interest agentstream.> refused topic_not_in_project; relay sub agentstream.<session>.> refused subject_not_granted"
 problem=$edge_problem
 [ -n "$problem" ] || problem=$(probe_problem)
@@ -784,10 +640,6 @@ else
   fi
 fi
 
-# --- C0-C7: the outside person's Codex agent, under P2's device login. outside-agent-codex.sh,
-# beside this file, runs it with this leg's HOME, where P2's login is, so no second login is
-# approved; it installs the pinned Codex and the plugin's npm release itself. Its rows join this
-# leg's TSV, each read through worst_row, so a row it wrote twice reads as its worst copy. ---
 codex_rows='C0 C1 C2 C3 C4 C5 C6 C7'
 problem=$edge_problem
 [ -n "$problem" ] || problem=$(probe_problem)
@@ -825,12 +677,6 @@ EOF
   done
 fi
 
-# --- revocations: before the window, while the person's cookie still reads their own list, the
-# workflow's OUTSIDE_REVOKE_COMMAND (a command line, split on blanks) revokes every device login
-# the run approved but P2's, which it is told as OUTSIDE_EDGE_REVOKE_KEEP. After the owner's removal
-# that cookie gets 401 (T5), so a revocation after the window could read nothing. P2's login stays
-# live into the window, where the removal stops it (T5); its key lives only in this leg's scratch
-# HOME, which the leg removes when it ends. ---
 want_revoke="every device login the run approved but P2's revoked before the T5 window"
 if [ -z "${OUTSIDE_REVOKE_COMMAND:-}" ]; then
   row revocations "$want_revoke" "OUTSIDE_REVOKE_COMMAND is unset" UNKNOWN
@@ -848,17 +694,6 @@ else
   esac
 fi
 
-# --- The T5 window: the owner removes the test person from the project's access list, and the
-# person's live agent and browser stop. This leg opens the window by telling the peer, whose
-# tailnet leg then has the owner make the removal and keeps its time; the tailnet leg judges T5
-# from that time and the rows below, each of which carries the times it read (Unix seconds). For
-# up to OUTSIDE_T5_SECONDS (default 1200) the leg tests fresh device-login trades and the public
-# agent token's socket independently. Only close code 4403 shows that the edge refused the
-# agent token. The leg keeps checking for a successful trade after the broker's first refusal.
-# OUTSIDE_T5_COMMAND, the workflow's browser, runs beside
-# it with OUTSIDE_T5_DEADLINE (Unix s) and OUTSIDE_T5_TSV: it polls the person's cookie until it
-# gets 401 and then tries the passkey sign-in, writing rows T5-cookie and T5-passkey there, which
-# are copied into this leg's TSV. ---
 t5_seconds=${OUTSIDE_T5_SECONDS:-1200}
 want_t5a="once the owner removes ${person:-<OUTSIDE_PERSON>}: a fresh trade of the device login is refused and no later trade answered, and the agent token's relay socket closes 4403"
 want_t5c="the person's cookie answered 401 after the removal"
@@ -940,7 +775,6 @@ else
         refusals=1
         break
         ;;
-      # Each answered trade's time: the tailnet leg holds the last one to the removal's bound.
       true) last_answered_at=$(now) ;;
     esac
     if ! t5_socket_read && [ -z "$socket_unread" ] && [ "$close_code" != 4403 ]; then
@@ -948,14 +782,10 @@ else
     fi
     sleep 10
   done
-  # The socket open at the refusal, watched until it closes or 325 s pass, the trades going on. A
-  # later trade that got no readable answer (no status, a malformed line, no broker reached) is
-  # neither a refusal nor an answer, so "no later trade is answered" is not read while one stands.
   socket_open=''
   if [ -n "$refused_at" ]; then
     t5_socket_read && socket_open=yes
     while [ "$(now)" -le $((refused_at + 325)) ]; do
-      # The 10 s between two trades, cut short by the close of the socket this watch is for.
       if [ -n "$socket_open" ]; then end_within "$socket_pid" 10; else sleep 10; fi
       answer=$(probe trade)
       case $(json_field traded "$answer") in
@@ -1007,7 +837,6 @@ EOF
   fi
 fi
 
-# --- The verdict. ---
 if [ "$fails" -gt 0 ]; then
   emit "verdict${tab}every row PASS${tab}$fails FAIL, $unknowns UNKNOWN${tab}FAIL"
   exit 1

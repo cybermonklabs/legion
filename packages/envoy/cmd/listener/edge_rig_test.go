@@ -61,31 +61,21 @@ func newEdgeRig(t *testing.T) *edgeRig {
 	return newEdgeRigServing(t, edgeTestProjects(t))
 }
 
-// newEdgeRigServing is the rig of a listener serving projects, whatever the test's environment
-// says: none is a listener in no edge mode, which the rows that hold every listener use.
 func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	return newEdgeRigServingWith(t, projects, nil, configureRelay...)
 }
 
-// newEdgeRigServingWith is newEdgeRigServing with options on the listener's client
-// (newRelayRigUnownedWith).
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	return newEdgeRigServingOn(t, projects, newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...), configureRelay...)
 }
 
-// newEdgeRigServingOn adds the edge's real admission and repository reader to a relay rig whose
-// connections the caller opened: so its interest registry can use a proxy separate from its
-// client, its relay can start with an edge grant's receipt family, so a relay socket answers its
-// frames, or its session-consumer connection can take options of its own (relayRigOver).
 func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
-	// The publish route forwards a role message to its holder through the delivery config main
-	// wires and records each confirmation, so the rows that publish to a held role need both.
 	withPublishRoute(t, rig.deps)
 	met := metrics.New()
 	logger := rig.harness.config.logger
@@ -100,10 +90,6 @@ func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configu
 		if rig.deps.known == nil {
 			rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 		}
-		// Every edge listener runs with its grant (main.go): it keeps no role message for a next
-		// holder, so a publish to a role no session holds is the 404, and its relays take over no
-		// frame (takeOverFrame). The rig's role lane, rig.harness.config, stays the shared
-		// listener's, which is where the role lane runs.
 		grant, err := newEdgeGrant("test-machine", met)
 		if err != nil {
 			t.Fatalf("the edge's grant for %v: %v", projects, err)
@@ -135,10 +121,8 @@ func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configu
 	return edge
 }
 
-// edgeOn reports whether the rig's listener is in edge mode: false under the control.
 func (r *edgeRig) edgeOn() bool { return len(r.projects) > 0 }
 
-// personToken supplies a personal edge token, or a broker token for a shared listener.
 func (r *edgeRig) personToken(session string, projects ...string) string {
 	if r.edgeOn() {
 		r.lock.Lock()
@@ -162,7 +146,6 @@ func (r *edgeRig) sharedPersonToken(session string, projects ...string) string {
 	return token
 }
 
-// namedToken is a named project's token for session: an operator's entry's, its one project.
 func (r *edgeRig) namedToken(session, project string) string {
 	if r.edgeOn() {
 		return r.personToken(session, project)
@@ -175,7 +158,6 @@ func (r *edgeRig) namedToken(session, project string) string {
 	return token
 }
 
-// call sends one request through the whole stack: the credential, then the route.
 func (r *edgeRig) call(t *testing.T, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -242,14 +224,11 @@ func (r *edgeRig) placeBoundElsewhere(t *testing.T, id string, projects []string
 	}
 }
 
-// subscribe registers session under token for consumer delivery, following topics.
 func (r *edgeRig) subscribe(t *testing.T, token, session string, topics ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.call(t, http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...))
 }
 
-// placeElsewhere writes session's entry as another listener's registration under a token listing
-// projects would, and its interest row, so the edge's reads find a session it did not register.
 func (r *edgeRig) placeElsewhere(t *testing.T, sessionID string, projects ...string) {
 	t.Helper()
 	if projects == nil {
@@ -263,8 +242,6 @@ func (r *edgeRig) placeElsewhere(t *testing.T, sessionID string, projects ...str
 	}
 }
 
-// placeElsewhereFollowing is placeElsewhere of a session whose interest row another listener
-// stored with topics beside its agent subject.
 func (r *edgeRig) placeElsewhereFollowing(t *testing.T, sessionID string, projects []string, topics ...string) {
 	t.Helper()
 	r.placeElsewhere(t, sessionID, projects...)
@@ -273,9 +250,6 @@ func (r *edgeRig) placeElsewhereFollowing(t *testing.T, sessionID string, projec
 	}
 }
 
-// storeGithubEvent stores a GitHub event of repository, owner/name as GitHub writes it, on the
-// subject the intake publishes it on with kind after the repository, its payload naming the
-// repository as every GitHub event's payload does (contracts' githubPayload), and returns it.
 func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contracts.Envelope {
 	t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -289,15 +263,12 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 	return item
 }
 
-// edgeAnswer is what a row reads of an edge refusal (listenerwire.EdgeRefusal).
 type edgeAnswer struct {
 	Reason  string   `json:"reason"`
 	Error   string   `json:"error"`
 	Refused []string `json:"refused"`
 }
 
-// requireEdgeRefusal fails the test unless recorder is status with reason, naming what was asked,
-// and returns the refusal.
 func requireEdgeRefusal(t *testing.T, recorder *httptest.ResponseRecorder, status int, reason, asked string) edgeAnswer {
 	t.Helper()
 	var answer edgeAnswer
@@ -308,8 +279,6 @@ func requireEdgeRefusal(t *testing.T, recorder *httptest.ResponseRecorder, statu
 	return answer
 }
 
-// requireTopicRefusal is requireEdgeRefusal of a registration, whose refusal names exactly the
-// refused topics.
 func requireTopicRefusal(t *testing.T, recorder *httptest.ResponseRecorder, reason string, refused ...string) {
 	t.Helper()
 	answer := requireEdgeRefusal(t, recorder, http.StatusForbidden, reason, fmt.Sprintf("a registration refused for %v", refused))
@@ -318,7 +287,6 @@ func requireTopicRefusal(t *testing.T, recorder *httptest.ResponseRecorder, reas
 	}
 }
 
-// requireStatus fails the test unless recorder is status, naming what was asked.
 func requireStatus(t *testing.T, recorder *httptest.ResponseRecorder, status int, asked string) {
 	t.Helper()
 	if recorder.Code != status {
@@ -326,7 +294,6 @@ func requireStatus(t *testing.T, recorder *httptest.ResponseRecorder, status int
 	}
 }
 
-// requireRoleKeys fails the test unless each claim key of want is held by its session.
 func requireRoleKeys(t *testing.T, rig *edgeRig, want map[string]string) {
 	t.Helper()
 	for key, holder := range want {
@@ -337,7 +304,6 @@ func requireRoleKeys(t *testing.T, rig *edgeRig, want map[string]string) {
 	}
 }
 
-// requireRoleHolder fails the test unless GET /v1/roles/<role> answers holder.
 func requireRoleHolder(t *testing.T, rig *edgeRig, token, role, holder string) {
 	t.Helper()
 	recorder := rig.call(t, http.MethodGet, token, "/v1/roles/"+role, "")
@@ -348,8 +314,6 @@ func requireRoleHolder(t *testing.T, rig *edgeRig, token, role, holder string) {
 	}
 }
 
-// publishToHeldRole publishes one message to topic, a role's lane, as sender and requires the
-// route to answer that the holder took it; it returns the envelope the answer names.
 func publishToHeldRole(t *testing.T, rig *edgeRig, token, sender, topic string) contracts.Envelope {
 	t.Helper()
 	body := fmt.Sprintf(`{"topic":%q,"message":"for the role's holder","source":"agent","source_session":%q}`, topic, sender)
@@ -362,9 +326,6 @@ func publishToHeldRole(t *testing.T, rig *edgeRig, token, sender, topic string) 
 	return answer.Envelope
 }
 
-// requireTopicsHidden fails the test unless GET /v1/sessions and GET /v1/registry/<sessionID>,
-// each asked with token, show sessionID and none of hidden among its topics; it returns the
-// topics the registry read shows.
 func requireTopicsHidden(t *testing.T, rig *edgeRig, token, sessionID string, hidden ...string) []string {
 	t.Helper()
 	listed := rig.call(t, http.MethodGet, token, "/v1/sessions", "")
@@ -402,17 +363,12 @@ func requireTopicsHidden(t *testing.T, rig *edgeRig, token, sessionID string, hi
 	return info.Topics
 }
 
-// storedEdgeSessionEntry is sessionID's entry as the session bucket holds it, read through a handle
-// of the rig client's own, so the read caches nothing in any registry.
 func storedEdgeSessionEntry(t *testing.T, rig *edgeRig, sessionID string) session.SessionEntry {
 	t.Helper()
 	entry, _ := storedEdgeSessionRecord(t, rig, sessionID)
 	return entry
 }
 
-// storedEdgeSessionRecord is storedEdgeSessionEntry with the bucket revision the entry was read at,
-// which every write of the entry moves on, so a row tells a write from none by the revision and
-// not by a clock.
 func storedEdgeSessionRecord(t *testing.T, rig *edgeRig, sessionID string) (session.SessionEntry, uint64) {
 	t.Helper()
 	sessions, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
@@ -430,8 +386,6 @@ func storedEdgeSessionRecord(t *testing.T, rig *edgeRig, sessionID string) (sess
 	return entry, stored.Revision()
 }
 
-// registrationWarnings is the warnings of answer, a registration's 200
-// (listenerwire.SubscribeResponse).
 func registrationWarnings(t *testing.T, answer *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var registered listenerwire.SubscribeResponse
@@ -441,7 +395,6 @@ func registrationWarnings(t *testing.T, answer *httptest.ResponseRecorder) []str
 	return registered.Warnings
 }
 
-// requireWarning fails the test unless one of warnings, a registration's, begins with prefix.
 func requireWarning(t *testing.T, warnings []string, prefix string) {
 	t.Helper()
 	if !slices.ContainsFunc(warnings, func(warning string) bool { return strings.HasPrefix(warning, prefix) }) {
@@ -449,8 +402,6 @@ func requireWarning(t *testing.T, warnings []string, prefix string) {
 	}
 }
 
-// requireUnknownSession fails the test unless recorder is the 404 of a session no listener has
-// heard of (unknownSession): no last registration and no state of the session's own.
 func requireUnknownSession(t *testing.T, recorder *httptest.ResponseRecorder, asked string) {
 	t.Helper()
 	var refusal listenerwire.NoLiveSessionRefusal
@@ -460,8 +411,6 @@ func requireUnknownSession(t *testing.T, recorder *httptest.ResponseRecorder, as
 	}
 }
 
-// edgeLogLines is each line of output, a listener's JSON log (logging.NewWithWriter), at level
-// whose message begins with prefix, decoded. A line that is no JSON is passed over.
 func edgeLogLines(output, level, prefix string) []map[string]any {
 	var lines []map[string]any
 	for line := range strings.SplitSeq(output, "\n") {
@@ -476,16 +425,12 @@ func edgeLogLines(output, level, prefix string) []map[string]any {
 	return lines
 }
 
-// edgeSessionLogLines is each line of edgeLogLines(output, level, prefix) whose session_id is
-// sessionID.
 func edgeSessionLogLines(output, level, prefix, sessionID string) []map[string]any {
 	return slices.DeleteFunc(edgeLogLines(output, level, prefix), func(line map[string]any) bool {
 		return line["session_id"] != sessionID
 	})
 }
 
-// requireLoggedTime fails the test unless the attribute key of line, a decoded log line
-// (edgeLogLines), is the time want.
 func requireLoggedTime(t *testing.T, line map[string]any, key string, want time.Time) {
 	t.Helper()
 	text, _ := line[key].(string)

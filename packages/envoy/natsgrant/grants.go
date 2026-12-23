@@ -2,16 +2,6 @@ package natsgrant
 
 import "strings"
 
-// Grants returns every grant this package builds, keyed by the call that builds it: the
-// function's name and its arguments in parentheses, separated by ", ", such as "Daemon()",
-// "Listener(hub-a)", "Edge(hub-a)" and "Operator(held)". Session is called with sessionID;
-// each function of a machine id (Listener, ListenerHost, WebhookListener, WebhookListenerHost,
-// Dispatch, Host and Edge) once for each of machineIDs; ProofFrontier with projects; and
-// Operator once for each phase. It returns the first error a call returns.
-//
-// It is the one list a walk over all of this package's grants reads, so an exported function that
-// returns Permissions gets a row here: the package's tests fail while one has none
-// (TestTheGrantTableNamesEveryGrant).
 func Grants(sessionID string, machineIDs, projects []string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {

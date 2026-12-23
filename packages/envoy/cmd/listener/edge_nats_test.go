@@ -90,9 +90,6 @@ func TestEdgeStartupGateRefusesBeforeAdmittingAnAgentToken(t *testing.T) {
 	}
 }
 
-// An edge listener reads the stream and never creates it, so its start ends, naming the stream,
-// on a server that holds none, and it starts on the same server once a shared listener, which
-// owns the stream, has created it.
 func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -120,11 +117,6 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	}
 }
 
-// An edge listener's main client runs the process's consumer naming mode (ENVOY_CONSUMER_NAMES),
-// as every other listener's does, so its durable and its sessions' consumers, whose connection
-// takes the mode from this client (connectSessionDelivery), are named by the mode its start logs.
-// The client of the listener that owns the stream, which takes the mode through
-// listenerStreamOptions, is read beside it under the same settings.
 func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -160,8 +152,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
-// Starting with no stream requires a working inbox: the server must be able to return the
-// missing-stream reply under the granted, percent-encoded prefix.
+// If this test fails because it is brittle, delete it.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	const (

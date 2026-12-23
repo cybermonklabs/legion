@@ -106,8 +106,6 @@ func TestARecordNamingABindingsPersonButNoTokenIsNoRegistration(t *testing.T) {
 	}
 }
 
-// newestRecord is the newest record the session bucket's stream holds for key, read from the
-// stream's leader, and the revision it is stored at.
 func newestRecord(t *testing.T, client *bus.Client, key string) (SessionEntry, uint64) {
 	t.Helper()
 	message, err := client.JS().GetLastMsg("KV_"+bus.SessionBucket, testnats.KVSubject(bus.SessionBucket, key))
@@ -121,11 +119,8 @@ func newestRecord(t *testing.T, client *bus.Client, key string) (SessionEntry, u
 	return entry, message.Sequence
 }
 
-// admitAll is a first registration's checks that admit it.
 func admitAll() error { return nil }
 
-// settleBound binds sessionID to edge's token by a first registration's create, and settles the
-// record as that registration's own write does, on consumer delivery, with projects.
 func settleBound(t *testing.T, r *SessionRegistry, sessionID string, edge *EdgeBinding, projects ...string) {
 	t.Helper()
 	entry := SessionEntry{MachineID: "example-shared", Projects: projects, Edge: edge}

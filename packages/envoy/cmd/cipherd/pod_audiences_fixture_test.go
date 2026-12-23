@@ -86,8 +86,6 @@ func natsCalloutEnv(t *testing.T, services string) []string {
 		}
 		return path
 	}
-	// A port the test holds and nothing listens on, so nothing answers there: a closed listener's
-	// port is any process's to take.
 	hub := "nats://" + testport.Refused(t)
 	return []string{
 		"BROKER_NATS_URLS=" + hub,

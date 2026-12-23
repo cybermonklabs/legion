@@ -17,33 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A publish-route forward that the stream stores later than the fence and the route's own budget
-// after the resolution that chose its holder (roles.ForwardStoredTooLate) is answered by what its
-// withdrawal finds (withdrawLateForward): when its withdrawal mark landed first, the send forwards
-// the frame past the mark to the role's holder as it resolves it now and answers that forward 200;
-// 200 when a takeover's copy landed first; and 503 maybe_stored when no mark can be published at
-// all. A frame the stream stored is never answered 504, which would tell its sender nothing was
-// stored. In each row the route resolves A, passes the fence, and its forward waits inside the
-// listener's forward (holdForward) while B takes the role, the claim's own pass and handover end
-// (crashRig.idle) and the listener's clock moves on; released, the stream stores the forward on
-// A's own subject, where it stays. The claim's pass has ended before the release, so in no row
-// does it copy the forward: on a loaded machine it ran late, copied the forward first, and a
-// "withdrawn" row read the "taken first" answer.
-//
-//   - "withdrawn", at 56 and at 65 minutes: the mark stores first and stays on the kept lane, and
-//     the send forwards the frame to B itself, in a window of its own, and answers 200 naming B
-//     under the frame's own event id, with no retry. B receives the message exactly once through
-//     two sweeps after it. The head before this rule answered 504, and B received nothing until
-//     the sender retried.
-//   - "taken first": a sweep copies the forward to the kept lane and hands it to B before the
-//     withdrawal, which finds the copy there, so the send is answered 200, and B has it once.
-//   - "no answer to the mark publish" and "mark publish denied": the listener cannot withdraw
-//     the frame. It returns 503 maybe_stored with Retry-After. No withdrawal mark is stored.
-//     The sender's retry, which that answer invites, then reaches B a second time under a new
-//     event id: the duplicate this branch accepts in place of a loss nothing reports.
-//
-// What B received is read up to a marker on its own subject once no handover runs
-// (crashRig.throughHandover), with no quiet window.
 func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,10 +60,6 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(rig.mux, b, role)
-			// B's claim starts a handover in a goroutine of its own (runTakenRoleDrain), whose pass
-			// copies A's subject to the kept lane. The row waits for it to end while the forward is
-			// still held: a pass that ran after the release could copy the forward before its
-			// withdrawal mark, and a "withdrawn" row would be answered 200, as "taken first" is.
 			rig.idle(rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
@@ -101,12 +70,9 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			if first.Code != tc.wantStatus {
 				t.Fatalf("the held publish answered %d %s, want %d", first.Code, first.Body.String(), tc.wantStatus)
 			}
-			// The forward the answer judges stays on A's own subject in every row.
 			var eventID string
 			switch {
 			case tc.withdrawn:
-				// The send went on past the withdrawal to the role's holder, B: its answer names B,
-				// under the frame's own event id.
 				eventID = requireAnswered(t, "the held publish past its withdrawal", first, b).EventID
 			case tc.wantStatus == http.StatusServiceUnavailable:
 				var refusal listenerwire.APIError
@@ -165,13 +131,6 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 	}
 }
 
-// A late-stored forward whose holder still holds the role is not withdrawn: the holder reads it
-// from its own subject, and a takeover copies it should the holder lose the role. So the send is
-// answered 200, no mark is on the lane, and when B takes the role from the gone holder A, the
-// sweep's copy of the forward reaches B once, read up to a marker on B's own subject once no
-// handover runs (crashRig.throughHandover). The head before this rule withdrew it, answered 504,
-// and the mark then stopped the takeover's copy, so B never received the message and A never read
-// it.
 func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
@@ -203,8 +162,6 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	}
 }
 
-// heardUnder fails t unless got, the frames who received before its marker (crashRig.throughHandover),
-// holds message under eventID.
 func heardUnder(t *testing.T, got []relayedFrame, message, eventID, who string) {
 	t.Helper()
 	for _, frame := range framesOf(got, message) {
@@ -215,11 +172,6 @@ func heardUnder(t *testing.T, got []relayedFrame, message, eventID, who string) 
 	t.Fatalf("%s did not receive the message under %s before its marker (frames %v)", who, eventID, frameEvents(got))
 }
 
-// A sender's own message whose dedupe key begins as a withdrawal mark's does is no mark: the mark
-// is told by the message id only the listener sets (isWithdrawnFrame). A role message published
-// on the lane, to a role nobody holds, under the key `withdrawn.<id>` is kept, and handed to the
-// session that then claims the role, once. The head that told a mark by the key's prefix alone
-// ended that copy as a mark, so the session never received it.
 func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)

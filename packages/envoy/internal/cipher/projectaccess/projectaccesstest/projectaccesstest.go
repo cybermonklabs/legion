@@ -1,11 +1,3 @@
-// Package projectaccesstest serves Dispatch's membership and person routes for
-// broker tests. Credential tests can also change the repositories a project's
-// issues resolve to and check that the broker still uses the grant's targets.
-// The fixture can refuse a request, stall it, or return a test's chosen bytes.
-//
-// It spells the wire on its own, field by field, rather than encoding the clients' own types: a
-// client that read a field under a name Dispatch does not send would then disagree with this
-// stand-in, where one declaration shared by both would agree with itself and prove nothing.
 package projectaccesstest
 
 import (
@@ -21,7 +13,6 @@ import (
 	"time"
 )
 
-// The fixture serves project repositories only at /api/v2, as Dispatch does.
 const (
 	membershipPrefix   = "/api/v1/projects/"
 	membershipSuffix   = "/membership"
@@ -30,43 +21,19 @@ const (
 	personPath         = "/api/v1/access/person"
 )
 
-// Row is one project as Dispatch holds it: whether it is public or private, its owner, the
-// people its access list names, the Slack channels its owner named, and two lists of
-// repositories Dispatch keeps apart: the ones it maps to the project, which no answer carries
-// (Dispatch's membership answer names no repositories), and the ones its repository answer says
-// the project's issues resolve to.
 type Row struct {
-	// Visibility is "public" or "private".
-	Visibility string
-	// Owner is the owner's lowercase login, who sees the project whatever else is true.
-	Owner string
-	// Listed are the lowercase logins the project's access list names.
-	Listed []string
-	// Repositories are "owner/name" repositories a test gives the project beside Resolved. No
-	// answer of this stand-in carries them, as no answer of Dispatch carries such a list; a test
-	// sets them to show the repository answer never answers this list.
-	Repositories []string
-	// Resolved are the "owner/name" repositories the project's issues resolve to, which the
-	// repository answer carries, sorted.
-	Resolved []string
-	// SlackChannels are the Slack channel ids the project's owner named. A real Dispatch always
-	// carries the key, empty when the project names none, so this stand-in does too — unless
-	// OmitSlackChannels, which is a Dispatch from before the project route answered Slack channels
-	// and carries no such key at all.
-	SlackChannels []string
-	// OmitSlackChannels makes this project's answer carry no slack_channels key, the shape a
-	// Dispatch from before #t-a-31 answers.
+	Visibility        string
+	Owner             string
+	Listed            []string
+	Repositories      []string
+	Resolved          []string
+	SlackChannels     []string
 	OmitSlackChannels bool
 }
 
-// Server is the stand-in: URL is its base, Token the one bearer it takes, and Account that bearer
-// as the reader the broker's client presents.
 type Server struct {
-	// URL is the stand-in's base URL, what BROKER_PROJECT_ACCESS_URL names.
-	URL string
-	// Token is the one bearer the stand-in takes; every other bearer is refused 403.
-	Token string
-	// Account reads Token, as ciphertoken.AccountToken reads a projected token from its file.
+	URL     string
+	Token   string
 	Account StaticAccount
 
 	mu           sync.Mutex
@@ -79,30 +46,19 @@ type Server struct {
 	answer       *rawAnswer
 	stall        time.Duration
 	held         map[string]bool
-	// until is the not_held_until the person route answers each person with while it answers them
-	// not held, as an IAP deployment's Dispatch does; a person with none is answered with none.
-	until map[string]time.Time
-	// asOf is the as_of of the person route's last answer: each answer's is the wall clock at
-	// Postgres's microsecond, moved past the last one's when the clock has not moved, as the times
-	// of Dispatch's reads only move forward.
-	asOf time.Time
+	until        map[string]time.Time
+	asOf         time.Time
 }
 
-// rawAnswer is a status and body the stand-in answers every call with in place of its rows.
 type rawAnswer struct {
 	status int
 	body   string
 }
 
-// StaticAccount is a bearer that never rotates: a ciphertoken.Account for a test.
 type StaticAccount string
 
-// Read answers the bearer.
 func (a StaticAccount) Read() (string, error) { return string(a), nil }
 
-// NewServer serves rows (by project key) and people (lowercase login to member kind: "full" or
-// "restricted"; a login it does not hold is "none") until t ends. The maps are copied, so a test
-// that goes on changing its own changes nothing here.
 func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
 	var bearer [16]byte
@@ -125,52 +81,36 @@ func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Ser
 	return s
 }
 
-// Calls is how many requests the stand-in has answered, refusals and the ones it failed while
-// down included.
 func (s *Server) Calls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.calls
 }
 
-// ProjectCalls is how many of Calls asked the project route, refusals and failures included: the
-// questions about a project, beside the member-kind reads every request, release and airlock
-// connection of a person's session makes (requests.Machine.restrictedOperator).
 func (s *Server) ProjectCalls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.projectCalls
 }
 
-// SetDown makes every later request fail 503 (true) or be answered again (false), which is what a
-// Dispatch the broker cannot reach looks like to it: a gateway's 503, whose body names no code.
 func (s *Server) SetDown(down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.down = down
 }
 
-// SetProjectsDown makes every later request of the project route fail 503 (true) or be answered
-// again (false), while the person route goes on answering: a test of what a project Dispatch could
-// not answer for does to a request whose person's member kind is known.
 func (s *Server) SetProjectsDown(down bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.projectsDown = down
 }
 
-// SetMemberKind makes person's member kind kind ("full", "restricted", or "none" to hold no row)
-// from the next request on, as Dispatch changes a person's kind at a sign-in or a confirmation.
-// A client that cached the old answer goes on answering it until that answer ages out.
 func (s *Server) SetMemberKind(person, kind string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.people[person] = kind
 }
 
-// SetRepositories makes the list project's issues resolve to, which the repository route answers,
-// a copy of list from now on; an empty list is answered as []. The membership answer's own list
-// of the project does not change.
 func (s *Server) SetRepositories(project string, list []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,34 +119,24 @@ func (s *Server) SetRepositories(project string, list []string) {
 	s.rows[project] = row
 }
 
-// SetAnswer makes every later request with the right bearer be answered status and body as they
-// are, in place of the rows: an answer that is no answer, for a client to refuse.
 func (s *Server) SetAnswer(status int, body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.answer = &rawAnswer{status: status, body: body}
 }
 
-// SetStall makes every later request wait d before it is answered, or until its caller gives up.
 func (s *Server) SetStall(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stall = d
 }
 
-// SetHeld makes the person route answer person (a lowercase login) held, or not held, as Dispatch
-// does once it records a hold of them or their next sign-in. Every person starts not held.
 func (s *Server) SetHeld(person string, held bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.held[person] = held
 }
 
-// SetNotHeldUntil makes the person route answer person (a lowercase login), while it answers them
-// not held, with not_held_until, as an IAP deployment's Dispatch answers every not-held person
-// with the last active Workspace Directory answer plus 24 hours, or with as_of itself once that
-// passed; the zero time answers none again, as Dispatch does outside IAP. A held answer names no
-// deadline whatever this says, as Dispatch's names none.
 func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,9 +147,6 @@ func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.until[person] = until
 }
 
-// standing is whether person is held, the as_of of this answer, later than every as_of the
-// stand-in answered before, and the not_held_until it answers a not-held person with (the zero
-// time for none).
 func (s *Server) standing(person string) (bool, time.Time, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -234,9 +161,6 @@ func (s *Server) standing(person string) (bool, time.Time, time.Time) {
 	return false, asOf, s.until[person]
 }
 
-// SetRow makes Dispatch hold row for key from the next request on, as an owner's change of a
-// project's visibility or access list does, so a test can change Dispatch under a client whose
-// cache already holds the earlier answer.
 func (s *Server) SetRow(key string, row Row) {
 	row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
 	row.SlackChannels = slices.Clone(row.SlackChannels)
@@ -336,7 +260,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// row is the project key's row, and whether the stand-in holds it.
 func (s *Server) row(key string) (Row, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -344,7 +267,6 @@ func (s *Server) row(key string) (Row, bool) {
 	return row, held
 }
 
-// kind is a login's member kind, "none" for a login the stand-in does not hold or no login at all.
 func (s *Server) kind(person string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -354,9 +276,6 @@ func (s *Server) kind(person string) string {
 	return "none"
 }
 
-// visible is Dispatch's rule as the spec states it: a person sees a project its access list names
-// them on (its owner too), or a public project when they are not a restricted member; a query
-// naming no person sees the public projects alone.
 func (s *Server) visible(row Row, person string) bool {
 	if person == "" {
 		return row.Visibility == "public"

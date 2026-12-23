@@ -1,37 +1,24 @@
-// keyset_routes_export_test.go hands this package's external tests the rows of the broker's route
-// table whose caller presents an identity token the broker checks against an issuer's key set, so
-// a test that calls each such route reads them from routes() and calls a route added later to one
-// of those classes too.
 package api
 
 import "time"
 
-// The class of a KeySetRoutes row, which names the authentication of routes() that serves it.
 const (
-	KeySetAccount  = "account"  // accountAuth and introspectorAuth
-	KeySetService  = "service"  // serviceAuth
-	KeySetOperator = "operator" // operatorAuth
+	KeySetAccount  = "account"
+	KeySetService  = "service"
+	KeySetOperator = "operator"
 )
 
-// keySetClasses is each authentication of routes() whose caller's bearer token is checked against
-// an issuer's key set, by its KeySetRoutes class.
 var keySetClasses = map[routeAuth]string{
 	authAccount:  KeySetAccount,
 	authService:  KeySetService,
 	authOperator: KeySetOperator,
 }
 
-// KeySetRoute is one row of routes() whose caller's bearer token the broker checks against an
-// issuer's key set: its method, its pattern, its class (KeySetAccount, KeySetService,
-// or KeySetOperator) and its bound (routeHandler.bound), zero for a row that runs under
-// wire.RequestDeadline alone.
 type KeySetRoute struct {
 	Method, Pattern, Class string
 	Bound                  time.Duration
 }
 
-// KeySetRoutes is every row served by accountAuth, introspectorAuth, serviceAuth or operatorAuth,
-// in the table's order.
 func KeySetRoutes() []KeySetRoute {
 	var rows []KeySetRoute
 	for _, route := range routes() {

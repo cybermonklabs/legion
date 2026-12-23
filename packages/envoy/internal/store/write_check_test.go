@@ -1,12 +1,3 @@
-// A write whose standing rests on another bucket's record is checked once it landed (WriteCheck),
-// and one its check refuses is written back at the revision it landed at: an unsubscribe's
-// interest row (RemoveChecked) and a role claim's record (RoleClaimRequest.AfterWrite). These cases
-// hold the undo, a write another writer landed over the refused one, and a check that passes; for a
-// role claim whose answer was lost, a copy of the bucket behind its leader that still answers the
-// claim it replaced, and a failed leader read despite the new grant standing in the bucket;
-// and for a checked removal whose answer was lost, another writer's row of the very same bytes,
-// which is no write of the checked removal's to take back.
-
 package store
 
 import (
@@ -27,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// errCheckRefused is the refusal the checks of these cases answer.
 var errCheckRefused = errors.New("the check refuses the write")
 
 type checkedRowSends struct{ writes atomic.Int32 }
@@ -36,8 +26,6 @@ func (c *checkedRowSends) Inc(...[2]string) {
 	c.writes.Add(1)
 }
 
-// refuse is a WriteCheck that refuses every write, after running between, a write of another
-// writer that lands over the checked one first, where it is not nil.
 func refuse(between func()) WriteCheck {
 	return func(context.Context) error {
 		if between != nil {
@@ -47,8 +35,6 @@ func refuse(between func()) WriteCheck {
 	}
 }
 
-// bucketTopics is sessionID's interest row's topics as the bucket holds them, and false where it
-// holds no row.
 func bucketTopics(t *testing.T, reg *Registry, sessionID string) ([]string, bool) {
 	t.Helper()
 	item, _, err := reg.RefreshAt(context.Background(), sessionID)
@@ -343,8 +329,6 @@ func TestARefusedRoleClaimKeepsAClaimWrittenOverIt(t *testing.T) {
 	assertRoleHolder(t, reg, role, winner)
 }
 
-// lostRoleWriteJS lets the real bucket take the first claim write but drops its acknowledgement.
-// Later writes, including a take-back, reach the bucket without fault injection.
 type lostRoleWriteJS struct {
 	jetstream.KeyValue
 	beforeFirst func(string) error
@@ -367,7 +351,6 @@ func (kv *lostRoleWriteJS) Update(ctx context.Context, key string, value []byte,
 	return 0, natsgo.ErrTimeout
 }
 
-// copyBehindRoleBucket keeps returning the claim the first write replaced on direct reads.
 type copyBehindRoleBucket struct {
 	natsgo.KeyValue
 	behind natsgo.KeyValueEntry
@@ -439,7 +422,6 @@ func TestALostAnswerOfARoleClaimIsCheckedThoughACopyBehindTheLeaderAnswersTheCla
 	}
 }
 
-// unconfirmedClaimBucket fails leader lookups only after the claim write.
 type unconfirmedClaimBucket struct {
 	natsgo.KeyValue
 	base        bus.KeyValue
@@ -514,13 +496,6 @@ func TestALostAnswerOfARoleClaimIsNotSuccessWhenTheLeaderReadFails(t *testing.T)
 	}
 }
 
-// lostCheckedWrite is an interest bucket that loses the answer of every update made under a
-// Nats-Msg-Id, the head of a checked write (putInterestLanded): the update is made through base,
-// the handle it wraps, with before and after hooks around the update. The caller gets a timeout
-// rather than the bucket's answer.
-// It keeps how many updates it made, what the last one sent and what the
-// bucket answered it. Every other call is the wrapped handle's own, so a write no caller checks
-// is made as nats.go makes it, under no id.
 type lostCheckedWrite struct {
 	natsgo.KeyValue
 	base          bus.KeyValue
@@ -544,18 +519,11 @@ func (kv *lostCheckedWrite) UpdateWithMsgID(key string, value []byte, last uint6
 	return 0, natsgo.ErrTimeout
 }
 
-// The topics of the row the removals of a lost answer's cases start from: each removes goneTopic,
-// and keptTopic is the row's topic once the first has.
 const (
 	goneTopic = "notifications.dispatch.issue.ACME.ACME-1.>"
 	keptTopic = "notifications.dispatch.issue.ACME.ACME-2.>"
 )
 
-// identicalRemovals is a cold registry (coldRegistry) whose clock stands still, so every write of
-// a row stamps it in one millisecond and two removals of goneTopic from sessionID's row store the
-// very same bytes, writing its interest rows through the lostCheckedWrite it answers, over the
-// handle it was opened with, by a watcher that is never started either; and sessionID's row holds
-// goneTopic and keptTopic.
 func identicalRemovals(t *testing.T, conn *natsgo.Conn, sessionID string) (*Registry, *lostCheckedWrite) {
 	t.Helper()
 	reg, _ := coldRegistry(t, conn)
@@ -570,9 +538,6 @@ func identicalRemovals(t *testing.T, conn *natsgo.Conn, sessionID string) (*Regi
 	return reg, lost
 }
 
-// assertLaterRowStands fails t unless the checked removal of sessionID answered err, its own lost
-// answer, having run its check checked times, none, and the row the leader holds is still theirs,
-// another removal's, at its revision and with its value.
 func assertLaterRowStands(t *testing.T, base bus.KeyValue, sessionID string, theirs bus.LeaderEntry, err error, checked int) {
 	t.Helper()
 	if !errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, errCheckRefused) {

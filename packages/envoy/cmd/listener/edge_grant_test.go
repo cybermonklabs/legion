@@ -20,13 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// edgeWithheldSeries is envoy_edge_exceptions_withheld_total's series for one topic prefix and
-// reason, as /metrics renders it.
 func edgeWithheldSeries(topicPrefix, reason string) string {
 	return fmt.Sprintf(`envoy_edge_exceptions_withheld_total{topic_prefix=%q,reason=%q}`, topicPrefix, reason)
 }
 
-// registryBody is met's /metrics as an operator reads it.
 func registryBody(t *testing.T, met *metrics.Registry) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -51,16 +48,6 @@ func TestAnEdgeListenerGrantRefusesAnInvalidMachineID(t *testing.T) {
 	}
 }
 
-// An edge listener publishes no agent wake report, since its grant may not publish the wake topic
-// (natsgrant.Edge): a message on the agent subject of a session with no record is acknowledged
-// with no publish, logged and counted delivery_status="wake_left_to_shared". The core handler
-// delivers with no metadata, so the message takes no wait first. The same message through a
-// listener without the edge's grant reports the wake and counts delivery_status="wake_reported"
-// once, which shows the probe sees a report when one is made and the series the edge must not
-// write is the one a report writes. The edge's handler returns once it has acknowledged the
-// message, and would have published its report on the connection the probe is subscribed on, so
-// a marker published there after it returned is the first thing the probe hears
-// (nothingHeardBefore).
 func TestAnEdgeListenerLeavesTheAgentWakeToTheSharedListeners(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -91,12 +78,6 @@ func TestAnEdgeListenerLeavesTheAgentWakeToTheSharedListeners(t *testing.T) {
 	}
 }
 
-// An edge listener's grant publishes no kept role lane, so the edge keeps no role message and
-// hands no kept lane over: a handover of a lane that holds a copy for a live holder forwards
-// nothing and writes no cursor, and neither does the handover a claim that landed at the edge
-// starts (runTakenRoleDrain); the sweep ends before it starts, and a keep stores nothing. The
-// same listener without the edge's grant hands the same copy over to the same holder and keeps the
-// same message, which shows the rig sees a handover and a keep when one is made.
 func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -166,7 +147,6 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	}
 }
 
-// The grant can publish exceptions on project-qualified role lanes, but not on bare role lanes.
 func TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -210,7 +190,6 @@ func TestAnEdgePublishToAnUnheldRoleIsRefusedAndKeptNowhere(t *testing.T) {
 	}
 }
 
-// A shared listener's GitHub exception proves the probe sees a publish on a lane the edge omits.
 func TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The role name fixes its project independently of the lane on which it arrives.
 const otherProjectRole = "legion-infra-reviewer"
 
-// The machine grant covers project-qualified role lanes. The HTTP listener must check the
-// caller's projects; the shared role lane must also refuse a mismatched project and role name.
 func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
@@ -37,7 +34,6 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	}
 	postListener(t, shared.port, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+otherProjectRole+`"}`)
 
-	// Control: INFRA's own lane reaches INFRA's holder.
 	if err := rig.dispatch.Publish(edgeRoleEnvelope(contracts.RoleTopicPrefix+otherProjectRole, "on INFRA's own lane")); err != nil {
 		t.Fatalf("publish on INFRA's lane: %v", err)
 	}
@@ -56,7 +52,6 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 	}
 
 	edge := rig.connect(t, "edge")
-	// A machine grant still excludes the bare role lane, which has no project token.
 	refusedTopic := contracts.RoleTopicPrefix + otherProjectRole
 	data, err := json.Marshal(edgeRoleEnvelope(refusedTopic, "on the bare role lane, from the edge"))
 	if err != nil {
@@ -74,7 +69,6 @@ func TestAnEdgeRoleMessageReachesNoHolderOfAnotherProjectsRole(t *testing.T) {
 		return false
 	})
 
-	// The server takes this project-qualified publish; the shared role lane must reject it.
 	topic := contracts.RoleTopicPrefix + edgeProject + "." + otherProjectRole
 	item := edgeRoleEnvelope(topic, "on the wrong project lane for this role")
 	data, err = json.Marshal(item)

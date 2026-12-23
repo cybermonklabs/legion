@@ -172,17 +172,11 @@ export async function dialChannelNats(
 export interface ChannelInbound {
   readonly connection: ChannelConnection
   readonly stop: () => void
-  /** Before the new session subscribes, move the connection to its session identifier. */
   readonly followSession?: () => Promise<void>
   readonly reportOutagesTo?: (outage: RelayOutage) => void
   readonly liveView: boolean
 }
 
-/**
- * Opens NATS or the edge relay for the current session. The relay presents the configured
- * Dispatch agent bearer and reconnects after a close. Aborting `signal` ends the wait.
- * Once `stopping` reports true, a closed relay socket is not reopened.
- */
 export async function dialChannelInbound(
   inbound: ChannelInboundSettings,
   listenerUrl: string,
@@ -201,7 +195,6 @@ export async function dialChannelInbound(
       url: listenerUrl,
       session,
       credential: inbound.relayCredential,
-      // Until the session opens, the only place to report an upgrade credential error is stderr.
       outage: inboundUnavailable(({ why }) =>
         warn(`this session's relay socket could not read its credential: ${why}`),
       ),

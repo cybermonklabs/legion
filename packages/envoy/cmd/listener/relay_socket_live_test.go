@@ -2,9 +2,6 @@
 
 package main
 
-// Two listener processes use their rendered edge grants against the hub's NATS image.
-// A Dispatch stand-in answers the personal bearer lookup for both processes.
-
 import (
 	"encoding/json"
 	"errors"
@@ -22,27 +19,26 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
-	// relayLiveProject is the project both replicas serve, and the one every token lists.
-	relayLiveProject = "PRIV"
-	// relayLiveA and relayLiveB are the two replicas' machine ids, and relayLiveDispatch
-	// Dispatch's.
-	relayLiveA        = "edge-a"
-	relayLiveB        = "edge-b"
-	relayLiveDispatch = "edge-dispatch"
-	// relayLiveCheck is the sockets' check interval the binary is built with.
+	relayLiveProject    = "PRIV"
+	relayLiveA          = "edge-a"
+	relayLiveB          = "edge-b"
+	relayLiveDispatch   = "edge-dispatch"
+	relayLiveObserver   = "edge-observer"
 	relayLiveCheck      = time.Second
 	relayLiveCloseBound = 3 * relayLiveCheck
 )
 
 type relayLiveRig struct {
 	edgeLiveHub
-	tokens *relayTestDispatch
-	a, b   *listenerProcess
+	tokens   *relayTestDispatch
+	a, b     *listenerProcess
+	observer natsgo.JetStreamContext
 }
 
 func newRelayLiveRig(t *testing.T) *relayLiveRig {
@@ -52,7 +48,13 @@ func newRelayLiveRig(t *testing.T) *relayLiveRig {
 		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
 	})
 
-	grants := map[string]natsgrant.Permissions{relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch)}
+	grants := map[string]natsgrant.Permissions{
+		relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch),
+		relayLiveObserver: {
+			Publish:   []string{"$JS.API.CONSUMER.LIST." + bus.Stream},
+			Subscribe: []string{"_INBOX.>"},
+		},
+	}
 	for _, machineID := range []string{relayLiveA, relayLiveB} {
 		grant, err := natsgrant.Edge(machineID)
 		if err != nil {
@@ -63,6 +65,14 @@ func newRelayLiveRig(t *testing.T) *relayLiveRig {
 	rig := &relayLiveRig{
 		edgeLiveHub: startEdgeLiveHub(t, grants, relayLiveDispatch, bus.ListenerBuckets()),
 		tokens:      newRelayTestDispatch(t),
+	}
+	observer, err := testnats.ConnectSeed(t, rig.uri, rig.seeds[relayLiveObserver])
+	if err != nil {
+		t.Fatalf("connect the observer's user: %v", err)
+	}
+	t.Cleanup(observer.Close)
+	if rig.observer, err = observer.JetStream(); err != nil {
+		t.Fatalf("open JetStream on the observer's user: %v", err)
 	}
 
 	start := func(machineID string) *listenerProcess {
@@ -80,8 +90,6 @@ func newRelayLiveRig(t *testing.T) *relayLiveRig {
 	return rig
 }
 
-// requireNoViolation fails the row naming every permissions violation the server logged, as kind
-// and subject.
 func (r *relayLiveRig) requireNoViolation(t *testing.T) {
 	t.Helper()
 	if found := r.violations(t); len(found) > 0 {
@@ -94,6 +102,20 @@ const (
 	relayLiveOtherPerson = "bob@example.com"
 )
 
+func (r *relayLiveRig) acknowledged(session string) bool {
+	delivered := false
+	for info := range r.observer.ConsumersInfo(bus.Stream) {
+		if !strings.Contains(info.Name, session) {
+			continue
+		}
+		if info.NumAckPending != 0 || info.NumRedelivered != 0 {
+			return false
+		}
+		delivered = delivered || info.Delivered.Consumer > 0
+	}
+	return delivered
+}
+
 type relayLiveSession struct {
 	id    string
 	token string
@@ -103,7 +125,6 @@ func (r *relayLiveRig) mint(id, owner string, projects ...string) *relayLiveSess
 	return &relayLiveSession{id: id, token: r.tokens.mint(id, owner, projects...)}
 }
 
-// call sends a request through the real listener's HTTP stack.
 func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
@@ -123,10 +144,6 @@ func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerPro
 	return response.StatusCode, string(answer)
 }
 
-// register registers s on replica A with token at epoch, so A holds its consumer and relays it. It
-// advertises the delivery modes of a session whose conversation takes messages (deliveryModes), as
-// a plugin does once something writes into its conversation: a probed session that advertises none
-// answers a plain send no_receiver (sendHandler), and these rows want connected.
 func (r *relayLiveRig) register(t *testing.T, s *relayLiveSession, token, epoch string) {
 	t.Helper()
 	body, err := json.Marshal(deliveryModes(map[string]any{
@@ -143,8 +160,6 @@ func (r *relayLiveRig) register(t *testing.T, s *relayLiveSession, token, epoch 
 	}
 }
 
-// dial opens s's relay socket on replica edge with token, answering the socket, nil when the
-// upgrade was refused, and the upgrade's response.
 func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerProcess, token string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
 	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
@@ -157,8 +172,6 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 	return startRelaySocketClient(t, conn), response, nil
 }
 
-// open opens s's socket on replica B with token and subscribes its relay subject, as the client
-// does, returning once a ping sent after the sub has its pong: once the subscription is held.
 func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *relaySocketClient {
 	t.Helper()
 	client, response, err := r.dial(t, s, r.b, token)
@@ -177,7 +190,6 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	return client
 }
 
-// publish stores a message to s's agent subject as Dispatch's user, and answers it.
 func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
@@ -188,7 +200,6 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	return item
 }
 
-// envelopeOf is the envelope a msg frame carries.
 func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 	t.Helper()
 	if frame.Op != "msg" {
@@ -201,15 +212,11 @@ func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 	return item
 }
 
-// answer answers a msg frame received and then done, as a session that wrote it does.
 func answer(client *relaySocketClient, frame relayFrameRead) {
 	client.pub(frame.Reply, relayReplyReceived)
 	client.pub(frame.Reply, relayReplyDone)
 }
 
-// requireClosed waits up to within for the server to close client with code and reason, passing
-// over the frames it sends meanwhile, and answers when the close arrived; what names the change
-// the close follows, which a failure repeats.
 func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
 	t.Helper()
 	deadline := time.After(within)
@@ -232,8 +239,6 @@ func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration
 	}
 }
 
-// Open before registering. A sends on the backend subject; B keeps the one-token wire
-// subject and publishes the receipt back to A.
 func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t)
@@ -250,26 +255,17 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 		t.Fatalf("the frame's receipt subject is %q, want one under %s", frame.Reply, bus.RelayReplyPrefix)
 	}
 	answer(client, frame)
-	answered := time.Now()
-
-	until := answered.Add(bus.SessionConsumerAckWait + 5*time.Second)
-	for time.Now().Before(until) {
-		select {
-		case again := <-client.frames:
-			t.Fatalf("the message %s was sent again %s after it was answered done: %s", sent.EventID, time.Since(answered).Round(time.Millisecond), again.raw)
-		case err := <-client.closed:
-			t.Fatalf("the socket closed while checking that its receipt stopped redelivery: %v", err)
-		case <-time.After(time.Until(until)):
-		}
+	waitFor(t, "the session's consumer to hold "+sent.EventID+" acknowledged", func() bool { return rig.acknowledged(s.id) })
+	select {
+	case again := <-client.frames:
+		t.Fatalf("the message %s was sent again after it was answered done: %s", sent.EventID, again.raw)
+	case err := <-client.closed:
+		t.Fatalf("the socket closed %v after the frame was answered", err)
+	default:
 	}
 	rig.requireNoViolation(t)
 }
 
-// Row 2: a sub to another session's relay subject and to the session's own agent-stream control
-// subject are each answered subject_not_granted, so a frame published to the other session never
-// reaches the socket, and a pub to a receipt subject the socket never forwarded is
-// publish_not_granted. Control: the subject check removed; B subscribes the other session's relay
-// subject, and the row fails naming the frame that reached the socket.
 func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t)
@@ -306,14 +302,6 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	rig.requireNoViolation(t)
 }
 
-// Row 3: a send to S from a second session makes A probe S's relay subject, which B's socket
-// subscribes; the send reads S connected, and the client is sent the message and no probe frame.
-// The probe's reply is A's inbox, under the edge machine's inbox prefix and no relay receipt, so
-// forward's filters of the probe's header and of the stray reply each keep it from the client:
-// the control that makes the row fail is both removed ("the socket forwarded the connection
-// probe"); either alone removed, the other stops the probe and the row passes. Its second half is
-// its own control: the socket closed first, and a send reads S stopped once B's unsubscribe has
-// reached the server, within 10 s.
 func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t)

@@ -15,21 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withheldPayloadMark is written into every withheld frame's payload, so a log line that held any
-// of the payload's bytes would hold it.
 const withheldPayloadMark = "WITHHELD-PAYLOAD-MARK"
 
-// withheldFrameCase is one frame the edge withholds from a session of PRIV on its own agent
-// subject, and the reason it is withheld for.
 type withheldFrameCase struct {
 	name   string
 	data   []byte
 	reason string
 }
 
-// withheldFrameCases is a Dispatch frame of another project (rule 1), a Dispatch frame the edge
-// cannot place in a project (rule 1's second reason), and a role-marked frame whose role mark is
-// another project's (the role-mark rule), each carrying withheldPayloadMark in its payload.
 func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -45,10 +38,6 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	}
 }
 
-// requireWithheldLine fails the test unless logged holds exactly one line at INFO whose message
-// begins with message, naming session, subject and reason, and unless no line of logged holds
-// withheldPayloadMark: a withheld frame is logged with its subject and reason and none of its
-// content.
 func requireWithheldLine(t *testing.T, logged, message, subject, reason string) {
 	t.Helper()
 	lines := edgeLogLines(logged, "INFO", message)

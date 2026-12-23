@@ -14,6 +14,7 @@ const tempDir = temporaryDirectories("pi-envoy-relay-socket");
 const SESSION = "ses_relay_socket";
 const AGENT_TOKEN = `dsp_${"a".repeat(43)}`;
 
+// If this test fails because it is brittle, delete it.
 test("a relay socket session takes its relay subject on the socket and no agent stream", async () => {
   const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   try {
@@ -91,6 +92,7 @@ test("a relay subject the listener refuses is told naming why", async () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
   const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   try {

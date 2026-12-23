@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The list keeps one row per session and its last heartbeat, but only topics that deliver on
-// the requested subject. A project-wide subscription matches only the project form of the
-// subject. The subject never bypasses the list's refusals.
 func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	t.Parallel()
 	const (
@@ -36,7 +33,6 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	assertListRefilling(t, rig.get(route))
 	assertListRefilling(t, rig.get(pathFor(legacy+".marker")))
 
-	// The edge refuses before it checks whether the copy can be served.
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
 		context := withEdgeHold(t.Context(), agenttoken.Caller{TokenID: "test-token", Projects: []string{"TEST"}}, logging.New("test"))

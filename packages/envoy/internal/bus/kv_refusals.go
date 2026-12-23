@@ -72,8 +72,6 @@ func WithKVWriteCheck(ctx context.Context, bucket, key string, check func(contex
 	return context.WithValue(ctx, kvWriteCheckKey{}, kvWriteCheck{bucket: bucket, key: key, check: check})
 }
 
-// A check's read can fail with a bus error, but that does not make the write a
-// failed send eligible for the bus's resend or permission handling.
 var errKVWriteCheck = errors.New("key-value write check refused")
 
 func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send func(context.Context) (T, error)) (T, error) {

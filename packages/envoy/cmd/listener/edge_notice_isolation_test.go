@@ -1,9 +1,5 @@
 package main
 
-// edge_notice_isolation_test.go holds the edge rows of a message too large to relay: the edge's
-// frame rule on a notice's own bytes, and the project isolation a notice keeps through the owner's
-// relay and a socket replica's real WebSocket (noticeIsolationRig).
-
 import (
 	"encoding/json"
 	"errors"
@@ -50,7 +46,6 @@ func TestAnEdgeRefusesGitHubNoticesWithAndWithoutARepository(t *testing.T) {
 	}
 }
 
-// Both replicas enforce the same payload cap, so the socket can verify the relay's notice.
 type noticeIsolationRig struct {
 	owner  *edgeRig
 	socket *relaySocketRig
@@ -77,8 +72,6 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 	return &noticeIsolationRig{owner: owner, socket: socket, limit: limit, bare: bare, window: window}
 }
 
-// open opens session's relay socket on the socket replica with a token listing projects,
-// subscribes its relay subject, and returns the socket's client.
 func (rig *noticeIsolationRig) open(t *testing.T, session string, projects ...string) *relaySocketClient {
 	t.Helper()
 	token := rig.owner.personToken(session, "PRIV")
@@ -88,18 +81,12 @@ func (rig *noticeIsolationRig) open(t *testing.T, session string, projects ...st
 	return client
 }
 
-// register registers session at the owner under a token listing PRIV, following topics.
 func (rig *noticeIsolationRig) register(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	requireStatus(t, rig.owner.subscribe(t, rig.owner.personToken(session, "PRIV"), session, topics...), http.StatusOK, "the registration of "+session)
 	rig.window.require(t, rig.owner.consumers, session)
 }
 
-// store stores item on subject as a message in the band of the rig's limit - its event id 160
-// runes of '<', which a full notice carries escaped and a bare one leaves out, and its summary past
-// the limit - and returns the message, its bytes and its stream sequence. It fails the test unless
-// the message's frame is past the limit and the relay's notice of it takes the rig's form: the full
-// notice within the room the frame leaves, or, on a bare rig, the bare notice alone.
 func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contracts.Envelope) (contracts.Envelope, []byte, uint64) {
 	t.Helper()
 	item.EventID = strings.Repeat("<", relayNoticeFieldRunes)
@@ -128,12 +115,6 @@ func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contract
 	return item, data, ack.Sequence
 }
 
-// requireNotice fails the test unless frame, a msg frame the socket's client received, is the
-// relay's notice of item, the message of data stored on subject at seq, in the rig's form, with repo
-// the repository a full notice carries. Each field is read from the frame itself and held to the
-// message, not to the builder: the frame's headers name the message, the notice is envoy's naming
-// its sequence and size against the rig's limit, a full one carries the message's topic, event
-// id, repository and role mark, and a bare one carries none of them and names the stored subject.
 func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead, subject string, item contracts.Envelope, data []byte, seq uint64, repo string) {
 	t.Helper()
 	if frame.Op != "msg" {
@@ -157,9 +138,6 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 	}
 }
 
-// requireMarkerNext stores a marker on session's own agent subject and fails the test unless it is
-// the next frame the socket's client receives: nothing of an earlier message reached it. The client
-// answers the marker done, and requireMarkerNext returns the marker's stream sequence.
 func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySocketClient, session string) uint64 {
 	t.Helper()
 	marker, seq := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
@@ -172,8 +150,6 @@ func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySock
 	return seq
 }
 
-// nextRelayed is the next message the relay published on a relay subject sub watches, passing over
-// the connection probe, which is no frame.
 func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 	t.Helper()
 	for {
@@ -187,7 +163,6 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 	}
 }
 
-// Run both notice sizes through the owner, the socket's independent verdict, and acknowledgement.
 func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	t.Parallel()
 	const privRole, otherRole = "legion-priv-priv-1-tester", "legion-other-other-1-tester"
@@ -323,8 +298,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
 			}
-			// respelt writes spelling, an ordinary message's dedupe key, before the notice's own
-			// dedupe key, so the replacement names a key readers disagree on.
 			respelt := func(spelling string) func(*testing.T, []byte) []byte {
 				return func(t *testing.T, honest []byte) []byte {
 					t.Helper()
@@ -373,7 +346,6 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 					frame := client.next(listenerWaitBound(t))
 					rig.requireNotice(t, frame, subject, item, data, seq, "")
-					// noticeAckWindow leaves the socket's explicit nak as the only redelivery cause.
 					if delivered := frame.Headers[bus.RelayHeaderDelivered]; len(delivered) != 1 || delivered[0] != "2" {
 						t.Errorf("the client's first frame carries %s %v, want the relay's notice of the message's second delivery, after the socket's nak of the altered one", bus.RelayHeaderDelivered, delivered)
 					}

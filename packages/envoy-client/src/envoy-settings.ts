@@ -250,8 +250,6 @@ export async function envoySettings(
     return offWithNotice(`${config.path} sets envoy.enabled to false: Envoy is off`);
   }
   const namedUrl = nonEmpty(env.ENVOY_URL);
-  // How the session takes inbound messages: `ENVOY_INBOUND`, else the file's `envoy.inbound`, an
-  // empty variable counting as unset. Unset, and `nats`, are NATS, resolved as they always were.
   const namedInbound = nonEmpty(env.ENVOY_INBOUND);
   const choice =
     namedInbound !== undefined
@@ -291,7 +289,6 @@ export async function envoySettings(
       : (section.natsUrls ?? []).length > 0
         ? `envoy.natsUrls in ${config.path}`
         : undefined;
-  // Refuse remote HTTP before a token can be loaded or its file command run.
   if (edge) {
     const host = plainHttpOffMachine(url);
     if (host !== undefined) {
@@ -306,7 +303,6 @@ export async function envoySettings(
   let credential: RequestCredential | undefined;
   let noBrokerRoute = "";
   try {
-    // A Cipher token file selects the broker route for shared listeners only.
     const source =
       !edge && usesTokenFile(env)
         ? ({ kind: "none" } as const)

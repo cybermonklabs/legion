@@ -1,27 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # the leg that sources this file sets work, tools, here, project, nonce, probe_env
-# The peer of row P4, and the session outside the project row P6 must not find:
-# outside-agent-tailnet.sh sources this file from beside it, after outside-agent-lib.sh. It defines
-# functions alone. They read the leg's `work`, `tools`, `here`, `project`, `nonce`, `probe_env` and
-# `background`, and its OUTSIDE_* inputs, and set:
-#   peer_kind      `omp` or `probe` (OUTSIDE_PEER).
-#   peer           the peer's session id, once it registered at the edge.
-#   peer_problem   why there is no peer, or nothing.
-#   peer_seen      a file with one line per ping and reply the peer was shown, `<word> <nonce>
-#                  <sender's stamp> <this box's clock when it was first seen>`, in Unix ms.
-#   peer_tmux      the tmux socket the Oh My Pi peer runs under.
-#   foreign_problem, foreign_broker_admitted   see foreign_start.
-#
-# The peer uses its own personal agent token file at the edge. The Oh My Pi peer runs with an
-# isolated HOME for its model settings, no OUTSIDE_* variables, and no built-in tools.
 
-# The peer's instructions. It stamps nothing: the public leg times a card from its envelope's
-# `at`, which the peer's Envoy client sets as it sends, and this leg times what the peer is shown
-# by its own clock.
 peer_prompt="You are the peer session of an automated check. Follow these instructions exactly and take no other action. Wait for Envoy messages. When a message 'outside-e2e ping <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e pong <N>', and then call envoy_send again to send it exactly 'outside-e2e hello <N>'. When a message 'outside-e2e reply <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e done <N>'. Then wait again."
 
-# peer_setup: reads the peer's inputs and sets peer_kind, peer_seen, peer_tmux, peer_sessions and,
-# for an Oh My Pi peer, its HOME (peer_home_make) and environment (peer_vars), or peer_problem.
 peer_setup() {
   peer_kind=${OUTSIDE_PEER:-omp}
   peer_seen="$work/peer-seen.txt"
@@ -51,20 +32,11 @@ peer_setup() {
       [ -n "$peer_problem" ] || peer_home_make
       [ -n "$peer_problem" ] || peer_env_make
       ;;
-    # The scripted peer is P4's control: it answers with no model in the loop, so a model peer's
-    # failure where it passes is the model's. Its own PASS proves no model turn, so the leg reads
-    # it UNKNOWN.
     probe) ;;
     *) peer_problem="OUTSIDE_PEER must be omp or probe, not $peer_kind" ;;
   esac
 }
 
-# peer_home_make: the Oh My Pi peer's HOME, a scratch directory holding only the model's
-# configuration and credential: the files OUTSIDE_PEER_AGENT_FILES names (default `config.yml
-# models.yml agent.db`, Oh My Pi's roles, providers and stored logins) copied out of
-# OUTSIDE_PEER_AGENT_DIR (default ~/.omp/agent) into its .omp/agent. A database is copied with
-# sqlite3's .backup where sqlite3 is on PATH, which reads a live database whole. Sets peer_home,
-# or peer_problem.
 peer_home_make() {
   local source=${OUTSIDE_PEER_AGENT_DIR:-$HOME/.omp/agent} name copied=''
   peer_home="$work/peer-home"
@@ -86,7 +58,6 @@ peer_home_make() {
       *) cp "$source/$name" "$peer_home/.omp/agent/$name" ;;
     esac && copied="$copied $name"
   done
-  # The copies hold the model's credential: readable by this account alone.
   for name in "$peer_home/.omp/agent"/*; do
     [ ! -f "$name" ] || chmod 600 "$name"
   done
@@ -94,7 +65,6 @@ peer_home_make() {
     peer_problem="OUTSIDE_PEER_AGENT_DIR ($source) holds none of ${OUTSIDE_PEER_AGENT_FILES:-config.yml models.yml agent.db}, the model's configuration and credential the peer runs on"
 }
 
-# OUTSIDE_PEER_ENV names extra model settings, not the Envoy credential.
 peer_env_make() {
   local name
   peer_vars=(
@@ -113,8 +83,6 @@ peer_env_make() {
   done
 }
 
-# peer_text: what the peer has been shown so far: the Oh My Pi peer's transcript, since the TUI
-# folds an Envoy card to its header, or the scripted peer's log.
 peer_text() {
   if [ "$peer_kind" = omp ]; then
     cat "$peer_sessions"/*.jsonl "$peer_sessions"/*/*.jsonl 2>/dev/null
@@ -123,8 +91,6 @@ peer_text() {
   fi
 }
 
-# peer_watch: runs until it is stopped, adding to `peer_seen` each ping and reply the peer is
-# shown for the first time, with the time it was first seen, looked at every pause.
 # shellcheck disable=SC2329 # started in the background by peer_start
 peer_watch() {
   local text rest word n stamped
@@ -150,9 +116,6 @@ peer_watch() {
   done
 }
 
-# peer_start: starts the peer peer_setup prepared and sets `peer`, its session id, or
-# peer_problem; then starts peer_watch. The Oh My Pi peer runs in a tmux server of its own; the
-# scripted one is outside-agent-probe.ts's `peer`.
 peer_start() {
   local ready deadline _
   [ -z "$peer_problem" ] || return 0
@@ -217,17 +180,11 @@ peer_start() {
   fi
 }
 
-# peer_stop: stops the Oh My Pi peer's tmux server and waits for the peer to exit. A server left
-# running keeps the peer registered at the edge after the leg ends: an early edge-on run found
-# ten such peers alive.
 peer_stop() {
   [ -n "${peer_tmux:-}" ] || return 0
   PATH="${tools:+$tools:}$PATH" stop_tmux "$peer_tmux"
 }
 
-# P6 needs a real session the private listener lists. The edge must refuse that
-# session's broker credential; the public leg checks listing, sends and relay
-# subjects using its own Dispatch agent token.
 foreign_start() {
   local deadline
   foreign_broker_admitted=''
@@ -237,7 +194,6 @@ foreign_start() {
   [ -n "$foreign_problem" ] || foreign_problem=$(tool_problem bun)
   [ -n "$foreign_problem" ] || [ -n "$peer" ] || foreign_problem="no peer session id, which it is named after"
   [ -z "$foreign_problem" ] || return 0
-  # The log exists before the probe starts, so the read below never meets a missing file.
   : >"$work/foreign.log"
   env -i "${probe_env[@]}" OUTSIDE_PROBE_SESSION="$peer" \
     OUTSIDE_LISTENER_URL="http://127.0.0.1:1" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \

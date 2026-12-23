@@ -233,7 +233,6 @@ func TestSessionPublishRechecksAdmissionWhenReconnectWinsTheWait(t *testing.T) {
 	proxy.Restore()
 	testwait.Receive(t, "the session publisher's connection to change", changed)
 	testwait.Eventually(t, "the session publisher to be connected", client.Connected)
-	// Expire admission before letting the reconnect wait return, without relying on a context timer.
 	expired = true
 	resume()
 	if err := testwait.Receive(t, "the session publish to return after reconnect", done); !errors.Is(err, refused) {

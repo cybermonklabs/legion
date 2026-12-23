@@ -71,7 +71,6 @@ func TestSharedInterestRemovalRequiresAnUnboundSession(t *testing.T) {
 						t.Fatalf("claim before removal: %+v (%v); want %s held by %s", grant, err, role, process)
 					}
 
-					// The shared credential names the same session, person and project as the edge token.
 					const sharedToken = "shared-interest-authority"
 					identity := sessionAnswer(id, "outside@example.com", rig.caller.JKT())
 					identity.Projects = []string{project}

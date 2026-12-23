@@ -84,27 +84,17 @@ func LiveAt(askedAt, now time.Time) bool {
 	return now.Before(AnswerEnds(askedAt))
 }
 
-// askTimeout bounds one ask of Dispatch, the dial and the read of the body included, on the
-// Admission's clock: past it the ask is an UnavailableError.
 const askTimeout = 5 * time.Second
 
-// maxAnswerBytes caps the whoami body read from Dispatch. A body past it is an UnavailableError,
-// never read in part.
 const maxAnswerBytes = 1 << 20
 
-// whoamiPath is the route every Admit asks, under Options.DispatchURL.
 const whoamiPath = "/api/v1/whoami"
 
-// The shape of a Dispatch agent token: the prefix and 43 base64url characters, the 32 random bytes
-// Dispatch's mint encodes (internal/dispatch/api, newAgentToken).
 const (
 	agentTokenPrefix       = "dsp_"
 	agentTokenSecretLength = 43
 )
 
-// scopeRead is the scope whoami names for a read-only token, the value of model.ScopeRead
-// (internal/dispatch/model). It is not imported from there, so this package does not depend on
-// Dispatch's model package.
 const scopeRead = "read"
 
 // ErrNotAgentToken is a bearer that is not a Dispatch agent token's shape, `dsp_` and 43 base64url
@@ -119,15 +109,9 @@ var ErrNotAccepted = errors.New("agenttoken: dispatch does not accept the token 
 // refusal of the token: the holder of an answer still acts on it while Caller.Live holds, and a
 // caller with no answer is refused for now, to ask again later.
 type UnavailableError struct {
-	// RetryAfter is the wait Dispatch's Retry-After names on its answer (serverwait.Read), and
-	// zero where it named none or gave no answer at all: the caller then chooses its own wait.
 	RetryAfter time.Duration
-	// reason names what failed in fixed words, with an answer's status where there was one, and
-	// never a string of the request or of the answer.
-	reason string
-	// err is the failure under it, when there is one: the transport's, whose text names the URL
-	// and never a header, the clock's deadline, or encoding/json's. Error prints it.
-	err error
+	reason     string
+	err        error
 }
 
 // Error names what failed, and the failure under it.
@@ -144,17 +128,9 @@ func (e *UnavailableError) Unwrap() error { return e.err }
 
 // Options are what New makes an Admission of.
 type Options struct {
-	// DispatchURL is Dispatch's base URL, the one GET /api/v1/whoami is under, with or without a
-	// trailing slash.
 	DispatchURL string
-	// HTTPClient sends each ask; nil is a client of the Admission's own, on a copy of
-	// http.DefaultTransport that keeps idleConnsToDispatch idle connections to Dispatch. A test
-	// gives a client of a transport of its own
-	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-	HTTPClient *http.Client
-	// Clock is what each ask's start (Caller.AskedAt) is read from and its 5 s bound armed on; nil
-	// is clock.Real().
-	Clock clock.Clock
+	HTTPClient  *http.Client
+	Clock       clock.Clock
 }
 
 // Admission asks Dispatch about agent tokens. It keeps no answer.
@@ -164,10 +140,6 @@ type Admission struct {
 	clock  clock.Clock
 }
 
-// idleConnsToDispatch is how many idle connections the Admission's own client keeps to Dispatch,
-// where http.DefaultTransport keeps two to a host: every ask of a listener's gate, its sockets'
-// rechecks goes to that one host, and past two at once each would otherwise dial and
-// shake hands anew.
 const idleConnsToDispatch = 64
 
 // New is an Admission of the Dispatch at o.DispatchURL. It sends on a copy of o.HTTPClient that
@@ -190,18 +162,10 @@ func New(o Options) *Admission {
 
 // Caller is who Dispatch answered an agent token is, at AskedAt.
 type Caller struct {
-	// TokenID is the id of the token's row in Dispatch (whoami's token_id), never the token nor
-	// anything derived from it, and one NATS subject token (bus.SubjectToken): no `.`, `*`, `>`,
-	// white space or control character, and not empty.
-	TokenID string
-	// Owner is the login of the person the token acts for, in lower case.
-	Owner string
-	// Projects is the key of each project the token sees now, as Dispatch answered them, sorted,
-	// each once and each one NATS subject token; never empty.
+	TokenID  string
+	Owner    string
 	Projects []string
-	// AskedAt is the moment the ask began, read from the Admission's clock before the request was
-	// sent: an answer is no newer than that.
-	AskedAt time.Time
+	AskedAt  time.Time
 }
 
 // Live reports whether a holder may still act on c at now (LiveAt of c.AskedAt).
@@ -232,12 +196,9 @@ func (a *Admission) Admit(ctx context.Context, raw string) (Caller, error) {
 	defer response.Body.Close()
 	switch status := response.StatusCode; {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		// The status decides: a body cut short only leaves the error without its code.
 		code, _ := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
 		return Caller{}, fmt.Errorf("%w: dispatch answered %d%s", ErrNotAccepted, status, refusalCode(code))
 	case status != http.StatusOK:
-		// Read what a bounded body holds, so the connection goes back to the pool rather than
-		// closing while Dispatch is overloaded or down.
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxAnswerBytes))
 		wait, _ := serverwait.Read(response.Header, a.clock.Now())
 		return Caller{}, &UnavailableError{RetryAfter: wait, reason: fmt.Sprintf("dispatch answered %d", status)}
@@ -252,10 +213,6 @@ func (a *Admission) Admit(ctx context.Context, raw string) (Caller, error) {
 	return readAnswer(body, askedAt)
 }
 
-// whoamiAnswer is the part of whoami's body (internal/dispatch/api, whoamiAgent) an admission
-// reads. Each field that may be null or left out is a pointer, so null and left out read apart from
-// an empty value where that matters: projects null or left out is no answer, projects [] sees
-// nothing. Every other field of the body is passed over, so a field Dispatch adds changes nothing.
 type whoamiAnswer struct {
 	Kind         string    `json:"kind"`
 	Owner        *string   `json:"owner"`
@@ -267,10 +224,6 @@ type whoamiAnswer struct {
 	Projects     *[]string `json:"projects"`
 }
 
-// readAnswer is the Caller a 200's body names, asked at askedAt: an UnavailableError for a body
-// that is not whoami's shape, and ErrNotAccepted, naming why, for one that is no person's agent
-// token that sees a project. The shape is read first, so a body with no projects field is never
-// read as a token that sees none.
 func readAnswer(body []byte, askedAt time.Time) (Caller, error) {
 	var answer whoamiAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -291,8 +244,6 @@ func readAnswer(body []byte, askedAt time.Time) (Caller, error) {
 	return Caller{TokenID: *answer.TokenID, Owner: strings.ToLower(*answer.Owner), Projects: projects, AskedAt: askedAt}, nil
 }
 
-// refusal is why answer, whose projects are projects, is no person's agent token that sees a
-// project now, and empty when it is one.
 func refusal(answer whoamiAnswer, projects []string) string {
 	switch {
 	case answer.Kind != "agent":
@@ -317,7 +268,6 @@ func refusal(answer whoamiAnswer, projects []string) string {
 	return ""
 }
 
-// agentTokenShape reports whether raw is `dsp_` and 43 base64url characters.
 func agentTokenShape(raw string) bool {
 	secret, found := strings.CutPrefix(raw, agentTokenPrefix)
 	if !found || len(secret) != agentTokenSecretLength {
@@ -333,11 +283,6 @@ func agentTokenShape(raw string) bool {
 	return true
 }
 
-// refusalCode is the code a refusal's body names, as ` <CODE>` for the error to add after the
-// status, and empty for a body that names none or names something that is not a code's shape:
-// capital letters, digits and underscores, at most 64 of them. Anything else of the body is never
-// quoted, since a proxy in front of Dispatch could write anything there, the request's own
-// Authorization header among it.
 func refusalCode(body []byte) string {
 	var refusal struct {
 		Code string `json:"code"`

@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// switchableSpentProofs is a spent-proof store that answers nothing and records nothing while it
-// is down, as one that did not reach the bus leaves it, and the in-memory store otherwise.
 type switchableSpentProofs struct {
 	down atomic.Bool
 	spentProofsInMemory
@@ -114,7 +112,6 @@ type brokerRetryRig struct {
 	caller  *ciphertokentest.Caller
 }
 
-// faultOnce is a route that answers its first request with fault and every later one 204.
 func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 	var once sync.Once
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -224,14 +221,6 @@ func TestOnlyATrustedProxyGivesAProofBackOnA503(t *testing.T) {
 	}
 }
 
-// The hub runs its spent-proof bucket with several copies (ENVOY_NATS_REPLICAS), and a copy that
-// has not applied a release yet still holds the record the release deleted. Here the bucket's
-// ordinary reads, the direct gets any copy answers, are held to the record from before the release
-// (staleCopyLegacy, staleCopyJS), while the stream's leader holds the release's marker. A listener
-// that gives proofs back reads its spent-proof bucket from the leader (spentProofHandle), so the
-// balancer's retry of the released proof is admitted, and the proof presented once more after it
-// is still refused, by the leader's answer of the record the retry wrote. Control: the handle of a
-// listener that gives no proof back reads the stale copy and refuses the retry as a replay.
 func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -283,9 +272,6 @@ func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	}
 }
 
-// staleCopyLegacy is a spent-proof bucket's legacy handle whose reads answer record, the key's value
-// before a release, as a copy of a replicated bucket that has not applied the release answers a
-// direct get. Its writes go to the bucket.
 type staleCopyLegacy struct {
 	nats.KeyValue
 	record nats.KeyValueEntry
@@ -293,7 +279,6 @@ type staleCopyLegacy struct {
 
 func (k staleCopyLegacy) Get(string) (nats.KeyValueEntry, error) { return k.record, nil }
 
-// staleCopyJS is staleCopyLegacy's jetstream twin, whose writes go to the bucket too.
 type staleCopyJS struct {
 	jetstream.KeyValue
 	record jetstream.KeyValueEntry
@@ -303,9 +288,6 @@ func (k staleCopyJS) Get(context.Context, string) (jetstream.KeyValueEntry, erro
 	return k.record, nil
 }
 
-// Create is nats.go's Create (kvs.Create, jetstream/kv.go at v1.55.0) over this copy: a write at
-// revision 0, and when the stream refuses it, a read of the key, which this copy answers with the
-// live record, so the refusal stands as a write over a live key.
 func (k staleCopyJS) Create(ctx context.Context, key string, value []byte, _ ...jetstream.KVCreateOpt) (uint64, error) {
 	revision, err := k.Update(ctx, key, value, 0)
 	if err == nil {
@@ -340,8 +322,6 @@ func TestSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 	}
 }
 
-// lostCreate is a spent-proof bucket whose every create is refused with code, as the second write
-// of the edge's create is when another presentation wrote over the same delete marker first.
 type lostCreate struct {
 	nats.KeyValue
 	code nats.ErrorCode
@@ -353,8 +333,6 @@ func (k lostCreate) Create(string, []byte) (uint64, error) {
 	return 0, &nats.APIError{Code: http.StatusBadRequest, ErrorCode: k.code, Description: "wrong last sequence"}
 }
 
-// lostCreateJS is lostCreate's jetstream twin: every create is refused with code, as the jetstream
-// handle reports the second write's refusal.
 type lostCreateJS struct {
 	jetstream.KeyValue
 	code nats.ErrorCode
@@ -400,8 +378,6 @@ func TestBrokerProofReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	if present(t.Context()) {
 		t.Fatal("the presentation after the first record left read as a replay")
 	}
-	// The first request's route answers 503 now. Its release is made against its own record's
-	// revision, which the key is no longer at, so the bucket refuses it.
 	_ = spend.release(t.Context())
 	if !present(t.Context()) {
 		t.Fatal("the proof reads unspent after the first request's release: the release deleted a record its request did not write")

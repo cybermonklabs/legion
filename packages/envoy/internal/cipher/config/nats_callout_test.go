@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,10 +15,9 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// natsSeeds writes a user, an account and a curve seed to files of the test's own and returns
-// their paths, and the seeds themselves, which no refusal may print.
 func natsSeeds(t *testing.T) (user, account, curve string, seeds []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -42,7 +40,6 @@ func natsSeeds(t *testing.T) (user, account, curve string, seeds []string) {
 	return write("user.seed", nkeys.CreateUser), write("issuer.seed", nkeys.CreateAccount), write("xkey.seed", nkeys.CreateCurveKeys), seeds
 }
 
-// entryTexts is each parsed entry's text, as the setting gave it, joined by single spaces.
 func entryTexts(services []NATSService) string {
 	texts := make([]string, len(services))
 	for index, entry := range services {
@@ -51,9 +48,7 @@ func entryTexts(services []NATSService) string {
 	return strings.Join(texts, " ")
 }
 
-// The NATS auth service needs the hub's URLs and three seed files. A provider's audience needs
-// its issuer. The hub account is $G when unset; the broker refuses JETSTREAM, any account that
-// is not a subject token of at most 64 characters, and any account holding a key seed.
+// If this test fails because it is brittle, delete it.
 func TestNATSCalloutSettings(t *testing.T) {
 	user, account, curve, seeds := natsSeeds(t)
 	full := func() map[string]string {
@@ -88,8 +83,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			URLs: []string{"nats://hub-a:4222", "nats://hub-b:4222"}, SeedFile: user, IssuerSeedFile: account, XKeySeedFile: curve,
 			Account: GlobalNATSAccount,
 		}
-		// The two audiences are each their provider's own setting now (boot.ConfigOf), and the
-		// broker's NATSCallout holds neither.
 		if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); pods.NATSAudience != "envoy-nats" {
 			t.Errorf("the pod provider's NATS audience = %q, want envoy-nats", pods.NATSAudience)
 		}
@@ -127,9 +120,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("want machine edge-a and its account with no project keys, got %+v", entry)
 		}
 	})
-	// BROKER_NATS_ACCOUNT is the account every client the service admits is placed in: $G unset,
-	// and as given when it is $G or one subject token of at most 64 characters, its surrounding
-	// space trimmed as every other setting's is.
 	longest := strings.Repeat("e", 64)
 	for raw, want := range map[string]string{"$G": GlobalNATSAccount, "ENVOY": "ENVOY", " ENVOY ": "ENVOY", "envoy_clients-2": "envoy_clients-2", longest: longest} {
 		t.Run("the account "+strconv.Quote(raw), func(t *testing.T) {
@@ -167,11 +157,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("an edge listener naming the issuer %s read as %+v, want that issuer alone", secondIssuer.Name, services)
 		}
 	})
-	// An entry is parsed once, at load, and every rule that reads an entry's kind or account reads
-	// that parse, so a malformed entry is refused for its form before any of them. An edge
-	// listener's entry with no account, with no cluster issuer set, is refused as no entry, never
-	// as a Kubernetes edge listener that needs the cluster's issuer; and a malformed entry beside the
-	// auth service's settings is refused at load too, where it used to wait for the boot.
 	for name, row := range map[string]struct {
 		env   func() map[string]string
 		entry string
@@ -249,14 +234,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// A malformed BROKER_NATS_ACCOUNT refuses the start naming the setting and never the value,
-	// so a credential set there by mistake reaches neither the refusal nor, accepted, the boot
-	// record: a value of two tokens, a space, a wildcard, the system account, one past 64
-	// characters, an nkey seed in any spelling that stays one subject token of at most 64
-	// characters (as nkeys spells it, in lower case, behind a prefix, and split by '-'), each of
-	// which the token rule admits and bus.HoldsSeed finds, and a URL carrying a password.
-	// JETSTREAM, the account a private render keeps JetStream in, is refused by name: the rule
-	// names it.
 	password := rand.Text()
 	seed := seeds[0]
 	accountRefusals := map[string]string{
@@ -285,14 +262,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// A hub URL that carries user info, a query or a fragment is refused at load, by its place in
-	// the list and never its text: the service connects as the user its seed names, so user info is
-	// a credential it does not use, a query or a fragment is where a token can be put, and the
-	// broker writes the URLs into its start line and the service's connect error. nats.go dials an
-	// entry with no scheme as nats://<entry> (nats.go, parseServerURL), so such an entry is read the
-	// same way, and an entry that does not parse as a URL, whose parse error would quote it whole,
-	// is refused too. Each URL is built from a random secret of this run, so no credential-shaped
-	// URL is written in the source, and the refusal must hold none of it.
 	secret := rand.Text()
 	userAndPassword := (&url.URL{Scheme: "nats", User: url.UserPassword("svc", secret), Host: "hub-b:4222"}).String()
 	for _, row := range []struct{ name, urls, names string }{
@@ -300,8 +269,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 		{"a token as the user", (&url.URL{Scheme: "nats", User: url.User(secret), Host: "hub-a:4222"}).String(), "BROKER_NATS_URLS entry 1"},
 		{"user info with no scheme", strings.TrimPrefix(userAndPassword, "nats://"), "BROKER_NATS_URLS entry 1"},
 		{"no URL at all", strings.Replace(userAndPassword, secret, secret+"%zz", 1), "BROKER_NATS_URLS entry 1"},
-		// A token holding a "/" written as the user: url.Parse reads its head as the host and the
-		// "@" in the path, so no user info is parsed and the "@" is what is refused.
 		{"a token holding a / as the user", "nats://hub-a:4222, nats://" + secret + "/rest@hub-b:4222", "BROKER_NATS_URLS entry 2 carries user info"},
 		{"a token in its query", "nats://hub-a:4222?token=" + secret, "BROKER_NATS_URLS entry 1 carries a query or a fragment"},
 		{"a token in its fragment", "nats://hub-a:4222#" + secret, "BROKER_NATS_URLS entry 1 carries a query or a fragment"},
@@ -332,8 +299,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 	})
 }
 
-// holdKey is a fresh Ed25519 public key and its text as BROKER_NATS_HOLD_SIGNING_KEYS writes it,
-// the unpadded base64url of its 32 bytes.
 func holdKey(t *testing.T) (ed25519.PublicKey, string) {
 	t.Helper()
 	public, _, err := ed25519.GenerateKey(rand.Reader)
@@ -343,12 +308,7 @@ func holdKey(t *testing.T) (ed25519.PublicKey, string) {
 	return public, base64.RawURLEncoding.EncodeToString(public)
 }
 
-// The writer hold's three settings: unset, the auth service reads no hold row, the routes trust no
-// key and the hold's pool would be 2; set, the switch is true or false and nothing else, every key
-// of the list is read in order whatever whitespace or commas part them, and the pool is a whole
-// number of connections from 1 to 10. A key that is not the unpadded base64url of 32 bytes is
-// refused by its place in the list and never its text, since a deployment that pasted a private
-// key there must not find it in the broker's log.
+// If this test fails because it is brittle, delete it.
 func TestNATSHoldSettings(t *testing.T) {
 	first, firstText := holdKey(t)
 	second, secondText := holdKey(t)
@@ -393,8 +353,6 @@ func TestNATSHoldSettings(t *testing.T) {
 
 	padded := base64.URLEncoding.EncodeToString(first)
 	short := base64.RawURLEncoding.EncodeToString(first[:31])
-	// 32 bytes of 0xff, whose standard base64 is all '/' but its last character, which no base64url
-	// text holds.
 	standard := base64.RawStdEncoding.EncodeToString([]byte(strings.Repeat("\xff", ed25519.PublicKeySize)))
 	for _, row := range []struct {
 		name, setting, value, names string

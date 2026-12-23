@@ -1,96 +1,21 @@
-/** `bun outside-agent-probe.ts <command> [arguments]`: the outside agent's acceptance calls.
- *  Listener calls use the personal Dispatch agent token in OUTSIDE_AGENT_TOKEN_FILE.
- *  Dispatch, the private listener, and the relay's wrong-credential control use a broker
- *  token and its proof. The public and Codex drivers use this probe for HTTP and relay checks.
- *
- *  It trades the machine's identity for a broker token as every session of the machine does
- *  (`brokerTokenFor`, `@legion/envoy-client/broker-credential`), from the broker settings of its
- *  environment as they stand: `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY`,
- *  `AGENT_SECRETS_PROJECTS` and the rest. It acts as the session `OUTSIDE_PROBE_SESSION` names, at
- *  the listener `OUTSIDE_LISTENER_URL` and the Dispatch `OUTSIDE_DISPATCH_URL` names.
- *
- *  Each command but `peer` prints one line of JSON on stdout and exits 0 when it read an answer,
- *  whatever the answer says, so the leg that runs it judges it. An HTTP answer is printed as
- *  `{status, code, detail}`: its status, the refusal's code where the body names one, and the
- *  body's words, cut to 300 characters. It prints `{"unknown": "<what it could not read>"}` and
- *  exits 2 when it read none: no token, a listener or Dispatch that did not answer, a socket that
- *  never opened. It prints no token, no proof and no secret value.
- *
- *  Commands:
- *    whoami                  GET /api/v1/whoami at Dispatch, with its kind, owner, project and
- *                            scopes.
- *    interest <topic>        POST /v1/interests/subscribe for the session's own agent subject and
- *                            <topic>; an admitted topic is unsubscribed again.
- *    publish <topic>         POST /v1/messages/publish of <topic>.
- *    sessions [<dir>]        GET /v1/sessions, with `sessions`, the session ids it lists, and
- *                            `at_dir`, the one registered in <dir>, or null.
- *    relay-sub <subject>     opens the session's relay socket and asks it for <subject>:
- *                            {granted: true} or {granted: false, code}; {status} when the
- *                            listener serves no socket there.
- *    relay-broker-control    GET the same relay route with a valid broker credential. The public
- *                            driver expects 401 agent_token_required.
- *    send <session> <text>   POST /v1/messages/send to <session>.
- *    agent-token             POST /api/v1/me/agent-tokens; a token it was given is revoked again
- *                            at once, and its plaintext is never printed.
- *    approve                 POST /api/v1/credential-requests/<a fresh id>/approve.
- *    trade                   one fresh trade: {traded: true, expires_at}, or {traded: false,
- *                            status, detail} when the broker refused it (row T5).
- *    hold <seconds>          opens the session's relay socket and prints {opened_at}, then
- *                            {opened_at, closed_at, code} when it closes or as the wait ends.
- *    peer                    a scripted peer of row P4, for a local stack with no model: registers
- *                            the session, opens its relay socket and answers each message from
- *                            then on, until it is stopped. To `outside-e2e ping <nonce> at <ms>`
- *                            it answers the sender `outside-e2e pong <nonce> at <Unix ms>` and then
- *                            `outside-e2e hello <nonce> at <Unix ms>`; to
- *                            `outside-e2e reply <nonce> at <ms>`, `outside-e2e done <nonce> at
- *                            <Unix ms>`. It prints one line of JSON per message it reads, with the
- *                            time it read it, and per answer it sends. With
- *                            OUTSIDE_FOREIGN_LISTENER_URL set it first does what `foreign` does.
- *    foreign                 registers `<session>-foreign` at OUTSIDE_FOREIGN_LISTENER_URL, under
- *                            a token that names OUTSIDE_FOREIGN_PROJECT alone, prints whether
- *                            that listener lists it, and keeps it registered until it is stopped:
- *                            the session outside the project that row P6 must not find.
- *    issue <project> <title> GET /api/v1/issues of <project>: `key`, the key of its issue titled
- *                            <title>, or null (the Codex leg's scratch issue, row C3).
- *    comment-find <issue> <text>
- *                            GET /api/v1/issues/<issue>/comments: `found`, whether a comment
- *                            holds <text>, its `id`, and its author as Dispatch records it:
- *                            `author_kind`, `author_id` (the session, for a broker token's
- *                            write), `proven`, `owner` and `project`, each null where absent
- *                            (commentAuthor; row C3).
- *    receive <seconds> <text>
- *                            registers the session, opens its relay socket, prints {ready: true}
- *                            once the socket holds its own subject, and waits up to <seconds> for
- *                            a message holding <text>: {read, from, at}, the sender's session and
- *                            the time it read it in Unix ms, or {read: null} (row C5).
- */
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
-// Bun's WebSocket client accepts request headers and a subprotocol; the repository's DOM
-// WebSocket type does not.
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
   options: { readonly headers: Record<string, string>; readonly protocols: string }
 ) => WebSocket;
 
-/** K-E2's subprotocol, and the prefix of a session's relay subject (`bus.DeliverSubject`). */
 const relaySubprotocol = "envoy-relay.v1";
 const deliverPrefix = "notifications.envoy.deliver.";
-/** A subject the relay socket carries for no session (the agent stream is never carried): the
- *  socket answers it `subject_not_granted`, and since the socket handles its frames in order, that
- *  answer comes only after every frame sent before it is handled. */
 const neverCarried = "agentstream.outside-e2e.frames";
-/** How long one HTTP call or one socket's open may take before it reads as no answer. */
 const callMs = 15_000;
-/** The largest request body the scripted model reads; a larger one is answered 413 unread. */
 const modelBodyLimit = 4 * 2 ** 20;
 
 class Unreadable extends Error {}
 
-/** The broker settings the trade reads, and this probe's own `OUTSIDE_*` inputs. */
 const env: Parameters<typeof brokerTokenFor>[0] & Record<string, string | undefined> = process.env;
 
 function required(name: string): string {
@@ -103,7 +28,6 @@ const session = (): string => required("OUTSIDE_PROBE_SESSION");
 
 let held: TradedToken | undefined;
 
-/** Reuses the broker token until it is too close to expiry for the next call. */
 async function token(): Promise<TradedToken> {
   if (held !== undefined && held.token.expiresAt.getTime() - Date.now() > 10_000) {
     return held;
@@ -145,7 +69,6 @@ interface Answer {
   readonly body: unknown;
 }
 
-/** Calls the edge with its bearer, or a non-edge endpoint with explicitly supplied headers. */
 async function call(
   method: string,
   url: string,
@@ -171,9 +94,7 @@ async function call(
   let parsed: unknown = text;
   try {
     parsed = JSON.parse(text);
-  } catch {
-    // A body that is not JSON is reported as its text.
-  }
+  } catch {}
   return { status: response.status, body: parsed };
 }
 
@@ -185,11 +106,6 @@ async function brokerCall(
 ): Promise<Answer> {
   return call(method, url, body, await headersFor(method, url, traded));
 }
-
-/** An answer as the leg reads it: its status, the refusal's code where the body names one, and
- *  the body's words, cut short. Dispatch and the listener spell a refusal differently: a `code`
- *  beside an `error` text, an `error` object holding both, an `error` text alone, or, for an
- *  edge listener's refusal (listenerwire.EdgeRefusal), a `reason` beside the `error` text. */
 function flat(answer: Answer): { status: number; code: string | null; detail: string | null } {
   const at = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
@@ -208,11 +124,8 @@ const listener = (path: string): string =>
 const dispatch = (path: string): string =>
   `${required("OUTSIDE_DISPATCH_URL").replace(/\/+$/, "")}${path}`;
 
-/** The registration's request for the session's own consumer, which a listener requires of every
- *  registration (`409 not_requested` otherwise): one epoch per process, as one plugin connection. */
 const delivery = { consumer: true, epoch: randomUUID() } as const;
 
-/** Registers the session with its own agent subject and `extra`, as a session's subscribe does. */
 function subscribe(extra: readonly string[]): Promise<Answer> {
   return call("POST", listener("/v1/interests/subscribe"), {
     session_id: session(),
@@ -232,8 +145,6 @@ interface RelayFrame {
   readonly code?: string;
 }
 
-/** One frame the socket sent, read field by field; a frame that is no JSON object with an `op` is
- *  `unreadable`. */
 function frameOf(text: string): RelayFrame {
   let value: unknown;
   try {
@@ -257,15 +168,12 @@ function frameOf(text: string): RelayFrame {
   };
 }
 
-/** An open relay socket of the session, and the frames it has read. */
 interface Relay {
   readonly socket: WebSocket;
   readonly frames: AsyncGenerator<RelayFrame>;
   readonly closed: Promise<{ readonly code: number; readonly at: number }>;
 }
 
-/** Opens the session's relay socket, after a plain GET that reads the status a listener with no
- *  socket answers (404) where an upgrade would say nothing. */
 async function openRelay(): Promise<Relay | { readonly status: number }> {
   const url = listener(`/v1/sessions/${encodeURIComponent(session())}/relay`);
   const headers = await edgeHeaders();
@@ -278,8 +186,6 @@ async function openRelay(): Promise<Relay | { readonly status: number }> {
       `GET ${url} got no answer: ${error instanceof Error ? error.message : String(error)}`
     );
   });
-  // A socket route answers a GET with no upgrade 400 or 426; any other status but those says the
-  // listener serves no socket to this caller, which the row reads.
   if (plain.status !== 400 && plain.status !== 426) return { status: plain.status };
   const socket = new BunWebSocket(url.replace(/^http/, "ws"), {
     headers,
@@ -332,14 +238,12 @@ function send(relay: Relay, frame: RelayFrame): void {
   relay.socket.send(JSON.stringify(frame));
 }
 
-/** Acknowledges a relay frame as handled, so the session consumer does not deliver it again. */
 function receipt(relay: Relay, frame: RelayFrame): void {
   if (frame.reply !== undefined && frame.reply !== "") {
     send(relay, { op: "pub", subject: frame.reply, data: Buffer.from("done").toString("base64") });
   }
 }
 
-/** The next frame within `ms`, or undefined when none came or the socket closed. */
 async function nextFrame(relay: Relay, ms: number): Promise<RelayFrame | undefined> {
   const timer = Promise.withResolvers<undefined>();
   const handle = setTimeout(() => timer.resolve(undefined), ms);
@@ -348,9 +252,6 @@ async function nextFrame(relay: Relay, ms: number): Promise<RelayFrame | undefin
   return frame ?? undefined;
 }
 
-/** Asks the socket for `subject`, then for a subject it never carries, and reads the answers: the
- *  second refusal, which comes only once the first frame was handled, says whether the first
- *  was refused too. */
 async function ask(relay: Relay, subject: string): Promise<{ granted: boolean; code?: string }> {
   send(relay, { op: "sub", sid: 1, subject });
   send(relay, { op: "sub", sid: 2, subject: neverCarried });
@@ -367,7 +268,6 @@ async function ask(relay: Relay, subject: string): Promise<{ granted: boolean; c
   }
 }
 
-/** The envelope a relay frame carries, or undefined when its data is no envelope. */
 function envelopeOf(frame: RelayFrame): Envelope | undefined {
   let value: unknown;
   try {
@@ -393,16 +293,6 @@ function print(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-/** Keeps `<session>-foreign` registered at OUTSIDE_FOREIGN_LISTENER_URL with this machine's
- *  identity, every 30 s: the session outside the project that row P6 must not find on the edge's
- *  list. Its token names OUTSIDE_FOREIGN_PROJECT alone, a project of this machine's person other
- *  than the edge's. A token naming none would carry every project of the person (the broker fills
- *  a person's token with them), the edge's among them, and the edge would rightly list it; and a
- *  machine trading for itself names the projects its entry decides, whatever it asks. It prints,
- *  once, whether that listener took the registration and lists the session, which is what makes
- *  P6's absence mean something. With OUTSIDE_FOREIGN_EDGE_URL set, the probe sends that same
- *  broker credential to the edge as a wrong-credential control. It expects 401 agent_token_required.
- */
 async function foreignSession(): Promise<void> {
   const listenerUrl = (env.OUTSIDE_FOREIGN_LISTENER_URL ?? "").trim().replace(/\/+$/, "");
   if (listenerUrl === "") return;
@@ -486,7 +376,6 @@ async function peer(): Promise<void> {
     throw new Unreadable(`the peer's registration answered ${registered.status}`);
   }
   print({ peer: session(), ready: true });
-  // The registration is kept fresh as a session's heartbeat keeps it.
   const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
   const answered = new Set<string>();
   for await (const frame of relay.frames) {
@@ -499,10 +388,8 @@ async function peer(): Promise<void> {
     const asked = /^outside-e2e (ping|reply) ([A-Za-z0-9-]{1,64}) at [0-9]+$/.exec(text);
     if (asked === null || from === "") continue;
     const [, kind, nonce] = asked;
-    // A frame delivered twice is answered once.
     if (answered.has(`${kind} ${nonce}`)) continue;
     answered.add(`${kind} ${nonce}`);
-    // A ping gets a pong and then a hello, which the other side replies to; a reply gets a done.
     for (const word of kind === "ping" ? ["pong", "hello"] : ["done"]) {
       const answer = `outside-e2e ${word} ${nonce} at ${Date.now()}`;
       const sent = await sendMessage(from, answer).catch((error: unknown) => ({
@@ -516,13 +403,6 @@ async function peer(): Promise<void> {
   throw new Unreadable("the peer's relay socket closed");
 }
 
-/** A keyless stand-in for the outside person's own model on the public leg's runner: an
- *  OpenAI-compatible chat-completions endpoint on 127.0.0.1 that answers every turn with one fixed
- *  line and no tool call. An Envoy card is handed to the Oh My Pi session as a turn, which a session
- *  with no model refuses and so never shows, and no model key goes on the runner. It prints {port}
- *  once it listens and serves until it is stopped. */
-/** The JSON of `request`'s body, read up to `modelBodyLimit` bytes; undefined for a body past it.
- *  A body that is no JSON reads as an empty object. */
 async function boundedJson(request: Request): Promise<unknown> {
   if (Number(request.headers.get("content-length") ?? "0") > modelBodyLimit) return undefined;
   const reader = request.body?.getReader();
@@ -596,11 +476,6 @@ async function scriptedModel(): Promise<never> {
   return Promise.withResolvers<never>().promise;
 }
 
-/** What `comment-find` reads of the first comment of `comments` (an issue's comments as Dispatch
- *  answers them) whose body holds `wanted`: its id, and its author as Dispatch records a write
- *  made with a broker-issued token (api/broker_token.go): kind `session`, the session as `id`,
- *  `proven` true, the person as `owner`, and `project` only for a token mapped to one project.
- *  Each field absent reads null. */
 function commentAuthor(comments: unknown, wanted: string): Record<string, string | boolean | null> {
   const read = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
@@ -667,8 +542,6 @@ async function main(): Promise<void> {
       return;
     }
     case "sessions": {
-      // The session whose directory is args[0], where one is named: how the leg finds the id of
-      // the Oh My Pi session it started.
       const dir = args[0];
       const answer = await call("GET", listener("/v1/sessions"));
       const entries = Array.isArray(answer.body) ? answer.body : [];
@@ -726,7 +599,6 @@ async function main(): Promise<void> {
       const id: unknown =
         typeof made === "object" && made !== null ? Reflect.get(made, "id") : undefined;
       if (answer.status < 300) {
-        // A token the agent should never have been given is ended at once, and never printed.
         if (typeof id === "string") {
           await brokerCall(
             "DELETE",
@@ -740,8 +612,6 @@ async function main(): Promise<void> {
       return;
     }
     case "trade": {
-      // A fresh trade, told apart from no answer: a refusal carries the broker's numeric
-      // status somewhere on the error or its causes; a failure with none never reached it.
       try {
         const traded = await brokerTokenFor(env, session())(AbortSignal.timeout(callMs));
         print({ traded: true, expires_at: traded.token.expiresAt.getTime() });
@@ -759,8 +629,6 @@ async function main(): Promise<void> {
       return;
     }
     case "hold": {
-      // Opens a relay socket and holds it: one line once it is open, one when it closes or
-      // when <seconds> have passed with it open (code null).
       const holdMs = Number(args[0] ?? "") * 1000;
       if (!(holdMs > 0)) throw new Unreadable("hold needs the seconds to hold the socket");
       const relay = await openRelay();
@@ -791,14 +659,9 @@ async function main(): Promise<void> {
     case "approve":
       print(
         flat(
-          // A record id is a lowercase hex sha256; this one names no record.
-          await brokerCall(
-            "POST",
-            dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`),
-            {
-              code: "ABCD-EFGH",
-            }
-          )
+          await brokerCall("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
+            code: "ABCD-EFGH",
+          })
         )
       );
       return;
@@ -814,8 +677,6 @@ async function main(): Promise<void> {
         await peer();
       } catch (error) {
         if ((env.OUTSIDE_FOREIGN_LISTENER_URL ?? "").trim() === "") throw error;
-        // The peer could not start, and the foreign session stays registered for row P6 until
-        // the leg stops this process.
         print({ unknown: error instanceof Error ? error.message : String(error) });
         await Promise.withResolvers<never>().promise;
       }
@@ -867,7 +728,6 @@ async function main(): Promise<void> {
         throw new Unreadable(`the receiver's registration answered ${registered.status}`);
       }
       print({ ready: true });
-      // The registration is kept fresh as a session's heartbeat keeps it.
       const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
       const until = Date.now() + waitMs;
       for (;;) {

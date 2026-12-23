@@ -1,10 +1,3 @@
-// packages/envoy/internal/agenttoken/agenttoken_test.go
-//
-// The admission against a stand-in for Dispatch's GET /api/v1/whoami that answers the bodies
-// Dispatch's own handler wrote (testdata/whoami-<row>.json, which
-// internal/dispatch/api's TestWhoamiAnswersTheTokenAndTheProjectsItSees writes with -update), or one
-// of those bodies with one field changed. Every token here is made up at random.
-
 package agenttoken_test
 
 import (
@@ -33,23 +26,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// start is the moment every fake clock here stands at until its test moves it.
 var start = time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 
-// reply is one answer of the stand-in: a status, its headers and its body.
 type reply struct {
 	status int
 	header map[string]string
 	body   []byte
 }
 
-// asked is one request the stand-in took.
 type asked struct{ method, path, authorization string }
 
-// standIn is a stand-in for Dispatch: it records each request it takes, runs its gate, when it has
-// one, and then answers the reply the test set last. A gate holds a request until the test lets it
-// go, and ends at the request's own end, so Close, which waits for every handler, never waits on a
-// gate the test left closed.
 type standIn struct {
 	server *httptest.Server
 	gate   func(r *http.Request)
@@ -59,10 +45,6 @@ type standIn struct {
 	asked []asked
 }
 
-// newStandIn starts a stand-in answering first, on a loopback address of its own
-// (testport.ListenLoopback), until the test ends. Close alone stops it
-// (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md): its handler reads no body
-// and fails the test on nothing.
 func newStandIn(t *testing.T, first reply, gate func(r *http.Request)) *standIn {
 	t.Helper()
 	s := &standIn{gate: gate, reply: first}
@@ -98,28 +80,22 @@ func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.body)
 }
 
-// answer sets the reply to every later request.
 func (s *standIn) answer(r reply) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reply = r
 }
 
-// requests is every request the stand-in has taken, in order.
 func (s *standIn) requests() []asked {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.asked)
 }
 
-// admission is an Admission of the stand-in, sending on the server's own client, whose transport
-// is the server's alone (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 func (s *standIn) admission(c clock.Clock) *agenttoken.Admission {
 	return agenttoken.New(agenttoken.Options{DispatchURL: s.server.URL, HTTPClient: s.server.Client(), Clock: c})
 }
 
-// requireAskedOnce fails t unless the stand-in took exactly one request, the GET of whoami with
-// token as its bearer.
 func (s *standIn) requireAskedOnce(t *testing.T, token string) {
 	t.Helper()
 	want := asked{http.MethodGet, "/api/v1/whoami", "Bearer " + token}
@@ -128,15 +104,12 @@ func (s *standIn) requireAskedOnce(t *testing.T, token string) {
 	}
 }
 
-// newToken is a token of a Dispatch agent token's shape, `dsp_` and the 43 base64url characters of
-// 32 random bytes, as Dispatch mints one.
 func newToken() string {
 	var secret [32]byte
 	_, _ = rand.Read(secret[:])
 	return "dsp_" + base64.RawURLEncoding.EncodeToString(secret[:])
 }
 
-// fixture is the body Dispatch's handler answered the row's token (testdata/whoami-<name>.json).
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "whoami-"+name+".json"))
@@ -146,7 +119,6 @@ func fixture(t *testing.T, name string) []byte {
 	return body
 }
 
-// edited is the fixture name with edit applied to its fields.
 func edited(t *testing.T, name string, edit func(fields map[string]any)) []byte {
 	t.Helper()
 	var fields map[string]any
@@ -161,11 +133,8 @@ func edited(t *testing.T, name string, edit func(fields map[string]any)) []byte 
 	return body
 }
 
-// ok is a 200 answering body.
 func ok(body []byte) reply { return reply{status: http.StatusOK, body: body} }
 
-// requireNoToken fails t when err's text, printed any way, holds raw or the secret after its
-// prefix.
 func requireNoToken(t *testing.T, err error, raw string) {
 	t.Helper()
 	secret := strings.TrimPrefix(raw, "dsp_")
@@ -176,7 +145,6 @@ func requireNoToken(t *testing.T, err error, raw string) {
 	}
 }
 
-// requireNoCaller fails t unless got is the zero Caller.
 func requireNoCaller(t *testing.T, got agenttoken.Caller) {
 	t.Helper()
 	if got.TokenID != "" || got.Owner != "" || got.Projects != nil || !got.AskedAt.IsZero() {
@@ -290,7 +258,6 @@ func TestAdmitRefusesEveryAnswerThatIsNoPersonsAgentToken(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		reply func(t *testing.T) reply
-		// names is a word the error's text holds, or empty.
 		names string
 	}{
 		{"revoked", func(t *testing.T) reply {
