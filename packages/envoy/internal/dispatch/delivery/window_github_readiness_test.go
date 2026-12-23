@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,10 @@ func TestGitHubReadinessSweepsDoNotChangeTheCompletedWindowInput(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	fake.app.permissions["checks"] = "write"
+	fake.app.scopedRepositoryID = 7
+	fake.app.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": fake.app.scopedRepositoryID, "full_name": repo})
+	})
 	p := readinessTestPull("MERGEABLE", "base")
 	p["isDraft"] = true
 	fake.pulls = []map[string]any{p}
