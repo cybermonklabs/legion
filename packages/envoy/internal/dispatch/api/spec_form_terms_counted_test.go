@@ -55,7 +55,7 @@ func countedWalkLine(walk string, n int, walking, answer string) string {
 }
 
 // Count the API, the text package it reads documents through, and the standard-library helpers
-// that can do a scan, a sort or a match on their behalf: slices, sort, maps, strings and regexp.
+// that can do a scan, a sort or a match on their behalf.
 // Counting only the API would treat slices.Contains or strings.Index as one step, regardless of
 // how much it examines. An assembly routine under strings (IndexByte, the byte compares) holds no
 // statement and counts as the one statement that calls it, so a scan repeated per text still
@@ -65,8 +65,8 @@ func countedWalkLine(walk string, n int, walking, answer string) string {
 // so a run's statements of bytes grow with its wall time and not with its walk. A call from a
 // counted package into bytes counts as the one statement that makes it. The specform tests
 // separately count document parsing so that its cost does not hide a repeated list walk.
-// Under Bazel the coverpkg of api_counted_walk_binary (BUILD.bazel) names these packages, and
-// countedWalkRun refuses a profile of any other set, so the two lists cannot drift apart.
+// Under Bazel the coverpkg of api_counted_walk_binary (BUILD.bazel's COUNTED_WALK_PACKAGES) names
+// these packages, and countedWalkRun fails a run whose profile counts another set.
 var countedWalkPackages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/api",
 	"github.com/sjawhar/envoy/internal/dispatch/text",
@@ -215,15 +215,24 @@ func countedWalkCommand(t *testing.T, what string, env []string, binary string, 
 	return string(out)
 }
 
-// countedWork is the statements a counted run executed, by the package of countedWalkPackages that
-// holds them (the directory of the block's file in the coverage profile: an import path for this
-// module, the package's own path for the standard library).
-type countedWork map[string]uint64
+// countedWork is what a counted run executed: the statements of each package of
+// countedWalkPackages (the directory of the block's file in the coverage profile: an import path
+// for this module, the package's own path for the standard library), and the block that ran most
+// often, with its count.
+type countedWork struct {
+	packages     map[string]uint64
+	busiest      uint64
+	busiestBlock string
+}
+
+// countedWrap is where a block's coverage counter wraps: cmd/cover keeps each count in 32 bits,
+// so a block that runs countedWrap times or more reads as the remainder.
+const countedWrap = 1 << 32
 
 // total is the statements of every package of work.
 func (work countedWork) total() uint64 {
 	var total uint64
-	for _, statements := range work {
+	for _, statements := range work.packages {
 		total += statements
 	}
 	return total
@@ -231,12 +240,14 @@ func (work countedWork) total() uint64 {
 
 // less is the work of the run that walked, work, less that of the run that only built its input,
 // built, package by package. A package the walking run executed less of than the building one did
-// is one the walk added nothing to, and counts none.
+// is one the walk added nothing to, and counts none. The busiest block stays the walking run's:
+// its counter also holds the runs of the block while the input was built, so that count is the
+// one that can wrap.
 func (work countedWork) less(built countedWork) countedWork {
-	walked := countedWork{}
-	for pkg, statements := range work {
-		if before := built[pkg]; statements > before {
-			walked[pkg] = statements - before
+	walked := countedWork{packages: map[string]uint64{}, busiest: work.busiest, busiestBlock: work.busiestBlock}
+	for pkg, statements := range work.packages {
+		if before := built.packages[pkg]; statements > before {
+			walked.packages[pkg] = statements - before
 		}
 	}
 	return walked
@@ -283,7 +294,11 @@ const minCountedWork = 5 * packageNoise
 // grows the total by less than the bound. A package below packageNoise at the smaller size is
 // judged in the total alone. A total under minCountedWork at the smaller size fails, since its
 // growth could be the process's noise and a counter that sees nothing of the work passes any
-// growth, and so does a larger total below the smaller, which is a counter that wrapped.
+// growth. So does a run whose busiest block at the smaller size, times the square of the ratio of
+// the sizes, reaches countedWrap: if that block runs once for each pair of units, its counter wraps
+// at the larger size, and the remainder can read as any growth, also one above the smaller count
+// and under the bound. And so does a larger total below the smaller, which is a counter that
+// wrapped.
 func requireLinearCount(t *testing.T, what string, sizes []int, counts []countedWork) {
 	t.Helper()
 	small, large := counts[0].total(), counts[1].total()
@@ -291,14 +306,20 @@ func requireLinearCount(t *testing.T, what string, sizes []int, counts []counted
 		t.Fatalf("%s of %d units counted %d statements, under minCountedWork (%d, five times packageNoise): too little to tell the walk's growth from the process's noise; give the row a larger n",
 			what, sizes[0], small, minCountedWork)
 	}
+	if scale := float64(sizes[1]) / float64(sizes[0]); float64(counts[0].busiest)*scale*scale >= countedWrap {
+		t.Fatalf("%s of %d units ran the block %s %d times, and %.0f times that, the growth of a walk for each pair at %d units, reaches 2^32, where its counter wraps: the count at %d units can be a remainder, so their growth says nothing",
+			what, sizes[0], counts[0].busiestBlock, counts[0].busiest, scale*scale, sizes[1], sizes[1])
+	}
 	if large < small {
 		t.Fatalf("%s of %d units counted %d statements and of %d counted %d, fewer: a counter that wrapped, so their growth says nothing",
 			what, sizes[0], small, sizes[1], large)
 	}
+	t.Logf("%s: the busiest block ran %d times at %d units (%s) and %d times at %d units (%s)",
+		what, counts[0].busiest, sizes[0], counts[0].busiestBlock, counts[1].busiest, sizes[1], counts[1].busiestBlock)
 	requireGrowth(t, what, sizes, small, large)
-	for _, pkg := range slices.Sorted(maps.Keys(counts[0])) {
-		if small := counts[0][pkg]; small >= packageNoise {
-			requireGrowth(t, what+" in "+pkg, sizes, small, counts[1][pkg])
+	for _, pkg := range slices.Sorted(maps.Keys(counts[0].packages)) {
+		if small := counts[0].packages[pkg]; small >= packageNoise {
+			requireGrowth(t, what+" in "+pkg, sizes, small, counts[1].packages[pkg])
 		} else {
 			t.Logf("%s in %s: %d statements at %d units, under packageNoise, so judged in the total alone", what, pkg, small, sizes[0])
 		}
@@ -349,24 +370,24 @@ func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want
 	if err != nil {
 		t.Fatal(err)
 	}
-	if packages, want := slices.Sorted(maps.Keys(work)), slices.Sorted(slices.Values(countedWalkPackages)); !slices.Equal(packages, want) {
+	if packages, want := slices.Sorted(maps.Keys(work.packages)), slices.Sorted(slices.Values(countedWalkPackages)); !slices.Equal(packages, want) {
 		t.Fatalf("%s counted the packages %v, want %v (countedWalkPackages): the counted binary's -coverpkg, api_counted_walk_binary's coverpkg under Bazel, and that list differ",
 			what, packages, want)
 	}
 	return work
 }
 
-// profileStatements is the statements a coverage profile counts, by package: each block's
-// statements times the times it ran. Every package that holds a block has an entry, one whose
-// blocks never ran too, so countedWalkRun can compare the profile's packages with
-// countedWalkPackages.
+// profileStatements is what a coverage profile counts: the statements of each package, each
+// block's statements times the times it ran, and the block that ran most often, with its count.
+// Every package that holds a block has an entry, one whose blocks never ran too, so countedWalkRun
+// can compare the profile's packages with countedWalkPackages.
 func profileStatements(path string) (countedWork, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return countedWork{}, err
 	}
 	defer file.Close()
-	work := countedWork{}
+	work := countedWork{packages: map[string]uint64{}}
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		line := lines.Text()
@@ -375,25 +396,28 @@ func profileStatements(path string) (countedWork, error) {
 		}
 		fields := strings.Fields(line)
 		if len(fields) != 3 {
-			return nil, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", path, line)
+			return countedWork{}, fmt.Errorf("%s: a line of a block, its statements and its count wanted, got %q", path, line)
 		}
 		block, _, found := strings.Cut(fields[0], ":")
 		if !found {
-			return nil, fmt.Errorf("%s: a block's file and position wanted, got %q", path, fields[0])
+			return countedWork{}, fmt.Errorf("%s: a block's file and position wanted, got %q", path, fields[0])
 		}
 		slash := strings.LastIndexByte(block, '/')
 		if slash < 1 {
-			return nil, fmt.Errorf("%s: %q names no file of a package", path, line)
+			return countedWork{}, fmt.Errorf("%s: %q names no file of a package", path, line)
 		}
 		statements, err := strconv.ParseUint(fields[1], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %q: %w", path, line, err)
+			return countedWork{}, fmt.Errorf("%s: %q: %w", path, line, err)
 		}
 		count, err := strconv.ParseUint(fields[2], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %q: %w", path, line, err)
+			return countedWork{}, fmt.Errorf("%s: %q: %w", path, line, err)
 		}
-		work[block[:slash]] += statements * count
+		work.packages[block[:slash]] += statements * count
+		if count > work.busiest {
+			work.busiest, work.busiestBlock = count, fields[0]
+		}
 	}
 	return work, lines.Err()
 }
@@ -409,7 +433,7 @@ func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	t.Parallel()
 	name := os.Getenv(countedWalkEnv)
 	if name == "" {
-		t.Skipf("%s is unset: countedWalkBinary's walks run this test in their counted test binary", countedWalkEnv)
+		t.Skipf("%s is unset: countedWalk runs this test in the counted test binary", countedWalkEnv)
 	}
 	n, err := strconv.Atoi(os.Getenv(countedWalkSizeEnv))
 	if err != nil || n < 1 {
@@ -463,4 +487,10 @@ func countedWalkDatabase(t *testing.T) (*store.Store, []string) {
 		t.Fatalf("%s = %q, want the parent's roots: %v", countedWalkRootsEnv, os.Getenv(countedWalkRootsEnv), err)
 	}
 	return db, roots
+}
+
+// countedWalkDatabaseFixture is the fixture of a counted run that reads db, the parent's test
+// database, under roots, as countedWalkDatabase reads it.
+func countedWalkDatabaseFixture(db *store.Store, roots []string) []string {
+	return []string{countedWalkDBEnv + "=" + db.Pool.Config().ConnString(), countedWalkRootsEnv + "=" + strings.Join(roots, ",")}
 }

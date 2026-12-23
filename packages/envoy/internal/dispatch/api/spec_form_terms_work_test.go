@@ -213,10 +213,9 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 	}
 	binary := countedWalkBinary(t)
 	counts := make([]countedWork, len(sizes))
-	rootList := strings.Join(roots, ",")
 	for i, n := range sizes {
 		counts[i] = countedWalk(t, binary, twoDocumentsWalk, n, strconv.Itoa(listed[i]),
-			countedWalkDBEnv+"="+db.Pool.Config().ConnString(), countedWalkRootsEnv+"="+rootList, countedWalkRootEnv+"="+roots[i+1])
+			append(countedWalkDatabaseFixture(db, roots), countedWalkRootEnv+"="+roots[i+1])...)
 	}
 	requireLinearCount(t, "the read of the list of two documents", sizes, counts)
 }

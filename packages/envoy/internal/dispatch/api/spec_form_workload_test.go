@@ -72,18 +72,16 @@ func judgeLevelTwo(t *testing.T, q queryer, roots []string, artifact string) lev
 // judgment (specFormOf) of a document of four times as many statements sends as many statements to
 // the database, so it reads the database once for the document and not once for each text, and
 // its counted work grows less than levelTwoWorkGrowth times (requireLinearCount), so it does no
-// counted work for each pair of texts.
-// The work is the statements the judgment executes in the packages countedWalkPackages names,
-// counted in the walks' counted test binary; work under them that holds no statement, or that lies
-// in a package the list leaves out, counts as the one call that reaches it. The form's own work
-// table counts its parsing (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText). Each
-// counted run opens the parent's settled database without a document service or background
-// workers, and the run that only opens its input is subtracted from the run that also judges; no
-// clock decides the result, and the process's noise in the counted packages stays under
-// packageNoise. The SQL count bounds database work.
-// Both sizes stand under the root before either is judged. The race build counts no work, as the
-// walks of the list of terms do (raceEnabled): the plain run that api_norace_counted_test makes of
-// it does.
+// counted work for each pair of texts. The count of the statements it sends bounds the database's
+// work.
+// specform is no counted package (countedWalkPackages): its own work table
+// (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText) counts the parse and Check. Two of
+// Check's inputs come from this package and not from the judged document. The list (Input.List)
+// grows in that table's row "many definitions of terms that the list holds". The definitions of
+// the request's other documents (Input.Defined) grow in no row: Check reads them once, into a map,
+// in specform's indexTerms.
+// Both sizes stand under the root before either is judged, since the judgment reads each other
+// covered document under it.
 // Through the request route, the broken document of 301 statements is refused, and the clean one
 // opens.
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
@@ -139,9 +137,8 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 				work := make([]countedWork, len(sizes))
 				for i, count := range sizes {
 					work[i] = countedWalk(t, binary, levelTwoJudgmentWalk, count, judged[count].String(),
-						countedWalkDBEnv+"="+tree.database.Pool.Config().ConnString(),
-						countedWalkRootsEnv+"="+strings.Join(served.roots, ","),
-						countedJudgmentArtifactEnv+"="+issues[count].PrimaryArtifactID)
+						append(countedWalkDatabaseFixture(tree.database, served.roots),
+							countedJudgmentArtifactEnv+"="+issues[count].PrimaryArtifactID)...)
 				}
 				t.Logf("the judgment sent %d statements to the database at both sizes", judged[small].statements)
 				requireLinearCount(t, "the judgment", sizes, work)
