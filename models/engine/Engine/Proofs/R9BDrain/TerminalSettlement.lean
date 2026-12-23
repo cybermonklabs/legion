@@ -26,7 +26,7 @@ theorem terminalLossSettlesReservation (r : Runner Original) (boot : Boots r)
         (disposition = .completed → ∃ stamp, rows.receipts addr = some stamp)) :
     CutoverTerminalExit r m key epoch res := by
   obtain ⟨⟨old, found, _, exactEpoch⟩, held, belongs⟩ := run
-  obtain ⟨owner, coherent, actual⟩ := terminalOfCurrentLoss r m key current lost
+  obtain ⟨owner, coherent, _, actual⟩ := terminalOfCurrentLoss r m key current lost
   have finish := R9BSilent.terminalExitKeepsExactDrainAccounting r boot m epoch key res limits service config
     coherent current held belongs granted owner
   rcases actual with ⟨stopped, actor, oldRow, exactRun, written⟩ | ⟨id, actor, mode, authority, label, request, pending, committed, closed⟩

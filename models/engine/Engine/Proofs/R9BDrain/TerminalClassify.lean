@@ -29,7 +29,7 @@ private theorem timedTerminalOrCurrent {s t : TimedFleet.State} {p e key}
       exact Or.inr ⟨id, actor, epoch, authority, actual, facts⟩
 
 def TerminalStepAt (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event) (key : EscalationKey) : Prop :=
-  p = .dispatch ∧ t.keepsMode t.fleet ∧
+  p = .dispatch ∧ t.keepsMode t.fleet ∧ timedEvent e ≠ none ∧
     (StoppedWorld (world s) (world t) key ∨
       ∃ id actor epoch authority, timedEvent e = some (.base (.terminal (.answer id))) ∧
         (fleet s).finalRequests id = some (.close key actor epoch authority) ∧ (fleet s).finalReplies id = none ∧
@@ -42,10 +42,13 @@ private theorem liftTimed {s t : RuleRunner.State} {p label event key}
     (live : s.fleet.current key) : t.fleet.current key ∨ TerminalStepAt s t p label key := by
   rcases timedTerminalOrCurrent step live with same | ⟨owner, noTick, terminal⟩
   · exact Or.inl same
-  · refine Or.inr ⟨owner, mode noTick, ?_⟩
-    rcases terminal with stop | ⟨id, actor, epoch, authority, label, facts⟩
-    · exact Or.inl stop
-    · exact Or.inr ⟨id, actor, epoch, authority, label ▸ seen, facts⟩
+  · refine Or.inr ⟨owner, mode noTick, ?_, ?_⟩
+    · rw [seen]
+      intro absent
+      cases absent
+    · rcases terminal with stop | ⟨id, actor, epoch, authority, label, facts⟩
+      · exact Or.inl stop
+      · exact Or.inr ⟨id, actor, epoch, authority, label ▸ seen, facts⟩
 
 private theorem observedKeepsRun {s t : TimedFleet.State} {e key}
     (move : AdmissionControls.DispatchObservation s e t) (live : s.current key) : t.current key := by

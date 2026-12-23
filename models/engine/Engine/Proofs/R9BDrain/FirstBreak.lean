@@ -1,4 +1,4 @@
-import Engine.Proofs.R9BDrain.TerminalSettlement
+import Engine.Proofs.R9BDrain.TerminalWriters
 import Engine.Proofs.R9BSilent.AdmittedConclusion
 
 namespace Engine.V7.Contracts.Proofs.R9BDrain
@@ -8,43 +8,29 @@ open OpaqueModeDrain (Mode)
 
 /-- Coverage reaches either a real installation or the actual terminal
 writer; the terminal alternative cannot be discharged by a row change alone. -/
-theorem coveredAdmittedDrainOwesCutover (r : Runner Original) (boot : Boots r)
+theorem coveredAdmittedDrainOwesCutover (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input)
     (service : Temporal r) (limits : Limits) (config : ∀ j, (r.state j).native.limits = some limits)
     (n epoch : Nat) (key : EscalationKey) (res : Admission.Reservation) (old target : Mode)
     (current : (timed (r.state n)).current key) (held : res ∈ (fleet (r.state n)).occupied) (belongs : res.key = key)
     (admitted : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state n)).grantReplies res.id = some (.committed grant))
     (phase : IssueDrainPhase (r.state n) key.issue old target)
     (stamped : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch = epoch)
-    (mode : ∀ j ≥ n, (r.state j).keepsMode (timed (r.state j)))
+    (mode : ∀ j, (r.state j).keepsMode (timed (r.state j)))
     (covers : (∀ j ≥ n, (timed (r.state j)).current key) →
       (∀ j ≥ n, ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue) →
       ∃ k ≥ n, ∀ j ≥ k,
         (r.state j).native.drain.coveredAtSwitch (timed (r.state j)) key.issue (epoch+1) ∧
-        (r.state j).native.dutyDrain.covered (timed (r.state j)) key.issue old (epoch-1))
-    (writes : ∀ m ≥ n,
-      (∀ j, n ≤ j → j ≤ m → CutoverRunAt (r.state j) key epoch res ∧
-        IssueDrainPhase (r.state j) key.issue old target ∧
-        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch) →
-      TerminalStepAt (r.state m) (r.state (m+1)) (r.owner m) (r.event m) key →
-      ∀ addr effect,
-        let rows := (r.state m).native.drain.rows key.issue
-        rows.effects addr = some effect → rows.dispositions addr = none → effect.kind ≠ .mergeAuthorization →
-        ∃ k > m, ∃ disposition,
-          let ledger := (r.state k).native.drain.ledger (timed (r.state k)) key.issue
-          ledger.epoch = epoch ∧ ledger.effects addr = some effect ∧ ledger.dispositions addr = none ∧
-          (NativeDispositionSelects key.issue epoch addr effect (r.state k) (r.event k) ∨
-            (addr = (.start, effect.id) ∧ r.event k = .drain (.cancelStart key.issue effect.id))) ∧
-          ((r.state (k+1)).native.drain.rows key.issue).dispositions addr = some disposition ∧
-          (disposition = .completed → ∃ stamp, rows.receipts addr = some stamp)) :
+        (r.state j).native.dutyDrain.covered (timed (r.state j)) key.issue old (epoch-1)) :
     CutoverOwed r n key := by
   obtain ⟨m, later, window, result⟩ := R9BSilent.coveredAdmittedDrainReachesFirstBreak r boot service.2.1 limits config
-    n epoch key res old target current held belongs admitted phase stamped mode covers
+    n epoch key res old target current held belongs admitted phase stamped (fun j _ => mode j) covers
   obtain ⟨⟨row, found, same, stamp⟩, _, _⟩ := (window n (Nat.le_refl _) later).1
   refine ⟨row, old, target, res, found, same, held, belongs, phase, stamped.trans stamp.symm,
     m, later, ?_, ?_⟩
   · simpa only [stamp] using window
   · rw [stamp]
-    rcases result with compareAndSet | ⟨after, nextRow, newer, _⟩
+    rcases result with compareAndSet | ⟨_, nextRow, newer, _⟩
     · exact Or.inl compareAndSet
     · have liveThrough (k : Nat) (upper : n + k ≤ m) :
           (timed (r.state (n+k))).current key ∧
@@ -72,8 +58,10 @@ theorem coveredAdmittedDrainOwesCutover (r : Runner Original) (boot : Boots r)
         rw [← identifies] at newer
         exact Nat.lt_irrefl _ newer
       have step := terminalOfCurrentLoss r (n+k) key live lost
-      exact Or.inr (terminalLossSettlesReservation r boot service limits config (n+k) epoch key res live
-        (window (n+k) later (Nat.le_refl _)).1 committed lost (writes _ later window step))
+      obtain ⟨run, draining, generation⟩ := window (n+k) later (Nat.le_refl _)
+      exact Or.inr (terminalLossSettlesReservation r boot service limits config (n+k) epoch key res live run committed lost
+        (fun addr effect queued empty _ => terminalDrainWritesAfterLoss r input boot causal service limits config
+          (n+k) epoch key old target ⟨res, run.2.1, belongs, committed⟩ draining generation step mode addr effect queued empty))
 
 #print axioms coveredAdmittedDrainOwesCutover
 
