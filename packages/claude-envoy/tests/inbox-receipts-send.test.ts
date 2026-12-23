@@ -439,6 +439,13 @@ async function pane(
   /** Each handoff record Dispatch took. */
   const handoffsRecorded: unknown[][] = []
   let pendingHandoffs = handoffPending
+  /** The session the router posts as, which a /clear moves (`clearSession`). */
+  let currentSession = SESSION
+  /** The session whose accept Dispatch took first: as Dispatch does, it takes a write or taken
+   *  receipt of the attempt only from it. */
+  let acceptingSession: string | undefined
+  /** Dispatch's refusal of the next `left` taken receipts (`refuseTaken`). */
+  let takenRefusal: { readonly error: () => Error; left: number } | undefined
   const accepted = (id: string) => ({
     message_id: id,
     body: "stored words",
@@ -449,7 +456,7 @@ async function pane(
     acceptMessageDelivery: async (
       id: string,
       attempt: number,
-      _input: unknown,
+      input: { readonly actor?: { readonly id?: string } },
       options?: { readonly handled?: string },
     ) => {
       dispatchCalls.push(["accept", id, attempt])
@@ -462,6 +469,7 @@ async function pane(
           "attempt 1 was requested more than a minute ago",
         )
       }
+      acceptingSession ??= input.actor?.id
       acceptedAtDispatch.add(directory)
       return pendingHandoffs ? { ...accepted(id), handoff: "pending" } : accepted(id)
     },
@@ -492,10 +500,21 @@ async function pane(
     confirmMessageDeliveryWritten: async (
       id: string,
       attempt: number,
-      input?: { readonly taken?: unknown },
+      input?: { readonly actor?: { readonly id?: string }; readonly taken?: unknown },
     ) => {
       await writePosts?.before
+      if (acceptingSession !== undefined && input?.actor?.id !== acceptingSession) {
+        throw new DispatchServiceError(
+          "ACCEPT_FORBIDDEN",
+          403,
+          "only the accepting session may confirm its transcript write",
+        )
+      }
       if (input?.taken !== undefined) {
+        if (takenRefusal !== undefined && takenRefusal.left > 0) {
+          takenRefusal.left -= 1
+          throw takenRefusal.error()
+        }
         dispatchCalls.push(["taken", id, attempt])
         posts.push(["taken", id, attempt, input.taken])
         return { ...accepted(id), write_receipt: "taken", taken: input.taken }
@@ -646,7 +665,7 @@ async function pane(
             takes.push(take)
             await taken(take)
           },
-          sessionId: () => SESSION,
+          sessionId: () => currentSession,
           dispatch: async () => dispatch,
           session: modSession({
             link: {
@@ -688,6 +707,14 @@ async function pane(
     handoffsRecorded,
     holdHandoffsPending: (pending: boolean) => {
       pendingHandoffs = pending
+    },
+    /** Moves the session the router posts as to `next`, as Claude Code's /clear does. */
+    clearSession: (next: string) => {
+      currentSession = next
+    },
+    /** Has Dispatch answer the next `times` taken receipts with `error`, and take none of them. */
+    refuseTaken: (error: () => Error, times: number) => {
+      takenRefusal = { error, left: times }
     },
     /** The Send's attempt as Dispatch's thread of its message holds it. */
     attemptAtDispatch: async () =>
@@ -1696,6 +1723,130 @@ for (const [report, order] of [
     }
   })
 }
+
+/** Has the bridge ask for the handoff of the Send's line on the receipts connection, and waits
+ *  until the plugin acknowledges it. */
+async function handoffAcknowledged(inbox: Bridge): Promise<void> {
+  await inbox.handoff()
+  await until("the handoff line's acknowledgement", () =>
+    inbox.lines.some((line) => line.kind === "ack" && line.of === "handoff"),
+  )
+}
+
+// A /clear moves the session to a new id, and Dispatch takes an attempt's receipt only from the
+// session that accepted it. The taken receipt of a taken line that comes after a /clear posts as
+// the session the Send's watch was made under, so Dispatch takes it: the line is acknowledged
+// once, and the receipts connection stays open and acknowledges a handoff line after it.
+for (const [surface, send] of LATE_TAKES) {
+  test(`${send} gets its taken receipt from the session that accepted it at a taken line after a /clear, which is acknowledged once, as a handoff line after it is`, async () => {
+    const { inbox, session } = await unreadUnreported(surface)
+    try {
+      session.clearSession("ses_cleared")
+      await inbox.taken()
+      await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+      await handoffAcknowledged(inbox)
+      await actOnAttempt(KEY, () => undefined)
+      expect(session.posts).toEqual([
+        ["reply", CANNOT_TELL.result],
+        ["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED],
+      ])
+      expect(inbox.takenAcks()).toHaveLength(1)
+      expect(inbox.receipts).toHaveLength(1)
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// Dispatch answers every later post of a taken receipt it refused for good as it answered the
+// first: 403 ACCEPT_FORBIDDEN, where the post is not the accepting session's, and 404
+// MESSAGE_NOT_FOUND, where its message is gone. The taken line is then acknowledged once with
+// nothing posted, stderr says why, and the receipts connection stays open and acknowledges a
+// handoff line after it.
+for (const [refusal, error] of [
+  [
+    "403 ACCEPT_FORBIDDEN",
+    () =>
+      new DispatchServiceError(
+        "ACCEPT_FORBIDDEN",
+        403,
+        "only the accepting session may confirm its transcript write",
+      ),
+  ],
+  ["404 MESSAGE_NOT_FOUND", () => new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "not found")],
+] as const) {
+  test(`a taken line whose taken receipt Dispatch refuses with ${refusal} is acknowledged once with nothing posted, as a handoff line after it is`, async () => {
+    const { inbox, session } = await unreadUnreported("answer")
+    try {
+      session.refuseTaken(error, Number.POSITIVE_INFINITY)
+      await inbox.taken()
+      await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+      await handoffAcknowledged(inbox)
+      await actOnAttempt(KEY, () => undefined)
+      expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+      expect(session.warnings).toContainEqual(
+        expect.stringContaining(`Dispatch refused the taken receipt of attempt ${KEY} for good`),
+      )
+      expect(inbox.takenAcks()).toHaveLength(1)
+      expect(inbox.receipts).toHaveLength(1)
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// A taken receipt whose post ends short of Dispatch's answer may still be taken by a later post,
+// so its line is not acknowledged: the connection reopens, the bridge sends the line again, and
+// the receipt posts then, once.
+test("a taken line whose taken receipt fails short of Dispatch's answer comes again on the reopened connection and posts its receipt once", async () => {
+  const { inbox, session } = await unreadUnreported("answer")
+  try {
+    session.refuseTaken(() => new Error("Dispatch gave no answer"), 1)
+    await inbox.taken()
+    await until("the taken receipt", () => session.posts.some(([post]) => post === "taken"))
+    await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["taken", MESSAGE, 1, TAKEN_ROW_UNSAVED],
+    ])
+    expect(inbox.receipts).toHaveLength(2)
+  } finally {
+    await session.close()
+  }
+})
+
+// A restart forgets that the bridge's answer left a Send's write unknown, so a Send answered
+// transcript_unread whose cannot-tell reply never posted is restored reserved with its watch, and
+// no recovery pass posts a report for it until a later answer leaves its write unknown again. A
+// taken line of it that comes then is acknowledged once, with its report kept for that pass,
+// rather than refused until a pass that may never come.
+test("a taken line of a restored Send whose write no answer of the restarted plugin left unknown is acknowledged once, and the receipts connection stays open", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const first = await pane(directory)
+  try {
+    expect(await first.deliver(1)).toBe("nak")
+    await until("the receipts connection of the watch", () => inbox.receipts[0])
+    await until("the watch saved", async () => (await first.savedLateWrites())?.length === 1)
+    await until("the watch's hold saved", async () => (await first.savedHolds())?.length === 1)
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const opened = inbox.receipts.length
+  const second = await pane(directory)
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await inbox.taken()
+    await until("the taken line's acknowledgement", () => inbox.takenAcks().length === 1)
+    await actOnAttempt(KEY, () => undefined)
+    expect(inbox.receipts).toHaveLength(opened + 1)
+    expect([...first.posts, ...second.posts]).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
 
 // The bridge's refused line of a watched Send says whether a Stop withdrew it (`withdrawn`): a
 // Stop's cancel that Claude Code dropped it at, or a restart's withdrawal of a Send a Stop

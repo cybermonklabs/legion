@@ -557,6 +557,19 @@ function handoffRouteAbsent(error: unknown): boolean {
   )
 }
 
+/** Whether `error` is Dispatch's own refusal of a receipt that every later post of it gets too:
+ *  `403 ACCEPT_FORBIDDEN`, where the post is not the attempt's accepting session's, and `404
+ *  MESSAGE_NOT_FOUND`, where the message or its attempt is gone (`confirmMessageDeliveryWritten`
+ *  in packages/envoy/internal/dispatch/api/message_write_receipts.go). */
+function receiptRefusedForGood(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    ((error.status === 403 && error.code === "ACCEPT_FORBIDDEN") ||
+      (error.status === 404 && error.code === "MESSAGE_NOT_FOUND"))
+  )
+}
+
 export function replyWarning(messageId: string, error: unknown): string {
   if (error instanceof ReplyNotRecordedError) return error.message
   if (writeStillRunning(error)) {
@@ -1116,7 +1129,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const takenReports = new Map<string, InboxTakenReport>()
   /** The attempts whose taken receipt this process posted, oldest first, so a report the bridge
    *  gives twice, on the Send's `transcript_unread` answer and its `taken` line, or on a `taken`
-   *  line it sends again, posts once (`answerTakenLine`). */
+   *  line it sends again, posts once (`answerTakenLine`). In memory: a process end after the post,
+   *  before the line's ack or, for a report the answer carried, before the line came, posts the
+   *  receipt once more at the line the bridge then sends, and Dispatch takes a second taken
+   *  receipt of an attempt as the first, leaving the attempt as it stands and adding one more
+   *  `message.delivery` event of that state. */
   const takenPosted = new Set<string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
@@ -1296,6 +1313,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             attempt.attempt,
           ),
         restored: false,
+        actor: options.sessionId(),
         row,
         take: false,
       })
@@ -1311,13 +1329,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  one's, with the bridge's report of a take that its echo or a result naming it alone proved
    *  after its `transcript_unread` answer or line went out. Where the cannot-tell reply has not
    *  posted, the report goes in its place, as one on that answer or line does
-   *  (`answerByRecord`). Once it has, the report posts as the taken receipt over it, so the
+   *  (`answerByRecord`), and the line rejects until that pass has posted it, but only while the
+   *  Send's write is unknown (`UserTurnState.writeUnknown`): no pass posts the report of any other
+   *  reserved Send, so its line is acknowledged with the report kept for a pass a later answer
+   *  starts. Once the reply has posted, the report posts as the taken receipt over it, so the
    *  person reads that the session took the Send and that its transcript record is not saved yet,
    *  until the written receipt of the Send's settled line replaces it; a watch that line ended
-   *  meanwhile posts nothing. A report this process posted already, from that answer or an earlier
-   *  taken line, posts nothing more (`takenPosted`). It resolves once the receipt is posted, so the
-   *  inbox acknowledges the line only then; a receipt not posted rejects, and the line comes
-   *  again. */
+   *  meanwhile posts nothing. It posts as the watch's session (`LateWatch.actor`), since a
+   *  `/clear` moves this session's id and Dispatch takes a receipt only from the session that
+   *  accepted the attempt. A report this process posted already, from that answer or an earlier
+   *  taken line, posts nothing more (`takenPosted`). It resolves once the receipt is posted, or
+   *  once Dispatch refused it as it refuses every later post of it (`receiptRefusedForGood`),
+   *  which stderr says, so the inbox acknowledges the line only then; any other failure rejects,
+   *  and the line comes again. */
   const answerTakenLine = async (hold: InboxHold, taken: InboxTakenReport): Promise<void> => {
     const late = lateWrite(hold)
     const key = late?.key ?? settledAttempt(hold)
@@ -1326,17 +1350,26 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (state.receiptAttempts().includes(key)) {
       if (!takenReports.has(key)) takenReports.set(key, taken)
       await recoverUnknownWrites(options.sessionId())
-      if (state.receiptAttempts().includes(key)) {
+      if (state.receiptAttempts().includes(key) && state.writeUnknown(key)) {
         throw new Error(`the taken receipt of attempt ${key} is not recorded yet`)
       }
       return
     }
     await actOnAttempt(key, async () => {
       if (takenPosted.has(key) || (late !== undefined && lateWrites.get(hold[1]) !== late)) return
-      await syncedWrite({
-        report: taken,
-        delivery: { id: attempt.messageId, attempt: attempt.attempt },
-      })
+      try {
+        await syncedWrite({
+          report: taken,
+          delivery: { id: attempt.messageId, attempt: attempt.attempt },
+          actor: late?.actor ?? options.sessionId(),
+        })
+      } catch (error) {
+        if (!receiptRefusedForGood(error)) throw error
+        warn(
+          `Dispatch refused the taken receipt of attempt ${key} for good, so the Legion bridge's taken line of it is acknowledged with none posted: ${messageFor(error)}`,
+        )
+        return
+      }
       rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
     })
   }
@@ -1401,6 +1434,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  error reply (`lateRefusal`). The turn state of a session whose Legion bridge takes receipts
    *  saves each with what has come (`ReceiptTurnState.lateWrites`), so a restarted server keeps
    *  watching and posts once the settled line is in; `restored` marks one a restart read back.
+   *  `actor` is the session a taken receipt of it posts as (`answerTakenLine`): the one that
+   *  accepted the Send where its frame's answer began the watch, and otherwise the one this
+   *  process ran as when the bridge's line or the restart began it, before any later `/clear`.
    *  None is dropped unanswered: the watches are as many as the Sends whose owed mark the bridge
    *  holds, each of which its settled or refused line ends. */
   interface LateWatch {
@@ -1408,6 +1444,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     readonly messageId: string
     readonly confirm: () => Promise<void>
     readonly restored: boolean
+    readonly actor: string
     row: boolean
     take: boolean
   }
@@ -2049,13 +2086,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *    known;
    *  - `watched`: the write receipt of a watched Send at the bridge's settled line (`LateWatch`);
    *  - `report`: the bridge's report of a take whose transcript record is missing
-   *    (`InboxTakenReport`), which posts as the taken receipt of the attempt `delivery` names. */
+   *    (`InboxTakenReport`), which posts as the taken receipt of the attempt `delivery` names,
+   *    as the session `actor`. */
   type ShownWrite =
     | { readonly taken: TakenMessage; readonly key: string | undefined }
     | { readonly watched: LateWatch }
     | {
         readonly report: InboxTakenReport
         readonly delivery: Pick<DispatchDelivery, "id" | "attempt">
+        readonly actor: string
       }
 
   /** `syncedWrite`'s form for a call of the state that can save a native write. */
@@ -2082,13 +2121,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const postReport = async (
     report: InboxTakenReport,
     delivery: Pick<DispatchDelivery, "id" | "attempt">,
+    actor: string,
   ): Promise<void> => {
     const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
     if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
     await posted(
       delivery,
       dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
-        actor: { kind: "session", id: options.sessionId() },
+        actor: { kind: "session", id: actor },
         taken: report,
       }),
     )
@@ -2116,7 +2156,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return taking
     }
     if ("watched" in write) return postWatched(write.watched)
-    if ("report" in write) return postReport(write.report, write.delivery)
+    if ("report" in write) return postReport(write.report, write.delivery, write.actor)
     return keepTakes(write)
   }
 
@@ -2216,6 +2256,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           attempt.attempt,
         ),
       restored: true,
+      actor: restoredActor,
       row,
       take,
     }
@@ -2825,6 +2866,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 messageId: turn.messageId,
                 confirm,
                 restored: false,
+                actor: acceptingSessionId,
                 row,
                 take: false,
               })
@@ -3469,7 +3511,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         } else {
           // Evidence other than the Send's row proves the take, so the person reads that the
           // session took it, in the bridge's report, and never that it cannot be told.
-          await syncedWrite({ report: taken, delivery })
+          await syncedWrite({ report: taken, delivery, actor: options.sessionId() })
           rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
           await recordReply(key)
           takenReports.delete(key)
