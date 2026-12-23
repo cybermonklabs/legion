@@ -3,11 +3,14 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func heldAttemptRead(t *testing.T, world *writeReceiptWorld) map[string]any {
@@ -85,6 +88,63 @@ func TestAttemptHeldRefusesAnotherSessionWithoutChanges(t *testing.T) {
 	if after := heldAttemptRead(t, world); !reflect.DeepEqual(before, after) {
 		t.Fatalf("refused hold changed attempt: before=%+v after=%+v", before, after)
 	}
+}
+
+// Until the relay settles a Send its attempt names no session, and the session its committed
+// delivery intent names may report the attempt held, as it may accept it: the report is taken
+// and records that session on the attempt, while another session's is refused and changes
+// nothing. Control: on an attempt whose intent names another session, the same report from s1 is
+// refused as the route refused every report on an unsettled attempt before it read the intent.
+func TestAnUnsettledAttemptTakesAHeldReportOnlyFromTheSessionItsIntentNames(t *testing.T) {
+	t.Parallel()
+	live, sent := true, []map[string]any{}
+	listener := httptest.NewServer(sessionListenerHandler(t, &live, &sent))
+	testcleanup.Add(t, listener.Close)
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	unsettled := func() string {
+		t.Helper()
+		created := postAgentMessage(t, handler, "s1", map[string]any{"body": "Hold this one.", "delivery": "steer"}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create direct Send: %d %s", created.Code, created.Body.String())
+		}
+		id := decodeBody[model.Message](t, created).ID
+		if attempt := readMessageDelivery(t, database, id, 1); attempt.SessionID != "" || attempt.State != model.DeliveryStatePending {
+			t.Fatalf("a Send no relay took = %+v, want a pending attempt that names no session", attempt)
+		}
+		return id
+	}
+	report := func(id, session string) *httptest.ResponseRecorder {
+		t.Helper()
+		return bearerRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/v1/messages/%s/deliveries/1/held-reports", id),
+			map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "held": true, "reason": "record_unsaved"})
+	}
+	refused := func(id, session string) {
+		t.Helper()
+		before := readMessageDelivery(t, database, id, 1)
+		if r := report(id, session); r.Code != http.StatusForbidden || decodeBody[map[string]any](t, r)["code"] != "HELD_FORBIDDEN" {
+			t.Fatalf("%s's hold of an unsettled attempt: %d %s, want 403 HELD_FORBIDDEN", session, r.Code, r.Body.String())
+		}
+		if after := readMessageDelivery(t, database, id, 1); !reflect.DeepEqual(before, after) {
+			t.Fatalf("a refused hold changed the attempt: before=%+v after=%+v", before, after)
+		}
+	}
+
+	id := unsettled()
+	refused(id, "s2")
+	r := report(id, "s1")
+	if r.Code != http.StatusOK {
+		t.Fatalf("the intent's session's hold: %d %s", r.Code, r.Body.String())
+	}
+	for _, got := range []model.MessageDelivery{decodeBody[model.MessageDelivery](t, r), readMessageDelivery(t, database, id, 1)} {
+		if got.SessionID != "s1" || deref(got.HeldReason) != "record_unsaved" || got.HeldAt == nil || got.State != model.DeliveryStatePending {
+			t.Fatalf("the intent's session's hold = %+v, want record_unsaved on the pending attempt, which names s1", got)
+		}
+	}
+
+	control := unsettled()
+	seedExec(t, database, "the control's intent naming s2", `update delivery_intents set addressee = 's2'
+		where post_kind = 'message' and post_id = $1`, control)
+	refused(control, "s1")
 }
 
 func TestAttemptHeldRefusesSessionOnlyReasonsWithoutChanges(t *testing.T) {

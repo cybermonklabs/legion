@@ -1077,7 +1077,9 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 				select {
 				case <-release:
 					if outcome == "listener failure" {
-						w.WriteHeader(http.StatusServiceUnavailable)
+						// The listener's own 500, which the relay settles at once; an outage status
+						// such as a 503 it tries again (retryableDeliveryFailure).
+						w.WriteHeader(http.StatusInternalServerError)
 						return
 					}
 					WriteJSON(w, http.StatusOK, map[string]any{
@@ -1088,7 +1090,7 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 			}))
 			testcleanup.Add(t, listener.Close)
 			testcleanup.Add(t, releaseSend)
-			options := testServerOptions{envoyURL: listener.URL}
+			options := testServerOptions{envoyURL: listener.URL, relay: true}
 			if outcome != "listener failure" {
 				options.clock = clocktest.Held()
 			}
@@ -1125,7 +1127,7 @@ func TestWriteReceiptNativeConfirmationPreservesThePendingSettleAndRecordsALateS
 			if response.Code != http.StatusCreated {
 				t.Fatalf("create direct Send: %d %s", response.Code, response.Body.String())
 			}
-			settled := world.read(t)
+			settled := settledMessageDelivery(t, world.database, id, 1)
 			if settled.State != model.DeliveryStateSent || deref(settled.WriteReceipt) != model.WriteReceiptWritten {
 				t.Fatalf("settled native outcome = %+v", settled)
 			}
