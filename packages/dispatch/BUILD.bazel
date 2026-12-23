@@ -114,6 +114,27 @@ bun_test(
     script = "test:web",
 )
 
+bun_test(
+    name = "stub_recordings_test",
+    size = "small",
+    srcs = ["e2e/stub/recordings-contract.test.ts"],
+    bun_args = ["e2e/stub/recordings-contract.test.ts"],
+    data = _LANE_DATA + [
+        "//packages/contracts:reads_dispatch_harness",
+        "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
+    ],
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "heavy_bodies_digests_test",
+    size = "small",
+    srcs = ["e2e/heavy-bodies-digests.test.ts"],
+    bun_args = ["e2e/heavy-bodies-digests.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
+    script = "test:harness",
+)
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -328,7 +349,6 @@ filegroup(
             ".tsbuild/**",
             "e2e/**/*.e2e.ts",
             "e2e/**/*.spec.ts",
-            "e2e/__tests__/**",
             "e2e/playwright-report/**",
             "e2e/shard-weights.json",
             "e2e/test-results/**",

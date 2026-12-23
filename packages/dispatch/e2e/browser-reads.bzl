@@ -3,10 +3,9 @@
 # Each entry names a module of the browser import graph (e2e/browser-imports.ts) and what it reads
 # at run time that is no module of that graph: a file of this package, a `glob` pattern (a path
 # holding `*`) or a `//` label. A browser spec group's inputs (e2e/import-closure.bzl) hold the
-# entries of every module its import closure holds. e2e/__tests__/browser-reads.test.ts holds this
-# table to every file of this package that an e2e/ module names by
-# `new URL("<path>", import.meta.url)`; a read through a computed path (layout-check.ts's fonts,
-# served-addresses.e2e.ts's scripts, paint-probes.ts's sources) is listed here by hand.
+# entries of every module its import closure holds. A read through a computed path (layout-check.ts's
+# fonts, served-addresses.e2e.ts's scripts, paint-probes.ts's sources) is listed here by hand, as
+# is every file an e2e/ module names by `new URL("<path>", import.meta.url)`.
 E2E_READS = {
     "e2e/agent-codex-kinds.e2e.ts": ["//packages/claude-envoy:reads_dispatch"],
     "e2e/agent-reasoning-open.e2e.ts": [
@@ -33,7 +32,7 @@ E2E_READS = {
     "e2e/markdown-table-width.e2e.ts": ["e2e/fixtures/long-text-table.md"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
     "e2e/shard-reporter.ts": ["e2e/shard-weights.json"],
-    "e2e/table-controls-coverage.ts": ["e2e/__tests__/fixtures/table-controls-base-inventory.tsv"],
+    "e2e/table-controls-coverage.ts": ["e2e/fixtures/table-controls-base-inventory.tsv"],
     # paint-probes.ts reads the text of each source its TARGETS name, to find a function's
     # declaration line.
     "e2e/task-drawing/paint-probes.ts": [
