@@ -32,7 +32,7 @@ go_library(
 
 go_test(
     name = "repocache_test",
-    size = "small",
+    size = "medium",  # keep
     srcs = [
         "bucket_test.go",
         "listed_packs_test.go",

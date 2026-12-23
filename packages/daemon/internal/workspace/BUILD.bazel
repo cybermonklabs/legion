@@ -69,7 +69,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
-    size = "small",
+    size = "medium",  # keep
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",

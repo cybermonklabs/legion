@@ -103,7 +103,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "medium",
+    size = "medium",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",

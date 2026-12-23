@@ -31,7 +31,7 @@ go_library(
 
 go_test(
     name = "claudebridge_test",
-    size = "small",
+    size = "small",  # keep
     srcs = [
         "background_result_test.go",
         "bounds_test.go",

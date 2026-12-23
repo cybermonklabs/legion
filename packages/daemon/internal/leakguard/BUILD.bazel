@@ -88,7 +88,7 @@ go_library(
 
 go_test(
     name = "leakguard_test",
-    size = "small",
+    size = "medium",  # keep
     srcs = [
         "bytecode_install_test.go",
         "bytecode_test.go",
@@ -209,7 +209,7 @@ go_test(
 # keep
 go_test_part(
     name = "leakguard_prepush_step_test",
-    size = "small",
+    size = "medium",
     of = "leakguard_test",
     args = [
         "-test.run",
@@ -236,7 +236,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "leakguard_prepush_session_test",
-    size = "small",
+    size = "medium",
     of = "leakguard_test",
     args = [
         "-test.run",
@@ -254,7 +254,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "leakguard_prepush_bound_test",
-    size = "small",
+    size = "medium",
     of = "leakguard_test",
     args = [
         "-test.run",

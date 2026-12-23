@@ -76,7 +76,7 @@ go_library(
 
 go_test(
     name = "supervise_test",
-    size = "small",
+    size = "small",  # keep
     srcs = [
         "abandonedsession_test.go",
         "agedsession_test.go",

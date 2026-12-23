@@ -87,7 +87,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    size = "medium",
+    size = "medium",  # keep
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
     # Each *_way_back_test.go reads its procedure's *_way_back.sql (os.ReadFile); the glob holds a
