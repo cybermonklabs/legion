@@ -1,18 +1,3 @@
-/**
- * `packUpstream`, the half of `scripts/build-upstream-tarball.ts` that writes the committed
- * tarball from a source tree (the other half fetches that tree, and a test of it would fetch
- * 31 MB from api.github.com on every run — the network dependency the tarball exists to remove).
- *
- * The bytes matter rather than the contents: `bun.lock` records the tarball's `sha512`, so a
- * rebuild of a pin already committed must produce the file already committed, or a lockfile check
- * fails for a change nobody made. Each case below pins one of the reasons the bytes are a
- * function of the source tree alone: the member list, the order, the mtimes, the ownership, the
- * permission bits and the gzip header's timestamp.
- *
- * The contents matter too where they are what a resolver reads: the `exports` map the packed
- * `package.json` gains, and the declarations under `types/` its `types` condition names.
- */
-
 import { beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -21,7 +6,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { packUpstream } from "../scripts/build-upstream-tarball";
 
 const MTIME = "2026-10-17T22:41:59Z";
-// Out of order, so that the map's order is the packer's and not the caller's.
 const MODULES = ["lib", "editor/plugins/marks"];
 const MEMBERS = [
   "package/LICENSE",
@@ -34,9 +18,6 @@ const MEMBERS = [
   "package/types/lib.d.ts",
 ];
 
-// Reserved at this call, which registers the `beforeAll` that makes the directory above the one
-// below, so the tree that hook writes lands in a directory that already exists, and the `afterAll`
-// that removes it takes the subdirectories the mode cases make with it.
 const workDir = temporaryDirectory("proof-sdk-pack-test");
 const sourceDir = join(workDir, "source");
 const first = join(workDir, "first.tgz");
@@ -45,7 +26,6 @@ const second = join(workDir, "second.tgz");
 beforeAll(() => {
   mkdirSync(join(sourceDir, "src", "editor", "plugins"), { recursive: true });
   writeFileSync(join(sourceDir, "src", "lib.ts"), "export const lib = 1;\n");
-  // `weight.ts` is no module of the map: its declaration is packed because `marks.ts` imports it.
   writeFileSync(
     join(sourceDir, "src", "editor", "plugins", "marks.ts"),
     'import { weight } from "./weight";\nexport const marks = weight * 2;\n'
@@ -57,9 +37,6 @@ beforeAll(() => {
   writeFileSync(join(sourceDir, "package.json"), '{ "name": "proof-sdk", "version": "0.1.0" }\n');
   writeFileSync(join(sourceDir, "LICENSE"), "MIT\n");
   writeFileSync(join(sourceDir, "tsconfig.json"), '{ "compilerOptions": {} }\n');
-  // 0600, because `writeFileSync` would otherwise leave whatever this process's umask leaves, and
-  // the archive must read the same under either: the mode case below has nothing to prove against
-  // a tree that is already 0644.
   for (const name of [
     "src/lib.ts",
     "src/editor/plugins/marks.ts",
@@ -118,7 +95,6 @@ test("packUpstream writes package/types/** and a sorted package/package.json exp
     bun: "./src/editor/plugins/marks.ts",
     default: "./src/editor/plugins/marks.ts",
   });
-  // The inferred type, not the source: `weight * 2` is a number.
   expect(member(first, "package/types/editor/plugins/marks.d.ts")).toContain(
     "export declare const marks: number;"
   );
@@ -142,7 +118,6 @@ test("the gzip header carries no timestamp", () => {
 });
 
 test("one source tree at 0644 and the same tree at 0600 write the same bytes", () => {
-  // Its own tree, because the cases above read the shared one's bytes and these chmods change them.
   const modeDir = join(workDir, "modes");
   mkdirSync(join(modeDir, "src"), { recursive: true });
   writeFileSync(join(modeDir, "src", "lib.ts"), "export const lib = 1;\n");
@@ -176,8 +151,6 @@ test("every member is recorded as -rw-r--r--, whatever its mode on disk", () => 
 });
 
 test("an executable at 0755 and at 0700 write the same bytes, recorded -rwxr-xr-x", () => {
-  // Its own tree again, and the only one holding an executable: the shared fixture is all 0600
-  // files, so the case above has nothing to say about the bit this one is about.
   const executableDir = join(workDir, "executable");
   mkdirSync(join(executableDir, "src"), { recursive: true });
   const script = join(executableDir, "src", "cli.ts");

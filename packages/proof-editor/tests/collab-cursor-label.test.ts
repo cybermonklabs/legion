@@ -35,19 +35,6 @@ function rect(left: number, width: number): DOMRect {
   } as DOMRect;
 }
 
-/**
- * Runs `run` with every caret the editor draws laid out as a browser would, which happy-dom does
- * not: the caret's 2 px bar stands where `barAt` says for its peer's name, and its label,
- * `LABEL_WIDTH` wide, hangs from the bar's middle whichever way its class says. Every other
- * element keeps happy-dom's own answer.
- *
- * y-prosemirror draws the shared document, and each awareness change, in a task it queues with the
- * bare global `setTimeout` (`setTimeout(0)`), so `run` also holds that global, and `clearTimeout`,
- * on a clock of its own (`createHeldClock`), handed to `run`: a task runs when the row steps it, in
- * the order the tasks were set, and no real time passes between two. happy-dom's own timers,
- * `requestAnimationFrame` among them, took the global when happy-dom loaded, and stay on the real
- * clock.
- */
 async function withCaretLayout(
   window: Window,
   barAt: Record<string, number>,
@@ -97,8 +84,6 @@ function inward(view: EditorView, name: string): boolean {
   return label.classList.contains(INWARD);
 }
 
-/** Runs every task held on `clock`, the ones those tasks queue included, until none is left:
- *  y-prosemirror's queued updates, and the ones its last update queued before teardown. */
 async function runQueued(clock: HeldClock): Promise<void> {
   for (let task = 0; await clock.runNext(); task++) {
     if (task > 100) throw new Error("y-prosemirror kept queueing tasks past a hundred");
@@ -114,21 +99,12 @@ async function yieldUntil(clock: HeldClock, drawn: () => boolean, what: string):
   }
 }
 
-/** The next animation frame, which the labels are decided in. */
 async function nextFrame(window: Window): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   window.requestAnimationFrame(() => resolve());
   await promise;
 }
 
-// Upstream's label hangs from a collaborator's caret toward the line's end. With the caret near a
-// line's end it passed the end of the box the editor scrolls in, and the box scrolled sideways
-// while the caret stood there. Here bob's caret stands 20 px from the end of a 350 px box and
-// carol's 100 px from its start, where the label fits either way; then the two swap, and each
-// label is decided again. In a box of 80 px, a label with room on neither side keeps upstream's
-// way, and one with room behind its caret hangs back. And a label is decided again when its box
-// resizes, with no caret moved: bob's, hanging back 20 px from a 350 px box's end, hangs toward
-// the line's end once the box is 700 px wide.
 test("a caret label that would pass the end of its box hangs back from the caret where it fits, and is decided again when its box resizes", async () => {
   const { parseMarkdown, schema } = await createHeadlessProof();
   const ydoc = new Y.Doc();
@@ -144,9 +120,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
   carol.setLocalStateField("user", { color: "#0369a1", name: "carol" });
   const barAt: Record<string, number> = { bob: BOX_WIDTH - 20, carol: 100 };
   let boxWidth = BOX_WIDTH;
-  // Each `ResizeObserver` the editor makes, kept as a call of its callback with itself, which
-  // the resize step makes as the browser would once a box it watches resized: happy-dom lays
-  // nothing out, so no box of it ever resizes.
   const resizes: (() => void)[] = [];
   const KeptResizeObserver = class {
     constructor(callback: ResizeObserverCallback) {
@@ -158,7 +131,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
   };
   try {
     await withDomWindow(async (window) => {
-      // happy-dom gives no element overflow's initial value, and a box is found by its overflow.
       const sheet = window.document.createElement("style");
       sheet.textContent = "* { overflow-x: visible; }";
       window.document.head.appendChild(sheet);
@@ -171,7 +143,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
         getBoundingClientRect: { value: () => rect(0, boxWidth) },
         scrollLeft: { value: 0 },
       });
-      // Made before the view, which makes its observer as its plugins' views start.
       Object.defineProperty(window, "ResizeObserver", {
         configurable: true,
         value: KeptResizeObserver,
@@ -270,12 +241,6 @@ test("a caret label that would pass the end of its box hangs back from the caret
             "bob's label still hangs back after the box widened to 700 px around his caret"
           ).toBe(false);
         } finally {
-          // y-prosemirror hands each awareness change it hears to the view in a 0 ms timeout it
-          // queues (`setMeta`), and runs it on a view even once that view is destroyed. In CI one
-          // such task ran after the view was gone (`this.docView` null in prosemirror-view's
-          // `updateStateInner`), and one after this window was gone (`document is not defined`).
-          // So the case runs every task held so far first while the view still lives, then once
-          // more after the view is gone, while this window is still the document.
           await runQueued(clock);
           view.destroy();
           await runQueued(clock);
@@ -298,8 +263,6 @@ test("a peer caret inside a hidden block reads no box on remote updates", async 
   const peerDoc = new Y.Doc();
   const peer = new Awareness(peerDoc);
   peer.setLocalStateField("user", { color: "#b45309", name: "bob" });
-  // Draw the second block as the outliner's node decoration does, so its caret and label both
-  // have a hidden ancestor even as y-prosemirror redraws them on each awareness update.
   const hiddenBlock = new Plugin({
     props: {
       decorations(state) {

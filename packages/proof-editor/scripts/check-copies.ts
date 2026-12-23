@@ -1,45 +1,20 @@
-/**
- * Holds each file of `src/` copied from another project to its pinned source and to the record of
- * its local edits (docs/copied-files.md).
- *
- * `copies/manifest.json` names each copy, its source package and revision, the byte-exact
- * snapshot of each source file under `copies/sources/` with that snapshot's sha256, and its
- * record under `copies/diffs/`: three header lines naming the copy, its source and its revision,
- * then the unified diff from the formatted source to the formatted copy. Both sides are formatted
- * by the repository's pinned Biome with the root `biome.json`, each as the copy's own path, so a
- * format change is never a difference and a comment edit always is.
- *
- *   bun scripts/check-copies.ts           # check every copy against its record
- *   bun scripts/check-copies.ts --update  # rewrite the diff of each record that differs
- *   bun scripts/check-copies.ts --init    # write each snapshot's sha256 into the manifest
- *
- * It reads nothing but the manifest, the snapshots, the records, the copies, and the root
- * `biome.json` with the `.gitignore` its `vcs` block names, and runs nothing but the repository's
- * own Biome and `git diff --no-index`, so it fetches nothing, and a patch of an installed package
- * changes no source.
- */
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
 interface CopySource {
-  /** The file's path in its source package. */
   upstreamPath: string;
-  /** The snapshot's path under `copies/`. */
   snapshotPath: string;
   sha256: string;
 }
 
 export interface CopyEntry {
-  /** The copy's path in this package. */
   copy: string;
   sourcePackage: string;
   revision: string;
   sources: CopySource[];
-  /** Put before each source, `<upstreamPath>` replaced by its path, when a copy joins several. */
   joinHeader?: string;
-  /** The record's path under `copies/`. */
   diff: string;
 }
 
@@ -74,7 +49,6 @@ function upstreamPaths(entry: CopyEntry): string {
   return entry.sources.map((source) => source.upstreamPath).join(", ");
 }
 
-/** The three lines that lead a copy's record. */
 function recordHeader(entry: CopyEntry): string {
   return [
     `# copy: ${entry.copy}`,
@@ -84,11 +58,6 @@ function recordHeader(entry: CopyEntry): string {
   ].join("\n");
 }
 
-/**
- * A copy's record from what `git diff --no-index` printed: the header lines, then the diff with
- * its `diff --git` and `index` lines dropped, which name the scratch files and their blob hashes,
- * its path lines naming the copy, and every hunk as git printed it.
- */
 export function recordOf(entry: CopyEntry, rawDiff: string): string {
   const header = recordHeader(entry);
   if (rawDiff === "") return header;
@@ -142,8 +111,6 @@ async function diff(
   mkdirSync(copyScratch, { recursive: true });
   writeFileSync(join(copyScratch, "source"), formattedSource);
   writeFileSync(join(copyScratch, "copy"), formattedCopy);
-  // No configuration of the machine's or of a repository around the scratch directory may change
-  // the diff's shape (diff.algorithm, diff.suppressBlankEmpty, diff.noprefix and the like).
   const result = await runCommand(
     ["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "-U3", "source", "copy"],
     {
@@ -162,7 +129,6 @@ async function diff(
   return recordOf(entry, result.stdout);
 }
 
-/** Where a record and the diff of the copy part, by the record's line number. */
 function divergence(recorded: string, computed: string): string {
   const want = recorded.split("\n");
   const got = computed.split("\n");
@@ -173,7 +139,6 @@ function divergence(recorded: string, computed: string): string {
   return `line ${line + 1} of the record holds ${show(want)}, where the diff of the copy holds ${show(got)}`;
 }
 
-/** Checks one copy, or rewrites its record's diff; answers whether it rewrote it. */
 async function checkCopy(entry: CopyEntry, update: boolean, copyScratch: string): Promise<boolean> {
   if (entry.sources.length === 0) throw new Error("the manifest names no source of it");
   const copyBytes = readOptional(join(packageDir, entry.copy));
@@ -222,7 +187,6 @@ async function checkCopy(entry: CopyEntry, update: boolean, copyScratch: string)
   );
 }
 
-/** Writes each snapshot's sha256 into the manifest; answers the run's exit status. */
 function init(manifest: Manifest): number {
   let missing = 0;
   for (const entry of manifest.copies) {
@@ -306,7 +270,6 @@ async function main(args: string[]): Promise<number> {
           const wrote = await checkCopy(entry, update, join(scratch, String(index)));
           return { ok: true, wrote };
         } catch (error) {
-          // Whatever stops a copy's check fails that copy, by name, and the others are still checked.
           return { ok: false, message: error instanceof Error ? error.message : String(error) };
         }
       }

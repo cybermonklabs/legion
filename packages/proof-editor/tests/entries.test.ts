@@ -1,19 +1,3 @@
-/**
- * The package's entries, read as a consumer reads them, through `@legion/proof-editor` and its
- * subpaths: every key of `package.json#exports` resolves, the editing entry builds an editor, the
- * headless entry parses with no DOM, and the display entry draws a shown document - the server's
- * display tree, its marks and the host's decorations - with no editor and with no collaboration
- * module in its module graph.
- *
- * Each entry is imported inside its row, so a missing entry fails that row by name and the rows
- * that do not need it still run.
- *
- * "No editor" is held two ways over the whole of each draw, the import and the schema included:
- * `Editor.make` throws, and the happy-dom window counts the `MutationObserver`s built on it, of
- * which every ProseMirror `EditorView` builds one for its `DOMObserver`, a view destroyed at once
- * included. The trap's own row shows that count sees a direct `EditorView`.
- */
-
 import { expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -32,7 +16,6 @@ const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.
   exports: Record<string, unknown>;
 };
 
-/** The entries the package must export: each key its `exports` map must hold. */
 const REQUIRED_ENTRIES = [
   ".",
   "./display",
@@ -53,7 +36,6 @@ const REQUIRED_ENTRIES = [
   "./indexed-db",
 ];
 
-/** The collaboration stack the display entry must not load: a package name, or a scope. */
 const COLLABORATION = [
   "yjs",
   "y-prosemirror",
@@ -62,7 +44,6 @@ const COLLABORATION = [
   "@milkdown/plugin-collab",
 ];
 
-/** The collaboration package `name` - a resolved path or an import specifier - belongs to. */
 function collaborationPackage(name: string): string | undefined {
   return COLLABORATION.find((pkg) => {
     const prefix = pkg.endsWith("/") ? pkg : `${pkg}/`;
@@ -70,7 +51,6 @@ function collaborationPackage(name: string): string | undefined {
   });
 }
 
-/** The runtime module graph of `specifier`, as a browser bundle of it holds it. */
 async function moduleGraph(specifier: string): Promise<Bun.BuildMetafile["inputs"]> {
   const result = await Bun.build({
     entrypoints: [fileURLToPath(import.meta.resolve(specifier))],
@@ -82,8 +62,6 @@ async function moduleGraph(specifier: string): Promise<Bun.BuildMetafile["inputs
   return result.metafile.inputs;
 }
 
-/** Every module of `inputs`, and every import edge between them, that names a collaboration
- *  package, each as the module or edge it is. */
 function collaborationModules(inputs: Bun.BuildMetafile["inputs"]): string[] {
   const found: string[] = [];
   for (const [path, input] of Object.entries(inputs)) {
@@ -99,10 +77,6 @@ function collaborationModules(inputs: Bun.BuildMetafile["inputs"]): string[] {
   return found;
 }
 
-/**
- * Runs `run` with `Editor.make` throwing and every `MutationObserver` built on `window` counted,
- * and answers what `run` answered, the observers built and the calls `Editor.make` took.
- */
 async function withEditorTrap<T>(
   window: Window,
   run: () => Promise<T> | T
@@ -136,7 +110,6 @@ async function withEditorTrap<T>(
   }
 }
 
-/** The text of every element of `root` carrying `className`, in document order. */
 function drawn(root: ParentNode, className: string): string[] {
   return Array.from(root.querySelectorAll(`.${className}`), (element) => element.textContent ?? "");
 }
@@ -174,8 +147,6 @@ test("editing entry (.) constructs an editor and exposes handle API", async () =
   );
   await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
-    // Configured as Dispatch's margin configures it, and as `withMarksEditor` does: the host
-    // draws mark threads itself, so the editor installs no popover.
     const handle = await createProofEditor(root as unknown as HTMLElement, {
       heatMapMode: "hidden",
       onMarkClick: () => {},
@@ -215,8 +186,6 @@ test("display entry runtime module graph holds no collaboration module", async (
   expect(collaborationModules(inputs)).toEqual([]);
 });
 
-// The Inbox reads the store of unsent edits on every load, so the entry it reads it through loads
-// none of the collaboration stack.
 test("pending-store entry runtime module graph holds no collaboration module", async () => {
   const inputs = await moduleGraph("@legion/proof-editor/pending-store");
   expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
@@ -260,8 +229,6 @@ test("display entry draws a Go display tree (a-marked-snippet) with server marks
       const schema = await createDisplaySchema({
         searchHighlightToDOM: () => ["mark", { "data-search-highlight": "" }, 0],
       });
-      // "Stop the deploy and watch the port it listens on.": "deploy and" runs from offset 9 to
-      // 19, across the end of the highlighted "deploy", and offset 20 stands before "watch".
       return drawDisplayTree(snippet, {
         changeDecorations: {
           text: [

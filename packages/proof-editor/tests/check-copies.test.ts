@@ -1,16 +1,3 @@
-/**
- * Every file of `src/` copied from another project is held to its pinned source by a recorded
- * diff: `copies/manifest.json` names each copy, the byte-exact snapshot of its source under
- * `copies/sources/` with that snapshot's `sha256`, and the diff under `copies/diffs/` from the
- * formatted source to the formatted copy, which `bun run check:copies` recomputes and compares.
- * The inventory row reads the real package: a copy missing from the manifest is a copy nothing
- * holds, and only the committed tree can say which copies it has.
- *
- * Every other row that runs the check runs it in a tree of its own, laid out as the repository is
- * and holding only what the check reads of the copies it needs (`stage`), so a row that breaks a
- * copy, a snapshot, a record or the manifest breaks nothing of the package's.
- */
-
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -28,13 +15,10 @@ import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type CopyEntry, type Manifest, recordOf, sha256Of } from "../scripts/check-copies.js";
 
-// Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
-// CI may run it from anywhere else.
 const packageDir = join(import.meta.dir, "..");
 const copiesDir = join(packageDir, "copies");
 const repoRoot = join(packageDir, "..", "..");
 
-/** The 21 copies of `sjawhar/proof-sdk`'s files and the 2 of micromark's (docs/copied-files.md). */
 const COPIES = [
   "src/block-schema.ts",
   "src/directive-factories.ts",
@@ -77,16 +61,6 @@ function copyInto(from: string, to: string): void {
   copyFileSync(from, to);
 }
 
-/**
- * A tree of its own, laid out as the repository is, holding what the check reads of the copies
- * `names` (every copy when none are named) and nothing else: the package's manifest of those
- * copies alone, their snapshots, records and copies, the script and the package's manifest, the
- * root `biome.json`, the `.gitignore` its `vcs` block reads, the sleep rule's plugin
- * (`.github/biome/no-test-sleep.grit`) an override of that config names, without which Biome
- * formats nothing, and a `node_modules/.bin/biome` that is the repository's Biome. It holds no
- * `node_modules/.bun` and no upstream tarball.
- * Answers the package directory of the tree.
- */
 function stage(names?: readonly string[]): string {
   const root = scratch();
   const pkg = join(root, "packages", "proof-editor");
@@ -118,7 +92,6 @@ function stage(names?: readonly string[]): string {
   return pkg;
 }
 
-/** Runs `bun <args>` in `cwd`, answering its exit status and everything it printed. */
 function bun(cwd: string, args: readonly string[]): { status: number | null; output: string } {
   const result = spawnSync(process.execPath, args, { cwd, encoding: "utf8" });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
@@ -128,14 +101,12 @@ function checkCopies(pkg: string, ...flags: string[]) {
   return bun(pkg, ["run", "check:copies", ...flags]);
 }
 
-/** Replaces the one `from` of the file at `path` with `to`, failing where it holds none. */
 function edit(path: string, from: string, to: string): void {
   const text = readFileSync(path, "utf8");
   expect(text.includes(from), `${path} holds no ${JSON.stringify(from)}`).toBe(true);
   writeFileSync(path, text.replace(from, to));
 }
 
-/** The line the check prints for a copy it failed: the copy's path, a colon, and why. */
 function failureOf(copy: string): RegExp {
   return new RegExp(`^${copy.replaceAll(".", "\\.")}: `, "m");
 }
@@ -186,7 +157,6 @@ test("copies/manifest.json records the 23 copied files with their pinned sources
   ).toMatch(/^Checked 23 copies\b/m);
 });
 
-/** The commands of the paragraph of `page` that says `phrase`, each as its words. */
 function commandsOf(page: string, phrase: string): string[][] {
   const paragraph = page.split(/\n\s*\n/).find((text) => text.includes(phrase));
   expect(paragraph, `docs/copied-files.md has no paragraph saying ${phrase}`).toBeDefined();
@@ -236,7 +206,6 @@ test("docs/copied-files.md names where the sources and records are, and its upda
   const repinned = checkCopies(pkg);
   expect(repinned.status, repinned.output).toBe(0);
 
-  // So a documented command naming a flag the check does not take fails the steps above.
   const unknown = checkCopies(pkg, "--refresh");
   expect(unknown.status, unknown.output).toBe(2);
   expect(unknown.output).toContain("--refresh");
@@ -360,7 +329,6 @@ test("altering raw source snapshot bytes exits non-zero (sha256 + diff mismatch)
   expect(pinned.output).toMatch(failureOf("src/lib.ts"));
   expect(pinned.output).toContain("sha256");
 
-  // Pinned anew, the snapshot is still not the source the record was taken from.
   expect(checkCopies(pkg, "--init").status).toBe(0);
   const recorded = checkCopies(pkg);
   expect(recorded.status, recorded.output).toBe(1);
@@ -381,7 +349,6 @@ test("it runs completely offline (no network, no node_modules/.bun source reads)
   const root = join(pkg, "..", "..");
   expect(readdirSync(join(root, "node_modules"))).toEqual([".bin"]);
   expect(readdirSync(pkg).filter((name) => name.endsWith(".tgz"))).toEqual([]);
-  // Every way the script's process could reach the network throws, so a reach fails the run.
   const offline = join(root, "offline.ts");
   writeFileSync(
     offline,

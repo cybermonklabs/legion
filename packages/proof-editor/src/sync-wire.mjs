@@ -1,15 +1,3 @@
-/**
- * `@legion/proof-editor/sync-wire`: what reads a Dispatch document's sync frames and updates, for
- * the pending-edit store (`./pending-sync.ts`) and for the browser suite's Node side, which reads
- * the frames a page sends (Dispatch's `e2e/editor.ts` and `e2e/visual-guard.ts`).
- *
- * Plain JavaScript with its declarations beside it (`./sync-wire.d.ts`), so Playwright's Node
- * process loads it as Bun and Vite do: Node refuses to strip the types of a `.ts` file under
- * `node_modules`, where a consumer's install puts this package. Its `Y` and `MessageType` are the
- * ones the pending sync reads with, so an update the suite builds and a frame it reads are those
- * of the same Yjs and Hocuspocus.
- */
-
 import { readVarUint } from "lib0/decoding";
 import * as Y from "yjs";
 
@@ -47,8 +35,6 @@ export function changesOnlyDerived(transaction) {
     return false;
   }
   for (const [type, keys] of transaction.changed) {
-    // `Object.hasOwn`, not indexing alone: the table inherits `Object.prototype`, so a node named
-    // `constructor` would read a function.
     const attributes =
       type instanceof Y.XmlElement && Object.hasOwn(DERIVED_ATTRIBUTES, type.nodeName)
         ? DERIVED_ATTRIBUTES[type.nodeName]

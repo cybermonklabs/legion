@@ -33,7 +33,6 @@ test("the first text block with words carries the host's Element Timing mark, mo
       expect(marked()[0]?.getAttribute("elementtiming")).toBe("issue-panel-content");
       expect(undoDepth(view.state), "the mark took an undo step").toBe(depth);
 
-      // The heading emptied, the mark moves to the paragraph, the first block that holds words.
       let heading: { from: number; to: number } | undefined;
       view.state.doc.descendants((node, pos) => {
         if (heading === undefined && node.type.name === "heading") {
