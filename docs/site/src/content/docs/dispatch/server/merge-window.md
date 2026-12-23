@@ -611,7 +611,7 @@ Patches post after all new runs and use `Evaluator.patch`'s separate order, with
 
 2. Then the patches on the half, the run posted longest ago first (its recorded posting time, which every replica reads from the database).
 
-3. Among patches of one share posted at the same time, those other than a wait's numbers go first.
+3. Among the patches on the whole of each limit, which posting time does not order, and among patches on the half posted at the same time, those other than a wait's numbers go first.
 
 4. Within each class, failures go first.
 
@@ -642,7 +642,7 @@ The `plan` is `planned_create`, `planned_patch`, `keep` (no write planned for a 
 `kept` marks the queue cap's decision to keep the published run as it is; groups carry `queue_position`, 0 where none is recorded.
 A planned create or patch is not a confirmed write: `dispatch: merge window: posted the check run`, with `check_run_id`, records a successful GitHub answer after the publication journal accepts it.
 Each line of one post carries its `head`, `create`, `conclusion`, `title` and `group`, and a group's `queue_position`.
-A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt.
+A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt, and `minute_attempts` and `hour_attempts`, the installation's attempts of the last minute and of the last hour that the reservation read found.
 Each pass of the evaluator logs one line for each repository it judges (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the installation lookups, the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
 It also carries the queue's length (`queue_entries`), its effective cap (`queue_cap`, 0 when no cap is configured or the recorded base-branch required checks omit the exact name `merge-window`), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.

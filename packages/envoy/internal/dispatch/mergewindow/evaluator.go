@@ -54,10 +54,11 @@ const (
 	// each outside a live merge group, reserves an attempt only while the installation's attempts
 	// of the last minute and of the last hour are fewer than these, half of each bound, however
 	// long it has waited; the ordinary patches take the half the run posted longest ago first
-	// (writeOrder). So creates, conclusion updates, queue stays' patches and live merge groups'
-	// writes always use the whole bound and keep the other half, which no ordinary patch can use.
-	// The cost: under a backlog where creates hold the half, a title or summary can stay stale
-	// until the attempts fall under the half.
+	// (writeOrder). So the window's creates, conclusion updates, queue stays' patches and live
+	// merge groups' writes always use the whole bound and keep the other half, which no ordinary
+	// patch can use; a named check's new run outside a live merge group uses the half. The cost:
+	// under a backlog where creates hold the half, a title or summary can stay stale until the
+	// attempts fall under the half.
 	CapWaitPostsPerMinute = PostsPerMinute / 2
 	CapWaitPostsPerHour   = PostsPerHour / 2
 	// postSendBy bounds each post's request from its reservation (merge_window_post_attempts'
@@ -1483,14 +1484,15 @@ func (e *Evaluator) post(p *publication, c change) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
-	reservation, due, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
+	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
 		return
 	}
 	if reservation == 0 {
-		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due)
+		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
+			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
 		p.cost.deferred += p.left
 		p.stop(due)
 		return
