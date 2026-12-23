@@ -200,6 +200,7 @@ theorem dutyCutoverKeepsOriginalClock (merge : OpaqueMerge.State) :
     · have enabled := covered.1 duty debt (foundDebt merge)
       have noneYet : (fenced {} merge).native.dutyDrain.resolve (fenced {} merge).fleet 0 0 duty = none :=
         NativeDutyDrain.State.resolveWithoutProposal rfl rfl
+      change ((fenced {} merge).native.dutyDrain.resolve (fenced {} merge).fleet 0 0 duty).isSome = true at enabled
       rw [noneYet] at enabled
       cases enabled
   · exact finish {} (recorded merge) switchedRow rfl rfl rfl rfl (show Process.running ≠ .crashed by decide)
@@ -442,7 +443,7 @@ private theorem stoppedCoverage (merge : OpaqueMerge.State) :
     have snapshot : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) = some d := by
       cases known : (recorded merge).native.dutyDrain.snapshots (0, 0, picked) with
       | none => rw [known] at found; cases found
-      | some exactDebt => exact found
+      | some exactDebt => simpa only [known, Option.orElse_some] using found
     have earlier : (recorded merge).native.dutyDrain.cut (recorded merge).fleet 0 .a2 0 picked = some d := by
       unfold NativeDutyDrain.State.cut
       rw [snapshot] <;> rfl

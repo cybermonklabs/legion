@@ -65,7 +65,7 @@ private theorem intake (merge : OpaqueMerge.State) :
   .dutyInput _ (.deliver (.delivery _ _ _ _ _ key ⟨owed, rfl, rfl, rfl⟩
     (current merge) ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by simp [before, State.keepsMode])
     ((before merge).intakeOfReader (.work 4) 8 key
-      (Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, rfl⟩⟩))
+      (Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩))
 
 private theorem tooEarlyAfterDelivery (merge : OpaqueMerge.State) (out : State) :
     ¬ Step {} (delivered merge) .daemon (.replaceSilent 4 8) out := by
@@ -153,12 +153,15 @@ theorem deliveredSilenceReplacementRemoved (merge : OpaqueMerge.State) :
 
 private def elapsed (merge : OpaqueMerge.State) : State := ticked (ticked (ticked (delivered merge)))
 
-private def fenced (merge : OpaqueMerge.State) : State :=
+private noncomputable def fenced (merge : OpaqueMerge.State) : State :=
   let s := elapsed merge
   let control : NativeDrain.Control := { phase := .draining .a2 .a1, epoch := 1 }
+  let f := NativeDrain.reflect s.fleet 0 row .a2 1
   { s with
-    fleet := NativeDrain.reflect s.fleet 0 row .a2 1
-    native := { s.native with drain := s.native.drain.setControl 0 control } }
+    fleet := f
+    native := { s.native with
+      drain := s.native.drain.setControl 0 control
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
 
 private theorem fences (merge : OpaqueMerge.State) :
     Step {} (elapsed merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) :=
