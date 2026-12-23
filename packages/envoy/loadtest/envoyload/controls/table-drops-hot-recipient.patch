@@ -1,0 +1,26 @@
+Control table-drops-hot-recipient of the fan-out table: the table leaves out each measured phase's
+and each margin rung's hot recipient, so each is written null as if it were not measured.
+It must fail the hot-recipient rows of TestTheFanoutTableReadsEachCriterionFromItsPhase and TestTheFanoutTableReadsEachMarginRung:
+  go -C packages/envoy test -count=1 -run '^(TestTheFanoutTableReadsEachCriterionFromItsPhase|TestTheFanoutTableReadsEachMarginRung)$/hot_recipient' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -586,7 +586,8 @@
+ 		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
+ 		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
+ 	for _, rung := range m.Rungs {
+-		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, HotRecipient: rung.HotRecipient,
++		// Control table-drops-hot-recipient: the table leaves each rung's and each phase's hot recipient out.
++		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung,
+ 			SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS), SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+ 	}
+ 	if out.Rung0Behind = out.Rung0StoredCopiesPerS < marginBehindShare*out.Rung0OfferedCopiesPerS; out.Rung0Behind {
+@@ -774,7 +775,7 @@
+ func (r *fanoutTableRecord) phase(p fanoutTablePhaseRecord, copies uint64, before *StoredKinds) FanoutTablePhase {
+ 	out := FanoutTablePhase{Name: p.Name, StartedAt: p.StartedAt, RampEndAt: p.RampEndAt, EndedAt: p.EndedAt, KVWritesPerS: p.KVWritesPerS,
+ 		StreamBytesRead: p.StreamBytesRead, StreamBytesPerDelivered: p.StreamBytesPerDelivered, FanoutStreams: p.FanoutStreams,
+-		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, NATSCPU: map[string]FanoutTableCPU{}, CopyLag: p.CopyLag, HotRecipient: p.HotRecipient,
++		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, NATSCPU: map[string]FanoutTableCPU{}, CopyLag: p.CopyLag,
+ 		JetStreamAPIRequests: p.JetStreamAPIRequests, DecisionTrace: p.DecisionTrace, CopiesStored: &copies, Kinds: kindRates(p, before)}
+ 	if p.Counts != nil {
+ 		out.Counts = *p.Counts

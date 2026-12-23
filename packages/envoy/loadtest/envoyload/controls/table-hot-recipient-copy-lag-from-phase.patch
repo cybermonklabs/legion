@@ -1,0 +1,20 @@
+Control table-hot-recipient-copy-lag-from-phase of the fan-out table: each measured phase's hot
+recipient carries the phase's copy lag over every session in place of its own session's.
+It must fail the phase hot-recipient row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/hot_recipient' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -776,6 +776,12 @@
+ 		StreamBytesRead: p.StreamBytesRead, StreamBytesPerDelivered: p.StreamBytesPerDelivered, FanoutStreams: p.FanoutStreams,
+ 		Replicas: []FanoutTableReplica{}, NATSMemory: map[string]*uint64{}, NATSCPU: map[string]FanoutTableCPU{}, CopyLag: p.CopyLag, HotRecipient: p.HotRecipient,
+ 		JetStreamAPIRequests: p.JetStreamAPIRequests, DecisionTrace: p.DecisionTrace, CopiesStored: &copies, Kinds: kindRates(p, before)}
++	// Control table-hot-recipient-copy-lag-from-phase: the hot recipient's copy lag is the phase's over every session.
++	if out.HotRecipient != nil && p.CopyLag != nil {
++		hot := *out.HotRecipient
++		hot.CopyLag = *p.CopyLag
++		out.HotRecipient = &hot
++	}
+ 	if p.Counts != nil {
+ 		out.Counts = *p.Counts
+ 	}
