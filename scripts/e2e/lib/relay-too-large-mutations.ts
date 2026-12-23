@@ -27,11 +27,6 @@ import {
   twice,
 } from "./relay-too-large-mutation";
 
-// Each fault the fixture check must catch (MUTATIONS), one section of the fixtures to a function,
-// in the order the check tries them. The faults of the check's discovery are
-// relay-too-large-discovery-mutations.ts's.
-
-/** A missing shape: each fixture, its source and its expected value. */
 function missingShapeMutations(): Mutation[] {
   const list: Mutation[] = [];
   for (const { row, files } of FIXTURE_ROWS) {
@@ -57,8 +52,6 @@ function missingShapeMutations(): Mutation[] {
   return list;
 }
 
-/** LABEL's transcript, FILE: its lines are the notice, a bookkeeping record, the later message
- *  and the calibration. */
 function transcriptMutations(file: string, label: "pi" | "cc"): Mutation[] {
   const who = `${label} transcript`;
   const changes: [string, string, Change][] = [
@@ -100,8 +93,6 @@ function transcriptMutations(file: string, label: "pi" | "cc"): Mutation[] {
   ];
 }
 
-/** The fields of a Codex rollout record the mutations below read or change: a queued turn's
- *  item, or a hook record's content. */
 interface RolloutRecord {
   type: string;
   payload: {
@@ -110,8 +101,6 @@ interface RolloutRecord {
   };
 }
 
-/** A change of line LINE of a JSON lines file: the record CHANGE makes of the one it reads
- *  there. */
 function recordAt(line: number, change: (record: RolloutRecord) => unknown): Change {
   return relines((lines) => {
     return lines.map((text, index) => {
@@ -120,17 +109,11 @@ function recordAt(line: number, change: (record: RolloutRecord) => unknown): Cha
   });
 }
 
-/** The Codex rollout codex-notice.jsonl: line 1 its session_meta, 3 the harness's first prompt
- *  queued, 5 and 6 the notice's user copy and its UserMessage, 8 the hook record carrying the later
- *  message, 9 and 10 the assistant's answer, 11 and 12 the calibration's user copy and its
- *  UserMessage; and codex-notice-hook.jsonl, whose line 5 is one hook record carrying the notice,
- *  then the later message. */
 function codexTranscriptMutations(): Mutation[] {
   const file = "codex-notice.jsonl";
   const who = "codex transcript";
   const recordOf = (copy: Map<string, string>, line: number): RolloutRecord =>
     JSON.parse(endedLines(fixtureText(copy, file))[line - 1]);
-  // Appends the queued UserMessage of LINE as another item, holding the text TEXT makes of its own.
   const queued = (copy: Map<string, string>, line: number, text: (own: string) => string) => {
     const record = recordOf(copy, line);
     record.payload.item.id = other(record.payload.item.id);
@@ -251,7 +234,6 @@ function codexTranscriptMutations(): Mutation[] {
   ];
 }
 
-/** Malformed answers of the first probe, and its sizes. */
 function physical413Mutations(): Mutation[] {
   return [
     edit(
@@ -301,7 +283,6 @@ function physical413Mutations(): Mutation[] {
   ];
 }
 
-/** Malformed answers of the last probe, and its sizes. */
 function relay413Mutations(): Mutation[] {
   return [
     edit(
@@ -339,8 +320,6 @@ function relay413Mutations(): Mutation[] {
   ];
 }
 
-/** A malformed answer of the later send, a later send answered other than 200, and one answered
- *  for another session. */
 function laterSendMutations(): Mutation[] {
   const list: Mutation[] = [
     edit(
@@ -384,7 +363,6 @@ function laterSendMutations(): Mutation[] {
   return list;
 }
 
-/** The consumer's ack floor and identity. */
 function consumerMutations(): Mutation[] {
   return [
     edit(
@@ -420,8 +398,6 @@ function consumerMutations(): Mutation[] {
   ];
 }
 
-/** How many notice WARN lines each session has in shared-head.log, whose lines 2 and 4 are pi's
- *  and cc's, and the session each names. */
 function sharedHeadSessionMutations(): Mutation[] {
   const log = "shared-head.log";
   return [
@@ -455,8 +431,6 @@ function sharedHeadSessionMutations(): Mutation[] {
   ];
 }
 
-/** What pi's notice WARN line of shared-head.log names, main's silent-acknowledgement line beside
- *  it, and lines the log's reader refuses. */
 function sharedHeadLineMutations(): Mutation[] {
   const log = "shared-head.log";
   return [
@@ -506,7 +480,6 @@ function sharedHeadLineMutations(): Mutation[] {
   ];
 }
 
-/** natscli's acknowledgement of the injection. */
 function storedPublishMutations(): Mutation[] {
   const ack = "stored-publish.stderr";
   return [
@@ -543,7 +516,6 @@ function storedPublishMutations(): Mutation[] {
   ];
 }
 
-/** The stream's copy of the later message, and the probes' sizes. */
 function laterStoredAndProbeMutations(): Mutation[] {
   return [
     edit(
@@ -567,7 +539,6 @@ function laterStoredAndProbeMutations(): Mutation[] {
   ];
 }
 
-/** The baseline: main's counts of its WARN line, and its 200. */
 function baselineMutations(): Mutation[] {
   return [
     edit(
@@ -619,7 +590,6 @@ function baselineMutations(): Mutation[] {
   ];
 }
 
-/** Each fault the fixture check must catch. */
 export const MUTATIONS: readonly Mutation[] = [
   ...missingShapeMutations(),
   ...transcriptMutations("pi-notice.jsonl", "pi"),
