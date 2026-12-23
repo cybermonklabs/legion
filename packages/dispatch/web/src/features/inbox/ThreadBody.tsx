@@ -190,6 +190,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
+  const [bodyShown, setBodyShown] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setBodyShown(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
@@ -212,7 +217,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         ) : null}
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
-        <PostBody
+        {bodyShown ? <PostBody
           taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
@@ -221,7 +226,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           surface="inbox-thread-turn"
           tree={turn.tree}
           wholeText
-        />
+        /> : null}
       </div>
       {turn.note}
     </div>
