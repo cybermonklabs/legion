@@ -1,4 +1,5 @@
 import Engine.Contracts
+import Engine.Proofs.R9ARecovery.IssueFootprint
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -137,5 +138,89 @@ theorem exactWorkerSettlementRecordsOutcomeOrInvalidation (r : Runner Original) 
     exact Or.inl ⟨.failed, observedWorkerFailureIsDisposition r (project r input) origin n issue attempt request failed⟩
 
 #print axioms exactWorkerSettlementRecordsOutcomeOrInvalidation
+
+private theorem workerTimedStep {s t : RuleRunner.State} {p e key id}
+    (move : RuleRunner.Step Original s p e t) (seen : timedEvent e = some (.worker key id)) :
+    TimedFleet.Step s.fleet p (.worker key id) t.fleet := by
+  cases move <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+  case fleet =>
+    subst_vars
+    exact Audit.originalStep (by assumption)
+  case admission =>
+    subst_vars
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
+    | native actual => exact actual
+    | observed actual => cases actual
+    | _ => contradiction
+  case gap =>
+    cases ‹GapControls.Step _ _ _ _ _› <;> simp at seen
+    subst_vars
+    assumption
+  case parent =>
+    subst_vars
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
+    · exact actual
+    · cases observed
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> simp at seen
+  case duties =>
+    cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.timedEvent] at seen
+    cases ‹NativeDuties.Duty› <;> simp at seen
+  case eligibility => simp [RuleRunner.EligibilityVerdict.event] at seen
+  case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+
+private theorem timedWorkerWritesTurn {f g : TimedFleet.State} {p key id}
+    (move : TimedFleet.Step f p (.worker key id) g) :
+    ∃ row req work, (NativeDrain.world f).dispatch.issues key.issue = some row ∧
+      (NativeDrain.world f).dispatch.work key.issue req = some work ∧ req.runEpoch = key.epoch ∧
+      work.worker = id ∧ (NativeDrain.world g).daemon.workerTickets id =
+        some ⟨key, req, work, id, row.modeEpoch⟩ := by
+  cases move
+  cases ‹Fleet.Step _ _ _ _›
+  exact Engine.V7.Step.workerIntentStampsTurn (‹Engine.V7.Step _ _ _ _›)
+
+/-- The actual allocation edge records its request-bound worker turn.
+The numeric attempt ID and issue epoch alone do not identify a send. -/
+theorem workerAllocationWritesExactTurn (r : Runner Original) (n id : Nat) (key : EscalationKey)
+    (seen : Seen r n (.worker key id)) :
+    ∃ row req work, (world (r.state n)).dispatch.issues key.issue = some row ∧
+      (world (r.state n)).dispatch.work key.issue req = some work ∧ req.runEpoch = key.epoch ∧
+      work.worker = id ∧ (world (r.state (n+1))).daemon.workerTickets id =
+        some ⟨key, req, work, id, row.modeEpoch⟩ := by
+  have move := r.nativeStepAt n _ rfl (by
+    intro a wrong
+    change timedEvent (r.event n) = _ at seen
+    rw [wrong] at seen
+    cases seen)
+  have policy : r.policy n = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exact timedWorkerWritesTurn (workerTimedStep move seen)
+
+#print axioms workerAllocationWritesExactTurn
+
+/-- Of the start-level invalidation cases, run replacement and exact
+authorized cancellation already settle the worker's action. A same-run
+mode change still needs its authoritative typed outcome. -/
+theorem workerInvalidationHasDispositionOrModeChanged (r : Runner Original) (b : Boundary)
+    (origin n issue attempt : Nat) (request : V3.RequestKey) (work : V3.WorkRequest)
+    (later : origin ≤ n) (initial : (timed (r.state origin)).current ⟨issue, request.runEpoch⟩)
+    (stored : (world (r.state origin)).dispatch.work issue request = some work)
+    (reserved : work.worker = attempt)
+    (cleared : StartNoLongerOwed r b n attempt ⟨issue, request.runEpoch⟩) :
+    (∃ disposition, DispositionAt r b origin n issue (.worker request) disposition) ∨
+    ∃ row, (world (r.state n)).dispatch.issues issue = some row ∧ row.modeEpoch ≠ b.attemptMode attempt := by
+  rcases cleared with notCurrent | modeChanged | cancelled
+  · rcases currentRunHasCurrentOrReplacement r origin n ⟨issue, request.runEpoch⟩ later initial with current | replaced
+    · exact (notCurrent current).elim
+    · exact Or.inl ⟨.obsolete, ⟨issue, request.runEpoch⟩, rfl, replaced⟩
+  · exact Or.inr modeChanged
+  · have exactCancelled : b.cancelledStart n work.worker := reserved.symm ▸ cancelled
+    have ordinaryCancellation : ∃ req value, ActionId.worker request = .worker req ∧
+        (world (r.state origin)).dispatch.work issue req = some value ∧ b.cancelledStart n value.worker :=
+      ⟨request, work, rfl, stored, exactCancelled⟩
+    exact Or.inl ⟨.cancelled, Or.inl ordinaryCancellation⟩
+
+#print axioms workerInvalidationHasDispositionOrModeChanged
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

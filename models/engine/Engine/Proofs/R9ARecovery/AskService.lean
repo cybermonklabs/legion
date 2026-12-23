@@ -1,5 +1,7 @@
 import Engine.Contracts
 import Engine.Proofs.R9A.DrainBootService
+import Engine.Proofs.R9ARecovery.ActionHistory
+import Engine.Proofs.Ownership.AuthorHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -234,5 +236,47 @@ theorem stableNativeAskPublishes (r : Runner Original) (input : InputTrace) (boo
     by simpa only [policy] using move, by simpa only [policy] using urgent⟩
 
 #print axioms stableNativeAskPublishes
+
+/-- The projected ask intent is the actual authoring edge. On a configured
+run that same edge saves its typed native stamp before any later fence. -/
+theorem askIntentCapturesExactNativeStamp (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (n issue id : Nat) (configured : (r.state n).native.limits.isSome = true)
+    (intent : (project r input).actionIntent n issue (.ask id)) :
+    ∃ ask prior, (world (r.state (n+1))).agents.personAskIntents id = some ask ∧ ask.key.issue = issue ∧
+      (world (r.state n)).dispatch.issues issue = some prior ∧
+      ((r.state (n+1)).native.drain.rows issue).effects (.personAsk, id) =
+        some ⟨id, .personAsk, NativeDrain.issueMode prior, prior.modeEpoch⟩ := by
+  change (world (r.state n)).agents.personAskIntents id = none ∧
+    ∃ ask, (world (r.state (n+1))).agents.personAskIntents id = some ask ∧ ask.key.issue = issue at intent
+  obtain ⟨absent, ask, authored, scope⟩ := intent
+  obtain ⟨j, prior, actor, row, selected, found, fresh, wrote⟩ :=
+    Ownership.askHistory r boot (n+1) id ask authored
+  have exactEdge : j = n := by
+    by_cases same : j = n
+    · exact same
+    · have old := authoredAskPersists r (j+1) n id (by omega) ask wrote
+      rw [absent] at old
+      cases old
+  subst j
+  rw [scope] at found
+  let mark : OpaqueModeDrain.Effect := ⟨id, .personAsk, NativeDrain.issueMode row, row.modeEpoch⟩
+  let event : TimedFleet.Event := .base (.engine (.engine (.authorAsk id actor)))
+  have captured : NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n))
+      (timed (r.state (n+1))) event issue (.personAsk, id) = some mark := by
+    change (if decide (id = id ∧ (world (r.state n)).agents.personAskIntents id = none) &&
+      ((world (r.state (n+1))).agents.personAskIntents id).any (fun a => decide (a.key.issue = issue)) then
+        ((world (r.state n)).dispatch.issues issue).map
+          (fun x => (⟨id, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
+      else none) = _
+    simp [absent, authored, scope, found, mark]
+  have step := r.nativeStepAt n _ rfl (by intro a wrong; rw [wrong] at selected; cases selected)
+  have effect := (step.captureEdge configured selected).2.1
+  refine ⟨ask, row, authored, scope, found, ?_⟩
+  rw [effect]
+  change (NativeDrain.captureQueue _ _ _ event issue (.personAsk, id)).orElse _ = some mark
+  rw [captured]
+  rfl
+
+#print axioms askIntentCapturesExactNativeStamp
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
