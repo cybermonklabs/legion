@@ -873,92 +873,93 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       expect((await running().results(at)).length).toBe(1);
     }, 120_000);
 
-  test("A4: an ended grant ends the proxy's use", async () => {
-    // The deadline of the row's wait for the grant's end: its own timeout, below.
-    useRowGuard(180_000);
-    const live = running();
-    const at = "a4".repeat(20);
-    live.setFiles(at, specFiles);
-    const env = live.jobEnv({ sha: at, ref: REF, job: JOB, runAttempt: 1, checkRunId: 204 });
-    const gate = join(gates, "a4");
-    mkdirSync(gate);
-    const firstExit = join(gate, "first.exit");
+    test("A4: an ended grant ends the proxy's use", async () => {
+      // The deadline of the row's wait for the grant's end: its own timeout, below.
+      useRowGuard(180_000);
+      const live = running();
+      const at = "a4".repeat(20);
+      live.setFiles(at, specFiles);
+      const env = live.jobEnv({ sha: at, ref: REF, job: JOB, runAttempt: 1, checkRunId: 204 });
+      const gate = join(gates, "a4");
+      mkdirSync(gate);
+      const firstExit = join(gate, "first.exit");
 
-    const step = exec(
-      live.jobCommand([
-        "sh",
-        "-c",
-        GATED,
-        "sh",
-        gate,
-        ...resultArgv(live.project, at, PROBE_CHECK, []),
-      ]),
-      env
-    );
-    const first = await eventually(
-      () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""),
-      (status) => status !== "",
-      60_000
-    );
-    const storedFirst = (await live.results(at)).length;
-    const endedGrants = await live.endResultGrants(204);
-    const mark = live.logMark();
-    writeFileSync(join(gate, "go"), "");
-    const ran = await step;
-    const said = `${ran.stdout}${ran.stderr}`;
-    const refusals = await eventually(
-      () =>
-        live
-          .linesSince(mark)
-          .brokers.flat()
-          .filter((record) => record.message === REFUSAL_LINE),
-      (lines) => lines.length > 0,
-      2_000
-    );
-    // Read before the row's own read of the results below, which is a request Dispatch logs.
-    const access = live.linesSince(mark).access;
-    expect({
-      first,
-      storedFirst,
-      endedGrants,
-      tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
-      status: said.includes("407 Proxy Authentication Required"),
-      nothingSent: said.includes("nothing was sent to Dispatch"),
-      // The command prints the status and the airlock's own code of the refusal at the CONNECT,
-      // which a program reads in place of the words.
-      printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
-      stored: (await live.results(at)).length,
-      refusals: refusals.map((record) => ({
-        status: record.status,
-        code: record.code,
-        method: record.method,
-        caller_class: record.caller_class,
-        host: record.host,
-        caller: record.caller,
-      })),
-      access,
-    }).toEqual({
-      first: "0",
-      storedFirst: 1,
-      endedGrants: 1,
-      code: 1,
-      tunnelRefused: true,
-      status: true,
-      nothingSent: true,
-      printedCode: true,
-      stored: 1,
-      refusals: [
-        {
-          status: 407,
-          code: "GRANT_NOT_LIVE",
-          method: "CONNECT",
-          caller_class: "airlock",
-          host: DISPATCH_HOST,
-          caller: "",
-        },
-      ],
-      access: [],
-    });
-  }, 180_000);
+      const step = exec(
+        live.jobCommand([
+          "sh",
+          "-c",
+          GATED,
+          "sh",
+          gate,
+          ...resultArgv(live.project, at, PROBE_CHECK, []),
+        ]),
+        env
+      );
+      const first = await eventually(
+        () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""),
+        (status) => status !== "",
+        60_000
+      );
+      const storedFirst = (await live.results(at)).length;
+      const endedGrants = await live.endResultGrants(204);
+      const mark = live.logMark();
+      writeFileSync(join(gate, "go"), "");
+      const ran = await step;
+      const said = `${ran.stdout}${ran.stderr}`;
+      const refusals = await eventually(
+        () =>
+          live
+            .linesSince(mark)
+            .brokers.flat()
+            .filter((record) => record.message === REFUSAL_LINE),
+        (lines) => lines.length > 0,
+        2_000
+      );
+      // Read before the row's own read of the results below, which is a request Dispatch logs.
+      const access = live.linesSince(mark).access;
+      expect({
+        first,
+        storedFirst,
+        endedGrants,
+        code: ran.code,
+        tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
+        status: said.includes("407 Proxy Authentication Required"),
+        nothingSent: said.includes("nothing was sent to Dispatch"),
+        // The command prints the status and the airlock's own code of the refusal at the CONNECT,
+        // which a program reads in place of the words.
+        printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
+        stored: (await live.results(at)).length,
+        refusals: refusals.map((record) => ({
+          status: record.status,
+          code: record.code,
+          method: record.method,
+          caller_class: record.caller_class,
+          host: record.host,
+          caller: record.caller,
+        })),
+        access,
+      }).toEqual({
+        first: "0",
+        storedFirst: 1,
+        endedGrants: 1,
+        code: 1,
+        tunnelRefused: true,
+        status: true,
+        nothingSent: true,
+        printedCode: true,
+        stored: 1,
+        refusals: [
+          {
+            status: 407,
+            code: "GRANT_NOT_LIVE",
+            method: "CONNECT",
+            caller_class: "airlock",
+            host: DISPATCH_HOST,
+            caller: "",
+          },
+        ],
+        access: [],
+      });
+    }, 180_000);
   }
 );

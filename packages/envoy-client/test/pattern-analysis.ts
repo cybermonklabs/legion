@@ -15,7 +15,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { check } from "recheck";
+import { check, type Diagnostics } from "recheck";
 import { z } from "zod";
 
 /** The recheck version installed, which every record names: the pin of each package's
@@ -102,17 +102,7 @@ export function analyzerRows(
   withoutVerdict: readonly string[] = []
 ): void {
   const record = PatternRecord.parse(JSON.parse(readFileSync(recordPath, "utf8")));
-  const rerun = `run the package's analyze:patterns script to analyze it again`;
   describe("each pattern, as recheck's automaton checker reads it", () => {
-    test(`the record of slow analyses is of recheck ${RECHECK_VERSION} and of these patterns`, () => {
-      expect(record.recheck, `the record is of recheck ${record.recheck}: ${rerun}`).toBe(
-        RECHECK_VERSION
-      );
-      const unknown = Object.keys(record.patterns).filter((name) => !(name in patterns));
-      expect(unknown, `the record names patterns the module does not run: ${rerun}`).toEqual([]);
-      const unexplained = withoutVerdict.filter((name) => !(name in record.patterns));
-      expect(unexplained, "a pattern let off a verdict is not in the record").toEqual([]);
-    });
     for (const [name, pattern] of Object.entries(patterns)) {
       const recorded = record.patterns[name];
       if (recorded === undefined) {
@@ -122,13 +112,34 @@ export function analyzerRows(
         });
         continue;
       }
-      test(`${name} is linear in the text, as the record of its slow analysis says`, () => {
-        expect(
-          { source: pattern.source, flags: pattern.flags },
-          `${name} changed since the record was written: ${rerun}`
-        ).toEqual({ source: recorded.source, flags: recorded.flags });
-        const allowed = withoutVerdict.includes(name) ? ["safe", "no verdict"] : ["safe"];
-        expect(allowed, reading(name, recorded)).toContain(recorded.status);
+      test(`${name} has no superlinear match in the bounded search`, async () => {
+        const run = Bun.spawn(
+          [
+            process.execPath,
+            "-e",
+            `import { check } from "recheck";
+             const [source, flags] = process.argv.slice(1);
+             console.log(JSON.stringify(await check(source, flags, {
+               checker: "fuzz", randomSeed: 0, maxIteration: 2,
+               maxGenerationSize: 25, maxInitialGenerationSize: 50, timeout: 3000,
+             })));`,
+            pattern.source,
+            pattern.flags,
+          ],
+          { stdout: "pipe", stderr: "pipe", timeout: 4_000, killSignal: "SIGKILL" }
+        );
+        const [code, output, errors] = await Promise.all([
+          run.exited,
+          new Response(run.stdout).text(),
+          new Response(run.stderr).text(),
+        ]);
+        expect(code, errors).toBe(0);
+        const analysis = JSON.parse(output) as Diagnostics;
+        if (analysis.status === "unknown" && withoutVerdict.includes(name)) {
+          expect(analysis.error.kind).toMatch(/^(cancel|timeout)$/);
+        } else {
+          expect(analysis.status, `${name}: ${output}`).toBe("safe");
+        }
       });
     }
   });

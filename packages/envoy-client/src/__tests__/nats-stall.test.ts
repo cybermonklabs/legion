@@ -23,7 +23,6 @@ import { natsConnectionOptions } from "../nats-connection";
 
 const codec = StringCodec();
 
-
 // Reserved here, at the file's module scope. Once the `describe` below has stopped the stack, the
 // file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
@@ -113,24 +112,20 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
         )
       );
       const subject = `nats-stall.${slug}.${crypto.randomUUID()}`;
-      const before = Promise.withResolvers<void>();
-      const after = Promise.withResolvers<void>();
+      let arrivedBefore = false;
       let arrivedAt: number | undefined;
       client.subscribe(subject, {
         callback: (error, message) => {
           if (error !== null) return;
           const body = codec.decode(message.data);
-          if (body === "before") before.resolve();
-          if (body === "after") {
-            arrivedAt = Date.now();
-            after.resolve();
-          }
+          if (body === "before") arrivedBefore = true;
+          if (body === "after") arrivedAt = Date.now();
         },
       });
       await client.flush();
       publisher.publish(subject, codec.encode("before"));
       await publisher.flush();
-      await settled("the message published before the freeze", before.promise);
+      await turnsUntil("the message published before the freeze", () => arrivedBefore);
 
       let reconnectedAt: number | undefined;
       void (async () => {
@@ -162,7 +157,10 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
         jest.advanceTimersByTime(10_000);
         await turn();
       }
-      await waitFor("the first redial to be accepted", () => proxy.connections.length > beforeFreeze);
+      await waitFor(
+        "the first redial to be accepted",
+        () => proxy.connections.length > beforeFreeze
+      );
 
       if (stalledRedials > 0) {
         const hung = proxy.connections[beforeFreeze];
@@ -172,7 +170,7 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
         await turn();
         expect(hung.closedAt).toBeUndefined();
         jest.advanceTimersByTime(1);
-        await settled("the abandoned redial's socket to close", hung.closed);
+        await waitFor("the abandoned redial's socket to close", () => hung.closedAt !== undefined);
         await turn();
         jest.advanceTimersByTime(3_000);
       }
@@ -181,8 +179,10 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       await client.flush();
       publisher.publish(subject, codec.encode("after"));
       await publisher.flush();
-      await settled("the message after reconnection", after.promise);
-      expect((reconnectedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
+      await waitFor("the message after reconnection", () => arrivedAt !== undefined);
+      expect((reconnectedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(
+        RECOVERY_BOUND_MS
+      );
       expect((arrivedAt ?? Number.POSITIVE_INFINITY) - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
       const redials = proxy.connections.slice(beforeFreeze);
       expect(redials.length).toBeGreaterThan(stalledRedials);

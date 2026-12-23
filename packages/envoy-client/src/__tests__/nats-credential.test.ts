@@ -564,6 +564,7 @@ describe.skipIf(!envoyStackEnabled)(
           const opened = await byDeadline(
             connect({
               ...options,
+              reconnectDelayHandler: () => 100,
               authenticator: ((nonce?: string) => {
                 const auth = authenticate(nonce) as { auth_token?: string } | undefined;
                 note(

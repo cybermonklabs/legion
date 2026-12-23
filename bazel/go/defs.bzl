@@ -214,7 +214,7 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files():
+def all_files(include_sleep_rule = True):
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
     earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
     and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
@@ -246,7 +246,7 @@ def all_files():
         )
     if not native.existing_rule("tree"):
         _aggregates()
-    if not native.existing_rule("sleep_rule"):
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()

@@ -132,7 +132,7 @@ export const STOP_GRACE_MS = 10_000;
  * //packages/envoy-client:stack_commands_bundle (test/stack-commands-bundle.ts) fails when the
  * bundle lacks a name here or holds one the list lacks.
  */
-export const STACK_COMMANDS: Readonly<Record<string, string>> = {
+const STACK_COMMANDS: Readonly<Record<string, string>> = {
   natsd: "./internal/testnats/cmd/natsd",
   fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
   listener: "./cmd/listener",

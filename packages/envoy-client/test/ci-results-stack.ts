@@ -287,11 +287,6 @@ export interface CIResultsStack {
   /** Ends every result grant of the check run `checkRunId` in the brokers' database at once, in
    *  one committed update, and answers how many it ended. */
   endResultGrants(checkRunId: number): Promise<number>;
-  /** The end the brokers' store records for each result grant of the check run `checkRunId`, in
-   *  milliseconds since the epoch. A broker serves a grant while that end is after its database's
-   *  `now()` (oauthstore's ResultGrants), the clock of the machine the stack runs on, and its sweep
-   *  deletes the row once the end has passed, so read it while the grant is live. */
-  resultGrantEnds(checkRunId: number): Promise<number[]>;
   /** The key thumbprint each results token the brokers' store holds for the check run
    *  `checkRunId` is bound to: one entry per access-token session whose run is that one. */
   resultTokenBindings(checkRunId: number): Promise<string[]>;
@@ -307,9 +302,6 @@ export interface CIResultsStackOptions {
   /** The directory the stack works in, which the caller reserved with
    *  {@link useCIResultsStackDirectory} and which is empty. */
   readonly work: string;
-  /** How long a result grant lasts, in seconds (BROKER_RESULT_GRANT_TEST_SECONDS), in place of
-   *  the production lifetime, so a row can watch a grant end. */
-  readonly grantSeconds?: number;
 }
 
 /**
@@ -375,7 +367,7 @@ function spawnLogged(
   const errors = openSync(log, "a");
   const output = out === log ? errors : openSync(out, "a");
   try {
-    return Bun.spawn([...command], { cwd: ENVOY_MODULE, env, stdout: output, stderr: errors });
+    return Bun.spawn([...command], { env, stdout: output, stderr: errors });
   } finally {
     closeSync(errors);
     if (output !== errors) closeSync(output);
@@ -633,9 +625,6 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       BROKER_EXCHANGE_GITHUB_ISSUER: github.url,
       BROKER_EXCHANGE_GITHUB_AUDIENCE: ACTIONS_AUDIENCE,
       BROKER_EXCHANGE_RESULT_WORKFLOWS: `${REPOSITORY}=${WORKFLOW}=${WORKFLOW_REF}=${REF_PATTERN}=${PROJECT}=${PERSON}`,
-      ...(options.grantSeconds === undefined
-        ? {}
-        : { BROKER_RESULT_GRANT_TEST_SECONDS: String(options.grantSeconds) }),
     };
     const brokerLogs: string[] = [];
     for (let n = 1; n <= BROKER_COUNT; n++) {
@@ -771,11 +760,6 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         const ended =
           await store`update result_grants set expires_at = now() - interval '1 second' where extra->'ci'->>'check_run_id' = ${String(checkRunId)}`;
         return ended.count;
-      },
-      async resultGrantEnds(checkRunId: number): Promise<number[]> {
-        const rows: { end_ms: number }[] =
-          await store`select (extract(epoch from expires_at) * 1000)::float8 as end_ms from result_grants where extra->'ci'->>'check_run_id' = ${String(checkRunId)}`;
-        return rows.map((row) => row.end_ms);
       },
       async resultTokenBindings(checkRunId: number): Promise<string[]> {
         const rows: { jkt: string | null }[] =

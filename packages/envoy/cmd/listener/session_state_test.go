@@ -231,7 +231,7 @@ func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
 // Five lookups and a role-reaper pass, because the release this replaces happened inside the
 // lookup: one lookup used to be enough to lose the role, and a pass of the reaper used to end it
 // on the session cache's word alone.
-func TestLookupsAndReaperKeepAStalledClaimUntilItsGoneHorizon(t *testing.T) {
+func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *testing.T) {
 	t.Parallel()
 	d, now := stalledSessionsRig(t)
 	const (
