@@ -1,14 +1,18 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -292,5 +296,51 @@ func TestABusPublishIsTimedFromCommitToItsAck(t *testing.T) {
 	})
 	if count != 1 || math.Abs(sum-3) > 1e-9 {
 		t.Fatalf("the publish was observed %d times summing %g s, want once at 3 s from its commit", count, sum)
+	}
+}
+
+// A batch's sent batch line names the slowest of its bus deliveries from its event's commit, as the
+// committing process stamped it, to the acknowledgement, over every settle of the batch (an
+// owner's own and the batch's final one): of events 11, 12 and 13, committed 100, 700 and 300 ms
+// before the stamps arrive, and acknowledged 50 ms after, it names 12 at 750 ms, though 11 was
+// settled first and its row's created_at is the oldest. An event not yet stamped when acknowledged
+// (14) is counted on the line apart and left out of the slowest, not taken as none; an event the
+// batch did not publish (15) counts for nothing.
+func TestTheSentBatchLineNamesItsSlowestCommitToAck(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(now)
+	broker := events.NewBroker()
+	broker.TimeDelivery(events.NewLiveDelivery(metrics.New(), fake))
+	broker.Delivery().Heard("", fmt.Sprintf("%d:11,15;%d:12;%d:13", now.Add(-100*time.Millisecond).UnixMicro(),
+		now.Add(-700*time.Millisecond).UnixMicro(), now.Add(-300*time.Millisecond).UnixMicro()))
+	event := func(id int64, created time.Duration, state outcomeState) *batchEvent {
+		e := &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: id, CreatedAt: now.Add(-created)}}}
+		e.outcome = outcome{id: id, state: state, reached: []string{"notifications.dispatch.issue.T-1.updated"}}
+		return e
+	}
+	acked := now.Add(50 * time.Millisecond)
+	var batch batchResult
+	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(11, 5*time.Second, published), event(15, 2*time.Second, owedAgain)}, acked))
+	batch.commitToAck.add(observeBusDeliveries(Deps{Broker: broker}, []*batchEvent{event(12, 701*time.Millisecond, published), event(13, 301*time.Millisecond, published),
+		event(14, 10*time.Second, published)}, acked))
+	batch.sent, batch.published, batch.firstID, batch.lastID = 4, 4, 11, 14
+	var line bytes.Buffer
+	slog.New(slog.NewTextHandler(&line, nil)).Info(sentBatchMessage, sentBatchAttrs(uuid.Nil, batch)...)
+	for _, want := range []string{`msg="dispatch outbox: sent batch"`, " first_id=11 last_id=14 ", " max_commit_to_ack_ms=750 max_commit_to_ack_id=12 commit_to_ack_unstamped=1\n"} {
+		if !strings.Contains(line.String(), want) {
+			t.Errorf("the sent batch line %q does not hold %q", line.String(), want)
+		}
+	}
+	if waiting := broker.Delivery().Waiting(); waiting != 1 {
+		t.Errorf("%d deliveries wait for their stamp, want event 14's", waiting)
+	}
+
+	var unsent batchResult
+	unsent.sent, unsent.published, unsent.firstID, unsent.lastID = 1, 1, 20, 20
+	line.Reset()
+	slog.New(slog.NewTextHandler(&line, nil)).Info(sentBatchMessage, sentBatchAttrs(uuid.Nil, unsent)...)
+	if strings.Contains(line.String(), "commit_to_ack") {
+		t.Errorf("a batch that delivered nothing on the bus path names a commit-to-ack time: %q", line.String())
 	}
 }

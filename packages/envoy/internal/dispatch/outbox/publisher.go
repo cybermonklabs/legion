@@ -447,7 +447,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		holds, err := recordBatch(record, deps, outcomes, holder, reached)
 		done.holds = holds
 		if err == nil && holds {
-			observeBusDeliveries(deps, settled, acked)
+			result.commitToAck.add(observeBusDeliveries(deps, settled, acked))
 		}
 		return done, err
 	}
@@ -605,6 +605,7 @@ func connectionReplaced(changed <-chan struct{}) bool {
 // a probe of its connection failing after its sends failed for the connection. excluded
 // is a read that left the owners the batches beside it held out (lanes.reserve): it may have read
 // past their events, so the scan reads again once every batch has given its owners back.
+// commitToAck is the slowest of its bus deliveries over every settle it recorded.
 type batchResult struct {
 	sendable, sent, published int
 	firstID, lastID           int64
@@ -612,6 +613,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	commitToAck               commitToAck
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of

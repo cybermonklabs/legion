@@ -141,14 +141,57 @@ func (u *oldestUnsent) value() (int64, bool) {
 // whose record marked it published and that this batch reached a destination of, at acked, the
 // moment its batch's sends were all answered: its publish acknowledged, after however many
 // retries. An event published with no destination reached by this batch made no publish to time.
-func observeBusDeliveries(deps Deps, settled []*batchEvent, acked time.Time) {
+// It answers the slowest of them from its commit to acked among those whose commit stamp is here,
+// and how many wait for theirs (commitToAck).
+func observeBusDeliveries(deps Deps, settled []*batchEvent, acked time.Time) commitToAck {
+	var out commitToAck
 	delivery := deps.Broker.Delivery()
 	if delivery == nil {
-		return
+		return out
 	}
 	for _, event := range settled {
-		if event.outcome.state == published && len(event.outcome.reached) > 0 {
-			delivery.Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, acked)
+		if event.outcome.state != published || len(event.outcome.reached) == 0 {
+			continue
 		}
+		took, stamped := delivery.Delivered(events.DeliveredBus, event.event.ID, event.event.CreatedAt, acked)
+		if !stamped {
+			out.unstamped++
+			continue
+		}
+		out.add(commitToAck{slowest: took, slowestID: event.event.ID, stamped: 1})
 	}
+	return out
+}
+
+// commitToAck is the slowest of a batch's bus deliveries (observeBusDeliveries) from its event's
+// commit to the bus's acknowledgement, and that event's id, among the events whose commit stamp
+// this process held when the acknowledgement was taken (stamped of them); and how many it held
+// none for then (unstamped). Those wait for their stamp in live delivery's series, which observes
+// them once it comes, and are left out of the slowest rather than taken as no time.
+type commitToAck struct {
+	slowest            time.Duration
+	slowestID          int64
+	stamped, unstamped int
+}
+
+// add keeps the slower of a's and b's slowest, and both of their counts.
+func (a *commitToAck) add(b commitToAck) {
+	if b.stamped > 0 && (a.stamped == 0 || b.slowest > a.slowest) {
+		a.slowest, a.slowestID = b.slowest, b.slowestID
+	}
+	a.stamped += b.stamped
+	a.unstamped += b.unstamped
+}
+
+// logAttrs are a's fields of the sent batch line: the slowest in milliseconds and its event's id
+// where an event was stamped, and the count of those that were not where any was not.
+func (a commitToAck) logAttrs() []any {
+	var out []any
+	if a.stamped > 0 {
+		out = append(out, "max_commit_to_ack_ms", float64(a.slowest)/float64(time.Millisecond), "max_commit_to_ack_id", a.slowestID)
+	}
+	if a.unstamped > 0 {
+		out = append(out, "commit_to_ack_unstamped", a.unstamped)
+	}
+	return out
 }

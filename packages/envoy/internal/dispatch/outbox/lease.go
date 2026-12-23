@@ -724,8 +724,7 @@ type scanEnd struct {
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
 // has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
 // given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
-// logged as a sent batch with this process's instance, the span of event ids it sent, how many
-// events it sent at least one envelope of (sent) and how many it marked published (published).
+// logged as a sent batch (sentBatchAttrs).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -777,8 +776,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			inflight--
 			batch := ran.batch
 			if batch.sent > 0 {
-				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
-					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
+				slog.Info(sentBatchMessage, sentBatchAttrs(o.instance, batch)...)
 			}
 			switch {
 			case ran.err != nil:
@@ -810,6 +808,19 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			}
 		}
 	}
+}
+
+// sentBatchMessage is the line of each batch a scan sent anything of.
+const sentBatchMessage = "dispatch outbox: sent batch"
+
+// sentBatchAttrs are the sent batch line's fields of batch, sent by instance: the process's
+// instance, the span of event ids it sent, how many events it sent at least one envelope of (sent)
+// and how many it marked published (published), when its first send started, and the slowest of
+// its bus deliveries from the commit (commitToAck.logAttrs). The slowest rides this line, which is
+// written once a batch already, so timing the commits adds no line to production's log.
+func sentBatchAttrs(instance uuid.UUID, batch batchResult) []any {
+	return append([]any{"instance", instance, "sent", batch.sent, "published", batch.published,
+		"first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started}, batch.commitToAck.logAttrs()...)
 }
 
 type ranBatch struct {
