@@ -48,6 +48,9 @@ const (
 	// short-budget run with a socket held and with none: a wait for the held socket inside the
 	// stop would move the first by up to recordsStopGrace.
 	recordsStopTolerance = time.Second
+	// recordsStopBudget is the build's whole stop, stopBudget with recordsStopGrace for its first
+	// part: a stopping record comes within it of the signal.
+	recordsStopBudget = stopBudget - stopHTTPGrace + recordsStopGrace
 	// recordsTailBound is the bound the docs give a tail after a stopping record that starts one:
 	// every listener exits within it.
 	recordsTailBound = 60 * time.Second
@@ -226,22 +229,30 @@ func (l *recordsListener) awaitRecord(t *testing.T, what string, match func(map[
 }
 
 // recordsAfterEvidence bounds the wait for a record once the evidence of its event is in: a
-// socket's own close, seen by its client or made by the run. The listener writes the record
-// within milliseconds of that event, so a record still missing after this is not written.
+// socket's own close, seen by its client or made by the run, or a request's answer, seen by its
+// client. The listener writes the record within milliseconds of that event, so a record still
+// missing after this is not written.
 const recordsAfterEvidence = 5 * time.Second
 
 // awaitRecordAfter waits recordsAfterEvidence at most for a record of the listener that match
 // matches, once the run holds the evidence of its event, and fails the test when none comes.
 func (l *recordsListener) awaitRecordAfter(t *testing.T, what string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
-	for deadline := time.Now().Add(recordsAfterEvidence); ; time.Sleep(20 * time.Millisecond) {
+	return l.awaitRecordWithin(t, what, time.Now(), recordsAfterEvidence, "the evidence of its event", match)
+}
+
+// awaitRecordWithin waits until within after from, the moment since names, for a record of the
+// listener that match matches, and fails the test when none comes by then.
+func (l *recordsListener) awaitRecordWithin(t *testing.T, what string, from time.Time, within time.Duration, since string, match func(map[string]any) bool) map[string]any {
+	t.Helper()
+	for deadline := from.Add(within); ; time.Sleep(20 * time.Millisecond) {
 		for _, record := range l.records(t) {
 			if match(record) {
 				return record
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s wrote no %s within %s of the evidence of its event", l.name, what, recordsAfterEvidence)
+			t.Fatalf("%s wrote no %s within %s of %s", l.name, what, within, since)
 		}
 	}
 }
@@ -259,6 +270,20 @@ func kindIs(kind string, where map[string]any) func(map[string]any) bool {
 		}
 		return true
 	}
+}
+
+// socketKeys are the keys of the socket whose opened record is opened: its session and its
+// pairing number, so a number given to sockets of two sessions fails where the run requires five
+// numbers for five sockets, not where one socket's record is taken for the other's.
+func socketKeys(opened map[string]any) map[string]any {
+	return map[string]any{"session_id": opened["session_id"], "pairing": opened["pairing"]}
+}
+
+// stoppingCloseOf matches the closed record of session's socket that the listener's stop closed:
+// ended by the listener, with the stopping close's code and reason.
+func stoppingCloseOf(session string) func(map[string]any) bool {
+	return kindIs(censusRecordSocketClosed, map[string]any{"session_id": session, "ended_by": censusSocketEndedByListener,
+		"code": float64(websocket.CloseServiceRestart), "reason": relaySocketReasonStopping})
 }
 
 // keptLine is one line of a listener's output that the copy keeps and a query file reads: a census
@@ -866,6 +891,7 @@ func tailAfter(t *testing.T, stopping map[string]any) span {
 var (
 	tailAtEveryStop  = [2]string{"WHERE NOT s.last_record", "WHERE true"}
 	tailEndsAtStop   = [2]string{"least(s.stopped_at + INTERVAL 60 SECOND, n.next_start)", "s.stopped_at"}
+	tailFromLastKept = [2]string{"SELECT 'unproven_tail', s.lifetime_id, NULL, NULL, s.stopped_at,", "SELECT 'unproven_tail', s.lifetime_id, NULL, NULL, (SELECT last_kept_at FROM lifetimes WHERE lifetimes.lifetime_id = s.lifetime_id),"}
 	noTailOnFailure  = [2]string{"coalesce(shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0), false)", "coalesce(NOT serves_relay_sockets OR relay_sockets_open = 0, false)"}
 	recordsAfterOut  = [2]string{"WHERE payload->>'msg' = 'envoy census record'\n),", "WHERE payload->>'msg' = 'envoy census record' AND written_at < getvariable('window_end')::TIMESTAMPTZ\n),"}
 	recordsBeforeOut = [2]string{"WHERE payload->>'msg' = 'envoy census record'\n),", "WHERE payload->>'msg' = 'envoy census record' AND written_at >= getvariable('window_start')::TIMESTAMPTZ\n),"}

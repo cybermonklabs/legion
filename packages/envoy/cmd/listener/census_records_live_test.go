@@ -58,7 +58,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		rows := []registration{
 			{what: "an instance id", session: valueSession, status: http.StatusOK,
 				body: recordsRegistration(valueSession, value, map[string]any{"topics": []string{contracts.LegacyAgentSubject(valueSession), contracts.AgentSubject(edgeProject, valueSession)}}),
-				want: map[string]any{"committed": true, "status": float64(200), "body": censusBodyDecoded, "session_id": valueSession, "plugin": "pi-envoy", "plugin_version": "9.9.9", "topics": float64(2), "resume": false, "client_instance_id_empty": false}},
+				want: map[string]any{"committed": true, "status": float64(200), "body": censusBodyDecoded, "session_id": valueSession, "topics": float64(2), "resume": false, "client_instance_id_empty": false}},
 			{what: "an omitted instance id, with a resume point", session: omittedSession, status: http.StatusOK,
 				body: recordsRegistration(omittedSession, nil, map[string]any{"delivery": map[string]any{"consumer": true, "epoch": "epoch-1", "resume": map[string]any{"seq": seqZero}}}),
 				want: map[string]any{"committed": true, "status": float64(200), "body": censusBodyDecoded, "session_id": omittedSession, "topics": float64(0), "resume": true, "client_instance_id_empty": true}},
@@ -71,6 +71,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			{what: "an empty session id", session: "ses_records_unnamed", body: recordsRegistration("", value, nil), status: http.StatusBadRequest, text: "session_id is required",
 				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyDecoded, "session_id": "", "refusal_fields": []any{"session_id"}}},
 			{what: "a session-binding refusal", session: "ses_records_bound_a", body: recordsRegistration("ses_records_bound_b", value, nil), status: http.StatusForbidden,
+				text: "this access token acts as session ses_records_bound_a, so it may not act as ses_records_bound_b",
 				want: map[string]any{"committed": true, "status": float64(403), "body": censusBodyDecoded, "session_id": "ses_records_bound_b", "refusal_fields": []any{"session_id"}}},
 			{what: "a serving-port refusal", session: "ses_records_port", body: recordsRegistration("ses_records_port", value, map[string]any{"port": 1}), status: http.StatusBadRequest, text: "port is not supported",
 				want: map[string]any{"committed": true, "status": float64(400), "body": censusBodyDecoded, "session_id": "ses_records_port", "refusal_fields": []any{"port"}}},
@@ -79,12 +80,16 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				want: map[string]any{"committed": true, "status": float64(409), "body": censusBodyDecoded, "session_id": "ses_records_no_consumer", "refusal_code": "not_requested"}},
 		}
 		var wanted []map[string]any
+		// expect adds the record a registration wants, in the order sent. Every decoded body names
+		// the plugin and its version that recordsRegistration sends.
+		expect := func(want map[string]any) {
+			if want["body"] == censusBodyDecoded {
+				want["plugin"], want["plugin_version"] = "pi-envoy", "9.9.9"
+			}
+			wanted = append(wanted, want)
+		}
 		caused := []causedRegistration{{valueSession, 2, false}, {omittedSession, 0, true}, {"ses_records_empty_id", 0, true}, {"ses_records_blank_id", 0, true}}
 		for _, row := range rows {
-			// Every decoded body names the plugin and its version that recordsRegistration sends.
-			if row.want["body"] == censusBodyDecoded {
-				row.want["plugin"], row.want["plugin_version"] = "pi-envoy", "9.9.9"
-			}
 			status, body, err := r.register(t, l, row.session, row.body)
 			if err != nil || status != row.status || !strings.Contains(body, row.text) {
 				t.Fatalf("%s: answered %d %s (%v), want %d naming %q", row.what, status, body, err, row.status, row.text)
@@ -96,7 +101,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				answer.MachineID != "records-edge" || answer.Delivery == nil || answer.Delivery.Mode != "consumer") {
 				t.Fatalf("%s: answered %s, want the registration of %v through records-edge with its consumer delivery", row.what, body, row.want["session_id"])
 			}
-			wanted = append(wanted, row.want)
+			expect(row.want)
 		}
 
 		// The two panics: one after its 200 is written, one before any status, each sent through
@@ -141,7 +146,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				want["status"] = float64(200)
 				caused = append(caused, causedRegistration{row.session, 0, false})
 			}
-			wanted = append(wanted, want)
+			expect(want)
 		}
 
 		// Five sockets of two sessions: the listener closes the first, the client closes the
@@ -183,8 +188,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		sock4.client.closeCode(10 * time.Second)
 		sockets = append(sockets, socketWant{opened, censusSocketEndedByClient, 0, ""})
 		for i, socket := range sockets {
-			pairing := socket.opened["pairing"]
-			l.awaitRecordAfter(t, fmt.Sprintf("closed record of socket %d", i+1), kindIs(censusRecordSocketClosed, map[string]any{"pairing": pairing}))
+			l.awaitRecordAfter(t, fmt.Sprintf("closed record of socket %d", i+1), kindIs(censusRecordSocketClosed, socketKeys(socket.opened)))
 		}
 
 		l.arm(t, listenertest.CensusHookSocketBeforeAttach)
@@ -227,7 +231,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if code, text := fifth.closeCode(10 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
 			t.Fatalf("the fifth socket was closed %d %q, want the stopping close %d %q", code, text, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		}
-		if fifthClosed := l.awaitRecordAfter(t, "closed record of the fifth socket", kindIs(censusRecordSocketClosed, map[string]any{"pairing": fifthOpened["pairing"]})); fifthClosed["reason"] != relaySocketReasonStopping {
+		if fifthClosed := l.awaitRecordAfter(t, "closed record of the fifth socket", kindIs(censusRecordSocketClosed, socketKeys(fifthOpened))); fifthClosed["reason"] != relaySocketReasonStopping {
 			t.Fatalf("the fifth socket's closed record is %v, want the listener's stopping close", fifthClosed)
 		}
 		for _, socket := range sockets {
@@ -250,12 +254,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if relayRecords == 0 {
 			t.Fatalf("%s wrote no relay log record to compare its lifetime with", l.name)
 		}
-		var registrations []map[string]any
-		for _, record := range records {
-			if record["kind"] == censusRecordRegistration {
-				registrations = append(registrations, record)
-			}
-		}
 		firstRecords, firstLines = records, l.keptLines(t)
 
 		// The restart under the same replica: a new lifetime, started later, numbered from 1.
@@ -265,13 +263,20 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			t.Fatalf("the registration after the restart answered %d %s (%v), want 200", status, body, err)
 		}
 		caused = append(caused, causedRegistration{"ses_records_restart", 0, false})
+		expect(map[string]any{"committed": true, "status": float64(200), "body": censusBodyDecoded, "session_id": "ses_records_restart", "topics": float64(0), "resume": false, "client_instance_id_empty": false})
 		again.Terminate(t)
 		again.WaitExit(t, "SIGTERM")
 		restartRecords := requireRecordsOfProcess(t, again)
+		var registrations []map[string]any
+		for _, record := range slices.Concat(records, restartRecords) {
+			if record["kind"] == censusRecordRegistration {
+				registrations = append(registrations, record)
+			}
+		}
 
 		t.Run("one registration record for each registration, with its keys", func(t *testing.T) {
 			if len(registrations) != len(wanted) {
-				t.Fatalf("%s wrote %d registration records, want one for each of the %d registrations: %v", l.name, len(registrations), len(wanted), registrations)
+				t.Fatalf("%s and its restart wrote %d registration records, want one for each of the %d registrations: %v", l.name, len(registrations), len(wanted), registrations)
 			}
 			for i, want := range wanted {
 				for key, value := range want {
@@ -307,23 +312,21 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 
 		t.Run("each socket has one opened and one closed record, paired, naming who ended it", func(t *testing.T) {
 			for i, socket := range sockets {
-				pairing := socket.opened["pairing"].(float64)
+				own := socketKeys(socket.opened)
 				var openedRecords, closedRecords []map[string]any
 				for _, record := range records {
-					if record["pairing"] == pairing {
-						switch record["kind"] {
-						case censusRecordSocketOpened:
-							openedRecords = append(openedRecords, record)
-						case censusRecordSocketClosed:
-							closedRecords = append(closedRecords, record)
-						}
+					switch {
+					case kindIs(censusRecordSocketOpened, own)(record):
+						openedRecords = append(openedRecords, record)
+					case kindIs(censusRecordSocketClosed, own)(record):
+						closedRecords = append(closedRecords, record)
 					}
 				}
 				if len(openedRecords) != 1 || len(closedRecords) != 1 {
-					t.Fatalf("socket %d (pairing %v) wrote %d opened and %d closed records, want one of each", i+1, pairing, len(openedRecords), len(closedRecords))
+					t.Fatalf("socket %d (%v) wrote %d opened and %d closed records, want one of each", i+1, own, len(openedRecords), len(closedRecords))
 				}
 				closed := closedRecords[0]
-				if closed["session_id"] != socket.opened["session_id"] || closed["replica"] != socket.opened["replica"] || closed["lifetime_id"] != socket.opened["lifetime_id"] {
+				if closed["replica"] != socket.opened["replica"] || closed["lifetime_id"] != socket.opened["lifetime_id"] {
 					t.Fatalf("socket %d's records do not pair: %v and %v", i+1, socket.opened, closed)
 				}
 				listenerClose := socket.code != 0 && closed["code"] == socket.code && closed["reason"] == socket.reason
@@ -537,7 +540,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if during != nil {
 			during(signalled)
 		}
-		stopping := l.awaitRecord(t, "the stopping record", kindIs(censusRecordStopping, nil))
+		stopping := l.awaitRecordWithin(t, "stopping record", signalled, recordsStopBudget+recordsAfterEvidence, "its SIGTERM", kindIs(censusRecordStopping, nil))
 		l.awaitHeld(t, listenertest.CensusHookExit, 1)
 		if released != nil {
 			released()
@@ -588,7 +591,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				if code, text := client.closeCode(10 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
 					t.Fatalf("the held socket was closed %d %q, want the stopping close", code, text)
 				}
-				l.awaitRecordAfter(t, "closed record of the held socket", kindIs(censusRecordSocketClosed, map[string]any{"session_id": "ses_records_short_socket"}))
+				l.awaitRecordAfter(t, "closed record of the held socket that names the listener's stopping close", stoppingCloseOf("ses_records_short_socket"))
 			}
 		})
 		run.start, run.stopped, run.inFlight, run.caused = start, stopped, inFlight, []causedRegistration{caused}
@@ -653,8 +656,8 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		var status int
 		run := shortStop(t, l, nil, func() {
 			l.release(t, listenertest.CensusHookBeforeWrapper)
-			l.awaitRecord(t, "the held request's record", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_unwrapped"}))
 			status = testwait.Receive(t, "the held request's answer", answered)
+			l.awaitRecordAfter(t, "record of the held request", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_unwrapped"}))
 		})
 		if status == http.StatusOK {
 			caused = append(caused, causedRegistration{"ses_records_unwrapped", 0, false})
@@ -668,9 +671,16 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			}
 		})
 		lines := l.keptLines(t)
+		kept := copyOf(t, start, lines)
 		heldOut := copyOf(t, start, without(lines, func(k keptLine) bool {
 			return isRegistrationRecord(k) && k.keys["session_id"] == "ses_records_unwrapped"
 		}))
+		t.Run("the reading of R10's records", func(t *testing.T) {
+			requireReading(t, "record_gaps_tails.sql", kept, tailAfter(t, run.stopping))
+		})
+		t.Run("control: start the tail at the lifetime's last kept record", func(t *testing.T) {
+			requireReadingControl(t, "record_gaps_tails.sql", kept, []span{tailAfter(t, run.stopping)}, tailFromLastKept)
+		})
 		t.Run("the reading of R10's records with the held request's record taken out", func(t *testing.T) {
 			requireReading(t, "record_gaps_tails.sql", heldOut, tailAfter(t, run.stopping))
 		})
@@ -678,7 +688,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			requireReadingControl(t, "record_gaps_tails.sql", heldOut, []span{tailAfter(t, run.stopping)}, noTailOnFailure)
 		})
 		t.Run("the counts of R10's records", func(t *testing.T) {
-			requireR10Counts(t, copyOf(t, start, lines), caused)
+			requireR10Counts(t, kept, caused)
 		})
 	})
 
@@ -687,22 +697,29 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		l := r.startEdge(t, "records-short-3", "records-short-3")
 		caused := []causedRegistration{register(t, l, "ses_records_short_3")}
 		l.arm(t, listenertest.CensusHookSocketInUpgrade)
-		upgraded := make(chan *websocket.Conn, 1)
+		type dialed struct {
+			conn *websocket.Conn
+			err  error
+		}
+		// A run that fails ends the test with this dial still held in the upgrade, and a goroutine
+		// may not fail a test that has ended, so the dial's error is read on the test's goroutine.
+		upgraded := make(chan dialed, 1)
 		go func() {
 			conn, err := r.dial(t, l, "ses_records_upgrading")
-			if err != nil {
-				t.Errorf("open the socket held in its upgrade: %v", err)
-			}
-			upgraded <- conn
+			upgraded <- dialed{conn, err}
 		}()
 		l.awaitHeld(t, listenertest.CensusHookSocketInUpgrade, 1)
 		run := shortStop(t, l, nil, func() {
 			l.release(t, listenertest.CensusHookSocketInUpgrade)
-			client := startRelaySocketClient(t, testwait.Receive(t, "the held upgrade", upgraded))
+			held := testwait.Receive(t, "the held upgrade", upgraded)
+			if held.err != nil {
+				t.Fatalf("open the socket held in its upgrade: %v", held.err)
+			}
+			client := startRelaySocketClient(t, held.conn)
 			if code, text := client.closeCode(10 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
 				t.Fatalf("the socket held in its upgrade was closed %d %q, want the stopping close", code, text)
 			}
-			l.awaitRecordAfter(t, "closed record of the socket held in its upgrade", kindIs(censusRecordSocketClosed, map[string]any{"session_id": "ses_records_upgrading"}))
+			l.awaitRecordAfter(t, "closed record of the socket held in its upgrade that names the listener's stopping close", stoppingCloseOf("ses_records_upgrading"))
 		})
 		t.Run("the stopping record counts the socket held in its upgrade, whose records follow it", func(t *testing.T) {
 			if open, _ := run.stopping["relay_sockets_open"].(float64); open == 0 || run.stopping["serves_relay_sockets"] != true {
@@ -764,6 +781,9 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		registerShared(third, "ses_records_win_3_second", 2, true)
 		fifthProcess := fifth.awaitKept(t, "a process record inside the window", windowStart, within, isProcessRecord)
 		registerShared(fifth, "ses_records_win_5_after_process", 1, true)
+		// The record is queued as the answer goes out, and a kill loses what the Log has not yet
+		// written; the copy takes it out itself.
+		fifth.awaitRecordAfter(t, "record of ses_records_win_5_after_process", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_win_5_after_process"}))
 		fifth.Signal(t, syscall.SIGKILL)
 		fifth.WaitExit(t, "SIGKILL")
 		first.awaitKept(t, "a process record inside the window", windowStart, within, isProcessRecord)
