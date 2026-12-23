@@ -58,8 +58,8 @@
 #     (IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD, the inputs.json that
 #     dispatch-identifier-refusals-recovery.sh writes into its evidence) and fails unless it is a
 #     recovery run's, not a rehearsal's, of the natural, forced or forced-retention fill pass, and
-#     names the union's head and the R, by platform and index digest, that the record which
-#     selected R (IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD) selects. Where the shards ran with the
+#     names the union's head and R's kind, platform and index digest as the record which
+#     chose R (IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD) names them. Where the shards ran with the
 #     difference inventory, it also reads each shard's copy beside its record and fails on a shard
 #     without a whole inventory whose summary its record names, on each W-to-B difference group and
 #     W-to-H difference the shards recorded, and on each case they recorded not compared for a

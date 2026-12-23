@@ -1175,7 +1175,7 @@
     },
     {
       "script": "dispatch-identifier-refusals-recovery.sh",
-      "needs": "a git checkout of the pushed head commit that holds the recovery commit or can fetch it from origin, a caller-supplied signed recovery or rehearsal container image pinned by digest (--recovery-image) with its expected commit (--recovery-commit), its signature and provenance record (--image-evidence), the record that selected it with its startup expectation (--selection-record) and, for an index, the signed index bytes (--index-manifest), a Kubernetes cluster and MultiKueue manager kubeconfig authorized to create and delete Jobs in the target build namespace, Cloud Storage write access for --out, and kubectl, jq, python3, gcloud and git on PATH"
+      "needs": "a git checkout of the pushed head commit that holds the recovery commit or can fetch it from origin, a caller-supplied recovery or rehearsal container image pinned by digest (--recovery-image), either a signed main release image or an unsigned candidate built from its source commit by a branch run of release-envoy-listener.yaml, with its expected commit (--recovery-commit), its image record (--image-evidence: for a signed image its signature and provenance), the record that selected or built it with its kind and startup expectation (--selection-record) and, for an index, the index bytes (--index-manifest), a Kubernetes cluster and MultiKueue manager kubeconfig authorized to create and delete Jobs in the target build namespace, Cloud Storage write access for --out, and kubectl, jq, python3, gcloud and git on PATH"
     },
     {
       "script": "dispatch-identifier-refusals-merge-bot-runtime.sh",
