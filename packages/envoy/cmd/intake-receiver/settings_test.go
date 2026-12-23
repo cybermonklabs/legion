@@ -32,7 +32,12 @@ import (
 // stopped: a refusal comes before any dial, so far within it.
 const startBound = 30 * time.Second
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return testnats.Main(m) })) }
+func TestMain(m *testing.M) {
+	if _, ok := os.LookupEnv(heldLinesEnv); ok {
+		os.Exit(receiverWithItsLinesHeld())
+	}
+	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
+}
 
 // ownSettings is the receiver's own environment: values from its closed settings list.
 // Both listen addresses are deliberately occupied, and its NATS address refuses dials.

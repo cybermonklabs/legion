@@ -46,13 +46,19 @@ import (
 
 const (
 	defaultConfigPath = "./legion.yaml"
-	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
-	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
-	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
-	// package's stopBudget and lockReleaseTimeout). A signal before then waits out the boot step
+	// stopTimeout bounds the wait for a stopping daemon, a pod's 30 s between SIGTERM and SIGKILL.
+	// Once it is ready, the daemon's own stop takes at most 26 s after the signal: its stop budget,
+	// the close of the workflow's NATS connection, the boot's stamp, the store's close and, last,
+	// the release of the project's hold (the daemon package's stopBudget and lockReleaseTimeout).
+	// Its Log's drain then ends exitAfterLines before stopTimeout has passed since the signal
+	// (start), so the process exits within that. A signal before then waits out the boot step
 	// under way first, each bounded by the boot's own 30 s, and then the stamp of a boot it
 	// recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
+	// exitAfterLines is how long before stopWindow has passed since the daemon's stop began its
+	// Log's drain ends (start), so the exit still comes before a pod's kill and before `legion
+	// stop` and `legion restart` give up on it.
+	exitAfterLines = 500 * time.Millisecond
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
 )
@@ -622,13 +628,32 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// Start in one process panics. The replica is the project, which every line the daemon logs
 	// about itself names, since one daemon serves a project.
 	eventline.Start(eventline.Daemon, cfg.Project)
-	defer eventline.Stop()
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
+	// ctx ends when the daemon's stop begins (daemon.Run). The Log writes what it holds queued
+	// until exitAfterLines before stopWindow after that: a standard error that takes nothing holds
+	// the exit no later than that. An exit no end of ctx began has no kill behind it, and waits as
+	// long as eventline.Stop does.
+	stopBegan := make(chan time.Time, 1)
+	unwatch := context.AfterFunc(ctx, func() { stopBegan <- time.Now() })
+	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease())
+	if unwatch() {
+		eventline.Stop()
+	} else {
+		eventline.StopBy((<-stopBegan).Add(stopWindow - exitAfterLines))
+	}
+	if err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
 	}
 	return 0
 }
+
+// stopWindow is how long after the daemon's stop begins it has exited, stopTimeout, and runDaemon
+// runs the daemon, daemon.Run. A test of this package shortens the one and stands in the other in
+// a run of its binary as `legion` (TestMain), so the Log's drain's end shows within seconds.
+var (
+	stopWindow = stopTimeout
+	runDaemon  = daemon.Run
+)
 
 // printRefusal writes prefix, ": ", err's text through the URL rule (redact.URLCredentials) and a
 // newline to stderr. Every command's stderr passes the rule already (newRoot) but the three that

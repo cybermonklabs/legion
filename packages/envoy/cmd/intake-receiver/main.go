@@ -26,6 +26,15 @@ import (
 
 const name = "envoy-intake-receiver"
 
+const (
+	// stopGrace is how long after its stop signal Cloud Run kills the receiver, two seconds past
+	// the drain's limit (receiver.DrainLimit).
+	stopGrace = 10 * time.Second
+	// exitAfterLines is how long before stopGrace has passed since the stop began the Log's drain
+	// ends (run), so the exit still comes before the kill.
+	exitAfterLines = 500 * time.Millisecond
+)
+
 // eventMarkIntervalBuild is a test build's interval between the marks of the process's Log
 // (eventline.MarkEvery), a duration, which the receiver's line test sets with -ldflags -X
 // (cmd/intake-receiver/BUILD.bazel's intake_receiver_test_event_lines). It is empty in every other
@@ -96,7 +105,6 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Warn("receiver lines name no replica: the host name is unreadable", "error", err)
 	}
 	eventline.Start(eventline.IntakeReceiver, replica, marks...)
-	defer eventline.Stop()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
@@ -126,11 +134,23 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		failed = true
 		cancel()
 	}
-	if err := serviceboot.Run(ctx, receiver.DrainLimit, server.Stop); err != nil {
+	// ctx is done, so the stop begins here. After a signal, the Log writes what it holds queued
+	// until exitAfterLines before stopGrace from now, whether the drain ends in time or at its
+	// limit, since writing the queue waits on no part of the drain: a standard error that takes
+	// nothing holds the exit no later than that. An exit no signal began has no kill behind it,
+	// and writes as long as eventline.Stop does.
+	signalled := parent.Err() != nil
+	linesBy := time.Now().Add(stopGrace - exitAfterLines)
+	err = serviceboot.Run(ctx, receiver.DrainLimit, server.Stop)
+	if err != nil {
 		logger.Error("receiver stop failed", "error", err)
-		return 1
 	}
-	if failed {
+	if signalled {
+		eventline.StopBy(linesBy)
+	} else {
+		eventline.Stop()
+	}
+	if err != nil || failed {
 		return 1
 	}
 	return 0

@@ -63,10 +63,14 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		require.Equal(t, 200, intaketest.Send(t, slack(challenge)))
 		require.Equal(t, 400, intaketest.Send(t, slack(notAnObject)))
 		require.Equal(t, 401, intaketest.Send(t, badSignature))
-		testwait.Until(t, "a mark after the receiver's last line that names that line's number", func() (string, bool) {
-			output := process.Output.String()
-			return output, aMarkNamesTheLastLine(output)
-		})
+		// The Log marks every eventLinesMarkEvery, so a mark names the last line within one
+		// interval of it; twenty intervals leave a loaded pod room to schedule the mark, its write
+		// and this read, and a receiver that writes no mark fails here in seconds.
+		if !testwait.Holds(testwait.Bounded(t, 20*eventLinesMarkEvery, testwait.Margin), testwait.Poll, func() bool {
+			return aMarkNamesTheLastLine(process.Output.String())
+		}) {
+			t.Fatalf("no mark within %s of the receiver's last line names that line's number: %s", 20*eventLinesMarkEvery, process.Output.String())
+		}
 		process.Terminate(t)
 		process.WaitExit(t, "the deliveries")
 

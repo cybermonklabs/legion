@@ -4,18 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -136,6 +142,12 @@ const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 // bytes that the jj step keeps the push's command and each of its metaedits under (jjArgMax), so
 // that a test of `legion jj` in a process of its own reaches that bound with a few commits.
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
+
+// testHeldLinesEnv names, to this package's test binary run as `legion` (TestMain), a Go duration:
+// with it set, the run holds its Log's output, stands in daemon.Run and takes that duration as its
+// stop window, stopWindow (startWithItsLinesHeld). Only this test binary reads the variable; the
+// legion binary has none.
+const testHeldLinesEnv = "LEGION_TEST_HELD_LINES"
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
@@ -253,6 +265,9 @@ func TestMain(m *testing.M) {
 		// names (ghShimScript), and never a shim above the test itself, such as a role's in the
 		// pod a test runs in. The legion binary's is ghRoleShim.
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
+		if drain, ok := os.LookupEnv(testHeldLinesEnv); ok {
+			os.Exit(startWithItsLinesHeld(drain))
+		}
 		main()
 	}
 	// After the run as `legion` above, which keeps the default transport as it is.
@@ -668,6 +683,126 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 		t.Fatalf("legion start did not exit before its testwait bound expired; stderr = %q", stderr.String())
 	}
 	return command.ProcessState.ExitCode(), stderr.String()
+}
+
+// A start that a signal stops exits inside its stop window, though its Log's output takes nothing:
+// the Log's drain ends exitAfterLines before stopWindow has passed since the stop began, not at a
+// wait of its own after the daemon's stop. The run as `legion` holds its Log's output from the
+// Log's start, stands daemon.Run in with a run that returns once its context ends, and has a stop
+// window of ten seconds (startWithItsLinesHeld), at least six more than that stand-in's stop takes,
+// so eventline.Stop's five-second write after the stop would exit before the window's last half
+// second.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T) {
+	legionState(t)
+	const window = 10 * time.Second
+	command := exec.Command(legionCopy(t), "start", "--config", legionConfig(t, "LEGION", 13370))
+	command.Env = append(os.Environ(), testMainEnv+"=1", testHeldLinesEnv+"="+window.String())
+	var logs testlog.Buffer
+	command.Stdout, command.Stderr = &logs, &logs
+	if err := command.Start(); err != nil {
+		t.Fatalf("start legion: %v", err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		_ = command.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		<-exited
+	})
+	serving := testwait.Until(t, "legion start to serve, or to exit", func() (bool, bool) {
+		select {
+		case <-exited:
+			return false, true
+		default:
+			return true, strings.Contains(logs.String(), standInServes)
+		}
+	})
+	if !serving {
+		t.Fatalf("legion start exited before it served: %s", logs.String())
+	}
+	signalled := time.Now()
+	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM legion start: %v", err)
+	}
+	testwait.Receive(t, "legion start to exit after its SIGTERM", exited)
+	took := time.Since(signalled)
+	if code := command.ProcessState.ExitCode(); code != 0 {
+		t.Fatalf("legion start exited %d after its SIGTERM, want 0: %s", code, logs.String())
+	}
+	// The drain waits for the held output until exitAfterLines before the window ends, so the
+	// exit comes no sooner, and the window is the exit's limit.
+	if from := window - exitAfterLines; took < from || took >= window {
+		t.Fatalf("legion start exited %s after its SIGTERM, want from %s to %s: %s", took, from, window, logs.String())
+	}
+}
+
+// standInServes is the line daemon.Run's stand-in logs once it serves (startWithItsLinesHeld).
+const standInServes = "legion daemon stand-in serves until its stop"
+
+// startWithItsLinesHeld runs this binary as `legion`, as main does, with its Log's output held:
+// os.Stderr, which eventline.Start writes the Log to, is a pipe that is full and that nothing
+// reads, so the Log's writer waits in its first mark's write from the start, and the run's own log
+// goes to the process's standard error, which the test reads. daemon.Run's stand-in serves until
+// its context ends, and the stop window is window, a Go duration.
+func startWithItsLinesHeld(window string) int {
+	logs := os.Stderr
+	var err error
+	if stopWindow, err = time.ParseDuration(window); err != nil || stopWindow <= exitAfterLines {
+		fmt.Fprintf(logs, "TestMain: %s is %q, which is no duration past %s\n", testHeldLinesEnv, window, exitAfterLines)
+		return 2
+	}
+	runDaemon = func(ctx context.Context, _ configpkg.Config, log *slog.Logger, _ net.Listener, _ string) error {
+		log.Info(standInServes)
+		<-ctx.Done()
+		return nil
+	}
+	read, held, err := fullPipe()
+	if err != nil {
+		fmt.Fprintln(logs, "TestMain: hold the Log's output:", err)
+		return 2
+	}
+	os.Stderr = held
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args, os.Stdout, logs)
+	stop()
+	runtime.KeepAlive(read)
+	return code
+}
+
+// fullPipe is a pipe whose write end holds as many bytes as the pipe takes, so each later write to
+// it waits while its read end, which the caller keeps open, is not read.
+func fullPipe() (read, write *os.File, err error) {
+	if read, write, err = os.Pipe(); err != nil {
+		return nil, nil, err
+	}
+	raw, err := write.SyscallConn()
+	if err != nil {
+		return nil, nil, err
+	}
+	fill := make([]byte, 1<<20)
+	var failed error
+	// os.Pipe's ends do not block, so a write the pipe has no room for fails with EAGAIN. Writes
+	// of one byte take the room a larger write's last page left.
+	if err := raw.Control(func(fd uintptr) {
+		for _, size := range []int{len(fill), 1} {
+			for failed == nil {
+				_, err := syscall.Write(int(fd), fill[:size])
+				if errors.Is(err, syscall.EAGAIN) {
+					break
+				}
+				if err != nil && !errors.Is(err, syscall.EINTR) {
+					failed = err
+				}
+			}
+		}
+	}); err != nil {
+		return nil, nil, err
+	}
+	return read, write, failed
 }
 
 // appendTo appends text to the file at path.
