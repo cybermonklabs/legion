@@ -576,6 +576,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindControllerNotice:         "",
 		OutboxKindDispatchStatus:           "",
 		OutboxKindDispatchMessage:          "",
+		OutboxKindEngineRequest:            "",
+		OutboxKindEngineRunStop:            "",
 		OutboxKindGateSeed:                 "",
 		OutboxKindPendingBasisSeed:         "",
 		OutboxKindReparentSeed:             "",

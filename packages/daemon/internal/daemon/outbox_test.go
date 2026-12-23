@@ -861,16 +861,23 @@ func TestAWorkflowMoveWithAReasonPostsItBeforeItMovesTheIssue(t *testing.T) {
 
 func TestOutboxMessagePostsItsMarker(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "Dispatch message."}, time.Now())
-	row.ID = 55
-	row.CreatedAt = row.NextAt
+	ctx := t.Context()
+	now := time.Now().UTC()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "Dispatch message."}, now))
+	var id int64
+	if err := pool.QueryRow(ctx, "select id from outbox").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
 	client := &outboxDispatch{}
 
-	if err := (&outbox{dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
+	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", now: func() time.Time { return now }}
+	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("execute message post: %v", err)
 	}
-	if got := client.messages; len(got) != 1 || got[0] != "Dispatch message.\n\n<!-- legion-outbox:55 -->" {
-		t.Fatalf("messages = %#v, want marker-appended post", got)
+	want := fmt.Sprintf("Dispatch message.\n\n<!-- legion-outbox:%d -->", id)
+	if got := client.messages; len(got) != 1 || got[0] != want {
+		t.Fatalf("messages = %#v, want [%q]", got, want)
 	}
 }
 

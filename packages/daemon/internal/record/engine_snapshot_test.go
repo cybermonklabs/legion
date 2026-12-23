@@ -77,3 +77,54 @@ func TestEngineSnapshotReplacesCurrentProjectAndWatermarkTogether(t *testing.T) 
 		t.Fatalf("rank = %d, %v, error %v; want version 4 with %s", rank, keys, err, issue)
 	}
 }
+
+func TestEngineSnapshotKeepsNewerEligibilityAndCloseBasis(t *testing.T) {
+	t.Parallel()
+	pool := migratedStore(t).Pool()
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	const issue = "TEST-215"
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		row := EngineIssue{
+			IssueKey: issue, Project: "TEST", Status: "in_progress", Revision: 8, RunEpoch: 1,
+			Mode: "a2", ModeEpoch: 1, AppliedEventSeq: 8,
+		}
+		if _, err := PutEngineIssue(ctx, tx, row); err != nil {
+			return err
+		}
+		row.AppliedEventSeq, row.Eligible, row.EligibilityRevision = 9, true, 5
+		if _, err := ApplyEngineIssueEligibility(ctx, tx, row); err != nil {
+			return err
+		}
+		row.AppliedEventSeq, row.CloseBasisHolds, row.BasisRevision = 10, true, 3
+		_, err := ApplyEngineIssueCloseBasis(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, incoming := range []struct {
+		seq, eligibility, basis int64
+		wantEligible, wantBasis bool
+		wantEligibilityRev      int64
+		wantBasisRev            int64
+	}{
+		{seq: 11, eligibility: 0, basis: 2, wantEligible: true, wantBasis: true, wantEligibilityRev: 5, wantBasisRev: 3},
+		{seq: 12, eligibility: 6, basis: 3, wantEligibilityRev: 6, wantBasisRev: 3},
+	} {
+		snapshot := engineevent.EngineSnapshot{Project: "TEST", Watermark: incoming.seq, Issues: []engineevent.EngineSnapshotIssue{{
+			IssueKey: issue, Status: "testing", Revision: 9, RunEpoch: 1, Mode: "a2", ModeEpoch: 1,
+			ModeState: "active", CreatedAt: "2026-01-01T00:00:00Z",
+			EligibilityRevision: incoming.eligibility, BasisRevision: incoming.basis,
+		}}}
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return ReplaceEngineSnapshot(ctx, tx, snapshot)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, found, err := ReadEngineIssue(ctx, pool, issue)
+		if err != nil || !found || got.Status != "testing" || got.AppliedEventSeq != incoming.seq ||
+			got.Eligible != incoming.wantEligible || got.EligibilityRevision != incoming.wantEligibilityRev ||
+			got.CloseBasisHolds != incoming.wantBasis || got.BasisRevision != incoming.wantBasisRev {
+			t.Fatalf("snapshot at %d left %+v, found %t, error %v", incoming.seq, got, found, err)
+		}
+	}
+}

@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -336,7 +338,13 @@ func TestA1RuntimeStartCarriesTheDispatchEpochWithoutAnA2Request(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	start, err := w.prepareEngineLaunch(ctx, supervise.Claim{Issue: issue, Role: claim.RoleImplementer})
+	c := supervise.Claim{Issue: issue, Role: claim.RoleImplementer, ServingGeneration: 8}
+	if _, err := w.prepareEngineLaunch(ctx, c); !errors.Is(err, supervise.ErrStartLeft) {
+		t.Fatalf("unbound A1 runtime start = %v, want ErrStartLeft", err)
+	}
+	recordtest.Seed(t, w.pool, record.Issue{Key: issue, Tree: issue, Project: "TEST", Title: issue, Generation: 8,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "in_progress"}, phase.Implementing)
+	start, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || start.Mode != "a1" || start.RunEpoch != 3 || start.ModeEpoch != 2 || start.AttemptID != "" || start.RequestID != "" {
 		t.Fatalf("A1 runtime start = %+v, error %v; want Dispatch epoch 3 and no A2 attempt", start, err)
 	}

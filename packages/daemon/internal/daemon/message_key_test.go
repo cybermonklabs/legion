@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
@@ -101,35 +105,107 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 	}
 }
 
-func TestDispatchMessageDoesNotPostAfterKeyExpiry(t *testing.T) {
+func TestDispatchMessageRetryUsesItsFirstPostTime(t *testing.T) {
 	t.Parallel()
-	now := time.Now().UTC()
 	for _, tc := range []struct {
-		name string
-		age  time.Duration
-		want bool
+		name         string
+		beforeFirst  time.Duration
+		afterFirst   time.Duration
+		postErr      error
+		finishErr    error
+		wantPosts    int
 	}{
-		{"within the key window", 23 * time.Hour, true},
-		{"past the key window", 25 * time.Hour, false},
+		{name: "old row still within its key window", beforeFirst: 23 * time.Hour, afterFirst: 2 * time.Hour, postErr: errors.New("lost POST reply"), wantPosts: 2},
+		{name: "ambiguous POST outside its key window", afterFirst: 24 * time.Hour, postErr: errors.New("lost POST reply"), wantPosts: 1},
+		{name: "successful POST with an expired lease and key", afterFirst: 25 * time.Hour, finishErr: errors.New("could not finish the posted row"), wantPosts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			posted := make(chan struct{}, 1)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost {
-					t.Errorf("message retry made a Dispatch read: %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusMethodNotAllowed)
-					return
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			const issue = "LEGION-208"
+			const body = "Deliver this exactly.\n\n\tβ  \n"
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: body}, now.Add(-tc.beforeFirst)))
+			var id int64
+			if err := pool.QueryRow(ctx, "select id from outbox where issue = $1", issue).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			client := &outboxDispatch{postErr: tc.postErr}
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION",
+				now: func() time.Time { return now }, failFinish: func(record.OutboxRow) error { return tc.finishErr }}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.messages) != 1 || outboxRows(t, pool) != 1 {
+				t.Fatalf("first run: posts = %q, want one; row must remain unfinished", client.messages)
+			}
+
+			now = now.Add(tc.afterFirst)
+			client.postErr = nil
+			runner = &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION",
+				now: func() time.Time { return now }}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := outboxRows(t, pool); got != 0 {
+				t.Errorf("after retry: %d rows, want none", got)
+			}
+			if len(client.messages) != tc.wantPosts {
+				t.Fatalf("posts = %q, want %d", client.messages, tc.wantPosts)
+			}
+			for i, posted := range client.messages {
+				if want := body + "\n\n" + record.MessageMarker(id); posted != want {
+					t.Errorf("POST %d body = %q, want %q", i+1, posted, want)
 				}
-				posted <- struct{}{}
-				w.Header().Set(dispatch.IdempotencyKeyHeader, r.Header.Get(dispatch.IdempotencyKeyHeader))
-				w.WriteHeader(http.StatusCreated)
-			}))
-			defer server.Close()
-			row := record.OutboxRow{ID: 42, Issue: "LEGION-1", Kind: record.OutboxKindDispatchMessage, CreatedAt: now.Add(-tc.age)}
-			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), now: func() time.Time { return now }}
-			err := runner.message(t.Context(), row, record.MessagePost{Body: "message"})
-			if (len(posted) == 1) != tc.want || (err == nil) != tc.want {
-				t.Fatalf("posts = %d, error = %v; want post and success: %t", len(posted), err, tc.want)
+				if want := fmt.Sprintf("legion-LEGION-outbox-%d", id); client.messageKeys[i] != want {
+					t.Errorf("POST %d key = %q, want %q", i+1, client.messageKeys[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestAgedDispatchMessageWithoutAPostStillDelivers(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"untouched", "claimed but not executed", "no Dispatch client"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: "First delivery."}, now))
+			runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", now: func() time.Time { return now }}
+			switch state {
+			case "claimed but not executed":
+				var id int64
+				if err := pool.QueryRow(ctx, "select id from outbox").Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, claimed, err := records.ClaimRow(ctx, tx, id, now, outboxLease)
+					if err == nil && !claimed {
+						return errors.New("the fixture did not take the lease")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "no Dispatch client":
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var attempts int
+				if err := pool.QueryRow(ctx, "select attempts from outbox").Scan(&attempts); err != nil || attempts != 1 {
+					t.Fatalf("preflight failure: attempts = %d, error = %v; want one retry", attempts, err)
+				}
+			}
+			now = now.Add(25 * time.Hour)
+			client := &outboxDispatch{}
+			runner.dispatch = client
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.messages) != 1 || outboxRows(t, pool) != 0 {
+				t.Fatalf("first POST after %s: messages = %q, want one and a settled row", state, client.messages)
 			}
 		})
 	}

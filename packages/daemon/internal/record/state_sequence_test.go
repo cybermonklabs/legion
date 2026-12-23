@@ -477,6 +477,8 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 	if seqs := stateSeqs(stateRowsOf(t, st.Pool(), project)); !slices.Equal(seqs, []int64{1, 2, 3, 4}) {
 		t.Fatalf("LEGION's committed state rows = %v, want sequences 1 to 4", seqs)
 	}
+	_, err = st.Pool().Exec(ctx, `update outbox set run_epoch = 1 where issue = $1 and state_seq = 1`, project)
+	must(t, err)
 	agree("the head due and unleased", project, project, now, 1)
 
 	claim(project, 1, now)

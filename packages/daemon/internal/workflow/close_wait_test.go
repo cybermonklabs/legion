@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -342,6 +343,21 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 	if got := rig.rows(waitRoot, "linger_close"); got != 1 {
 		t.Fatalf("linger_close rows = %d, want the root's tree lingering", got)
+	}
+	writes := issueOutboxOf(t, rig.pool, waitRoot, "dispatch_status")
+	var tagged bool
+	for _, row := range writes {
+		var payload struct {
+			Status         string `json:"status"`
+			ClosedOnChecks bool `json:"closedOnChecks"`
+		}
+		if err := json.Unmarshal(row.payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		tagged = tagged || payload.Status == "done" && payload.ClosedOnChecks
+	}
+	if !tagged {
+		t.Fatal("the close-on-checks write has no producer mark")
 	}
 }
 
