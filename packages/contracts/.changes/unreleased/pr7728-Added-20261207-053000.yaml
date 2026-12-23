@@ -11,10 +11,9 @@ body: |-
   what each file holds and which tests replay which files.
   `testdata/approval-readers.json` is the approval reader inventory: every reader and writer of the
   three shapes, deployed or exported, with how it parses an added member and the tests that hold
-  each one. `src/approval-readers.test.ts` checks it for completeness against the exported parsers
-  and replays each contract parser over captured answers. In the Envoy module, the
-  `approvalreaders` analyzer checks declarations that hold `model.ArtifactReview`, non-test
-  source that names `artifact_reviews`, and the Envoy anchor text. No shape, schema or route changes.
+  each one. `src/approval-readers.test.ts` checks the inventory against the contract exports and
+  replays captured answers. The Envoy `approvalreaders` analyzer checks Go source against its copy
+  of the Envoy anchors. No shape, schema or route changes.
 time: 2026-12-07T05:30:00Z
 custom:
     Issue: pr7728
