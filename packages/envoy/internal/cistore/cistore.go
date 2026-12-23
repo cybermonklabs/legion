@@ -1371,6 +1371,20 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
 	kv := w.store.kv()
 	entry, err := kv.Get(key)
+	return w.readHead(key, entry, err)
+}
+
+// ReadHeadFromLeader reads the leader when the caller depends on a write a replica may not hold.
+func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
+	key := Key(owner, repo, number, sha)
+	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	entry, err := w.store.kv().GetFromLeader(read, key)
+	return w.readHead(key, entry, err)
+}
+
+func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (HeadRecord, error) {
+	kv := w.store.kv()
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
