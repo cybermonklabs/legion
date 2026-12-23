@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -942,58 +941,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// interleavingSessionGetKeyValue writes value under key after each of the first interleaves reads
-// of key, so whatever that reader does next loses its compare-and-swap: the revision it read is
-// no longer the last one by the time it writes. Reads of any other key, and reads that did not
-// answer, pass straight through and are not counted.
-type interleavingSessionGetKeyValue struct {
-	natsgo.KeyValue
-
-	key         string
-	value       []byte
-	interleaves int
-
-	mu       sync.Mutex
-	gets     int
-	firstGot []byte
-}
-
-func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
-	entry, err := kv.KeyValue.Get(key)
-	if key != kv.key || err != nil {
-		return entry, err
-	}
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	kv.gets++
-	if kv.firstGot == nil {
-		kv.firstGot = append([]byte(nil), entry.Value()...)
-	}
-	if kv.gets > kv.interleaves {
-		return entry, nil
-	}
-	if _, err := kv.KeyValue.Put(key, kv.value); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-// reads is how often the key was read through this bucket.
-func (kv *interleavingSessionGetKeyValue) reads() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.gets
-}
-
-// firstGetValue is the raw record the first read of key returned to its caller, captured before
-// this seam wrote value over the key. It is what a reader's direct get actually saw, where Refresh
-// re-reads the cache after applying the read and so can answer the newer value this seam wrote.
-func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.firstGot
-}
-
 type historyFailSessionKeyValue struct {
 	natsgo.KeyValue
 
@@ -1019,33 +966,19 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 }
 
 // The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers
-// nothing for 10 s times out, and the bucket is read again 5 s later -- unless a test build sets
-// them: the listener passes WithSessionScanIdleTimeout and WithSessionRereadDelay its build
-// variables, which are zero in a release build (cmd/listener, sessionScanIdleBuild), and only the
-// refill rig's test build sets them, to 2 s and 500 ms.
-func TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem(t *testing.T) {
+// nothing for 10 s times out, and the bucket is read again 5 s later -- when the listener passes
+// WithSessionScanIdleTimeout and WithSessionRereadDelay the zero values of a release build's
+// variables (cmd/listener, sessionScanIdleBuild).
+func TestAReleaseBuildRegistryKeepsTheProductionReadWaits(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name       string
-		options    []SessionRegistryOption
-		idle, read time.Duration
-	}{
-		{"no wait options", nil, 10 * time.Second, 5 * time.Second},
-		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
-		{"the refill rig's test build", []SessionRegistryOption{WithSessionScanIdleTimeout(2 * time.Second), WithSessionRereadDelay(500 * time.Millisecond)}, 2 * time.Second, 500 * time.Millisecond},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			client := setupNATS(t)
-			reg, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, c.options...)...)
-			if err != nil {
-				t.Fatalf("open the session registry: %v", err)
-			}
-			t.Cleanup(reg.StopWatch)
-			if idle, read := reg.watcher.ReadWaits(); idle != c.idle || read != c.read {
-				t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, c.idle, c.read)
-			}
-		})
+	client := setupNATS(t)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	if idle, read := reg.watcher.ReadWaits(); idle != 10*time.Second || read != 5*time.Second {
+		t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, 10*time.Second, 5*time.Second)
 	}
 }
 

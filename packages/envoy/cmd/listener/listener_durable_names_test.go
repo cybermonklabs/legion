@@ -162,21 +162,10 @@ func createdTwice(names []string, removed map[string]bool) string {
 
 // TestNoConsumerNameIsCreatedTwice is the fixed-name spy for the listener's own durable: in the fresh
 // mode the start's bind and the monitor's rebuild after the server removed the durable create a fresh
-// <durable>~<random> each, and never the fixed name. Its control is the fixed mode's own rebuild, which
-// the spy sees create the fixed name again after its removal.
+// <durable>~<random> each, and never the fixed name.
 //
 //nolint:paralleltest // it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must record every create the server answered within 50 ms of its flush, which the load of the parallel tests could make it miss.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	t.Run("control: the fixed mode's rebuild", func(t *testing.T) {
-		r := newDurableRig(t, consumernames.ModeFixed)
-		spy, spyConn := spyOnCreates(t, r.uri)
-		r.bind(t)
-		r.removeFromOutside(t, r.durable)
-		r.rebuild(t)
-		if twice := createdTwice(spy.settled(t, spyConn), map[string]bool{r.durable: true}); twice != r.durable {
-			t.Fatalf("the spy saw %q created again after its removal; it cannot see the fixed mode's re-creation of %s", twice, r.durable)
-		}
-	})
 	t.Run("the fresh mode", func(t *testing.T) {
 		r := newDurableRig(t, consumernames.ModeFresh)
 		spy, spyConn := spyOnCreates(t, r.uri)

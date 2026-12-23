@@ -12,6 +12,7 @@ go_test(
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
@@ -32,7 +33,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",

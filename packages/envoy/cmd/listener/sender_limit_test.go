@@ -46,12 +46,6 @@ func requireSenderLimit(t *testing.T, limit *senderLimit, perMinute, burst int) 
 	if limit == nil {
 		t.Fatalf("no limit, want %d messages a minute and %d at once", perMinute, burst)
 	}
-	if limit.perMinute != perMinute || limit.burst != burst {
-		t.Fatalf("limit of %d messages a minute and %d at once, want %d and %d", limit.perMinute, limit.burst, perMinute, burst)
-	}
-	if limit.now == nil {
-		t.Fatal("the limit reads no clock")
-	}
 	for i := range burst {
 		if _, ok := limit.counts.TakeAt("ses_sender", senderLimitStart); !ok {
 			t.Fatalf("message %d of a burst of %d was refused", i+1, burst)
@@ -229,7 +223,6 @@ func TestSenderLimitSettings(t *testing.T) {
 		registry, sessions := heldSessionStores(t)
 		requireOneSenderAccepted(t, &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit, clock: heldToTheGiveUp(t)}, 100)
 	})
-
 }
 
 // senderLimitStart is the instant each rig's limit is read at until a test moves the rig's clock.

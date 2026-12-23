@@ -9,8 +9,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/metrics",
@@ -27,7 +27,7 @@ go_test(
     ],
     embed = [":accesslog"],
     deps = [
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",

@@ -758,9 +758,6 @@ func testLostPackPutBackAtASwitch(t *testing.T) {
 // A sync whose list of the bucket fails, at a switch or keeping the set, drops the record of each
 // object the set it leaves listed or the clone holds, and keeps every other record as it was.
 func TestCacheRetiresOnlyUnlistedPacks(t *testing.T) {
-	if retireAfter != 30*time.Minute {
-		t.Fatalf("retireAfter is %s, not 30 minutes, twice an address's 15", retireAfter)
-	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T)

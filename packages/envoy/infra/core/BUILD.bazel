@@ -71,10 +71,10 @@ go_test(
     deadline = 1800,  # keep
     embed = [":core"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",

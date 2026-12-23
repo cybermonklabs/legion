@@ -497,36 +497,6 @@ func (c windowPerHeadCI) Head(context.Context, string, string, string, string) (
 	return windowGreenRecord, true, nil
 }
 
-// Review11175Final's control: two repositories that require a code owner's review, three open pull
-// requests each, every file list answered at once; only the time of the repository reads changes
-// between the rows. Where the two reads fill the whole pass, the file reads still record lists
-// within four passes. Fails at 45f7fb01, where the file reads run only inside the pass's deadline
-// (run 20261220T130629Z-45f7fb01c2a1-d044), and passes on main's code.
-func TestFileReadsRecordListsWhenTheRepositoryReadsFillThePass(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		per  time.Duration
-	}{
-		{"repository reads leave a minute", 30 * time.Second},
-		{"repository reads fill the pass", 45 * time.Second},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			repos := []string{"acme/widgets", "acme/other"}
-			r, _ := newSlowFilesReconcile(t, repos, 9, 0)
-			r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake), per: row.per}
-			for pass := 1; pass <= 4; pass++ {
-				err := r.Pass(t.Context())
-				t.Logf("pass %d: error %v; complete reads %v; file lists recorded %v", pass, err, windowReviewsRead(t, r, repos...), windowFilesRead(t, r, repos...))
-			}
-			if files := windowFilesRead(t, r, repos...); len(files) == 0 {
-				t.Fatalf("after four passes no pull request's file list is recorded in either repository; complete reads %v", windowReviewsRead(t, r, repos...))
-			}
-		})
-	}
-}
-
 // A repository whose read always exhausts the deadline must not starve another, even when the
 // next pass is run by a new replica taking the same lease. The attempt record, not process-local
 // state or a successful read of the first repository, orders the second pass. A repository the

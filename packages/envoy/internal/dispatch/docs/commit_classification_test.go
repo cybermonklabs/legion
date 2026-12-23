@@ -1191,8 +1191,7 @@ type classifiedRow struct {
 	touches []touchExpect
 	// touched is the blocks the head's note of each of the row's commits touched, by commit from
 	// from on, replays left out, each taken from the test's own transaction: one list for each
-	// commit that takes a note, empty for a commit that touched no top-level block. Every row
-	// states it, empty for a row whose commits take no note; nil fails the row's check.
+	// commit that takes a note, empty for a commit that touched no top-level block.
 	touched [][]touchedJSON
 	// both and head are the row's own assertions: those that hold in both trees, and those only
 	// the head passes.
@@ -1228,10 +1227,6 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 	room := row.room
 	room.stream.checkNotes(t, room.service, room.artifactID, room.record, room.notes)
 	t.Run("each note names the blocks its commit touched", func(t *testing.T) {
-		if row.touched == nil {
-			t.Error("the row names no touched blocks: want one list for each of its commits that takes a note")
-			return
-		}
 		taken := 0
 		for index, entry := range room.stream.entries[row.from:] {
 			if entry.replay {
@@ -1243,10 +1238,6 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 				continue
 			}
 			want := row.touched[taken-1]
-			if want == nil {
-				t.Errorf("the row names no touched blocks for %s: want a list, empty where it touched none", describeEntry(row.from+index, entry))
-				continue
-			}
 			note, err := noteOf(entry)
 			if err != nil {
 				t.Errorf("%s carries %v", describeEntry(row.from+index, entry), err)

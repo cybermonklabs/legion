@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -142,17 +141,13 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&head); err != nil || head != cursor {
 						t.Fatalf("cursor %d does not cover all preceding fixture events: head %d, %v", cursor, head, err)
 					}
-					passCtx := ctx
-					if os.Getenv("DISPATCH_TEST_LATE_VERSION_STAMP") == "1" {
-						passCtx = docs.StampLateReferencesWithVersionEventForTest(passCtx)
-					}
 					if arm == "forms-drain" {
-						tick, err := service.ReconcileRefsForms(passCtx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
+						tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 						if err != nil || tick.Documents < 1 {
 							t.Fatalf("forms pass = %+v, %v", tick, err)
 						}
 					} else {
-						tick, err := service.ReconcileBlockIndex(passCtx, docs.BlockIndexCursors{}, nil)
+						tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 						if err != nil || tick.Documents < 1 {
 							t.Fatalf("block-index pass = %+v, %v", tick, err)
 						}
@@ -349,17 +344,13 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent(t *testing.T) {
 						t.Fatalf("before the late pass %s holds the reference rows %v, want none", document, before)
 					}
 					head := eventHead(t, database)
-					passCtx := ctx
-					if os.Getenv("DISPATCH_TEST_LATE_VERSION_STAMP") == "1" {
-						passCtx = docs.StampLateReferencesWithVersionEventForTest(passCtx)
-					}
 					if arm == "forms-drain" {
-						tick, err := service.ReconcileRefsForms(passCtx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
+						tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 						if err != nil || tick.Documents < 1 {
 							t.Fatalf("forms pass = %+v, %v", tick, err)
 						}
 					} else {
-						tick, err := service.ReconcileBlockIndex(passCtx, docs.BlockIndexCursors{}, nil)
+						tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 						if err != nil || tick.Documents < 1 {
 							t.Fatalf("block-index pass = %+v, %v", tick, err)
 						}

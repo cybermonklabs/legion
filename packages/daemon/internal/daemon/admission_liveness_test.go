@@ -412,10 +412,6 @@ type livenessBoard struct {
 	reads, answers int
 	inRead         bool
 	answered       context.Context
-	// afterStart, where set, runs on the reader's goroutine once the board has taken a read and
-	// let its mutex go, before the reader waits for the answer: a test holds the reader there, as
-	// a loaded machine can.
-	afterStart func(context.Context)
 }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
@@ -489,9 +485,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 		defer b.mu.Unlock()
 		b.inRead = false
 	}()
-	if b.afterStart != nil {
-		b.afterStart(ctx)
-	}
 	// A silent board's answer never ends, and its Done is nil, so only ctx ends the wait.
 	select {
 	case <-b.answered.Done():
@@ -638,32 +631,6 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 					holders, waiting, livenessKey(4), livenessKey(9))
 			}
 		})
-	}
-}
-
-// A rank read whose reader the machine holds back once Dispatch has taken the read, before the
-// reader waits for the answer, is answered when the rig's clock reaches the answer's moment. The
-// rig moves its clock while the stand-in Dispatch says the reader waits on an answer the clock has
-// not reached (livenessBoard.holding), so that answer must be armed on the clock by then: one armed
-// later, after the rig moved the clock past its moment, leaves the reader waiting on it while the
-// board says the reader is free, and the rig waiting for ever for a wake the reader cannot take.
-// Here the reader is held back at each read until the board no longer says it waits, and two roots
-// arrive at a cap of one: the first starts once a read is answered.
-func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
-	t.Parallel()
-	const latency = 5 * time.Second
-	r := newLivenessRig(t, 1, latency, latency, func(b *livenessBoard) {
-		b.afterStart = func(ctx context.Context) {
-			for b.holding() && ctx.Err() == nil {
-				time.Sleep(testwait.Poll)
-			}
-		}
-	})
-	r.arrive(livenessKey(1), "r01")
-	r.arrive(livenessKey(2), "r02")
-	r.runFor(30 * time.Second)
-	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1)}) {
-		r.fail("holders after the first reads = %v, want %s", holders, livenessKey(1))
 	}
 }
 

@@ -9,8 +9,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/infra/core",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natscred",
@@ -42,8 +42,8 @@ go_test(
     })},  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -56,8 +56,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -70,8 +70,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -84,8 +84,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -98,8 +98,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -112,8 +112,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -126,8 +126,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -140,8 +140,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -154,8 +154,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -168,8 +168,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",
@@ -182,8 +182,8 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/infra/core",
-            "//packages/envoy/internal/clock/clocktest",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testport",

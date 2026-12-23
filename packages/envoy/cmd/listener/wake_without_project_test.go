@@ -158,7 +158,6 @@ func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 	rig := newNoProjectRig(t)
 	client := rig.harness.client
 	// The rows run one after the other: each reads the counter's move since the row before.
-
 	t.Run("not_a_legion_role: a role publish to a role that is no Legion role token", func(t *testing.T) {
 		before := noProjectCounts(t, rig.met)
 		role := "no-project-lead-" + id.New()

@@ -25,12 +25,10 @@ func envOr(name, def string) string {
 	return def
 }
 
-// sleepUntil waits for t on the wall clock; false when ctx ended first.
-func sleepUntil(ctx context.Context, t time.Time) bool { return sleepUntilOn(ctx, clock.Real(), t) }
-
-// sleepUntilOn waits until c reaches t; false when ctx ended first. A t that c has reached already
-// waits for nothing, and is false only when ctx has ended.
-func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
+// sleepUntil waits for t on the wall clock; false when ctx ended first. A t the clock has reached
+// already waits for nothing, and is false only when ctx has ended.
+func sleepUntil(ctx context.Context, t time.Time) bool {
+	c := clock.Real()
 	d := t.Sub(c.Now())
 	if d <= 0 {
 		return ctx.Err() == nil

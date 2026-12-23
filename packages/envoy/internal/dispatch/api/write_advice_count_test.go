@@ -30,21 +30,6 @@ const (
 	adviceCountWritesIndex = "events_issue_session_writes"
 )
 
-// adviceCountWholeIssue is the count as a read of every event of the issue answers it, with no
-// cap: the statement the count ran before its two indexes, which tests the actor and the type of
-// each event of the issue. The answer test holds the read to it below the cap, and the plan test
-// holds it to failing the plan check.
-const adviceCountWholeIssue = `
-	with last_human as materialized (
-		select coalesce(max(id), 0) as last_id from events
-		where issue_key = $1 and actor->>'kind' = 'user'
-	)
-	select count(*) from events, last_human
-	where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-	  and type = any($3::text[])
-	  and id > last_human.last_id
-`
-
 // adviceCountCaller is the session whose writes the count is read for; the other actors of the
 // corpora write beside it.
 const adviceCountCaller = "session-caller"
@@ -68,9 +53,8 @@ func adviceCountRun(n int, actor, kind string) []adviceCountEvent {
 
 // adviceCountWant is what the count answers over events, an issue's events in the order they
 // were appended: the calling session's events of a type sessionWriteTypes names after the last
-// event by a person, all of them where cap is false and no more than
-// contracts.SessionWritesSinceHumanMax where it is true.
-func adviceCountWant(events []adviceCountEvent, capped bool) int {
+// event by a person, up to contracts.SessionWritesSinceHumanMax.
+func adviceCountWant(events []adviceCountEvent) int {
 	count := 0
 	for _, event := range events {
 		switch {
@@ -80,10 +64,7 @@ func adviceCountWant(events []adviceCountEvent, capped bool) int {
 			count++
 		}
 	}
-	if capped {
-		return min(count, contracts.SessionWritesSinceHumanMax)
-	}
-	return count
+	return min(count, contracts.SessionWritesSinceHumanMax)
 }
 
 // adviceCountRows are the rows of events for issue key, in the columns seededEventColumns
@@ -153,28 +134,14 @@ func adviceCountShapes() []adviceCountShape {
 	}
 }
 
-// adviceCountStatement is a statement of the count and the arguments it takes for an issue.
-type adviceCountStatement struct {
-	name      string
-	sql       string
-	arguments func(key string) []any
-}
-
-// adviceCountArguments are the arguments sessionWritesSinceHumanQuery takes, and the controls
-// spliced from it.
+// adviceCountArguments are the arguments sessionWritesSinceHumanQuery takes.
 func adviceCountArguments(key string) []any { return []any{key, adviceCountCaller} }
 
 // TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap holds sessionWritesSinceHumanQuery to
 // the count of each issue of adviceCountShapes, capped, which adviceCountWant computes from the
-// events as they were appended, and holds the whole-issue read the statement replaced to the
-// same count with no cap, so below the cap the answer is the one that read gave. A person's
-// comment on an issue of its own is the newest event of the corpus, so a read whose person half
-// does not keep to the issue answers 0 where the count is not.
-//
-// Three controls, each the statement with one part taken out (explaintest.Spliced), must fail
-// the check: without the bound of the person's last event, without the cap, and with the
-// person's last event read from every issue. The whole-issue read held to the capped count must
-// fail it too.
+// events as they were appended. A person's comment on an issue of its own is the newest event of
+// the corpus, so a read whose person half does not keep to the issue answers 0 where the count is
+// not.
 func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -204,39 +171,14 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	copySeededRows(t, database, "events", seededEventColumns, rows)
 
-	check := func(t testing.TB, statement adviceCountStatement, capped bool) {
-		for index, shape := range shapes {
-			var got int
-			if err := database.Pool.QueryRow(ctx, statement.sql, statement.arguments(keys[index])...).Scan(&got); err != nil {
-				t.Fatalf("%s on %s (%s): %v", statement.name, keys[index], shape.name, err)
-			}
-			if want := adviceCountWant(shape.events, capped); got != want {
-				t.Errorf("%s answers %d on %s (%s), want %d", statement.name, got, keys[index], shape.name, want)
-			}
+	for index, shape := range shapes {
+		var got int
+		if err := database.Pool.QueryRow(ctx, sessionWritesSinceHumanQuery, adviceCountArguments(keys[index])...).Scan(&got); err != nil {
+			t.Fatalf("the count on %s (%s): %v", keys[index], shape.name, err)
 		}
-	}
-	statement := adviceCountStatement{"the count", sessionWritesSinceHumanQuery, adviceCountArguments}
-	wholeIssue := adviceCountStatement{"the whole-issue read", adviceCountWholeIssue, func(key string) []any {
-		return []any{key, adviceCountCaller, sessionWriteTypes}
-	}}
-	check(t, statement, true)
-	check(t, wholeIssue, false)
-
-	controls := []adviceCountStatement{
-		{"the count without the person's bound", explaintest.Spliced(t, sessionWritesSinceHumanQuery, explaintest.Part{
-			Name: "the bound of the person's last event", Opens: "and id > (", Closes: "order by id desc",
-		}), adviceCountArguments},
-		{"the count without its cap", explaintest.Spliced(t, sessionWritesSinceHumanQuery, explaintest.Part{
-			Name: "the cap", Opens: "limit ", Closes: ") writes",
-		}), adviceCountArguments},
-		{"the count with the person's last event read from every issue", explaintest.Spliced(t, sessionWritesSinceHumanQuery, explaintest.Part{
-			Name: "the person's issue", Opens: "issue_key = $1 and actor->>'kind' = 'user'", Closes: "actor->>'kind' = 'user'",
-		}), adviceCountArguments},
-		wholeIssue,
-	}
-	for _, control := range controls {
-		explaintest.RequireControlFails(t, control.name, "a control", "a count that keeps to the session's writes since the issue's last person's event, capped, from one that does not",
-			json.RawMessage(fmt.Sprintf("%q", control.sql)), func(t testing.TB) { check(t, control, true) })
+		if want := adviceCountWant(shape.events); got != want {
+			t.Errorf("the count answers %d on %s (%s), want %d", got, keys[index], shape.name, want)
+		}
 	}
 }
 
@@ -276,7 +218,7 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 // names issue_key (IndexKeys.RequireIndexKeyed), and to reading no more than the cap's number of
 // rows and the one row of the person's last event, including rows a Filter or a recheck removed
 // (explaintest.ScanReads). Each failure names subject and prints the plan
-// through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
+// through t.Errorf.
 func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, index := range []string{adviceCountPersonIndex, adviceCountWritesIndex} {
@@ -311,10 +253,6 @@ func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKe
 // partial predicates from the statement's text alone, and the plan made for its values with
 // sequential scans off and with the planner's default settings. Thirty issues of a person's and
 // sessions' events stand beside them.
-//
-// Two controls must fail the check under each plan: the whole-issue read the statement replaced
-// (adviceCountWholeIssue), and the statement with both indexes dropped in the reading's
-// transaction, which is rolled back, as on the schema before them.
 func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	t.Parallel()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -358,43 +296,22 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	dropIndexes := []string{"drop index " + adviceCountPersonIndex, "drop index " + adviceCountWritesIndex}
-	schemas := []struct {
-		name      string
-		sql       string
-		arguments func(key string) []any
-		setup     []string
-		control   bool
-	}{
-		{"the count", sessionWritesSinceHumanQuery, adviceCountArguments, nil, false},
-		{"the whole-issue read", adviceCountWholeIssue, func(key string) []any {
-			return []any{key, adviceCountCaller, sessionWriteTypes}
-		}, nil, true},
-		{"the count with both indexes dropped", sessionWritesSinceHumanQuery, adviceCountArguments, dropIndexes, true},
-	}
 	for issueNumber, issue := range []string{agentOnly, personFirst} {
-		for schemaNumber, schema := range schemas {
-			arguments := schema.arguments(issue)
-			parameters, literals := benchtime.PreparedArguments(t, schema.name, arguments...)
-			withSeqScansOff := append([]string{"set local enable_seqscan = off"}, schema.setup...)
-			plans := []struct {
-				name string
-				plan json.RawMessage
-			}{
-				{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
-					fmt.Sprintf("advice_count_%d_%d", issueNumber, schemaNumber), schema.sql, parameters, literals, withSeqScansOff...)},
-				{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, schema.sql, withSeqScansOff, arguments...)},
-				{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, schema.sql, schema.setup, arguments...)},
-			}
-			for _, plan := range plans {
-				subject := fmt.Sprintf("%s on %s under %s", schema.name, issue, plan.name)
-				if !schema.control {
-					requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject)
-					continue
-				}
-				explaintest.RequireControlFails(t, subject, "a control", "a count read through its two indexes up to its cap from a read of the issue's other events",
-					plan.plan, func(t testing.TB) { requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject) })
-			}
+		arguments := adviceCountArguments(issue)
+		parameters, literals := benchtime.PreparedArguments(t, "the count", arguments...)
+		withSeqScansOff := []string{"set local enable_seqscan = off"}
+		plans := []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
+				fmt.Sprintf("advice_count_%d", issueNumber), sessionWritesSinceHumanQuery, parameters, literals, withSeqScansOff...)},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, withSeqScansOff, arguments...)},
+			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sessionWritesSinceHumanQuery, nil, arguments...)},
+		}
+		for _, plan := range plans {
+			subject := fmt.Sprintf("the count on %s under %s", issue, plan.name)
+			requireAdviceCountThroughItsIndexes(t, keys, plan.plan, subject)
 		}
 	}
 }

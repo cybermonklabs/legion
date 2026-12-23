@@ -662,13 +662,6 @@ exports_files(
     ],
 )
 
-# The Dispatch processes test runs the script's registration check.
-# keep
-exports_files(
-    ["excerpt-writes.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
-)
-
 # Each forced-order target links a copy of nats-server with test-only holds into
 # race-enabled Go tests. The hook sources and module proxy are declared inputs.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the

@@ -122,6 +122,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipher/helper",
@@ -135,7 +136,6 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/fold",
@@ -503,6 +503,8 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -535,8 +537,6 @@ go_test(
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
         "//packages/envoy/internal/logtest",

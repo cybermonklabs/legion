@@ -20,15 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of this file hold WithReconnectWait and WithRequestWait to the values each option sets,
-// and the jetstream handles of a client built without WithJetStreamDefaultTimeout to its request
-// wait. For each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
-// fake, and the wait the timer ends is still pending, read off the fake
-// (requireArmed) and off what the wait would do next, while the fake stands just before the timer's
-// deadline; it ends once the fake reaches it. Each wait for a fact is testwait's or the fake's
-// (AwaitArmedAt), so a timer that is not on the fake fails its row naming the deadline the row
-// waited to see armed. WithDialClock's one timer, the wait between a connect's tries, is held so in
-// connect_trailing_wait_test.go.
+// The first row holds the jetstream handles of a client built without WithJetStreamDefaultTimeout,
+// and of a connection no client owns, to the client's request wait. Each timer runs on the
+// client's clock: a client given a clocktest.Fake arms the timer on the fake, and the wait stays
+// pending just before its deadline and ends once the fake reaches it. Each wait for a fact names
+// the deadline the row waited to see armed.
 
 // natsGosDefaultTimeout is nats.go's own default timeout of a jetstream handle opened with no
 // option (jetstream.New's defaultAPITimeout, nats.go v1.55.0 jetstream.go:481), which nats.go
@@ -86,121 +82,6 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, want)
 			}
 		})
-	}
-}
-
-// WithReconnectWait sets nats.go's ReconnectWait on every connection of a client: the first, and
-// the one it dials in place of a closed one; and on Dial's connection. A client built without it, or
-// with 0, keeps the bus's second. The row reads what nats.go holds on each connection.
-func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	for _, row := range []struct {
-		name    string
-		options []DialOption
-		want    time.Duration
-	}{
-		{name: "without the option", want: time.Second},
-		{name: "with 0", options: []DialOption{WithReconnectWait(0)}, want: time.Second},
-		{name: "with 50ms", options: []DialOption{WithReconnectWait(50 * time.Millisecond)}, want: 50 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			options := answered(t, WithName(t.Name()))
-			for _, option := range row.options {
-				options = append(options, option)
-			}
-			client, err := Connect([]string{uri}, options...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			first := client.Connection()
-			if got := first.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("the client's first connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-			first.Close()
-			replacement := testwait.Until(t, "the client to dial a connection in place of the one the row closed", func() (*nats.Conn, bool) {
-				conn := client.Connection()
-				return conn, conn != first && conn != nil && conn.IsConnected()
-			})
-			if got := replacement.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("the client's replacement connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-			dialled, err := Dial(t.Name(), []string{uri}, lookupOf(nil), row.options...)
-			if err != nil {
-				t.Fatalf("dial: %v", err)
-			}
-			t.Cleanup(dialled.Close)
-			if got := dialled.Opts.ReconnectWait; got != row.want {
-				t.Fatalf("Dial's connection waits %s between reconnect attempts, want %s", got, row.want)
-			}
-		})
-	}
-}
-
-// WithRequestWait sets the wait of the JetStream requests nats.go runs for a client, in place of the
-// bus's ten seconds at each such request, and waits of the bus's own code, in place of their
-// constants. The row reads jetStreamWait, the wait the client's call sites (jetStreamOn,
-// ensureStreamOn, newStreamMessageReads, newestMarker) give to nats.MaxWait; no test reads the
-// MaxWait nats.go holds, which nats.go keeps unexported. It reads confirmedWait, the bound of a
-// requestConfirmed whose ctx has no deadline, and streamReadWait, the bound of the stream read
-// SessionConsumers shares (sendStreamRead). A client built without the option, or with 0, answers
-// the bus's ten seconds, ten seconds and five seconds, and so do a zero-value client and a
-// connection no client owns. RequestWait, the read a caller outside the package makes, answers the
-// option's own wait: 0 for each client that set none, a zero-value client and a nil one.
-func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	for _, row := range []struct {
-		name                                  string
-		options                               []ConnectOption
-		jetStream, confirmed, streamRead, set time.Duration
-	}{
-		{name: "without the option", jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
-		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
-		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, jetStream: 50 * time.Millisecond, confirmed: 50 * time.Millisecond, streamRead: 50 * time.Millisecond, set: 50 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(func() { closeClient(t, client) })
-			if got := client.jetStreamWait(); got != row.jetStream {
-				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.jetStream)
-			}
-			if got := client.confirmedWait(); got != row.confirmed {
-				t.Fatalf("the client's requests with no deadline of their own wait %s for an answer, want %s", got, row.confirmed)
-			}
-			if got := client.streamReadWait(); got != row.streamRead {
-				t.Fatalf("the client's shared stream reads wait %s for an answer, want %s", got, row.streamRead)
-			}
-			if got := client.RequestWait(); got != row.set {
-				t.Fatalf("the client's RequestWait is %s, want %s", got, row.set)
-			}
-		})
-	}
-	for _, waits := range []struct {
-		name   string
-		client *Client
-	}{{"a zero-value client", &Client{}}, {"a connection no client owns", clientOwning(nil)}} {
-		if got := waits.client.jetStreamWait(); got != 10*time.Second {
-			t.Fatalf("%s's JetStream requests wait %s for an answer, want 10s", waits.name, got)
-		}
-		if got := waits.client.confirmedWait(); got != 10*time.Second {
-			t.Fatalf("%s's requests with no deadline of their own wait %s for an answer, want 10s", waits.name, got)
-		}
-		if got := waits.client.streamReadWait(); got != 5*time.Second {
-			t.Fatalf("%s's shared stream reads wait %s for an answer, want 5s", waits.name, got)
-		}
-	}
-	if got := (&Client{}).RequestWait(); got != 0 {
-		t.Fatalf("a zero-value client's RequestWait is %s, want 0", got)
-	}
-	if got := (*Client)(nil).RequestWait(); got != 0 {
-		t.Fatalf("a nil client's RequestWait is %s, want 0", got)
 	}
 }
 

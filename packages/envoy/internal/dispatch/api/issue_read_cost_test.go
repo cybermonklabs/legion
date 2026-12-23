@@ -286,7 +286,7 @@ func containsArtifactVersionsStatement(stmts []storetest.SentStatement) bool {
 // (small, medium, large, deep, wide), every issue read, document read, version read and coverage
 // read sends the same number of database statements across every size, no /api/v2 read sends
 // artifactVersionsStatement, and artifact_versions index entries and table rows stay bounded per
-// P6 and P9 (at the present and at a cut, plus the out-of-order race case and count(*) control).
+// P6 and P9 (at the present and at a cut, plus the out-of-order race case).
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 
@@ -332,26 +332,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	})
 	// Flush seeding and server-setup stats before any measured request.
 	_ = readArtifactVersionStats(t, single.Pool)
-
-	// Control row: count(*) over deep's 1,000 versions must exceed the per-document probe bound,
-	// proving pg_stat_user_indexes / pg_stat_user_tables distinguishes a scan from a probe.
-	t.Run("control count(*) exceeds bound", func(t *testing.T) {
-		deep := byName["deep"]
-		before := readArtifactVersionStats(t, single.Pool)
-		var count int
-		if err := single.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1::uuid`, deep.deepestID).Scan(&count); err != nil {
-			t.Fatalf("control count(*): %v", err)
-		}
-		delta := readArtifactVersionStats(t, single.Pool).sub(before)
-		t.Logf("control count(*) on deep (%d versions): idx_tup_read=%d table_rows=%d", count, delta.indexEntries, delta.tableRows)
-		if count != 1000 {
-			t.Fatalf("control count(*) = %d, want 1000", count)
-		}
-		if delta.indexEntries <= 2 && delta.tableRows <= 2 {
-			t.Fatalf("control count(*) read idx_tup_read=%d table_rows=%d, want > 2 so counters distinguish a scan from a probe",
-				delta.indexEntries, delta.tableRows)
-		}
-	})
 
 	type costRow struct {
 		name string

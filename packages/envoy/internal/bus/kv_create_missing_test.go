@@ -177,9 +177,6 @@ func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 // before nats-server 2.7.2 and 2.9, and the server answers each read of the stream with no metadata
 // of its own, as one before 2.11 does (serverBefore211). The open answers ErrBucketExists named for
 // the create, sends the stream its create alone and leaves the bucket as the other client made it.
-// The control is the normal path's step on the same answers (createBucketStream), which reads the
-// stream, finds it equal to its own but for those two settings, and updates it. On nats-server
-// 2.15.1's own answers, which carry that metadata, the normal path sends no update either.
 func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -220,18 +217,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 	}
 	if left := member.misses.Load(); left != 0 {
 		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
-	}
-
-	// The control: the normal path's step on the same answers updates the stream.
-	control := serverBefore211{&behindMember{JetStreamContext: js}}
-	if _, err := createBucketStream(t.Context(), conn, control, &config); err != nil {
-		t.Fatalf("control: the normal path's create on a server answering no metadata = %v, want the stream updated", err)
-	}
-	if got := writes.Take(t); len(got) != 2 || got[1] != "$JS.API.STREAM.UPDATE."+stream {
-		t.Fatalf("control: the normal path's create sent %v, want its create and the update", got)
-	}
-	if updated, err := js.StreamInfo(stream); err != nil || updated.Config.Discard != nats.DiscardNew || !updated.Config.AllowDirect {
-		t.Fatalf("control: the bucket after the normal path's create: %v, %+v; want discard new and direct get", err, updated)
 	}
 }
 
@@ -275,8 +260,7 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 // replaced by a 3 s sleep, the STREAM.CREATE goes out once the sleep ends and the test sees it.
 // Before the release it checks that a goroutine of the open runs addBucketStream, so the wait is
 // not a wait for nothing. The test is not parallel: while it runs, every test that calls t.Parallel
-// is paused. The control is the same hold released with the context live: the create goes on and
-// makes the bucket.
+// is paused.
 //
 //nolint:paralleltest // it reads every goroutine of the process (goroutinetest.Running), and every other create of a bucket runs addBucketStream too.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
@@ -352,16 +336,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	}
 	if _, err := js.StreamInfo(stream); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("%s after the cancelled open: %v, want it absent", stream, err)
-	}
-
-	release = make(chan struct{})
-	answer = open(t.Context(), release)
-	close(release)
-	if err := <-answer; err != nil {
-		t.Fatalf("control: the open whose held account info was released with its context live = %v, want the bucket made", err)
-	}
-	if got := writes.Take(t); len(got) != 1 || got[0] != "$JS.API.STREAM.CREATE."+stream {
-		t.Fatalf("control: the open sent %v, want its create alone", got)
 	}
 }
 

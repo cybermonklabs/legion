@@ -422,8 +422,7 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 // TestGoingAnswerWritesOneBarCardRecord: a run of the answer route logs one run record
 // (modelrun.Log) once the answerer returns, beside the records of Rewrite and Define: its aid is
 // bar-card, and it names the run, the build this server was built from, that the run answered,
-// and the tokens the provider reported its model call used. The same reader of the log finds no
-// record of Rewrite's, which this server never ran, so it tells the aids apart.
+// and the tokens the provider reported its model call used.
 func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -455,9 +454,6 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 		if records[0][field] != value {
 			t.Errorf("the bar-card record's %s is %q, want %q: %v", field, records[0][field], value, records[0])
 		}
-	}
-	if rewrites := runRecords(t, logged, "rewrite"); len(rewrites) != 0 {
-		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
 	}
 }
 

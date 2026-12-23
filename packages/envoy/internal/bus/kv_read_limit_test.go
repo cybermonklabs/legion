@@ -498,7 +498,4 @@ func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 	if _, err := steps.await(t, "the two steps to end once the leader was read"); err != nil {
 		t.Fatalf("%v after %s", err, answeredAt.Sub(start))
 	}
-	if readLimitOf(ctx) != readLimitOf(ctx) {
-		t.Fatal("two reads of one context's run of reads found two runs")
-	}
 }

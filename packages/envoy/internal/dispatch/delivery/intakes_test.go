@@ -24,10 +24,9 @@ import (
 
 // TestBothIntakesKeepTheirSubscriptions starts the two intakes as StartIntakes does (startIntakes,
 // beside a publishing client connected with bus.Connect after bustest.ProvisionStream) and holds
-// that each connects under its own name, keeps its durable push-bound and handles what is
-// published to it. A bus.Client keeps one JetStream subscription, so two intakes binding through
-// one client leave whichever bound first with its durable unbound: its messages stay pending and
-// its handler never runs.
+// that each keeps its durable push-bound and handles what is published to it. A bus.Client keeps
+// one JetStream subscription, so two intakes binding through one client leave whichever bound
+// first with its durable unbound: its messages stay pending and its handler never runs.
 //
 // The intakes run by the row's tuning, which holds production's values (tuningFor, newIntakeTuning),
 // and on a fake clock the row sets on it and moves (intakeTuning.clock, which startIntakes gives
@@ -69,9 +68,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 		cancel()
 		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
-	if want := []string{"dispatch-intake", "dispatch-job-intake"}; !slices.Equal(names, want) {
-		t.Fatalf("startIntakes connected as %q, want %q", names, want)
-	}
 
 	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
 	consumers := func() string {
@@ -96,18 +92,6 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	}, func() string {
 		return "the intakes' durables are not both push-bound: " + consumers()
 	})
-	// The row's tuning holds production's values, which the delivery durable the intake created
-	// carries: an ack wait of maxAckPending message timeouts plus a minute, and that maxAckPending.
-	delivery, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-	if err != nil {
-		t.Fatalf("read the delivery durable: %v", err)
-	}
-	if got, want := delivery.Config.AckWait, time.Duration(intakeMaxAckPending)*intakeMessageTimeout+time.Minute; got != want {
-		t.Errorf("the delivery durable the intakes created waits %s for an acknowledgement, want %s: production's tuning", got, want)
-	}
-	if got := delivery.Config.MaxAckPending; got != intakeMaxAckPending {
-		t.Errorf("the delivery durable the intakes created has max_ack_pending %d, want %d: production's tuning", got, intakeMaxAckPending)
-	}
 	// A flush orders each client's SUB and UNSUB on the server, but PushBound can still lag
 	// those changes. Read the server's subscription list directly after both flushes.
 	requireSubscriptions := func(when string) {

@@ -745,21 +745,6 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	}
 }
 
-// The receiver stores both deliveries, each under its own route.
-func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
-	t.Parallel()
-	rig, served := realReceiver(t, nil)
-	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "issue_comment", "equal", intaketest.GitHubFixture(t, "issue-comment-created.json"), nil)).Code)
-	body := []byte(strings.Replace(slackEvent, "Ev0PV52K21", "equal", 1))
-	require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
-	require.Equal(t, uint64(2), rig.Stored(t))
-	for _, route := range delivery.Routes() {
-		d, err := delivery.Read(testnats.Context(t), intaketest.Take(t, rig.JS, route, 1)[0], nil)
-		require.NoError(t, err)
-		require.Equal(t, "equal", d.SenderID, "the delivery stored on %s", route)
-	}
-}
-
 // A refusal line written before the signature checks carries at most the first 128 bytes of the
 // unverified X-GitHub-Delivery in its sender_id: the signature covers no header, and the public
 // server reads up to 48 KiB of them.

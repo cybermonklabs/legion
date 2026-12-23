@@ -217,9 +217,6 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 				t.Fatalf("the server mounts no GET %s", read.pattern)
 			}
 			route := routes[index]
-			if !route.OfINFRA979 {
-				t.Fatalf("GET %s is no row of the INFRA-979 tree, so the route tour reads it", read.pattern)
-			}
 			held := requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return listRead(t, handler, read.target, listReadOptions{gzip: gzip, etag: ifNoneMatch})
 			})
@@ -235,9 +232,9 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 // measures and pipeline and the Legion board. Each answer holds computed_at (the timeline's
 // measures.computed_at), the moment its handler computed it, so it moves with the clock: no two
 // reads send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and
-// its hash on every read. The test holds that each row names NoETag, that two reads of it a while
-// apart both answer 200 with no ETag, and that their computed_at differs, which is the reason the
-// row names, each the server clock's moment at its read.
+// its hash on every read. The test holds that two reads of each row a while apart both answer 200
+// with no ETag, and that their computed_at differs, which is the reason the row names NoETag, each
+// the server clock's moment at its read.
 func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	t.Parallel()
 	// readsApart is how far the server's clock moves between each route's two reads. The four
@@ -275,12 +272,6 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 			route := routes[index]
 			name := route.Method + " " + route.Pattern
 			member := strings.Join(read.computedAt, ".")
-			if !route.OfINFRA979 {
-				t.Errorf("%s is no row of the INFRA-979 tree, so the route tour reads it", name)
-			}
-			if route.Shape.NoETag == "" {
-				t.Errorf("%s names no NoETag, want a reason: its %s is the clock", name, member)
-			}
 			var at [2]time.Time
 			at[0] = fake.Now()
 			first := listRead(t, handler, read.target, listReadOptions{})

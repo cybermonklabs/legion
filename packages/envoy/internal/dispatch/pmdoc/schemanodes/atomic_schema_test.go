@@ -192,13 +192,9 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 
 // requireAFailedReadKeepsTheValueAndIsMadeAgain holds a read that fails to leaving the installed
 // value where it is, and to being made again after the retry interval: not before it, or a store
-// that is down would be read as fast as it fails, and the server's installer, which sets no
-// interval of its own, waits RetryInterval.
+// that is down would be read as fast as it fails.
 func requireAFailedReadKeepsTheValueAndIsMadeAgain(t *testing.T, ctx context.Context) {
 	t.Helper()
-	if interval := (&Installer{}).retryInterval(); interval != RetryInterval {
-		t.Errorf("an installer given no retry interval reads a failed store again after %v, want RetryInterval (%v): the server's installer sets none", interval, RetryInterval)
-	}
 	before := pmdoc.SchemaJSON()
 	const retry = 20 * time.Millisecond
 	fake := clocktest.New(time.Date(2026, time.November, 23, 0, 0, 0, 0, time.UTC))

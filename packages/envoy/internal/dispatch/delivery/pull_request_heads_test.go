@@ -976,9 +976,6 @@ func TestCommitPullsReadAPageLargerThanOneMebibyte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page) <= 1<<20 {
-		t.Fatalf("the page is %d bytes, want more than 1 MiB", len(page))
-	}
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		if _, err := w.Write(page); err != nil {

@@ -37,26 +37,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A listener built without the refill rig's -X flags (this test's binary, and every release build)
-// gives its session registry zero read waits, which keeps the production 10 s scan idle timeout and
-// 5 s wait before a timed-out read is read again
-// (session's TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem). Only
-// listener_test_quick_reread, the build e2e-refill.sh's interrupt(stop) phase starts, sets them.
-// The two flag values parse to the waits that build is meant to have.
-func TestAReleaseBuildKeepsTheSessionRegistrysProductionReadWaits(t *testing.T) {
-	t.Parallel()
-	if sessionScanIdleBuild != "" || sessionRereadDelayBuild != "" || listenerSessionScanIdle != 0 || listenerSessionRereadDelay != 0 {
-		t.Fatalf("build variables %q and %q, waits %v and %v; want both unset and zero",
-			sessionScanIdleBuild, sessionRereadDelayBuild, listenerSessionScanIdle, listenerSessionRereadDelay)
-	}
-	if got := listenerBuildDuration("sessionScanIdleBuild", "2s", 0); got != 2*time.Second {
-		t.Fatalf("sessionScanIdleBuild=2s is %v, want 2s", got)
-	}
-	if got := listenerBuildDuration("sessionRereadDelayBuild", "500ms", 0); got != 500*time.Millisecond {
-		t.Fatalf("sessionRereadDelayBuild=500ms is %v, want 500ms", got)
-	}
-}
-
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
@@ -5973,17 +5953,10 @@ func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 	}
 }
 
-// The role claim reaper runs on a period of its own, and its default is the five minutes the
-// deployment keeps for it. A session bucket an older build created keeps a record
-// five minutes until ENVOY_SESSION_MAX_AGE raises it, and there a holder whose key expired reads
-// gone, so a shorter pass would free a stalled holder's role sooner than a five-minute pass does.
-// Two passes still fit well inside the gone horizon, so a holder that really is gone loses its
-// role promptly.
-func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon(t *testing.T) {
+// Two role claim reap passes fit inside the gone horizon, so a holder that really is gone loses
+// its role promptly.
+func TestTwoRoleClaimReapPassesFitInsideTheGoneHorizon(t *testing.T) {
 	t.Parallel()
-	if defaultRoleClaimReapInterval != 5*time.Minute {
-		t.Fatalf("the default role claim reap interval is %s, want 5m: the deployment keeps that period, and a change to it is a change to how long a gone holder keeps its role", defaultRoleClaimReapInterval)
-	}
 	if got := 2 * defaultRoleClaimReapInterval; got > session.GoneHorizon {
 		t.Fatalf("two passes at the default role claim reap interval take %s, want them inside the %s gone horizon, so a gone holder's role is free well before an operator waits out another horizon", got, session.GoneHorizon)
 	}

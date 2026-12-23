@@ -24,8 +24,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/session",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/kvchunk",
@@ -98,10 +98,10 @@ go_test(
     # this one race binary with its own args, compiled and linked once.
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvchunk",

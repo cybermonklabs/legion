@@ -44,9 +44,9 @@ func fileIssue(t *testing.T, handler http.Handler) string {
 }
 
 // registerAnotherProcess mounts deps on mux as another server process of the test's database, as
-// Register mounts one, and waits for its background work at the test's end (waitBackgroundOf), as
-// secondHookProcess does: through the shared wait, so a join that never returns fails the test by
-// name rather than hanging the binary.
+// Register mounts one, and waits for its background work at the test's end (waitBackgroundOf)
+// through the shared wait, so a join that never returns fails the test by name rather than
+// hanging the binary.
 func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps Deps) {
 	t.Helper()
 	served := register(mux, t.Context(), deps)

@@ -4,7 +4,7 @@ import "time"
 
 // Ticker is a time.Ticker on a Clock, for a loop a test must be able to read: its next tick is
 // armed only once the loop's work for the tick before it is done, so a test that sees that tick
-// armed on a clocktest.Fake knows the work before it has returned. Not every loop of the module
+// armed on a clocktest.Fake knows the work before it has returned. Not every loop of Envoy's code
 // that keeps a fixed cadence on a Clock runs on it: enroll's ServingClock.Run keeps its own grid
 // on a Clock's timer.
 //

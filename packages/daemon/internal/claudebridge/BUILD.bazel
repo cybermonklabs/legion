@@ -64,7 +64,6 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
@@ -75,6 +74,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],

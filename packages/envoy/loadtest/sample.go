@@ -553,11 +553,11 @@ type heapRead struct {
 
 // readHeaps reads Dispatch's heap at once, then at each heapReadEvery slot after on the wall
 // clock, one read at a time: a slot that falls while a read is in flight, or waits for a sample to
-// take it, is skipped. It hands each ended read to out, stamped with the clock's moment, and
+// take it, is skipped. It hands each ended read to out, stamped with the moment it ended, and
 // returns once ctx has ended.
 func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
 	clk := clock.Real()
-	for next := clk.Now(); sleepUntilOn(ctx, clk, next); {
+	for next := clk.Now(); sleepUntil(ctx, next); {
 		var h heapRead
 		h.bytes, h.objects, h.err = heapLive(ctx, s.pprof)
 		h.at = clk.Now()

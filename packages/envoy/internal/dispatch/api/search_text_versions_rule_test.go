@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The switches that run TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce as its
@@ -305,7 +304,7 @@ func (w *r3World) writeRound(t *testing.T, round int) {
 // a document edit takes, and a differing stored document vector, which the same transaction writes
 // over the one the trigger made (textversionstest.WriteDifferingSpecVector).
 //
-// It first waits until the spec owes no settlement (awaitDocumentSettled). The create marks its
+// It first waits until the spec owes no settlement (awaitOwingNothingOn). The create marks its
 // spec owed, and the document service settles it on a timer (Deps.Settle). A settlement that ran
 // after this function's first row would read that row as the latest version, at
 // doc_update_version 0, below every update the create stored, render the document as the create
@@ -320,7 +319,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
-	awaitDocumentSettled(t, w.database, w.specs[n])
+	awaitOwingNothingOn(t, w.database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
@@ -997,14 +996,4 @@ func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
 	}
-}
-
-// awaitDocumentSettled waits until artifactID owes no settlement: its pending-settlement row is
-// gone (documentOwesSettlement). Its one bound is the test binary's deadline (testwait.Until).
-func awaitDocumentSettled(t *testing.T, database *store.Store, artifactID string) {
-	t.Helper()
-	testwait.Until(t, "the pending settlement of "+artifactID+" to be gone (owed at the last read)", func() (bool, bool) {
-		owed := documentOwesSettlement(t, database, artifactID)
-		return owed, !owed
-	})
 }

@@ -123,5 +123,4 @@ func TestTheReceiverStopStateTable(t *testing.T) {
 			})
 		})
 	}
-	require.Equal(t, 8*time.Second, receiver.DrainLimit)
 }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
-	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -408,9 +408,9 @@ func (w *workflowRuntime) mergeStateWait() time.Duration {
 // answer and timestamp. readMergeState uses the ladder clock. HTTP and token contexts, GraphQL
 // elapsed-time measurement and timeout classification, installation pacing and rate-limit holds
 // stay real: those bounds and waits are GitHub's, not the ladders'.
-func (w *workflowRuntime) ladderClock() legionclock.Clock {
+func (w *workflowRuntime) ladderClock() clock.Clock {
 	if w.mergeStateClock == nil {
-		return legionclock.Real()
+		return clock.Real()
 	}
 	return w.mergeStateClock
 }

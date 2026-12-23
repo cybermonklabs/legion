@@ -88,11 +88,6 @@ type serverWriteState struct {
 	// slowWritesArming orders the hook's arms and disarms of slowWrites, so that a re-arm keeps
 	// the channel a disarm closes and no channel is closed twice.
 	slowWritesArming sync.Mutex
-	// slowWriteRuns is the slowWriteRecord of each route the slow-write test hook has delayed a
-	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
-	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
-	// hook did before and since.
-	slowWriteRuns sync.Map
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two

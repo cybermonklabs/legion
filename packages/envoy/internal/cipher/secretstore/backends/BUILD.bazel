@@ -36,6 +36,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":backends",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest",
@@ -45,7 +46,6 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/onepassword",
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/testcheckout",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",

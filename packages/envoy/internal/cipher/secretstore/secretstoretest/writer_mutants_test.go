@@ -19,6 +19,9 @@ import (
 
 const writerMutantVariable = "WRITER_CONTRACT_MUTANT"
 
+// refPrefix is the reference writer's prefix.
+const refPrefix = "ref/agent-secrets/"
+
 var errRefDenied = errors.New("the reference store refused the call")
 
 // refEntry is one secret of the reference writer. It keeps a list, not a map, so a mutant can

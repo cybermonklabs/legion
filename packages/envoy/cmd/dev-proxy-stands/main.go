@@ -334,21 +334,12 @@ type options struct {
 	askAnsweredBy   string
 	// clockOffsetFile is the file the ca stand's certificates are dated by, --clock-offset-file.
 	clockOffsetFile string
-	// githubNow is the clock the GitHub stand's tokens are minted and refused by: nil, the
-	// system's, for the command, and a fake for a test that moves a token past its expires_at.
-	githubNow func() time.Time
 }
 
 // run reads the subcommand, if there is one, and otherwise serves the stands. The subcommands
 // are words rather than flags of the stands' own flag set: each has flags of its own, and a
 // flag set that held every mode's flags would accept any mixture of them.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return runOn(ctx, wallTiming{}, args, stdout, stderr)
-}
-
-// runOn is run with the load driver's timing supplied by its caller: wallTiming in production,
-// and a fake-clock timing in the load driver's tests.
-func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "front":
@@ -360,7 +351,7 @@ func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr
 		case "probe-bound":
 			return runProbeBound(args[1:], stdout, stderr)
 		case "load":
-			return runLoad(ctx, timing, args[1:], stdout, stderr)
+			return runLoad(ctx, args[1:], stdout, stderr)
 		}
 	}
 	fs := flag.NewFlagSet("dev-airlock-stands", flag.ContinueOnError)
@@ -666,7 +657,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	}
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
-		AppKey: appKey, Lifetime: o.githubLifetime, Now: o.githubNow, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
+		AppKey: appKey, Lifetime: o.githubLifetime, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
 		RepositoryIDs: o.repositories, PersonalTokens: o.personalTokens,
 	})
 	services[standGitHub].AnswerWith(github.Answer)

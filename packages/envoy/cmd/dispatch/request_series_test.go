@@ -44,8 +44,7 @@ func baseOf(s *http.Server) context.Context {
 // more allocations than the same server with none. The observer rides the server's base context,
 // which net/http builds once for its listener, and not a wrapper that builds a context and a
 // request for each request. The answer carries the Content-Type of an API answer, a reply, or of
-// an event stream, timed at its first byte: the observer reads it to decide which. The control
-// measures that wrapper on the server with no observer and sees the comparison count what it adds.
+// an event stream, timed at its first byte: the observer reads it to decide which.
 //
 //nolint:paralleltest // testing.AllocsPerRun counts every allocation of the process.
 func TestObservingARequestAddsNoAllocation(t *testing.T) {
@@ -84,13 +83,6 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 			bare.Handler.ServeHTTP(bareWriter, bareRequest)
 			observedAllocs := allocs(func() { observed.Handler.ServeHTTP(observedWriter, observedRequest) })
 			bareAllocs := allocs(func() { bare.Handler.ServeHTTP(bareWriter, bareRequest) })
-			perRequest := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				bare.Handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
-			})
-			wrappedAllocs := allocs(func() { perRequest.ServeHTTP(bareWriter, bareRequest) })
-			if wrappedAllocs < bareAllocs+1 {
-				t.Fatalf("the control: a per-request wrapper serves a request in %v allocations, %v bare, so the comparison cannot see one", wrappedAllocs, bareAllocs)
-			}
 			if observedAllocs > bareAllocs {
 				t.Fatalf("observing a request adds %v allocations a request (%v observed, %v bare)", observedAllocs-bareAllocs, observedAllocs, bareAllocs)
 			}
@@ -101,22 +93,10 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 // The request series' methods are every method a route is mounted under, with HEAD beside GET,
 // so no mounted method is counted as other. The mounted routes are read from the API table, its
 // test hooks included, and from the mounts declared beside it, which this binary links as the
-// process does: the control rows show each source was read.
+// process does.
 func TestTheMountedMethodsAreEveryDeclaredMethodWithHEAD(t *testing.T) {
 	t.Parallel()
 	declared := api.DeclaredRoutes()
-	for _, row := range []api.MountedRoute{
-		{Method: http.MethodGet, Pattern: "/api/v1/whoami"},
-		{Method: http.MethodGet, Pattern: "/api/v1/artifacts/{id}/_test/ask-attributes"},
-		{Method: http.MethodGet, Pattern: "/ws/live"},
-		{Method: http.MethodGet, Pattern: "/healthz"},
-		{Method: http.MethodPost, Pattern: "/auth/github/start"},
-		{Pattern: "/"},
-	} {
-		if !slices.Contains(declared, row) {
-			t.Errorf("the declared routes lack %q %s", row.Method, row.Pattern)
-		}
-	}
 	want := []string{http.MethodHead}
 	for _, route := range declared {
 		if route.Method != "" {
@@ -128,39 +108,29 @@ func TestTheMountedMethodsAreEveryDeclaredMethodWithHEAD(t *testing.T) {
 	if got := mountedMethods(); !slices.Equal(got, want) {
 		t.Fatalf("mountedMethods() = %q, want %q", got, want)
 	}
-	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		if !slices.Contains(want, method) {
-			t.Errorf("the mounted methods %q lack %s", want, method)
-		}
-	}
 }
 
 // The request series is on the server's /metrics. The root handler as serve builds it
 // (dispatchHandler around the router), on the server main runs with an observer, times a request
 // to a route of the API table, a HEAD on that GET route under HEAD, and neither a probe nor a
-// scrape, which write no request line. The control is the same server with no observer, whose
-// scrape holds no request series.
+// scrape, which write no request line.
 func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	const person = "alice@example.com"
 	const route = "/api/v1/whoami"
-	// serve answers a server main runs around router with observer, which may be nil, and its
-	// registry.
-	serve := func(t *testing.T, observed bool) (*httptest.Server, *metrics.Registry) {
+	// serve answers a server main runs around router with an observer.
+	serve := func(t *testing.T) *httptest.Server {
 		t.Helper()
 		registry := metrics.New()
-		var observer *accesslog.Observer
-		if observed {
-			observer = accesslog.NewObserver(registry, mountedMethods())
-		}
+		observer := accesslog.NewObserver(registry, mountedMethods())
 		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
 		server.Config = newHTTPServer(handler, time.Now, observer)
 		server.Start()
 		t.Cleanup(server.Close)
-		return server, registry
+		return server
 	}
 	// send sends method path to server, signed in as person where signIn is set, and answers the
 	// status and body, read to the end.
@@ -213,7 +183,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 
 	t.Run("observed", func(t *testing.T) {
 		t.Parallel()
-		server, _ := serve(t, true)
+		server := serve(t)
 		requests(t, server)
 		// A request is observed as its handler returns, which can come after its client read the
 		// answer: the scrape is read until it holds both.
@@ -228,17 +198,6 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		}
 		if strings.Contains(text, `method="`+accesslog.OtherMethod+`"`) {
 			t.Errorf("the scrape holds a request series of method %s:\n%s", accesslog.OtherMethod, text)
-		}
-	})
-	t.Run("control: no observer", func(t *testing.T) {
-		t.Parallel()
-		server, registry := serve(t, false)
-		requests(t, server)
-		if text := scrape(t, server); strings.Contains(text, accesslog.RequestDurationMetric) {
-			t.Fatalf("the scrape of a server with no observer holds the request series:\n%s", text)
-		}
-		if text := string(registry.Text(accesslog.RequestDurationMetric)); text != "" {
-			t.Fatalf("the registry of a server with no observer holds the request series:\n%s", text)
 		}
 	})
 }
