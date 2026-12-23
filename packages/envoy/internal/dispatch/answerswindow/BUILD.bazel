@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "answerswindow",
@@ -9,6 +9,21 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "answerswindow_test",
+    srcs = ["answerswindow_test.go"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        ":answerswindow",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/listenerwire/native",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

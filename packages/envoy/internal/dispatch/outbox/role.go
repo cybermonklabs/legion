@@ -220,7 +220,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	seen := map[string]struct{}{}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok || dest.role == "" {
+			if event.sendsNothingAgainTo(dest.subject) || dest.role == "" {
 				continue
 			}
 			if _, ok := resolved[dest.role]; ok {
@@ -480,7 +480,7 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 // wait of its own and is asked first, a live mention being in no settled map at all
 // (mentionHolds.live).
 func roleCopyWaitsForAMention(event *batchEvent, dest destination) bool {
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.sendsNothingAgainTo(dest.subject) {
 		return false
 	}
 	switch forward := dest.forward; {
@@ -528,7 +528,7 @@ func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, de
 	if forward.keptFor != "" || forward.skip != "" || forward.err != nil || forward.holder == "" {
 		return false
 	}
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.sendsNothingAgainTo(dest.subject) {
 		return false
 	}
 	if !dest.mentionStates.pastTheUnnamedForwardsBound(forward.holder) {

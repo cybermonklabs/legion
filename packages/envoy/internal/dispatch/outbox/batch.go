@@ -77,17 +77,48 @@ type destination struct {
 const ownerTopicKey = "owner"
 
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. All subjects under notifications.dispatch. belong to that
-// owner's topic family, including both forms of an issue's subject and every event type.
-// Each notifications.agent.<session> subject is one family, whichever
-// route reaches it: the issue's session route, an author or follower route, a previous claimant's
-// notice. A role route's key is its holder's (destination.key). The topic family is the one key
-// that reaches sessions the outbox does not name, every session that follows the owner, so a send
-// to it that has not gone holds back the owner's later events on every key, where a send to any
-// other key holds back that key alone (planChains, chainSend.after).
+// events in order within each family. Each notifications.agent.<session> subject is one family,
+// whichever route reaches it: the issue's session route, an author or follower route, a previous
+// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
+// family too, read before the owner's topic family though it is under notifications.dispatch., so
+// it joins its session's chain and holds back no owner's chain. Every other subject under
+// notifications.dispatch. belongs to that owner's topic family, including both forms of an
+// issue's subject and every event type. A role route's key is its holder's (destination.key). The
+// topic family is the one key that reaches sessions the outbox does not name, every session that
+// follows the owner, so a send to it that has not gone holds back the owner's later events on
+// every key, where a send to any other key holds back that key alone (planChains,
+// chainSend.after).
 func destinationKey(subject string) string {
+	if session, ok := dispatchFormSession(subject); ok {
+		return contracts.LegacyAgentSubject(session)
+	}
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
 		return ownerTopicKey
+	}
+	return subject
+}
+
+// dispatchFormSession is the session Dispatch's form of a session's copy names
+// (contracts.PerSessionFormOf), and false for every other subject. Each other form of an agent
+// subject - the project form, the project-less form, a task subagent's address - keeps the
+// reading every reader here gave it before Dispatch's form: its own spelling, and the name after
+// contracts.AgentTopicPrefix.
+func dispatchFormSession(subject string) (string, bool) {
+	form, ok := contracts.PerSessionFormOf(subject)
+	if !ok || form.Kind != contracts.PerSessionFormDispatch {
+		return "", false
+	}
+	return form.Session, true
+}
+
+// recordedKey is the key a recorded subject is matched by, the subject an event reached or had
+// refused (batchEvent.delivered) and the destination a fallback row owns
+// (mentionDeliveries.held): Dispatch's form of a session's copy as that session's agent subject,
+// so a copy recorded on Dispatch's form and one recorded on the session's agent subject are one
+// copy, and every other subject as itself.
+func recordedKey(subject string) string {
+	if session, ok := dispatchFormSession(subject); ok {
+		return contracts.LegacyAgentSubject(session)
 	}
 	return subject
 }
@@ -112,7 +143,8 @@ type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
-	// of its refused_destinations: every subject the event sends nothing to again.
+	// of its refused_destinations, each by its recordedKey: every subject the event sends nothing
+	// to again (sendsNothingAgainTo).
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
@@ -150,6 +182,13 @@ type batchEvent struct {
 	// the copies of one event have no order among themselves (planChains).
 	held    []blocker
 	outcome outcome
+}
+
+// sendsNothingAgainTo reports whether the event reached subject, or had it refused for good, in
+// whichever form a batch recorded it (recordedKey).
+func (e *batchEvent) sendsNothingAgainTo(subject string) bool {
+	_, ok := e.delivered[recordedKey(subject)]
+	return ok
 }
 
 // blocker is what held an event's send to a destination back: an earlier event of its owner that
@@ -371,7 +410,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.sendsNothingAgainTo(dest.subject) {
 				continue
 			}
 			if dest.heldAsARow {
@@ -433,7 +472,7 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if _, ok := event.delivered[dest.subject]; ok {
+				if event.sendsNothingAgainTo(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}

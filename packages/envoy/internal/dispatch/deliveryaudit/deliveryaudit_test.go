@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestMain(m *testing.M) {
@@ -821,6 +822,43 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 			t.Errorf("rows before any comment = %v", early)
 		}
 	})
+}
+
+// A comment whose delivery the outbox recorded on Dispatch's form, with no project or under a
+// project, addressed the session that form names: its claimant's row reads addressed, and the
+// form adds no target of its own. The script spells the two prefixes out, and the forms here are
+// built from them (native.DispatchAgentSubject).
+func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
+	r := newRig(t)
+	from := time.Now().Add(-time.Minute)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ACME", "Claimed", "A claimed issue.\n")
+	claim(t, r, issue, "s-claimant")
+	forms := map[string]string{}
+	for _, project := range []string{contracts.NoProject, "ACME"} {
+		form, err := native.DispatchAgentSubject(project, "s-claimant")
+		if err != nil {
+			t.Fatalf("build Dispatch's form under %s: %v", project, err)
+		}
+		forms[r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Under " + project + "."})] = form
+	}
+	r.publishAll(t)
+	for comment, form := range forms {
+		recorded, err := r.database.Pool.Exec(context.Background(), `
+			update events set published_destinations = array_replace(published_destinations, $2, $3)
+			where type = 'comment.created' and payload ->> 'id' = $1 and $2 = any(published_destinations)
+		`, comment, contracts.LegacyAgentSubject("s-claimant"), form)
+		if err != nil || recorded.RowsAffected() != 1 {
+			t.Fatalf("record comment %s's delivery to its claimant on %s: %d event(s), %v", comment, form, recorded.RowsAffected(), err)
+		}
+	}
+	rows := r.audit(t, from, time.Now().Add(time.Minute))
+	for comment, form := range forms {
+		if got := rowsFor(rows, comment); len(got) != 1 {
+			t.Fatalf("rows of the comment delivered on %s = %v, want one: the claimant", form, got)
+		}
+		expect(t, targetRow(t, rows, comment, agent("s-claimant")), map[string]string{"owed_reasons": "claimant", "addressed": "true"})
+	}
 }
 
 // traceSections is trace.sql's five results, in the order it writes them: each one's section, the

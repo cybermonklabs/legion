@@ -334,10 +334,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
-		// for good, so a retry of an event that also has a failed destination sends neither.
+		// for good, so a retry of an event that also has a failed destination sends neither. Each
+		// is read by its recordedKey, so a copy recorded on Dispatch's form is its session's.
 		delivered := publishedDestinationSet(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered[recordedKey(subject)] = struct{}{}
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -677,10 +678,11 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
-// batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
-// outbox never sends it again, and planChains lets the owner's later events go past it. A role
-// route is the exception: it is recorded as its role topic, not as
+// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
+// subject, the key both roads ask by. A destination NATS refused for good is not owed either: one
+// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
+// refused. The outbox never sends it again, and planChains lets the owner's later events go past
+// it. A role route is the exception: it is recorded as its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -702,7 +704,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.sendsNothingAgainTo(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1185,7 +1187,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if _, ok := d.mentions.held[recordedKey(dest.subject)]; ok {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1317,7 +1319,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held[recordedKey(action.destination)] = struct{}{}
 			}
 		}
 		if !performed {
@@ -1918,10 +1920,12 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
+// publishedDestinationSet is the set of an event's published_destinations, each by its
+// recordedKey (batchEvent.delivered).
 func publishedDestinationSet(subjects []string) map[string]struct{} {
 	delivered := make(map[string]struct{}, len(subjects))
 	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
+		delivered[recordedKey(subject)] = struct{}{}
 	}
 	return delivered
 }

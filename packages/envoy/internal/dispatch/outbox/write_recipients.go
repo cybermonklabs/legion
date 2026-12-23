@@ -93,14 +93,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
-			if destinationKey(dest.subject) == ownerTopicKey {
-				answer.Subjects = append(answer.Subjects, dest.subject)
-				continue
-			}
 			if dest.role == "" {
-				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
-					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
-				}
+				routedTo(&answer, dest.subject)
 				continue
 			}
 			resolution, ok := resolved[dest.role]
@@ -130,4 +124,22 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		result = append(result, answer)
 	}
 	return result, errors.Join(failures...)
+}
+
+// routedTo lists subject, a destination of the write's event that is no role route, in answer:
+// the owner's topic family among its subjects, and the session Dispatch's form of its copy names
+// (dispatchFormSession) or an agent subject names as a routed recipient. A destination that is
+// neither lists nothing.
+func routedTo(answer *model.WriteEventDestinations, subject string) {
+	if destinationKey(subject) == ownerTopicKey {
+		answer.Subjects = append(answer.Subjects, subject)
+		return
+	}
+	id, ok := dispatchFormSession(subject)
+	if !ok {
+		id, ok = strings.CutPrefix(subject, contracts.AgentTopicPrefix)
+	}
+	if ok {
+		answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+	}
 }

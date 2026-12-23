@@ -1442,14 +1442,16 @@ func (s *server) mentionCopyHolder(ctx context.Context, created model.Event, tar
 // mentionCopyHolderFor is mentionCopyHolder for a send to recipient, the rule a send held before
 // reads again before it tries once more (sendCommentMention): copyrule.Holder, the one read of the
 // rule both roads of a copy make, in one statement, for the recipient's key. A session's key is
-// its own subject, and each role route an earlier event still owes is asked of the listener
-// (roleHolderMayBe, within mentionLookupTimeout): the route holds the send when the holder is the
-// session, as planChains keys the route on whoever holds the role at its next batch, and when the
-// read fails in any way but the listener saying the role has no holder, since the session may be
-// the holder - the lane tries again a moment later (mentionOrderRetry). A role the send is
-// published for (keptRole) is keyed on the role's topic, as the outbox keys a copy kept for the
-// role's next holder (fallbackCopyKey in internal/dispatch/outbox), and asks no role's holder, as
-// that pass asks none: the role publish pins no session. No recipient waits for nothing.
+// its own subject, the key the outbox records for a copy of it on Dispatch's form too (owedKeys in
+// internal/dispatch/outbox), and each role route an earlier event still owes is asked of the
+// listener (roleHolderMayBe, within mentionLookupTimeout): the route holds the send when the
+// holder is the session, as planChains keys the route on whoever holds the role at its next
+// batch, and when the read fails in any way but the listener saying the role has no holder, since
+// the session may be the holder - the lane tries again a moment later (mentionOrderRetry). A role
+// the send is published for (keptRole) is keyed on the role's topic, as the outbox keys a copy
+// kept for the role's next holder (fallbackCopyKey in internal/dispatch/outbox), and asks no
+// role's holder, as that pass asks none: the role publish pins no session. No recipient waits for
+// nothing.
 func (s *server) mentionCopyHolderFor(
 	ctx context.Context, created model.Event, recipient mentionCopyRecipient,
 ) (*model.MentionCopyHolder, error) {

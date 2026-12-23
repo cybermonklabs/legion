@@ -19,11 +19,12 @@ import (
 
 // What an event still owes, as the record writes it to events.owed_keys, for each kind of
 // destination its list can hold: the owner's topic family as model.OwedTopicFamily; a session's
-// own subject as itself; a role route as its role topic, whichever holder it resolved to, so a
-// holder that changes before the next record is still asked about; a copy that waits on a mention
-// as its key; and nothing for a destination already reached, by an earlier batch or this one, a
-// destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
-// reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
+// own subject as itself, and its copy on Dispatch's form as that same subject, whichever form an
+// earlier batch recorded reaching; a role route as its role topic, whichever holder it resolved
+// to, so a holder that changes before the next record is still asked about; a copy that waits on a
+// mention as its key; and nothing for a destination already reached, by an earlier batch or this
+// one, a destination NATS refused for good, by an earlier batch (refused_destinations, which the
+// batch reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
 // reached with nothing to send. An event whose recipient read failed owes model.OwedAnySession
 // besides; one whose row scanned but whose payload does not decode owes nothing, as does a row
 // that did not scan (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record
@@ -34,6 +35,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	s1 := contracts.LegacyAgentSubject("s1")
+	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
 	roleTopic := contracts.RoleTopicPrefix + "reviewer"
 	for _, row := range []struct {
 		name    string
@@ -54,6 +56,32 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
 			},
 			want: []string{model.OwedTopicFamily},
+		},
+		{
+			name:  "Dispatch's form with no project and the topic family, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: noProjectForm}}},
+			want:  []string{model.OwedTopicFamily, s1},
+		},
+		{
+			name:  "Dispatch's form under a project beside the session's own subject, neither reached",
+			event: batchEvent{destinationsOf: []destination{{subject: projectForm}, {subject: s1}}},
+			want:  []string{s1},
+		},
+		{
+			name: "the session's own subject, reached on Dispatch's form by an earlier batch",
+			event: batchEvent{
+				delivered:      publishedDestinationSet([]string{topic, noProjectForm}),
+				destinationsOf: []destination{{subject: topic}, {subject: s1}},
+			},
+			want: []string{},
+		},
+		{
+			name: "Dispatch's form under a project, reached on the session's own subject by an earlier batch",
+			event: batchEvent{
+				delivered:      publishedDestinationSet([]string{s1}),
+				destinationsOf: []destination{{subject: projectForm}},
+			},
+			want: []string{},
 		},
 		{
 			name: "a role route resolved to a holder, recorded as its role topic",

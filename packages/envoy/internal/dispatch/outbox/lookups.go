@@ -724,7 +724,7 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var destination string
 	if _, err := pgx.ForEachRow(held, []any{&commentID, &destination}, func() error {
-		of(commentID).held[destination] = struct{}{}
+		of(commentID).held[recordedKey(destination)] = struct{}{}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("load the batch's fallback copies: %w", err)

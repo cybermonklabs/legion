@@ -1,6 +1,7 @@
 package sessionanswers
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
@@ -41,8 +42,12 @@ func TestStatementTimings(t *testing.T) {
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
 		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
+		forms, err := readDispatchForms(context.Background(), database.Pool, session.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
 		mains := benchtime.Statement{SQL: mainQuery, Args: arguments}
-		reads := benchtime.Statement{SQL: query, Args: append(arguments, serverVisibility)}
+		reads := benchtime.Statement{SQL: query, Args: append(arguments, serverVisibility, forms)}
 		t.Run(name+", its rows", func(t *testing.T) {
 			requireTheSameAnswerRows(t, database, session, subjects.AnswersSince)
 		})

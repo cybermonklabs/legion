@@ -9,6 +9,7 @@ package answerswindow
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // personWordsEvent is the SQL predicate, on the event aliased e, that holds for a person's event
@@ -26,17 +28,28 @@ import (
 // declined). The seed writes declines alone, so on a seeded database the two agree.
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
+// sessionOf is the SQL expression, on the text expression topic, of the session a delivery
+// recorded on topic reached: what follows contracts.AgentTopicPrefix on the session's own subject,
+// and the session token of Dispatch's form of its copy (native.DispatchAgentPrefix, then a project
+// token and the session's); null on every other topic.
+func sessionOf(topic string) string {
+	return `case
+	            when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, length('` + contracts.AgentTopicPrefix + `') + 1)
+	            else substring(` + topic + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `[^.]+\.([^.]+)$')
+	        end`
+}
+
 // DeliveredPersonEvent is the SQL predicate, on the event aliased e, that holds for a person's
 // event of the five types (personWordsEvent) whose published_destinations name at least one
-// session's topic (contracts.AgentTopicPrefix): a delivery of a person's words to a session, the
-// events the answers read reads. It is no count of the list: the list holds one item for each
-// ask, comment and message at its current words and only where those are in the window, so an
-// ask answered twice is one item; it lists no resolution that is not a decline; and it adds the
-// session's message and comment deliveries, which this predicate never holds. The seed answers
-// each ask at most once and resolves one only by a decline.
-const DeliveredPersonEvent = personWordsEvent + `
+// session (sessionOf): a delivery of a person's words to a session, the events the answers read
+// reads. It is no count of the list: the list holds one item for each ask, comment and message at
+// its current words and only where those are in the window, so an ask answered twice is one item;
+// it lists no resolution that is not a decline; and it adds the session's message and comment
+// deliveries, which this predicate never holds. The seed answers each ask at most once and
+// resolves one only by a decline.
+var DeliveredPersonEvent = personWordsEvent + `
 	  and exists (select 1 from unnest(e.published_destinations) reached (topic)
-	              where reached.topic like '` + contracts.AgentTopicPrefix + `%')`
+	              where ` + sessionOf("reached.topic") + ` is not null)`
 
 // Length is the window that the answers read lists when its request names no start: the 72 hours
 // that every agent host carries on each model request (api's sessionAnswersWindow). StartQuery
@@ -62,15 +75,18 @@ var StartQuery = `
 // SessionsQuery is, for each session that a delivery of a person's words names, how many of those
 // deliveries are inside the window that starts at $1, the start StartQuery answers, and how many
 // are before it, in the order of the session ids: what Read chooses the read's three subjects
-// from.
-const SessionsQuery = `
-	select substr(reached.topic, length('` + contracts.AgentTopicPrefix + `') + 1),
+// from. A delivery recorded on both of a session's forms counts once for it.
+var SessionsQuery = `
+	select reached.session,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
 	from events e
-	cross join lateral unnest(e.published_destinations) reached (topic)
+	cross join lateral (
+	    select distinct ` + sessionOf("d.topic") + ` as session
+	    from unnest(e.published_destinations) d (topic)
+	) reached
 	where ` + personWordsEvent + `
-	  and reached.topic like '` + contracts.AgentTopicPrefix + `%'
+	  and reached.session is not null
 	group by 1
 	order by 1`
 

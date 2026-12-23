@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -76,5 +77,27 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 	}
 	if len(selected.list) != 3 {
 		t.Fatalf("destinations = %#v, want owner, session and role", selected.list)
+	}
+}
+
+// A write's answer lists each destination that names a session as that session, routed, whichever
+// form names it: the session's own subject, and Dispatch's form with no project and under a
+// project, which is under notifications.dispatch. and still no owner's topic. The owner's topic
+// alone is among the write's subjects.
+func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
+	topic := "notifications.dispatch.issue.T-1.comment.created"
+	var answer model.WriteEventDestinations
+	for _, subject := range []string{
+		topic, contracts.LegacyAgentSubject("s1"), dispatchForm(t, contracts.NoProject, "s2"), dispatchForm(t, "TT", "s3"),
+	} {
+		routedTo(&answer, subject)
+	}
+	want := []model.WriteRecipient{
+		{Kind: "session", ID: "s1", State: "routed"},
+		{Kind: "session", ID: "s2", State: "routed"},
+		{Kind: "session", ID: "s3", State: "routed"},
+	}
+	if !reflect.DeepEqual(answer.Subjects, []string{topic}) || !reflect.DeepEqual(answer.Items, want) {
+		t.Fatalf("the answer lists subjects %v and recipients %+v, want %v and %+v", answer.Subjects, answer.Items, []string{topic}, want)
 	}
 }

@@ -1,0 +1,221 @@
+package outbox
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// dispatchForm is Dispatch's form of session's copy under project, a project key or
+// contracts.NoProject (native.DispatchAgentSubject).
+func dispatchForm(t *testing.T, project, session string) string {
+	t.Helper()
+	subject, err := native.DispatchAgentSubject(project, session)
+	if err != nil {
+		t.Fatalf("build Dispatch's form of %s under %s: %v", session, project, err)
+	}
+	return subject
+}
+
+// Each reader of a recorded subject the outbox has reads Dispatch's form of s1's copy, with no
+// project and under a project, as s1's agent subject, and every form of an agent subject that is
+// recorded today as it read it before Dispatch's form: s1's own subject, the project form and the
+// project-less form of the agent subject (contracts.AgentSubject), and a task subagent's address,
+// each its own key, the node of the session its rest names, a routed recipient of that name, and
+// no own topic of s1 but s1's own subject. The owner's topic is the owner's key and a role's topic
+// the role's node.
+func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *testing.T) {
+	t.Parallel()
+	s1 := contracts.LegacyAgentSubject("s1")
+	subagent := contracts.TaskSubagentPrefix + "czE~task1"
+	topic := "notifications.dispatch.issue.T-1.comment.created"
+	session := func(id string) model.WriteRecipient {
+		return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}
+	}
+	for _, row := range []struct {
+		subject, key, recorded, node string
+		routed                       []model.WriteRecipient
+		ownTopicOfS1                 bool
+	}{
+		{subject: s1, key: s1, recorded: s1, node: "session s1", routed: []model.WriteRecipient{session("s1")}, ownTopicOfS1: true},
+		{subject: dispatchForm(t, contracts.NoProject, "s1"), key: s1, recorded: s1, node: "session s1",
+			routed: []model.WriteRecipient{session("s1")}, ownTopicOfS1: true},
+		{subject: dispatchForm(t, "TT", "s1"), key: s1, recorded: s1, node: "session s1",
+			routed: []model.WriteRecipient{session("s1")}, ownTopicOfS1: true},
+		{subject: contracts.AgentSubject("TT", "s1"), key: contracts.AgentSubject("TT", "s1"), recorded: contracts.AgentSubject("TT", "s1"),
+			node: "session TT.s1", routed: []model.WriteRecipient{session("TT.s1")}},
+		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: contracts.AgentSubject(contracts.NoProject, "s1"),
+			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session _.s1", routed: []model.WriteRecipient{session("_.s1")}},
+		{subject: contracts.LegacyAgentSubject(subagent), key: contracts.LegacyAgentSubject(subagent), recorded: contracts.LegacyAgentSubject(subagent),
+			node: "session " + subagent, routed: []model.WriteRecipient{session(subagent)}},
+		{subject: topic, key: ownerTopicKey, recorded: topic},
+		{subject: contracts.RoleTopicPrefix + "reviewer", key: contracts.RoleTopicPrefix + "reviewer", recorded: contracts.RoleTopicPrefix + "reviewer",
+			node: "role reviewer"},
+	} {
+		t.Run(row.subject, func(t *testing.T) {
+			t.Parallel()
+			if got := destinationKey(row.subject); got != row.key {
+				t.Errorf("destinationKey = %q, want %q", got, row.key)
+			}
+			if got := recordedKey(row.subject); got != row.recorded {
+				t.Errorf("recordedKey = %q, want %q", got, row.recorded)
+			}
+			node := ""
+			if kind, id, ok := nodeOfSubject(row.subject); ok {
+				node = kind + " " + id
+			}
+			if node != row.node {
+				t.Errorf("nodeOfSubject = %q, want %q", node, row.node)
+			}
+			if row.node != "role reviewer" {
+				var answer model.WriteEventDestinations
+				routedTo(&answer, row.subject)
+				if !reflect.DeepEqual(answer.Items, row.routed) {
+					t.Errorf("routedTo lists %+v, want %+v", answer.Items, row.routed)
+				}
+			}
+			held := fallbackCopy{destination: row.subject, key: "s1", kind: sessionMentions}
+			if got := held.ofASessionsOwnTopic(); got != row.ownTopicOfS1 {
+				t.Errorf("a row of s1 on it is of s1's own topic: %t, want %t", got, row.ownTopicOfS1)
+			}
+		})
+	}
+}
+
+// An earlier event of T-1 is not due, its topic family reached and its copy for s1 on Dispatch's
+// form still owed. That copy is s1's, so it holds s1's chain and nothing else: a later event of
+// T-1 bound for the topic family alone goes on the owner's chain and is published, and an event
+// bound for s1's own subject is held behind the earlier event (the control that the copy holds a
+// chain at all).
+func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
+	t.Parallel()
+	const owner = "issue:T-1"
+	topic := "notifications.dispatch.issue.T-1.message.created"
+	for _, project := range []string{contracts.NoProject, "TT"} {
+		t.Run("under "+project, func(t *testing.T) {
+			t.Parallel()
+			form := dispatchForm(t, project, "s1")
+			retry := time.Now().Add(time.Minute)
+			pending := &batchEvent{
+				pendingEvent:   pendingEvent{event: model.Event{ID: 1}, owner: owner, nextAttempt: &retry},
+				delivered:      publishedDestinationSet([]string{topic}),
+				destinationsOf: []destination{{subject: topic}, {subject: form}},
+			}
+			later := &batchEvent{
+				pendingEvent:   pendingEvent{event: model.Event{ID: 2}, owner: owner, due: true},
+				delivered:      map[string]struct{}{},
+				destinationsOf: []destination{{subject: topic}},
+			}
+			toTheSession := &batchEvent{
+				pendingEvent:   pendingEvent{event: model.Event{ID: 3}, owner: owner, due: true},
+				delivered:      map[string]struct{}{},
+				destinationsOf: []destination{{subject: contracts.LegacyAgentSubject("s1")}},
+			}
+			chains := planChains([]*batchEvent{pending, later, toTheSession})
+			if len(later.held) != 0 || len(later.sends) != 1 {
+				t.Fatalf("the later event is held by %d blocker(s) with %d send(s), want its topic send alone and nothing held: %s is s1's, no owner's",
+					len(later.held), len(later.sends), form)
+			}
+			if len(toTheSession.sends) != 0 || len(toTheSession.held) != 1 || toTheSession.held[0].until != &retry {
+				t.Fatalf("control: the event bound for s1 has %d send(s) and is held by %+v, want it held behind the earlier event's copy on %s alone",
+					len(toTheSession.sends), toTheSession.held, form)
+			}
+
+			publisher := &recordingPublisher{}
+			sendChains(context.Background(), Deps{}, publisher, chains, func(string) {})
+			if got := topicsOf(publisher.all()); !slices.Equal(got, []string{topic}) || later.sends[0].state != reached {
+				t.Fatalf("the batch published %v and left the later event's topic send in state %d, want %s published", got, later.sends[0].state, topic)
+			}
+		})
+	}
+}
+
+// An event routed to s1 whose published_destinations hold s1's copy on Dispatch's form, under no
+// project and under a project, has delivered it. An earlier event of T-1 owes the topic family
+// alone, and a pass whose topic send fails holds the event's sends behind it: the event is
+// recorded owing the topic family alone. The next pass publishes it and sends nothing to s1's own
+// subject. The control, an event that recorded nothing for s1, owes s1 after the first pass and
+// sends to it on the next.
+func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
+	t.Parallel()
+	s1 := contracts.LegacyAgentSubject("s1")
+	topic := "notifications.dispatch.issue.T-1.message.created"
+	for _, row := range []struct {
+		name     string
+		recorded func(t *testing.T) []string
+		owed     []string
+		sent     bool
+	}{
+		{name: "recorded on Dispatch's form with no project", recorded: func(t *testing.T) []string {
+			return []string{dispatchForm(t, contracts.NoProject, "s1")}
+		}, owed: []string{model.OwedTopicFamily}},
+		{name: "recorded on Dispatch's form under a project", recorded: func(t *testing.T) []string {
+			return []string{dispatchForm(t, "TT", "s1")}
+		}, owed: []string{model.OwedTopicFamily}},
+		{name: "control: nothing recorded for s1", recorded: func(*testing.T) []string { return []string{} },
+			owed: []string{model.OwedTopicFamily, s1}, sent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			route := "session:s1"
+			seedIssue(t, database, "T-1", &route)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			earlier := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0300", IssueKey: new("T-1"), Body: "earlier"},
+			})
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0301", IssueKey: new("T-1"), Body: "for s1"},
+			})
+			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`,
+				earlier.ID, []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created"), s1}); err != nil {
+				t.Fatalf("record the earlier event owing its topic alone: %v", err)
+			}
+			recorded := row.recorded(t)
+			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`, event.ID, recorded); err != nil {
+				t.Fatalf("record the event's destinations as %v: %v", recorded, err)
+			}
+
+			publisher := &recordingPublisher{failTopic: topic}
+			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
+			holding(t, deps).scan(ctx, unfenced{})
+			owed, _, _, _ := eventRecord(t, database, event.ID)
+			var published bool
+			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+				t.Fatalf("read whether the event is published: %v", err)
+			}
+			if published || !slices.Equal(owed, row.owed) {
+				t.Fatalf("after a pass whose topic send failed, the event is published %t owing %v, want it held owing %v", published, owed, row.owed)
+			}
+
+			publisher.setFailTopic("")
+			dueNow(t, database, earlier.ID)
+			dueNow(t, database, event.ID)
+			holding(t, deps).scan(ctx, unfenced{})
+			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+				t.Fatalf("read whether the event is published: %v", err)
+			}
+			owed, _, _, _ = eventRecord(t, database, event.ID)
+			topics := topicsOf(publisher.all())
+			t.Logf("recorded %v: the passes published %v; the event is published %t, owing %v", recorded, topics, published, owed)
+			if !published || len(owed) != 0 {
+				t.Fatalf("after the second pass the event is published %t owing %v, want it published owing nothing", published, owed)
+			}
+			if sent := slices.Contains(topics, s1); sent != row.sent {
+				t.Fatalf("the passes sent to %s: %t, want %t", s1, sent, row.sent)
+			}
+		})
+	}
+}

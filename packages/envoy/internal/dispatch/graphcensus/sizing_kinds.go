@@ -560,16 +560,18 @@ func storeKinds() []StoreKind {
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a session's own topic or a role's, with a name after the prefix, and that name
-// inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
-// past it (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that
-// holds the topic. The prefixes are ASCII, so the bytes past the prefix are the name's.
+// nodeOfSubject): a session's own topic or a role's, with a name after the prefix, or Dispatch's
+// form of a session's copy (dispatchFormSession), and that name inside the store's address bound,
+// since the outbox leaves out a delivered_to whose far end is past it (outbox.deliveredGraph,
+// outbox.fallbackDelivered). topic is the SQL expression that holds the topic. The prefixes are
+// ASCII, so the bytes past the prefix are the name's.
 func reachesANode(topic string) string {
 	names := func(prefix string) string {
 		return `(` + topic + ` like '` + prefix + `_%' and octet_length(` + topic + `) - ` +
 			strconv.Itoa(len(prefix)) + ` <= ` + addressBound + `)`
 	}
-	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
+	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) +
+		` or coalesce(octet_length(` + dispatchFormSession(topic) + `) <= ` + addressBound + `, false))`
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term

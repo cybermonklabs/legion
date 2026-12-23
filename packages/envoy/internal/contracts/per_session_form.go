@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The four forms that carry a copy for one session, and the session a recorded destination names.
+// The four forms that carry a copy for one session.
 // PerSessionFormOf is the hand-written twin of perSessionForm in packages/contracts'
 // subject-project.ts, which writes the forms' rules from the native constants alone; this one reads
 // them through the native parsers, and packages/contracts/fixtures/subject-project.json holds both
@@ -74,44 +74,4 @@ func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 // session owns it.
 func UnderPerSessionFormPrefix(subject string) bool {
 	return slices.ContainsFunc(perSessionForms, func(form perSessionFormRule) bool { return strings.HasPrefix(subject, form.prefix) })
-}
-
-// AddressedSession is the session a recorded destination names: the session of its agent subject
-// in either form (notifications.agent.<sid>, and notifications.agent.<project>.<sid> under a project
-// key or NoProject) or of Dispatch's form (native.ParseDispatchAgentSubject). Every other subject
-// answers false: a task subagent's agent subject, whose address is no session's, a wildcard, a
-// malformed form, an owner topic, a role topic and every other per-session form.
-func AddressedSession(subject string) (session string, ok bool) {
-	if _, sid, ok := native.ParseDispatchAgentSubject(subject); ok {
-		return sid, true
-	}
-	rest, ok := strings.CutPrefix(subject, AgentTopicPrefix)
-	if !ok {
-		return "", false
-	}
-	tokens := strings.Split(rest, ".")
-	switch {
-	case len(tokens) == 1:
-		session = tokens[0]
-	case len(tokens) == 2 && (projectKey.MatchString(tokens[0]) || tokens[0] == NoProject):
-		session = tokens[1]
-	default:
-		return "", false
-	}
-	if !isLiteral(session) || strings.HasPrefix(session, TaskSubagentPrefix) {
-		return "", false
-	}
-	return session, true
-}
-
-// AddressedSessionKey is the key of the session a recorded destination names (AddressedSession):
-// its agent subject in the old form, LegacyAgentSubject, whichever form recorded it, so each key
-// that orders or matches copies reads a copy on Dispatch's form as one on the session's agent
-// subject.
-func AddressedSessionKey(subject string) (string, bool) {
-	session, ok := AddressedSession(subject)
-	if !ok {
-		return "", false
-	}
-	return LegacyAgentSubject(session), true
 }

@@ -11,10 +11,13 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the subjects
-// each owner publishes its own facts on, not the copies the listener fans out to recipients
-// (notifications.agent.>, the kept lanes): Dispatch's lane, each Legion daemon's state and worker
-// lanes, GitHub's deliveries, and the listener's record of a refused message's end.
+// clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the lanes each
+// owner publishes its own facts on - Dispatch's lane, each Legion daemon's state and worker lanes,
+// GitHub's deliveries, and the listener's record of a refused message's end - and not
+// notifications.agent.> or the kept lanes, where the listener fans copies out to recipients.
+// Dispatch's lane and GitHub's carry per-session copies too, Dispatch's form and the merge-state
+// form (contracts.PerSessionFormOf), which these filters take; the event store's reader drops
+// them (internal/dispatch/telemetry/reader).
 var clickHouseFilters = []string{
 	DispatchTopicPrefix + ">",
 	NotificationTopicPrefix + "legion.*.state",

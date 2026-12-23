@@ -3751,10 +3751,12 @@ func MentionLiveSQL(row string) string {
 // family, the notifications.dispatch. subjects of its issue, document or project, which reach
 // every session that follows them. OwedAnySession is the session an event whose recipient read
 // failed may still owe a copy, unnamed because the read that would name it did not answer. Every
-// other word is a subject: notifications.agent.<session>, a send to that session, or a role's own
-// topic (contracts.RoleTopicPrefix), a role route not reached yet, whatever session holds the role
-// - the holder is read when a copy asks (MentionCopyRolesSQL), as the outbox reads it again at
-// each batch, so a holder that changed between the record and the copy is the one asked about.
+// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
+// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
+// is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
+// role route not reached yet, whatever session holds the role - the holder is read when a copy
+// asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
+// between the record and the copy is the one asked about.
 const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"

@@ -521,6 +521,10 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	for _, id := range answer.EventIDs {
 		key := fmt.Sprint(id)
 		for _, subject := range publisher.subjects[key] {
+			if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormDispatch {
+				received[form.Session] = true
+				continue
+			}
 			if session, own := strings.CutPrefix(subject, contracts.AgentTopicPrefix); own {
 				received[session] = true
 				continue

@@ -500,14 +500,18 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
+	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	comments := []string{f.items.onIssue.ID, f.items.mention.ID, f.items.inAnswersThread.ID}
 	messages := []string{f.items.onIssueMessage.ID, f.items.aimed.ID}
 	touched := []any{
 		answersReader, since, agentTopic(answersReader),
 		[]string{f.items.answered.ID, f.items.declined.ID}, comments, messages, comments, messages,
-		serverVisibility,
+		serverVisibility, forms,
 	}
-	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility}
+	full := []any{answersReader, since, agentTopic(answersReader), serverVisibility, forms}
 	for number, text := range []struct {
 		name, statement string
 		arguments       []any
