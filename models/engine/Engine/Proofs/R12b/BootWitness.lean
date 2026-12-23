@@ -21,7 +21,8 @@ private theorem clockMove (n : Nat) :
   have capture : (clockState n).native.captureFleet (clockState n).fleet .tick (clockState (n + 1)).fleet =
       (clockState (n + 1)).native := by
     simp [clockState, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
-      NativeDrain.captureBlank NativeDrain.NoAuthoring.tick, NativeDuties.State.captureFleet] <;> rfl
+      NativeDrain.captureBlank NativeDrain.NoAuthoring.tick, NativeDuties.State.captureFleet,
+      NativeChoice.observesFleet] <;> rfl
   let next : RuleRunner.State := {
     (clockState n) with
     fleet := (clockState (n + 1)).fleet

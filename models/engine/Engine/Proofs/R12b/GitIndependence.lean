@@ -45,12 +45,12 @@ private theorem nativeIgnoresGit {s t : RuleRunner.State} {p : Part} {e : RuleRu
   | releaseEndInput => exact .releaseEndInput _ _
   | eligibility verdict authorized publish payload applied mode drain =>
     exact .eligibility _ verdict authorized publish payload applied mode drain
-  | openChoice => exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
-      (by assumption)
+  | openChoice =>
+    exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   | queueRelease => exact .queueRelease _ _ _ _ (by assumption) (by assumption) (by assumption)
   | creditWrongDelivery =>
-    have fault : Original.creditsWrongDelivery s _ _ := by assumption
-    simp [RuleRunner.Rules.creditsWrongDelivery] at fault
+    expose_names
+    simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
   | dropFinalization => contradiction
   | retireOlder => exact .retireOlder _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
 

@@ -192,14 +192,22 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       cases role <;> cases phase <;> first | rfl | exact (noWorker id key found).elim
   have drainFrame : s.native.drain.afterFleet before.fleet .tick after.fleet = s.native.drain := by
     simp [NativeDrain.State.afterFleet, tickDoesNotQueue, tickDoesNotCommit]
+  have queuedFrame :
+      (s.native.pendingRelease.bind fun queued =>
+        match before.fleet.fleet.release, after.fleet.fleet.release with
+        | .ready _, .active _ => none
+        | _, _ => some queued) = s.native.pendingRelease := by
+    change (s.native.pendingRelease.bind fun queued =>
+      match s.fleet.fleet.release, s.fleet.fleet.release with
+      | .ready _, .active _ => none
+      | _, _ => some queued) = s.native.pendingRelease
+    cases s.native.pendingRelease <;> cases s.fleet.fleet.release <;> rfl
   have nativeFrame : s.native.captureFleet before.fleet .tick after.fleet = s.native := by
     cases configured : s.native.limits.isSome <;>
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
         RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame] <;>
-        cases queued : s.native.pendingRelease <;> cases release : s.fleet.fleet.release <;>
-        simp [before, after, atClock, queued, release] <;> rfl
+        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, queuedFrame] <;> rfl
   let next : RuleRunner.State := {
     before with
     fleet := after.fleet
