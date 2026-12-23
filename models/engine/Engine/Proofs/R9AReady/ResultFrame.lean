@@ -55,7 +55,10 @@ private theorem nativeResults {s t : RuleRunner.State} {p e} (step : RuleRunner.
   case recoverReady => exact updatingResult rfl
   case applyStop =>
     intro id known
+    expose_names
+    change (NativeTiming.applyStop s.fleet (Original.stopFromView s stop)).results id ≠ none
     unfold NativeTiming.applyStop
+    dsimp only
     split <;> try exact known
     split <;> first | exact known | simp
   case expireQueue => exact updatingResult rfl
@@ -68,14 +71,14 @@ private theorem nativeResults {s t : RuleRunner.State} {p e} (step : RuleRunner.
     | exact timedResults (by assumption)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameResults rfl
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
     cases ‹NativeDuties.Duty› <;> exact sameResults rfl
   case trainInput =>
     rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with actual | ⟨_, rfl⟩
     · exact finalizationResults actual
     · exact sameResults rfl
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _ _› <;> try exact sameResults rfl
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact sameResults rfl
     case delivery => contradiction
     case finalized => exact finalizationResults (by assumption)
   case finalization => exact finalizationResults (by assumption)

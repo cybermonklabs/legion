@@ -18,8 +18,8 @@ private theorem gapKeepsDisposition (s : RuleRunner.State) (after : TimedFleet.S
     disposition (s.native.captureGap s.fleet event after).drain issue id = disposition s.native.drain issue id := by
   unfold RuleRunner.NativeState.captureGap
   split
-  · cases event <;> first | rfl | exact captureKeepsDisposition _ _ _ _ _
   · rfl
+  · cases event <;> first | rfl | exact captureKeepsDisposition _ _ _ _ _
 
 private theorem attachedKeepsDisposition (s : RuleRunner.NativeState) (before : TimedFleet.State)
     (owner issue id : Nat) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :

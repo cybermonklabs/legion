@@ -22,9 +22,9 @@ private theorem untouchedRun (r : Runner Original) (input : InputTrace) (n id : 
 
 private theorem protectedSettlesOnlyByReadyOrInvalidation (r : Runner Original) (input : InputTrace) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
-    (protected : (r.state n).protectedReady id) (settled : StartSettled r (project r input) n id ticket) :
+    (hasReady : (r.state n).protectedReady id) (settled : StartSettled r (project r input) n id ticket) :
     Settles r input id ticket n := by
-  have noFail := protectedFrameExcludesFailures r input cfg n id protected
+  have noFail := protectedFrameExcludesFailures r input cfg n id hasReady
   rcases settled with connected | ⟨disposition, notSent⟩ | ⟨_, _, timeout | refused⟩
   · exact Or.inl connected.1
   · rcases disposition with sent | obsolete | expired
@@ -35,26 +35,28 @@ private theorem protectedSettlesOnlyByReadyOrInvalidation (r : Runner Original) 
   · exact (noFail.2.1 refused.1).elim
 
 private theorem protectedCannotRetire {rules : Rules} {s t : RuleRunner.State} {p id}
-    (step : RuleRunner.Step rules s p (.retireReady id) t) (protected : s.protectedReady id) : False := by
-  obtain ⟨saved, recorded, valid⟩ := protected
+    (step : RuleRunner.Step rules s p (.retireReady id) t) (hasReady : s.protectedReady id) : False := by
+  obtain ⟨saved, recorded, valid⟩ := hasReady
+  have notObsolete {f : RuleRunner.SavedReady} (read : s.native.savedReady id = some f)
+      (obsolete : ¬ s.validReady id f) : False :=
+    obsolete ((Option.some.inj (recorded.symm.trans read)) ▸ valid)
   cases step
   expose_names
-  have same := Option.some.inj (‹s.native.savedReady id = some _›.symm.trans recorded)
-  exact obsolete (same.symm ▸ valid)
+  exact notObsolete (by assumption) obsolete
 
 private theorem keepPendingAndFrame (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (causal : CausalInputs r input) {limits : Limits} (cfg : (r.state 0).native.limits = some limits)
     (n id : Nat) (frame : RuleRunner.SavedReady) (saved : (r.state n).native.savedReady id = some frame)
     (valid : (r.state n).validReady id frame) (noSettle : ¬ Settles r input id frame.ticket n) :
     (r.state (n + 1)).native.savedReady id = some frame ∧ (timed (r.state (n + 1))).pending id frame.ticket := by
-  have protected : (r.state n).protectedReady id := ⟨frame, saved, valid⟩
+  have hasReady : (r.state n).protectedReady id := ⟨frame, saved, valid⟩
   have present := savedReadyPersistsUntilExactHandler r n id frame saved
     (fun recover => noSettle (Or.inl (by change timedEvent (r.event n) = _; rw [recover]; rfl)))
-    (fun retire => protectedCannotRetire (r.nativeStepAt n _ retire (by intro _ impossible; cases impossible)) protected)
+    (fun retire => protectedCannotRetire (r.nativeStepAt n _ retire (by intro _ impossible; cases impossible)) hasReady)
   refine ⟨present, ?_⟩
   rcases pendingOrExactExit r n id frame.ticket valid.1 with remains | exits
   · exact remains
-  · exact (noSettle (protectedSettlesOnlyByReadyOrInvalidation r input cfg n id frame.ticket protected
+  · exact (noSettle (protectedSettlesOnlyByReadyOrInvalidation r input cfg n id frame.ticket hasReady
       (exactSentExit r input boot causal cfg n id frame.ticket valid.1 valid.2.1 exits))).elim
 
 private theorem protectedThroughout (r : Runner Original) (input : InputTrace) (boot : Boots r)
@@ -98,11 +100,11 @@ private theorem settleFromSaved (r : Runner Original) (input : InputTrace) (boot
     (afterSend : send < first) (saved : (r.state first).native.savedReady id = some frame)
     (valid : (r.state first).validReady id frame) : ∃ m ≥ first, Settles r input id frame.ticket m := by
   by_contra none
-  have protected (n : Nat) (after : first ≤ n) := protectedThroughout r input boot causal cfg send first n id frame
+  have retained (n : Nat) (after : first ≤ n) := protectedThroughout r input boot causal cfg send first n id frame
     stored sent afterSend saved valid after (fun m lo _ settles => none ⟨m, lo, settles⟩)
-  obtain ⟨m, after, settled⟩ := persistentProtectedFrameSettles r input boot service cfg first id frame protected
+  obtain ⟨m, after, settled⟩ := persistentProtectedFrameSettles r input boot service cfg first id frame retained
   exact none ⟨m, after, protectedSettlesOnlyByReadyOrInvalidation r input cfg m id frame.ticket
-    ⟨frame, (protected m after).1, (protected m after).2⟩ settled⟩
+    ⟨frame, (retained m after).1, (retained m after).2⟩ settled⟩
 
 private theorem firstIndex (P : Nat → Prop) (bound : Nat) (existsBefore : ∃ n ≤ bound, P n) :
     ∃ n, P n ∧ ∀ j < n, ¬ P j := by
@@ -165,7 +167,7 @@ theorem readyFrameService (r : Runner Original) (input : InputTrace) (boot : Boo
     obtain ⟨good, exactTicket, age⟩ := storedReadyStillMatches r boot (arrival+1) id saved arrivalFrame read valid
     exact ⟨good, exactTicket, by simpa only [← atSample] using age⟩
   rcases validBufferedReadyHandled r input cfg arrival id raw arrivalFrame valid atSample gate keeps previous with
-    connected | ⟨saved, cached, protected, exactTicket, age⟩
+    connected | ⟨saved, cached, validSaved, exactTicket, age⟩
   · refine ⟨arrival+1, by omega, Or.inl connected, ?_⟩
     intro n lower before
     obtain ⟨safe, early⟩ := timelyReadyPrefixSafe r input cfg arrival id ticket raw timely n lower (by omega)
@@ -173,7 +175,7 @@ theorem readyFrameService (r : Runner Original) (input : InputTrace) (boot : Boo
   · change saved.ticket = ticket at exactTicket
     subst ticket
     obtain ⟨witness, lower, settles⟩ := settleFromSaved r input boot causal service cfg send (arrival+2) id saved
-      stored sent (by omega) cached protected
+      stored sent (by omega) cached validSaved
     obtain ⟨first, ⟨firstAfter, picked⟩, minimal⟩ := firstIndex
       (fun m => arrival + 2 ≤ m ∧ Settles r input id saved.ticket m)
       witness ⟨witness, Nat.le_refl _, lower, settles⟩
@@ -183,7 +185,7 @@ theorem readyFrameService (r : Runner Original) (input : InputTrace) (boot : Boo
     · obtain ⟨safe, early⟩ := timelyReadyPrefixSafe r input cfg arrival id saved.ticket raw timely n lower prefix
       exact ⟨safe, Or.inl early⟩
     · have remembered := protectedThroughout r input boot causal cfg send (arrival+2) n id saved stored sent (by omega)
-        cached protected (by omega) (fun m lo hi settle => minimal m (by omega) ⟨lo, settle⟩)
+        cached validSaved (by omega) (fun m lo hi settle => minimal m (by omega) ⟨lo, settle⟩)
       exact ⟨protectedFrameExcludesFailures r input cfg n id ⟨saved, remembered.1, remembered.2⟩,
         Or.inr ⟨saved, remembered.1, rfl, age⟩⟩
 

@@ -40,7 +40,7 @@ private theorem guardedFailure {s t : RuleRunner.State} {p e id limits label}
 /-- An exact saved frame rules out both first-turn failure paths, and a
 sent ticket cannot be expired from the pending-send queue. -/
 theorem protectedFrameExcludesFailures (r : Runner Original) (input : InputTrace) {limits : Limits}
-    (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (protected : (r.state n).protectedReady id) :
+    (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (hasReady : (r.state n).protectedReady id) :
     ¬ Seen r n (.timeout id) ∧ ¬ Seen r n (.runtimeRefused id) ∧ ¬ (project r input).queueExpired n id := by
   have configured := (r.configurationIsImmutable n).trans cfg
   have exclude (label : TimedFleet.Event) (failure : label = .timeout id ∨ label = .runtimeRefused id)
@@ -52,12 +52,12 @@ theorem protectedFrameExcludesFailures (r : Runner Original) (input : InputTrace
       rcases routed with impossible | impossible <;> cases impossible)
     have original : r.policy n = Original := by simp [Runner.policy]
     rw [original] at move
-    exact guardedFailure configured move failure seen protected
+    exact guardedFailure configured move failure seen hasReady
   refine ⟨exclude _ (Or.inl rfl), exclude _ (Or.inr rfl), ?_⟩
   intro expired
   obtain ⟨_, move⟩ := (projectedQueueExpiry r input n id).mp expired
   obtain ⟨_, _, _, unsent, _, _⟩ := move.queueExpiry
-  obtain ⟨_, _, valid⟩ := protected
+  obtain ⟨_, _, valid⟩ := hasReady
   cases unsent.symm.trans valid.2.1
 
 private theorem plainFailureResult {s t : RuleRunner.State} {p id label}
@@ -91,7 +91,7 @@ theorem failureRecordsResult (r : Runner Original) (n id : Nat) (label : TimedFl
     rw [policy] at step
     generalize r.state n = before, r.state (n + 1) = after, r.owner n = part at step ⊢
     rcases failure with rfl | rfl <;> cases step <;>
-      cases ‹GapControls.Step _ _ _ _ _› <;> cases ‹TimedFleet.Step _ _ _ _› <;> simp [put]
+      cases ‹GapControls.Step _ _ _ _ _› <;> cases ‹TimedFleet.Step _ _ _ _› <;> simp [timed, GapControls.State.afterFleet, put]
 
 #print axioms protectedFrameExcludesFailures
 #print axioms failureRecordsResult

@@ -14,6 +14,7 @@ private theorem captureReceivesExactId {s t : TimedFleet.State} {e : TimedFleet.
     e = .connected id ∧ t.results id = some (.running s.now) := by
   cases e <;> try cases captured
   case connected other =>
+    change (decide (other = id ∧ t.results id = some (.running s.now)) && _) = true at captured
     have facts := of_decide_eq_true (Bool.and_eq_true_iff.mp captured).1
     exact ⟨congrArg TimedFleet.Event.connected facts.1, facts.2⟩
 
@@ -40,8 +41,8 @@ private theorem gapReceipts (s : RuleRunner.State) (after : TimedFleet.State)
     ReceiptFrame s.native.drain (s.native.captureGap s.fleet event after).drain s.fleet after issue id := by
   unfold RuleRunner.NativeState.captureGap
   split
-  · cases event <;> first | exact Or.inl rfl | exact nativeFleetReceipts _ _ _ _ _
   · exact Or.inl rfl
+  · cases event <;> first | exact Or.inl rfl | exact nativeFleetReceipts _ _ _ _ _
 
 private theorem setRowsKeepsExecutionReceipt (s : NativeDrain.State) (owner issue id : Nat) (row : NativeDrain.Rows)
     (unchanged : row.receipts = (s.rows owner).receipts) :
@@ -100,7 +101,8 @@ theorem unansweredExecutionHasNoReceipt (r : Runner Original) (boot : Boots r) (
     ExecutionReceipt (r.state n).native.drain issue id = none := by
   induction n with
   | zero =>
-    simp [ExecutionReceipt, boot.2.2.2.2.2]
+    rw [show (r.state 0).native = { limits := (r.state 0).native.limits } from boot.2.2.2.2.2]
+    rfl
   | succ j earlier =>
     have old : (timed (r.state j)).results id = none := by
       by_contra recorded

@@ -117,11 +117,13 @@ theorem timelyReadyPrefixSafe (r : Runner Original) (input : InputTrace) {limits
       (timed (r.state n)).now < ticket.dueAt := by
   intro n lo hi
   have verdict : n = arrival ∨ n = arrival + 1 := by omega
-  rcases verdict with rfl | rfl
-  · change r.event arrival = .ingress (.ready id) at ready
+  rcases verdict with same | next
+  · subst n
+    change r.event arrival = .ingress (.ready id) at ready
     refine ⟨?_, timely⟩
     simp [Seen, timedEvent, ready, RuleRunner.Event.capturedFleet, projectedQueueExpiry]
-  · refine ⟨?_, ?_⟩
+  · subst n
+    refine ⟨?_, ?_⟩
     · rcases configuredReadyTakesUrgentHandler r input configured arrival id ready with selected | selected | selected <;>
         simp [Seen, timedEvent, RuleRunner.Event.capturedFleet, projectedQueueExpiry, selected]
     · change (r.state (arrival + 1)).fleet.now < _

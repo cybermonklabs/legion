@@ -31,6 +31,7 @@ theorem sentUnansweredIsPending (r : Runner Original) (input : InputTrace) (boot
     (unanswered : (timed (r.state arrival)).results id = none) : (timed (r.state arrival)).pending id ticket := by
   have first := (exactSendPassesEpoch r cfg send id ticket stored sent).1
   obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le after
+  clear after
   induction d with
   | zero => exact first
   | succ d ih =>
@@ -45,8 +46,14 @@ theorem sentUnansweredIsPending (r : Runner Original) (input : InputTrace) (boot
         have conflict : r.event send = .fleet (.send id) ∨ r.event send = .gap (.fleet (.send id)) := by
           exact sendEventRoute sent.1
         rcases conflict with label | label <;>
-          rcases exit with ⟨e, seen, exact⟩ | expired | retired | ⟨_, stop, _⟩ | ⟨_, cancelled⟩ <;>
-          simp [Nat.add_zero, label, timedEvent, RuleRunner.Event.capturedFleet, TimedPendingExit] at *
+          (rcases exit with ⟨e, seen, selected⟩ | expired | retired | ⟨_, stop, _⟩ | ⟨_, cancelled⟩
+           · simp [Nat.add_zero, label, timedEvent, RuleRunner.Event.capturedFleet] at seen
+             subst e
+             exact (show False by simpa [TimedPendingExit] using selected).elim
+           · simp [label] at expired
+           · simp [label] at retired
+           · simp [label] at stop
+           · simp [label] at cancelled)
       · have sentBit := sentBitPersists r (send + 1) id sent.2.1 (send + d) (by omega)
         have settled := exactSentExit r input boot causal cfg (send + d) id ticket pending sentBit exit
         exact (settlementWritesResult r input cfg (send + d) id ticket pending sentBit settled unanswered).elim
