@@ -18,7 +18,7 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$work/module" "$out"
 export HOME="$work/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1
 
-repo=$out/repo
+repo=$work/repo
 upstream=$work/upstream
 "$git" init -q --bare --template= "$upstream"
 "$git" -C "$upstream" fetch -q --no-tags --depth="$depth" https://github.com/cybermonklabs/legion.git "$main"
@@ -50,7 +50,8 @@ cp "$upstream/shallow" "$repo/shallow"
 # Check the exact archive the driver builds from, not only the IDs of the earlier commits.
 check_archive() {
   local commit=$1 sum=$2
-  if ! "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
+  if ! "$git" -C "$repo" -c tar.umask=0002 --attr-source="$commit" \
+    archive --worktree-attributes --format=tar "$commit" -- packages/envoy |
     sha256sum --check --status <(printf '%s  -\n' "$sum"); then
     printf 'baseline history: packages/envoy archive of %s does not match SHA-256 %s\n' "$commit" "$sum" >&2
     exit 1
@@ -58,6 +59,11 @@ check_archive() {
 }
 check_archive "$source" "$source_sha256"
 check_archive "$release" "$release_sha256"
+
+# A tar keeps HEAD and the rest of the bare repository as real files when Bazel
+# supplies the fixture in the test's runfiles. Git does not accept a runfiles
+# symlink to an ordinary HEAD file as a symbolic ref.
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/repo.tar" repo
 
 # The pins have identical module files. The shared downloader checks every Go module against
 # these historical sums. Compare both files before sharing one proxy between the builds.

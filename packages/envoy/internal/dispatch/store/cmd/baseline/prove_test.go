@@ -85,7 +85,7 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	}
 	repo := embeddedHistoryRepo
 	if repo == "" {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the Bazel proof requires its BASELINE_HISTORY runfile")
 		}
 		repo = checkoutRoot(t)
