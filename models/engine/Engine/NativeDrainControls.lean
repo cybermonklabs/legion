@@ -50,4 +50,276 @@ theorem pendingRunnerCancellation (merge : OpaqueMerge.State) :
   exact ⟨_, _, _, _, liftDrain merge rfl fence, liftDrain merge rfl authorize,
     liftDrain merge rfl cancel, ⟨ticket, pending, issue, retired⟩, untouched⟩
 
+section GrantAddress
+
+open TimedFleet Fleet.AdmissionFixture
+
+private def grantBoot : TimedFleet.State := { fleet := empty }
+private def grantCreated : TimedFleet.State := { fleet := created }
+private def grantEligible : TimedFleet.State := { fleet := eligible }
+private def grantReserved : TimedFleet.State := { fleet := reserved }
+private def grantCommitted : TimedFleet.State := { fleet := granted }
+private def grantKey : EscalationKey := ⟨0, 0⟩
+private def grantIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def grantAttempt : Attempt := ⟨grantKey, .architect, .pending⟩
+private def grantTicket : StartClock := ⟨grantKey, .architect, 1⟩
+private def grantPending : TimedFleet.State :=
+  { grantCommitted with
+    fleet := { granted with engine := { granted.engine with world := {
+      granted.engine.world with daemon := { granted.engine.world.daemon with
+        attempts := put granted.engine.world.daemon.attempts 3 (some grantAttempt) } } } }
+    starts := put grantCommitted.starts 3 (some grantTicket) }
+
+private theorem sameIdStart : TimedFleet.Step grantCommitted .daemon (.start grantKey 3) grantPending := by
+  obtain ⟨_, reservation, held, exactKey, _, _, _, noWait, committed⟩ := grantWanted
+  have admitted : granted.hasAdmittedSlot grantKey := ⟨reservation, held, exactKey, committed⟩
+  have noLive : ¬ LiveOrReplacing granted.engine.world grantKey := by
+    rintro ⟨_, _, found, _⟩
+    cases found
+  exact .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ grantKey 3 grantIssue 0 rfl rfl
+    (Or.inl rfl) (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, admitted⟩)
+    (Nat.le_refl 0) noLive rfl rfl
+
+private def grantSent : TimedFleet.State :=
+  { grantPending with
+    fleet := { grantPending.fleet with engine := { grantPending.fleet.engine with world := {
+      grantPending.fleet.engine.world with daemon := { grantPending.fleet.engine.world.daemon with
+        runtimeOutbox := put grantPending.fleet.engine.world.daemon.runtimeOutbox 3 (some grantKey) } } } }
+    sent := put grantPending.sent 3 (some ()) }
+
+private theorem sameIdSend : TimedFleet.Step grantPending .daemon (.send 3) grantSent :=
+  .send _ _ grantTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+    (.sendStart _ 3 grantAttempt grantIssue rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+
+private def reserveEdge : TimedFleet.Event := .base (.admission (.reserve 3))
+private def grantEdge : TimedFleet.Event := .base (.admission (.reply 3))
+private def createdDrain : NativeDrain.State :=
+  ({} : NativeDrain.State).afterFleet grantBoot (.base (.engine (.engine (.create 0)))) grantCreated
+private def eligibleDrain : NativeDrain.State :=
+  createdDrain.afterFleet grantCreated (.base (.admission (.eligibility 0))) grantEligible
+private def reservedDrain : NativeDrain.State := eligibleDrain.afterFleet grantEligible reserveEdge grantReserved
+private def grantedDrain : NativeDrain.State := reservedDrain.afterFleet grantReserved grantEdge grantCommitted
+private def beforeSameIdSend : NativeDrain.State :=
+  grantedDrain.afterFleet grantCommitted (.start grantKey 3) grantPending
+
+/-- The ordinary send must be able to queue the first-turn effect at the
+number that Dispatch already consumed as an admission grant. -/
+private theorem sameIdAddressIsFresh :
+    (beforeSameIdSend.rows 0).effects (.executionGrant, 3) = none := rfl
+
+private theorem sendCapture : beforeSameIdSend.permitsFleet grantPending (.send 3) grantSent .original := by
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    by_cases sameAttempt : id = 3
+    · subst id
+      by_cases sameIssue : i = 0
+      · subst i
+        have exact := Option.some.inj queued
+        subst effect
+        exact ⟨rfl, sameIdAddressIsFresh, grantIssue, rfl, by
+          exact ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      · cases row : (beforeSameIdSend.rows i).effects (.start, 3) with
+        | none =>
+          simp [NativeDrain.captureQueue, NativeDrain.world, grantPending, put, row] at queued
+        | some intent =>
+          simp [NativeDrain.captureQueue, NativeDrain.world, grantPending, put, row, grantAttempt,
+            grantKey, Ne.symm sameIssue] at queued
+    · simp [NativeDrain.captureQueue, sameAttempt] at queued
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have exactId : id = 3 := by
+      by_cases same : id = 3
+      · exact same
+      · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
+    subst id
+    have exactIssue : i = 0 := by
+      change decide (0 = i ∧ some grantKey = some grantKey) = true at recorded
+      simpa [eq_comm] using recorded
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect found
+    have exact := Option.some.inj found
+    subst effect
+    exact ⟨grantIssue, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+private def nextCaptured (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : State :=
+  { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+
+private theorem liftCapture {s : State} {p e t}
+    (edge : TimedFleet.Step s.fleet p e t) (free : s.gap = none)
+    (unattached : s.modeIssue = none) (permits : Rules.permitsFleetEvent {} s e)
+    (sample : Rules.permitsNativeFleet {} s e t) (drain : Rules.permitsDrainFleet {} s e t) :
+    Step {} s p (.fleet e) (nextCaptured s e t) :=
+  .fleet s (.native edge) (by intro i h; rw [unattached] at h; cases h) free permits (.inl rfl) sample drain
+
+private theorem reserveCapture : eligibleDrain.permitsFleet grantEligible reserveEdge grantReserved .original := by
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if decide (3 = id ∧ grantEligible.fleet.grants id = none) &&
+        (grantReserved.fleet.grants id).any (fun r => decide (r.key.issue = i)) then
+      (NativeDrain.world grantEligible |>.dispatch.issues i).map
+        (fun x => ⟨id, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = some effect at queued
+    by_cases atId : id = 3
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exact := Option.some.inj queued
+        subst effect
+        exact ⟨rfl, rfl, _, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      · change (if decide (0 = i) then _ else none) = some effect at queued
+        simp [Ne.symm atIssue] at queued
+    · simp [Ne.symm atId] at queued
+  · rintro i ⟨kind, id⟩ received
+    cases kind <;> cases received
+
+private theorem replyCapture : reservedDrain.permitsFleet grantReserved grantEdge grantCommitted .original := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro i x found
+    by_cases same : i = 0
+    · subst i
+      have exact : _ = x := Option.some.inj found
+      subst x
+      exact ⟨grantIssue, rfl, rfl, rfl⟩
+    · change (if i = 0 then _ else none) = some x at found
+      simp [same] at found
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> cases queued
+  · rintro i ⟨kind, id⟩ received
+    cases kind <;> try cases received
+    by_cases atId : id = 3
+    · subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i) = true at received
+        simpa [eq_comm] using received
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect found
+      have exact := Option.some.inj found
+      subst effect
+      exact ⟨_, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    · simp [NativeDrain.captureCommit, grantEdge, Ne.symm atId] at received
+
+private theorem intentCapture : grantedDrain.permitsFleet grantCommitted (.start grantKey 3) grantPending .original := by
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if decide (3 = id ∧ grantKey.issue = i ∧ grantCommitted.starts id = none) &&
+        (grantPending.starts id).any (fun ticket => decide (ticket.key = grantKey)) then
+      (NativeDrain.world grantCommitted |>.dispatch.issues i).map
+        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = some effect at queued
+    by_cases atId : id = 3
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exact := Option.some.inj queued
+        subst effect
+        exact ⟨rfl, rfl, grantIssue, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      · simp [grantKey, Ne.symm atIssue] at queued
+    · simp [Ne.symm atId] at queued
+  · rintro i ⟨kind, id⟩ received
+    cases kind <;> cases received
+
+private theorem grantPrefix (merge : OpaqueMerge.State) :
+    ∃ pending : State, Path {} (drainRunner merge {} grantBoot) pending ∧
+      pending.fleet = grantPending ∧ pending.native.drain = beforeSameIdSend ∧
+      pending.native.limits = some {} ∧ pending.native.pendingInput = none ∧
+      pending.modeIssue = none ∧ pending.gap = none := by
+  let boot := drainRunner merge {} grantBoot
+  let created := nextCaptured boot (.base (.engine (.engine (.create 0)))) grantCreated
+  let verdict : EligibilityVerdict :=
+    { issue := 0, eligibility := ⟨⟨1, 0⟩, true⟩, source := .other, ordinal := 1 }
+  let eligible : State := { created with
+    fleet := grantEligible
+    native := { created.native.captureFleet created.fleet verdict.event grantEligible with
+      blockers := fun i => if i = verdict.issue then verdict.nextBlockers created else created.native.blockers i
+      lastVerdict := put created.native.lastVerdict 0 (some 1) } }
+  let reserved := nextCaptured eligible reserveEdge grantReserved
+  let granted := nextCaptured reserved grantEdge grantCommitted
+  have create : TimedFleet.Step grantBoot .dispatch (.base (.engine (.engine (.create 0)))) grantCreated :=
+    .base _ _ _ _ createStep trivial trivial
+  have announce : TimedFleet.Step grantCreated .dispatch (.base (.admission (.eligibility 0))) grantEligible :=
+    .base _ _ _ _ eligibilityStep trivial trivial
+  have reserve : TimedFleet.Step grantEligible .daemon reserveEdge grantReserved :=
+    .base _ _ _ _ reserveStep trivial trivial
+  have grant : TimedFleet.Step grantReserved .dispatch grantEdge grantCommitted :=
+    .base _ _ _ _ grantStep trivial trivial
+  have createAllowed : Rules.permitsDrainFleet {} boot (.base (.engine (.engine (.create 0)))) grantCreated := by
+    refine ⟨fun _ x found => ?_, ?_, ?_⟩
+    · cases found
+    · rintro _ ⟨kind, _⟩ _ h
+      cases kind <;> cases h
+    · rintro _ ⟨kind, _⟩ h
+      cases kind <;> cases h
+  have announceAllowed : Rules.permitsDrainFleet {} created (.base (.admission (.eligibility 0))) grantEligible := by
+    refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ h
+      cases kind <;> cases h
+    · rintro _ ⟨kind, _⟩ h
+      cases kind <;> cases h
+  have p1 := liftCapture (s := boot) create rfl rfl trivial ⟨trivial, trivial⟩ createAllowed
+  have authored : verdict.authorized created := by
+    refine ⟨rfl, ?_, _, rfl, rfl, trivial⟩
+    change true = true ↔ ∀ b ∈ ([] : List IssueId), _
+    simp
+  have p2 : Step {} created .dispatch (.eligibility verdict) eligible :=
+    .eligibility _ _ authored (.native announce) rfl (Or.inl ⟨id, rfl⟩)
+      (by intro _ impossible; cases impossible) announceAllowed
+  have p3 := liftCapture (s := eligible) reserve rfl rfl trivial ⟨trivial, trivial⟩ reserveCapture
+  have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
+  have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial ⟨trivial, trivial⟩ intentCapture
+  exact ⟨_, .next (.next (.next (.next (.next .initial p1) p2) p3) p4) p5,
+    rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Reservation 3 was acknowledged by Dispatch; session 3 is still free to
+send. The ordinary daemon step writes the outbox and the first-turn queue
+row, without changing the admission receipt. -/
+theorem sameNumericGrantAndAttempt (merge : OpaqueMerge.State) :
+    ∃ before sent : State,
+      Path {} (drainRunner merge {} grantBoot) before ∧
+      before.native.limits.isSome = true ∧
+      before.fleet.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩) ∧
+      (before.native.drain.rows 0).receipts (.admissionGrant, 3) = some 0 ∧
+      before.fleet.pending 3 grantTicket ∧ before.fleet.sent 3 = none ∧
+      Step {} before .daemon (.fleet (.send 3)) sent ∧
+      sent.fleet.fleet.engine.world.daemon.runtimeOutbox 3 = some grantKey ∧
+      (sent.native.drain.rows 0).effects (.executionGrant, 3) = some ⟨3, .executionGrant, .a2, 0⟩ ∧
+      (sent.native.drain.rows 0).receipts (.admissionGrant, 3) = some 0 := by
+  obtain ⟨before, earlier, fleet, drain, config, buffered, unattached, free⟩ := grantPrefix merge
+  have attempt : TimedFleet.Step before.fleet .daemon (.send 3) grantSent := by rw [fleet]; exact sameIdSend
+  have allowed : Rules.permitsDrainFleet {} before (.send 3) grantSent := by
+    simpa [Rules.permitsDrainFleet, config, fleet, drain] using sendCapture
+  have sample : Rules.permitsNativeFleet {} before (.send 3) grantSent := by
+    simp [Rules.permitsNativeFleet, config, Rules.allowsNormal, buffered]
+  have send := liftCapture attempt free unattached (.inl rfl) sample allowed
+  refine ⟨before, _, earlier, by rw [config] <;> rfl, by rw [fleet] <;> rfl,
+    by rw [drain] <;> rfl, ?_, by rw [fleet] <;> rfl, send, rfl, ?_, ?_⟩
+  · rw [fleet]
+    exact ⟨rfl, rfl, rfl⟩
+  all_goals
+    simp only [nextCaptured, NativeState.captureFleet, NativeState.afterFleet, config,
+      fleet, drain, Option.isSome_some, ite_true] <;> rfl
+
+private theorem queueOwner {s t : OpaqueModeDrain.State} {p effect}
+    (step : OpaqueModeDrain.Step .original s p (.queue effect) t) : p = effect.kind.producer := by
+  cases step
+  rfl
+
+private theorem commitOwner {s t : OpaqueModeDrain.State} {p effect}
+    (step : OpaqueModeDrain.Step .original s p (.commit effect) t) : p = effect.kind.consumer := by
+  cases step
+  rfl
+
+theorem admissionGrantOwners {s t : OpaqueModeDrain.State} (id epoch : Nat) (mode : OpaqueModeDrain.Mode) :
+    ¬ OpaqueModeDrain.Step .original s .dispatch (.queue ⟨id, .admissionGrant, mode, epoch⟩) t ∧
+    ¬ OpaqueModeDrain.Step .original s .daemon (.commit ⟨id, .admissionGrant, mode, epoch⟩) t := by
+  exact ⟨fun step => (by decide : Part.dispatch ≠ .daemon) (queueOwner step),
+    fun step => (by decide : Part.daemon ≠ .dispatch) (commitOwner step)⟩
+
+#print axioms sameNumericGrantAndAttempt
+#print axioms admissionGrantOwners
+
+end GrantAddress
+
 end Engine.V7.RuleRunner
