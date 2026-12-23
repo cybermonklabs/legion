@@ -201,6 +201,7 @@ private theorem runnerHistory {s t : RuleRunner.State} {p e} (move : RuleRunner.
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact timedHistory (by assumption)
     | exact unchanged rfl rfl rfl
+    | (cases ‹Option Nat› <;> exact unchanged rfl rfl rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchanged rfl rfl rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
