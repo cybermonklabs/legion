@@ -346,12 +346,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the daemon sends it its phase's task again; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
+			Description: "How long, in minutes, a phase worker that is up, between turns and holding no task may go with no step the daemon records before the controller's tick (its periodic read of the project's state) lists the worker as silent. The same bound decides when the stalled-tree measure stops counting that worker as work in progress, and how long the daemon waits before it wakes the architect of an acceptance whose pod was released. A worker on the silent list is only listed: the daemon sends it no task for its silence. Decimals are allowed. The minimum is 6, so that the Legion plugin's default 5-minute reminder, which asks the daemon for the worker's task, comes due first.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began. A report that nothing runs ends that count. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "How long, in hours, a worker may report background work running without a break before the controller's tick (its periodic read of the project's state) lists the worker as silent. A report that no background work runs starts the count again. A worker on the silent list is only listed: the daemon sends it nothing for it. Decimals are allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{

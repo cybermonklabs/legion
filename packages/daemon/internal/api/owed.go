@@ -27,6 +27,9 @@ type OwedResponse struct {
 	Wait      *WaitView   `json:"wait,omitempty"`
 }
 
+// /legion/v1/claims/task`, claimTask); the daemon sends no task because an agent is silent. An
+// architect is answered nothing there, as the controller is everywhere: it works no phase, and the
+// retro its owner does (owedBy) is a fact of that record.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -145,6 +148,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 	return owner, err
 }
 
+//     that entry's task itself (a queued delivery or the owed-entry repair), so the claim
+//     stands level once a turn confirms that task. The entry read is
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) OwedResponse {
 	answer, _ := owedOf(c, position, owner)
 	return answer

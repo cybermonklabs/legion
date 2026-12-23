@@ -285,6 +285,9 @@ type StalledMerge struct {
 	Number int    `json:"number"`
 }
 
+// (workflow.BackgroundStalledWorker). It is when the
+// Silent formats the duration rounded to the minute (for example, "2h30m0s"), so the
+// controller can read its length at a glance.
 type SilentIssue struct {
 	Issue           string     `json:"issue"`
 	Role            claim.Role `json:"role"`

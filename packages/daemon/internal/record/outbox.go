@@ -222,8 +222,12 @@ var mergeForwardRoles = map[MergeForwardStep][]claim.Role{
 
 var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, claim.RoleArchitect}
 
+// it, in the same migration that drops the four merge kinds from this list. Nor are
+// `worker-silent` and `worker-background-stalled`: the daemon's silence sweep wrote them and is
+// gone, as is the working-copy adoption hold that also wrote the second, and the release's
+// migration (drop_worker_silent_notices) deletes every queued row of either kind.
 var validNoticeKinds = []NoticeKind{
-	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
+	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",

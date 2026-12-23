@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -808,6 +809,30 @@ func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 		t.Fatalf("read backstop %d: %v", id, err)
 	}
 	return fired
+}
+
+// releaseSlotForAWait sets the wait mark through the same store write admission uses.
+func releaseSlotForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
+			return err
+		}
+		return records.ReleaseSlotForWait(t.Context(), tx, key, at)
+	})
+}
+
+// giveTheSlotBack restores the slot and clears the wait mark in the same transaction.
+func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: at}); err != nil {
+			return err
+		}
+		return records.ClearReleasedForWait(t.Context(), tx, key)
+	})
 }
 
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t *testing.T) {

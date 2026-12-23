@@ -157,9 +157,11 @@ const (
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
+	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence).
 	defaultWorkerSilence = 30 * time.Minute
 	minWorkerSilence     = 6 * time.Minute
 
+	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground).
 	defaultWorkerBackground = 4 * time.Hour
 
 	defaultPodUpdateGrace = 30 * time.Minute
@@ -814,6 +816,9 @@ func readHours(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Hour, maxTimerSeconds/3600)
 }
 
+// A value too small to hold a nanosecond is refused, just like a non-positive value. A
+// non-positive silence bound would classify no phase worker as silent. An update round with
+// a zero bound would replace its pod at the tick that opens it, before any role read the ask.
 func readMinutes(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Minute, maxTimerMinutes)
 }
@@ -1102,9 +1107,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := checkWorkerBackground(cfg); err != nil {
-		return Config{}, err
-	}
 	if err := checkMemory(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1251,16 +1253,8 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
-		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
-func checkWorkerBackground(cfg Config) error {
-	if cfg.WorkerBackground > cfg.WorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
+	return fmt.Errorf("%s is below the minimum of %s: set worker_silence_minutes to %d or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence, int(minWorkerSilence/time.Minute))
 }
 
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {

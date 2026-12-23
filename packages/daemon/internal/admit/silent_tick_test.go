@@ -60,6 +60,8 @@ func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 	return record.Notice(queued[0])
 }
 
+// last stepped and how long it has been quiet (record.SilentIssue). The tick gives the controller
+// a project-wide view without sending the worker its task.
 func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 	t.Parallel()
 	silentStep := fixedNow.Add(-2 * time.Hour)
@@ -91,6 +93,8 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 			t.Errorf("the tick says the silence is %q, want %q: the length a reader of the day's report needs at a glance", named.Silent, want)
 		}
 	})
+	// prompts. Once that report has stood past the background bound the tick names the worker
+	// and the start of its background work (workflow.BackgroundStalledWorker). Both workers here last stepped hours ago, so
 	t.Run("a background report past its bound beside one inside it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)

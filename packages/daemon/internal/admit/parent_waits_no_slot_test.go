@@ -366,6 +366,9 @@ type pnTestingPath struct {
 	move    func(*testing.T, *pgxpool.Pool, *Admission)
 }
 
+// phase before the wait. Four send the phase's resume task to a tester in testing: the catch-up of a
+// ready claim (readyWorkerTask), the boot's resume, a re-admitted tree's promotion
+// (StartPromotedWorker) and admission's send of an entry whose run names no task (sendOwedEntry).
 func pnTestingPaths(t *testing.T) []pnTestingPath {
 	t.Helper()
 	slotted := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
@@ -390,7 +393,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		}
 	}
 	theChildDone := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { pnChildDone(t, pool, admission) }
-	silent := fixedNow.Add(-2 * time.Hour)
 	const root, member, memberChild = "LEGION-208", "LEGION-209", "LEGION-210"
 	return []pnTestingPath{
 		{name: "the transition after the implementer's completion", key: spParent, child: spChild,
@@ -442,16 +444,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleTester, Launch: 1})
-			}},
-		{name: "the silence repair of the tester", key: spParent, child: spChild, resume: true,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				slotted(t, pool, phase.Testing)
-				steppedAt(t, pool, testerOnItsEntry(t, pool, supervise.StateReady, ""), silent)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "supervise", "silent", intake.WorkerSilent{Issue: spParent, Role: claim.RoleTester, Generation: 1,
-					LastStep: silent, Bound: silenceBound})
 			}},
 		{name: "the boot's resume of the tester the daemon suspended", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
@@ -820,8 +812,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
 		t.Parallel()
 		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
-		if len(paths) != 12 {
-			t.Fatalf("the paths that write a testing task = %d, want the 12 there are", len(paths))
+		if len(paths) != 11 {
+			t.Fatalf("the paths that write a testing task = %d, want 11", len(paths))
 		}
 		for _, path := range paths {
 			for i, kind := range kinds {
@@ -835,8 +827,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				})
 			}
 		}
-		if rows != 32 {
-			t.Fatalf("the rows of the inventory = %d, want 32", rows)
+		if rows != 29 {
+			t.Fatalf("the rows of the inventory = %d, want 29", rows)
 		}
 	})
 

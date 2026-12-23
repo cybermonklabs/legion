@@ -249,6 +249,8 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	return nil
 }
 
+// messages, the hold among them; and admission's send of the entry a worker is behind
+// (SendOwedEntry). A worker that already holds
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, token claim.Token, runs []record.Run) error {
 	issue := s.issue
 	if !record.InWorkflow(issue) {

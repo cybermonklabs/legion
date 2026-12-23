@@ -50,6 +50,11 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	return e.holdSentWorker(ctx, tx, s, role, run.Claim, nil)
 }
 
+// the cutover's repair of a merger it left released (startSuspendedOwner) share, with the
+// caller's marks (startMarks).
+// That mark names how the start was queued, not the task: the text of an owed entry is
+// composed in one place however the start is
+// the boot's resume by rule and the merger cutover repair. Each sends work the record already
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run,
 	rows []record.PhaseRow, marks startMarks) error {
 	marks.roundNamed = run.Entry.Task != ""
