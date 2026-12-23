@@ -58,7 +58,7 @@ Each line is one JSON object whose `record` member names what it holds (`issuere
 
 - `project`: the project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so a private project's rows stay private there.
 
-- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` as the event log stores it, and its `payload` as stored but for the marks every read of the log puts on an event of an edited or deleted comment or issue message (`refs.MarkEventPayload`): a deleted post's own events carry none of its words, and an edited post's carry the time of its last edit as `edited_at`.
+- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with but `trees`, which that route adds only for a caller that sends `Dispatch-Trees: 1`; its `actor` as the event log stores it; and its `payload` as stored but for the marks every read of the log puts on an event of an edited or deleted comment or issue message (`refs.MarkEventPayload`): a deleted post's own events carry none of its words, and an edited post's carry the time of its last edit as `edited_at`.
   An event of an ask, of a type `asof.AskStateTypes` names, keeps its payload as the write stored it, so the fields the events route derives at read time from the ask as it stands (`attachAskEventFields`) may or may not be there, and an `ask.answered`'s `null` or absent `selected` in its `answer` or `previous_answer`, which that route answers as `[]`, is printed as stored.
 
 - `handoff`: one hand-off of an issue, with every column of its row (`issuerecords.Handoff`): its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `check_states_serial` and `step_session` only where the row holds them, as every hand-off read of the API carries them (`step_session` is the session of the step that a hand-off the Legion daemon wrote as itself reports), and its `body` as stored, where the reader finds what the stage waits for.
@@ -69,12 +69,12 @@ Each line is one JSON object whose `record` member names what it holds (`issuere
 The projects come first, by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, then each issue's runs in the order they ran.
 Each `--project` names one project whose issues it reads; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
 `--since` keeps the issues updated at or after that time, and those given a hand-off, or a write of a run of a step (a start, an end, a rating, an experiment or commits), at or after it, whatever time the write states, since a run's write appends no event of the issue (its `step.recorded` is a row of `events` that no issue owns) and so moves no issue's `updated_at` (`workflowstore.StepWrittenSince`); each issue it keeps comes with all its events, hand-offs and runs.
-It reads the database `DATABASE_URL` names in one read-only transaction that sees one snapshot (`issuerecords.Write`), and writes nothing.
+It reads the database `DATABASE_URL` names in one read-only transaction that sees one snapshot (`issuerecords.Write`), applies no migration, and writes nothing.
 The same records print the same bytes, so a reader that keys events by issue and `seq`, hand-offs by `id` and runs by `id` stores no record twice from a second run.
 
 It prints records, not rows derived from them: the reader derives what it shows, so the reader's own derivation holds what a stage of an issue is for that reader.
 The per-issue facts Dispatch derives for its Legion board (`issue_facts`) are not among the records, and the reader's derivation can differ from them.
-It exits 0 once every line is written, with a count of each record on stderr;
+It exits 0 once every line is written, with the counts of projects, issues, events, hand-offs and step runs on stderr;
 2 for a key no project holds and for a usage error, writing nothing;
-and 1 when `DATABASE_URL` is unset or the database cannot be opened or read (`issueRecords`, `cmd/dispatch/issue_records.go`).
+and 1 when `DATABASE_URL` is unset, the database cannot be opened or read, or the records cannot be written (`issueRecords`, `cmd/dispatch/issue_records.go`).
 

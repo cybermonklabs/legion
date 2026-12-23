@@ -292,7 +292,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.
   If that setting is unset or blank, Dispatch reads the former name `DISPATCH_REVIEWER_APP_ID`.
-  Only a suite whose App can hold a head is recorded, GitHub Actions' (App 15368) or one naming no App (`contracts.GithubSuiteCanHold`), as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
+  Only a suite whose App can hold a head (`contracts.GithubSuiteCanHold`, A fork's workflow run waiting for approval, above) is recorded, as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
   The App is the suite object's own `app.id` as GitHub answers it; every check run is still recorded, whatever its App.
   Like the listener, Dispatch excludes the verdict App's check suites and excludes `legion-verdict` check runs from every App.
   If neither setting names an App, the pass records no `tester` or `architect` runs and leaves out no App's suites by name.
@@ -388,7 +388,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Only the listener may first mark a run as the merge window's own.
   The run must be named `merge-window`, and its App must match the listener's `ENVOY_MERGE_WINDOW_APP_ID`.
   A marked run is left out of the snapshot.
-  While a head's claim waits on its verify answer, a marked run that replaces no run or an earlier marked run moves no generation and writes no request; one that replaces an unmarked run of its name re-arms the record as an ordinary run does (`cistore.Store.applyCheckRun`).
+  While a head's claim waits on its verify answer, a marked run the snapshot leaves out (CI record fields across releases, above) moves no generation and writes no request.
   The settlement published on the answer names the window's newest run.
   On a settled head a marked run re-arms the record.
   If that snapshot was verified, the listener settles again without a verify request because the CI runs have not changed.
@@ -402,7 +402,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - Only the listener may first mark a run as the merge bot's own, as it marks the window's.
   The run must be named `merge-bot`, and its App must match the listener's `ENVOY_MERGE_BOT_APP_ID`; the listener logs `merge bot run marked` with the head and the run id.
-  The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: a marked run in place of no run or of an earlier marked run is left out of the snapshot, takes no claim away, writes no request, and settles no settled head again; in place of an unmarked run of its name it re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
+  The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: where the snapshot leaves a marked run out (CI record fields across releases, above), it takes no claim away, writes no request and settles no settled head again.
   A settlement published for another change still names it.
   With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run, and every writer preserves the stored mark for the same `CheckRunID`, as for the window's.
   A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.

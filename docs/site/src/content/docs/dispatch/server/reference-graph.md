@@ -88,7 +88,7 @@ a reply to a comment names a block of that comment, whether or not the comment's
 A reference to a part no current revision of the ask holds is `404 NOT_FOUND` `no part "<part>" in ask <id>`.
 An ask any build writes is owed a part index (`20261101143212`'s trigger on `asks`), which the same block-index reconciliation drains.
 
-A node the node and tuple store addresses by its own id carries no issue key in its reference, since its location is a `part_of` tuple, so a move changes no address, or, for a recorded result, is recorded in `check_results` instead:
+A node the node and tuple store addresses by its own id carries no issue key in its reference, so a move changes no address (a node that stands under another stands there by a `part_of` tuple, and a recorded result under its check's issue by its row of `check_results`); its reference is one of these:
 `dispatch://interaction/<uuid>`, `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>` and `dispatch://result/<uuid>`, the uuid in lowercase as the store writes it, `dispatch://lens_kind/<slug>`, and a lens's finding, `dispatch://lens/<uuid>#b-<id>`, which takes no pin, since a lens records no revision of its findings (`text.ParseRef`, and the dashboard's reader, both held to `DISPATCH_TEXT_REFERENCES`).
 The dashboard has no page for any of them, so no renderer links one, and a read answers a node of such a kind only once the build registers that kind in `nodeRegistry`, as for every kind (above).
 

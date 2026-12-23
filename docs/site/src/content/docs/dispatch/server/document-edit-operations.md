@@ -50,13 +50,13 @@ Each item below names an operation and its required fields, then its behavior.
 - `insert` (`markdown`, exactly one of `after`, `before` or `into`)
 
   Insert blocks before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - beside it among the children of that block's own parent: the innermost typed block (a type the installed block schema declares, `pmdoc.IsTypedBlock` in `internal/dispatch/pmdoc/schema.go`), list item or blockquote holding it, or the document where none does.
-  `into` names a `block:<id>` instead, and the markdown goes inside that block, after its last child, read as content of that block's type rather than as a document of its own (`docs.insertInto`, `model.EditOp.Into`).
   Markdown anchored on a paragraph of a requirement is that requirement's, markdown anchored on a list item's text lands in that item, after or before its text, and markdown anchored on a quote's paragraph lands in the quote; markdown anchored on a typed block's or a quote's own block lands beside that block, one anchored on a list item's own block beside its list, and one anchored in a table after the whole table, while list content anchored inside a list joins that list.
   Markdown that parent's content rule cannot hold there - a heading in a requirement, a paragraph after an ask's options, a heading before a list item's text - is `400 INSERT_DOES_NOT_FIT` with nothing written.
   Anchors also accept `heading:<exact heading text>` and `block:<id>`; `"start"` and `"end"` select document edges.
   Pipe-table row fragments at a table-cell target are the exception: they extend that table before or after the containing row.
   Use `replace` for inline continuation.
   A quote anchor names a place, not text to change, so it finds its block whatever URL or title it spells a link with and whatever span's edge it crosses, and the link stays as the document holds it; so does a `move`'s.
+  `into`, in place of `after` or `before`, takes a `block:<id>` alone, and the markdown goes inside that block, after its last child, read as content of that block's type rather than as a document of its own (`docs.insertInto`, `model.EditOp.Into`).
 
 - `move` (`block`, exactly one of `after` or `before`)
 

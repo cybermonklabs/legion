@@ -134,7 +134,10 @@ Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
 machine's Google identity, a person's sign-in and a machine login. A job entry's trade that asks
-for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
+for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. So
+are such a trade of a Dispatch sign-in's token, which is minted whole with the scopes its person
+approved, and such a trade for the [approve capability](#the-airlock)'s placeholder, since a trade
+narrowed to reading approves nothing. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never

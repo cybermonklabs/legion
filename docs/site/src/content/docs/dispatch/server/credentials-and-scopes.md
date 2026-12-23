@@ -18,10 +18,8 @@ With neither setting, the server does not enable this credential.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
-While `DISPATCH_PROJECT_REPOSITORY_READERS` lists any entry, a verified token is admitted only as a listed entry, and only at `GET /api/v2/access/projects/{key}/repositories`: every other route of the table and `GET /ws/live` answer it `401 UNAUTHORIZED` before anything is read, as a bearer Dispatch does not know, and so does every route for a token no entry names (`servesServiceToken`, `errServiceTokenOffItsRoute`).
-While it lists none, a token of the one bare issuer URL is accepted on every route and a token of a named issuer on none, since two trusted clusters can each run a service account of one name and an actor a write records names its subject alone.
-Beside named issuers an entry is `<subject>=<issuer name>`, which matches that issuer's token alone.
-The access log names such a caller `<issuer name>/<subject>`.
+`DISPATCH_PROJECT_REPOSITORY_READERS` decides on which routes Dispatch admits a verified service-account token, and whether it admits a named issuer's token at all: its row in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its entries and what a listed or unlisted token is answered (`servesServiceToken`, `errServiceTokenOffItsRoute`).
+The access log names a named issuer's caller `<issuer name>/<subject>` (`accesslog.KindService`).
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
 It is presented under RFC 9449's DPoP scheme
@@ -155,7 +153,8 @@ A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`):
 that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker refuses a result entry's request for `read` with `invalid_scope`; it never narrows a [results token](#results-tokens).
-It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`), and on a trade for the approve capability's proxy placeholder, since a trade narrowed to reading approves nothing, before it reads the trade's holder proof (`Provider.exchangeGrant`, `placeholderReadRefused`), all in `internal/cipher/oauth/exchange.go`.
+It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide` in `internal/cipher/oauth/exchange.go`).
+It refuses `read` with `invalid_request` on a trade for the approve capability's proxy placeholder too, since a trade narrowed to reading approves nothing (`Provider.exchangeGrant`, `placeholderReadRefused`).
 A trade for a registered session's [delegated token](#delegated-tokens) takes no `scope` and no `as_of`.
 The exchange hands such a trade to the delegation grant before it decides anything else (`Provider.exchangeGrant`).
 The delegation grant reads the actor token and then refuses any form field but that trade's own with `400 invalid_request`, `DELEGATION_REQUEST_INVALID` (`delegationGrant` and `delegationProfile` in `internal/cipher/oauth/delegation.go`).
