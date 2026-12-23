@@ -49,6 +49,9 @@ var identifierWToBListedMembers = []identifierWToBListedMember{
 	{Entry: "WB-19", Table: "text_trees", Member: "version"},
 	{Entry: "WB-34", Table: "events", Member: "payload.rank_order"},
 	{Entry: "WB-35", Table: "events", Member: "payload.visibility"},
+	// B's migration copies each partner into the rows that stand when it runs (wtobWB62Legacy).
+	{Entry: "WB-62", Table: "project_controllers", Member: "status_session", Legacy: wtobWB62Legacy},
+	{Entry: "WB-62", Table: "project_controllers", Member: "published_status_session", Legacy: wtobWB62Legacy},
 }
 
 const (

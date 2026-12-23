@@ -956,6 +956,28 @@ func wtobWB62Images(out *identifierWToBRules, rows []r4TableRow) {
 	}
 }
 
+// wtobWB62Legacy judges at, a place of a project_controllers row W wrote before B's migration
+// 20261221234500 ran, by the row as W left it (w) and as the migrated build holds it (h), each by
+// place as JSON text: at must be one of WB-62's members, absent from W's row, holding its partner's
+// value in h's row, as the migration adds both members to the rows that stand when it runs and
+// copies session and published_session into them
+// (store/migrations/20261221234500_project_controller_status_binding.up.sql:6-12 at B ccd91893).
+// Any other place, or another value, fails naming the member alone.
+func wtobWB62Legacy(at string, w, h map[string]string) error {
+	row, member, cut := strings.Cut(at, "].")
+	i := slices.IndexFunc(wtobWB62Rows, func(pair [2]string) bool { return pair[0] == member })
+	if !cut || i < 0 {
+		return fmt.Errorf("WB-62 names no member %s of a project_controllers row", member)
+	}
+	if _, held := w[at]; held {
+		return fmt.Errorf("W's row holds %s, a column W's schema lacks", member)
+	}
+	if got, has := h[at]; !has || got != h[row+"]."+wtobWB62Rows[i][1]] {
+		return fmt.Errorf("%s is not %s, the value the migration copies into it", member, wtobWB62Rows[i][1])
+	}
+	return nil
+}
+
 // wtobWB62Names reports whether body names status_session, which takes it out of WB-62's state.
 func wtobWB62Names(body []byte) bool {
 	var members map[string]json.RawMessage
