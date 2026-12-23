@@ -202,7 +202,7 @@ func (s *server) twoVersions(ctx context.Context, artifactID string, from, to in
 			return versions.Stored{}, versions.Stored{}, err
 		}
 		if holdsBytes {
-			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
+			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotDocument, "a version of the document stores a file, not Markdown, so no change set compares it")
 		}
 		return versions.Stored{}, versions.Stored{}, s.bytelessVersionRefusal(artifactID, number, nil)
 	}
