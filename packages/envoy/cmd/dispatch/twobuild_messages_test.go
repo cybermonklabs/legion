@@ -373,7 +373,7 @@ func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when st
 	})
 }
 
-func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func() bool) error {
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration, bindingChanged func() bool) error {
 	t.Helper()
 	ctx := testwait.Context(t)
 	read := func() (holder, token string, expiresAt time.Time, err error) {
@@ -389,7 +389,7 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged fun
 	var observationErr error
 	var lastBindingCheck time.Time
 	previousExpiry := expiry
-	renewedPast := expiry.Add(intakeHoldTTL)
+	renewedPast := expiry.Add(ttl)
 	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
 		nowHolder, nowToken, expiresAt, err := read()
 		now := time.Now()
@@ -638,6 +638,13 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
 	currentEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.currentName())
+	holdTTL := intakeHoldTTL
+	_, currentCommit := twoBuildCurrentSource(t)
+	if builds.build.commit == currentCommit {
+		currentEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
+		previousEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
+		holdTTL /= 2
+	}
 	js, err := testnats.Connect(t, builds.nats).JetStream()
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
@@ -721,7 +728,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		}
 	}
 	requireStandby()
-	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, bindingChanged)
+	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, holdTTL, bindingChanged)
 	requireStandby()
 	if renewalErr != nil {
 		t.Fatal(renewalErr)
