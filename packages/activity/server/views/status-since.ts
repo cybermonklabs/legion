@@ -72,7 +72,7 @@ export const statusSinceRoute: Route = {
       throw new RequestError(400, "Choose a check-in between 1970 and now.");
     const scope = await tree(store, url.searchParams, request.signal);
     const keys = scope.nodes.map(({ key }) => key);
-    const operator = process.env.ACTIVITY_CHECKPOINT_ACTOR ?? "sami@theorem.dev";
+    const operator = process.env.ACTIVITY_CHECKPOINT_ACTOR ?? "";
     const rows = await store.query<StatusRecord>(
       "status-since/dispatch",
       dispatchSql,

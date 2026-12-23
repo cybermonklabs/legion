@@ -1,10 +1,23 @@
 import { ZodError } from "zod";
 import { RequestError, type Route } from "./routes";
 import { createStore, type Store, StoreReadError } from "./store";
+import { askRoute } from "./views/ask";
+import { discoveryRoutes } from "./views/discovery";
+import { roundsRoute } from "./views/rounds";
+import { statusSinceRoute } from "./views/status-since";
 import { timelineRoutes } from "./views/timeline";
 import { readTree, treeRoutes } from "./views/tree";
+import { whenDoneRoute } from "./views/when-done";
 
-const routes: Route[] = [...treeRoutes, ...timelineRoutes];
+const routes: Route[] = [
+  ...treeRoutes,
+  ...timelineRoutes,
+  statusSinceRoute,
+  roundsRoute,
+  whenDoneRoute,
+  askRoute,
+  ...discoveryRoutes,
+];
 const registered = new Map(routes.map((route) => [`${route.method} ${route.path}`, route]));
 const dist = new URL("../web/dist/", import.meta.url);
 

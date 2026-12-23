@@ -43,6 +43,17 @@ Both return a `next` offset for another page, or `null`.
 A window with no records is not evidence of no work.
 Open the linked session or issue to inspect the original records.
 
+## Read status and open work
+
+- `GET /api/status-since` takes the issue scope and an optional `since` timestamp.
+  Without `since`, the server looks for the last check-in from the login configured by `ACTIVITY_CHECKPOINT_ACTOR`.
+- `GET /api/rounds` takes the scope, an optional `from` and `to`, and an optional `pull` in `owner/repository/number` form.
+  It returns the pull requests linked to the scope and the selected pull request's timeline.
+- `GET /api/when-done` takes the scope.
+  It returns open work and durations for comparable completed work, or explains why it has no range.
+
+See [the agent query guide](docs/agents.md) for Ask, Discovery, and examples of direct SQL reads.
+
 ## Read the source views
 
 Named statements use ClickHouse parameters and the team reader.
