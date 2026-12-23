@@ -24,7 +24,7 @@ structure Rows where
   receipts : Table Addr Nat := fun _ => none
   dispositions : Table Addr Disposition := fun _ => none
   transfers : Table Addr Nat := fun _ => none
-  startCancellation : Table SessionId Unit := fun _ => none
+  startCancellation : Table SessionId Nat := fun _ => none
 
 structure Ledger extends Control, Rows where
 
@@ -352,15 +352,16 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
   | authorizeStartCancellation (s : State) (f : TimedFleet.State) (i : IssueId) (id : SessionId)
       (effect : Effect) (ticket : TimedFleet.StartClock)
       (draining : InDrain s f i) (openRow : Uncommitted s i (.start, id) effect)
-      (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i)
+      (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i) (unsent : f.sent id = none)
       (fresh : (s.rows i).startCancellation id = none) :
       Step s f .dispatch (.authorizeStartCancellation i id)
-        (s.setRows i { s.rows i with startCancellation := put (s.rows i).startCancellation id (some ()) }) f
+        (s.setRows i { s.rows i with
+          startCancellation := put (s.rows i).startCancellation id (some (s.ledger f i).epoch) }) f
   | cancelStart (s : State) (f : TimedFleet.State) (i : IssueId) (id : SessionId)
       (effect : Effect) (ticket : TimedFleet.StartClock)
       (draining : InDrain s f i) (openRow : Uncommitted s i (.start, id) effect)
-      (authorized : (s.rows i).startCancellation id = some ())
-      (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i) :
+      (authorized : (s.rows i).startCancellation id = some (s.ledger f i).epoch)
+      (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i) (unsent : f.sent id = none) :
       Step s f .daemon (.cancelStart i id)
         (s.setRows i ((s.rows i).dispose (.start, id) .cancelled)) (retireStart f id ticket)
   | cancel (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect)
@@ -483,7 +484,7 @@ theorem Step.cancelWithoutPending {s f p i a next t}
 obligation and other attempt rows are untouched. -/
 theorem Step.cancelledStartExactly {s f p i id next t}
     (step : Step s f p (.cancelStart i id) next t) :
-    p = .daemon ∧ InDrain s f i ∧ (s.rows i).startCancellation id = some () ∧
+    p = .daemon ∧ InDrain s f i ∧ (s.rows i).startCancellation id = some (s.ledger f i).epoch ∧
       (∃ e, Uncommitted s i (.start, id) e) ∧
       (∃ ticket, f.pending id ticket ∧ ticket.key.issue = i ∧ t = retireStart f id ticket ∧
         (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩) ∧
@@ -492,6 +493,18 @@ theorem Step.cancelledStartExactly {s f p i id next t}
   exact ⟨rfl, by assumption, by assumption, ⟨_, by assumption⟩,
     ⟨_, by assumption, by assumption, rfl, by simp [retireStart, world, put]⟩,
     by simp [retireStart, put], by simp [State.setRows, Rows.dispose, put]⟩
+
+theorem Step.cancelledStartUnsent {s f p i id next t}
+    (step : Step s f p (.cancelStart i id) next t) : f.sent id = none := by
+  cases step
+  assumption
+
+theorem Step.authorizedStartCancellationStamp {s f p i id next t}
+    (step : Step s f p (.authorizeStartCancellation i id) next t) :
+    p = .dispatch ∧ t = f ∧ f.sent id = none ∧
+      (next.rows i).startCancellation id = some (s.ledger f i).epoch := by
+  cases step
+  exact ⟨rfl, rfl, by assumption, by simp [State.setRows, put]⟩
 
 theorem retireStart_other {f : TimedFleet.State} {i j : SessionId} (different : j ≠ i)
     (ticket : TimedFleet.StartClock) :
@@ -581,7 +594,7 @@ private def startLedger : State := { rows := fun i => {
 private def fencedStart := startLedger.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
 private def fencedStartFleet := reflect startFleet 0 fixtureIssue .a2 1
 private def authorizedStart := fencedStart.setRows 0 {
-  fencedStart.rows 0 with startCancellation := put (fencedStart.rows 0).startCancellation 7 (some ()) }
+  fencedStart.rows 0 with startCancellation := put (fencedStart.rows 0).startCancellation 7 (some 1) }
 private def cancelledStart := authorizedStart.setRows 0 ((authorizedStart.rows 0).dispose (.start, 7) .cancelled)
 private def cancelledStartFleet := retireStart fencedStartFleet 7 startTicket
 
@@ -603,9 +616,9 @@ theorem pendingStartCancellationWitness :
   have pending : fencedStartFleet.pending 7 startTicket := ⟨rfl, rfl, rfl⟩
   exact ⟨.fence _ _ 0 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
     .authorizeStartCancellation _ _ 0 7 startEffect startTicket
-      ⟨by decide, .a2, .a1, rfl⟩ openRow pending rfl rfl,
+      ⟨by decide, .a2, .a1, rfl⟩ openRow pending rfl rfl rfl,
     .cancelStart _ _ 0 7 startEffect startTicket
-      ⟨by decide, .a2, .a1, rfl⟩ stillOpen rfl pending rfl,
+      ⟨by decide, .a2, .a1, rfl⟩ stillOpen rfl pending rfl rfl,
     rfl, rfl, rfl, rfl⟩
 
 namespace EqualRequestIds

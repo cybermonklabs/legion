@@ -216,7 +216,8 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id attempt, DutyService r (.work id) attempt) ∧
   (∀ id attempt, DutyService r (.refusal id) attempt) ∧
   (∀ duty, Services r .daemon fun input => ∃ id, timedEvent input = some (.base (.work (.enqueue id duty)))) ∧
-  (∀ key attempt, DutyService r (.parent key) attempt)
+  (∀ key attempt, DutyService r (.parent key) attempt) ∧
+  (∀ issue attempt, Services r .daemon (· = .drain (.cancelStart issue attempt)))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
@@ -227,7 +228,8 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ key outcome, Services r .dispatch (· = .finalization (.publish key outcome))) ∧
   (∀ issue, Services r .dispatch (· = .drain (.boot issue))) ∧
   (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot)) ∧
-  (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed)
+  (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed) ∧
+  (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt)))
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
