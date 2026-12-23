@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A set pointer is authoritative: its file's trimmed contents, or a refusal naming the pointer,
-// and the path of a file that was read (a file that could not be read is named by the pointer and
-// the system's reason alone) — never a fallback.
 func TestReadSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "ENVOY_TOKEN")
@@ -48,11 +45,6 @@ func TestReadSecretPointer(t *testing.T) {
 	}
 }
 
-// The operator bearer buys a controller capability and opens every operator route, so the file
-// holding it is held to what the open file is: a regular file only its owner can read, with a
-// token in it. A group- or other-readable copy is refused naming the path and the mode, and a FIFO
-// is refused rather than waited on: each refusal is waited for with testwait.Receive, so a read
-// that waits on the FIFO fails by name before the test binary's deadline.
 func TestReadPrivateSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, contents string, mode os.FileMode) string {
@@ -102,12 +94,6 @@ func TestReadPrivateSecretPointer(t *testing.T) {
 	}
 }
 
-// ReadGroupSecretPointer holds a file to ReadPrivateSecretPointer's rule unless root owns it and the
-// reader is not root: a kubelet-mounted Secret, root's, read through the pod's fsGroup, may also be
-// read by its group, and one its group can write or others can touch at all is refused naming the
-// path, the mode and both remedies. A file the reader owns, or another non-root uid owns, keeps
-// 0600. A FIFO is refused either way rather than waited on, its refusal waited for as
-// TestReadPrivateSecretPointer waits.
 func TestReadGroupSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, mode os.FileMode) string {
@@ -150,7 +136,6 @@ func TestReadGroupSecretPointer(t *testing.T) {
 		refused(t, write("own-0604", 0o604), ownerRefusal("0604"))
 		refused(t, fifo, "nats_nkey_seed_file names %s, which is not a regular file")
 	})
-	// The test's files are its own; the seams make them read as another uid's.
 	asReader := func(t *testing.T, uid int) {
 		self := readerUID
 		readerUID = func() int { return uid }
@@ -185,8 +170,6 @@ func TestReadGroupSecretPointer(t *testing.T) {
 	})
 }
 
-// The copy every pane's prompt `$(cat)`s: a heading naming the legion as the operator wrote it,
-// a blank line, and the operator's file verbatim (deployment-instructions.ts:37-46).
 func TestMaterializeInstructionsWritesTheHeadedCopy(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "instructions.md")
 	content := "Run `make check` before every push.\n\n- never force-push\n"
@@ -211,10 +194,6 @@ func TestMaterializeInstructionsWritesTheHeadedCopy(t *testing.T) {
 	}
 }
 
-// A configured key with nothing to append is a misconfiguration, never an empty fragment
-// (deployment-instructions.ts:6-27): the refusal names the operator's path where the file writes
-// `instructions` in a path's shape, and the key and why alone where it does not, and nothing is
-// written.
 func TestMaterializeInstructionsRefusesAnUnusableFile(t *testing.T) {
 	dir := t.TempDir()
 	blank := filepath.Join(dir, "blank.md")
@@ -251,12 +230,6 @@ func TestMaterializeInstructionsRefusesAnUnusableFile(t *testing.T) {
 	}
 }
 
-// The `memory` block's instructions are read as the deployment's are: the operator's file
-// verbatim, and a refusal naming the operator's path for a file that is missing, unreadable, or
-// blank, in the block's own words, since a configured key with nothing to append is a
-// misconfiguration, not an empty fragment. The path is named only where it has a path's shape
-// (pathShape); a test's own directory has none (it holds capitals), so the rows that name the path
-// read it relative to that directory.
 func TestReadMemoryInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
 	dir := instructionsDir(t)
 	got, err := ReadMemoryInstructions(filepath.Join(dir, "memory.md"))
@@ -288,12 +261,8 @@ func TestReadMemoryInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
 	}
 }
 
-// instructionsContent is the instructions file instructionsDir writes as memory.md.
 const instructionsContent = "Read the tree's memory before you plan.\n\n- write what you learned\n"
 
-// instructionsDir is a test's own directory, made the working directory, holding memory.md
-// (instructionsContent), a blank.md of white space alone and a directory sub. Its path holds
-// capitals, so it has no path's shape, and a path relative to it does.
 func instructionsDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -313,11 +282,6 @@ func instructionsDir(t *testing.T) string {
 	return dir
 }
 
-// A declared variant's instructions are read as the deployment's are: the operator's file
-// verbatim, and a refusal naming the operator's path, with the experiment and the arm that name
-// it, for a file that is missing, unreadable, or blank, since a configured key with nothing to
-// append is a misconfiguration, not an empty fragment. The path is named only where it has a
-// path's shape, as ReadMemoryInstructions names one.
 func TestReadVariantInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
 	dir := instructionsDir(t)
 	got, err := ReadVariantInstructions("memory", "memory", filepath.Join(dir, "memory.md"))
@@ -350,16 +314,6 @@ func TestReadVariantInstructionsAnswersTheFileOrRefusesIt(t *testing.T) {
 	}
 }
 
-// The copy a launch's prompt `$(cat)`s last, one per arm the launch runs in, written as boot
-// writes it — the read with every other refusal first, then the write: a heading naming the
-// experiment, the arm and the legion as the operator wrote it, a blank line, and the operator's
-// file verbatim, under a directory of the experiment's own beside the deployment's own copy. Two
-// arms of two experiments never collide, since the directory holds the experiment's name and no
-// name may hold `/`. The `memory` block's arm keeps the copy the block had before any experiment
-// was declared: `memory-instructions.md` beside the deployment's own, headed
-// `# Memory instructions (<legion>)`, while the same arm declared under `experiments.memory` is an
-// arm of the key like any other. A file ReadVariantInstructions refuses never reaches the write,
-// so nothing is written for it.
 func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "memory.md")
 	content := "Your tree keeps a memory.\n\n- read it first\n"
@@ -372,8 +326,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadVariantInstructions: %v", err)
 	}
-	// Two arms whose flat `<experiment>-<variant>` names would be one and the same file, and the
-	// memory arm as `experiments.memory` declares it, which is no arm of the block.
 	for _, tc := range []struct{ experiment, variant string }{
 		{"memory", "memory"}, {"plan", "length-long"}, {"plan-length", "long"},
 	} {
@@ -394,7 +346,6 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 		}
 	}
 
-	// The block's own arm, read in the block's words as boot reads it.
 	blockContents, err := ReadMemoryInstructions(source)
 	if err != nil {
 		t.Fatalf("ReadMemoryInstructions: %v", err)
@@ -424,18 +375,14 @@ func TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant(t *testing.T) {
 	}
 }
 
-// The copy of a role's prompt file is a blank line, the words ReadRolePrompt answered and a
-// newline, at `role-prompts/<name>.md` under the state directory, and each write replaces it whole:
-// a launch joins it after the pod guidance, so the blank line puts the role's words in a
-// paragraph of their own.
 func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 	stateDir := t.TempDir()
-	copied := RolePromptCopy(stateDir, "checker")
-	if want := filepath.Join(stateDir, "role-prompts", "checker.md"); copied != want {
+	copied := RolePromptCopy(stateDir, "tester")
+	if want := filepath.Join(stateDir, "role-prompts", "tester.md"); copied != want {
 		t.Errorf("RolePromptCopy = %q, want %q", copied, want)
 	}
-	for _, words := range []string{"You are the checker. Run the checks and report pass or fail.", "You are the checker. Report each failing check by name."} {
-		if err := WriteRolePrompt([]byte(words), stateDir, "checker"); err != nil {
+	for _, words := range []string{"You are the tester. Run the checks and report pass or fail.", "You are the tester. Report each failing check by name."} {
+		if err := WriteRolePrompt([]byte(words), stateDir, "tester"); err != nil {
 			t.Fatalf("WriteRolePrompt: %v", err)
 		}
 		if got, err := os.ReadFile(copied); err != nil || string(got) != "\n"+words+"\n" {
@@ -444,15 +391,6 @@ func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 	}
 }
 
-// A write under the state directory that fails at a path of a path's shape names the os error's
-// cause alone (osCause), never the os error's own text: that names the temporary file
-// writeAtomically renames onto the copy, `.<base>.<random text>`, whose 26 characters of
-// crypto/rand text (paneuser's temporaryName) hold a token's run (tokenShaped). An instructions
-// copy is named by its path (writeFailure), and a role's prompt copy by its role
-// (WriteRolePrompt), whose refusal a launch logs once while it stands (internal/daemon's
-// instructionsCopy.refused). Each row writes at a path relative to a test's own directory
-// (instructionsDir), a path of a path's shape, onto a copy a directory holding a file stands in,
-// so the rename fails.
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}
@@ -464,8 +402,8 @@ func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 			write: func() error { return WriteDeploymentInstructions([]byte("Look first.\n"), "state", "DEMO") }},
 		{name: "a variant's copy", copy: VariantInstructionsFile("state", "plan", long), want: "write " + VariantInstructionsFile("state", "plan", long) + ": file exists",
 			write: func() error { return WriteVariantInstructions([]byte("Look first.\n"), "state", "DEMO", "plan", long) }},
-		{name: "a role's prompt copy", copy: RolePromptCopy("state", "checker"), want: "write the prompt's copy of role checker: file exists",
-			write: func() error { return WriteRolePrompt([]byte("You are the checker."), "state", "checker") }},
+		{name: "a role's prompt copy", copy: RolePromptCopy("state", "tester"), want: "write the prompt's copy of role tester: file exists",
+			write: func() error { return WriteRolePrompt([]byte("You are the tester."), "state", "tester") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !pathShape(tc.copy) {

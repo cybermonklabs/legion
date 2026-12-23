@@ -11,21 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// githubUseInstantReads are the reads of ClickHouse's clock the views of GitHub API use make, each
-// with the text that reads the instant %s (UTC, to the nanosecond) in its place. ClickHouse reads
-// the clock when it builds the function for a query, and it builds each view of a query apart, so
-// two views of one query read the clock at two instants, in an order it does not fix.
 var githubUseInstantReads = []struct{ read, fixed string }{
 	{"now('UTC')", "toDateTime(toDateTime64('%s', 9, 'UTC'), 'UTC')"},
 	{"now64(9, 'UTC')", "toDateTime64('%s', 9, 'UTC')"},
 }
 
-// githubUseAnyClock finds a call of any clock function of ClickHouse, in any case: a statement that
-// holds one after githubUseViewAt reads a clock the test does not set.
 var githubUseAnyClock = regexp.MustCompile(`(?i)\b(now|now64|nowInBlock|nowInBlock64|today|yesterday|current_timestamp|current_date|localtimestamp|utc_timestamp|utctimestamp|curdate|sysdate)\s*\(`)
 
-// githubUseViewAt is the view's statement with each of its clock reads reading at instead, and how
-// many reads it replaced; a clock read it cannot replace fails the test.
 func githubUseViewAt(t *testing.T, view, statement, at string) (string, int) {
 	t.Helper()
 	reads := 0
@@ -39,17 +31,6 @@ func githubUseViewAt(t *testing.T, view, statement, at string) (string, int) {
 	return statement, reads
 }
 
-// Each view of a query reads ClickHouse's clock apart, and events.github_refused_hourly reads
-// events.github_use_hourly's hours, so its rows must be the rows of one instant whichever of the
-// two views reads the clock first. An hour boundary B lies between the two views' reads, in each
-// order: one view reads B less 1 ms, the other B. The fixture is a process whose one message,
-// which leaves, is read in the hour 35 days and 1 hour before B, with 2 calls and 3 calls refused
-// of planted_caller; and another process's message read at B, on a scope of its own, so the tables'
-// newest hour is B and the window is the clock's. In each order, events.github_refused_hourly gives
-// the rows it gives with every view reading one of the two instants: where github_use_hourly reads
-// first, the window's oldest hour, the old process's, never reads 0 refused calls where its message
-// holds 3. Controls: with every view at B less 1 ms, that hour reads its 3 refused calls; and every
-// view at B gives other rows, so the comparison of each order can fail.
 func TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst(t *testing.T) {
 	store := migratedStore(t)
 	boundary := store.Query(t, telemetrytest.Admin, "SELECT toString(toStartOfHour(now('UTC')))")
