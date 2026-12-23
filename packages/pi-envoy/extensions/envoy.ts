@@ -285,7 +285,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
+import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
   cardWakeRecord,
@@ -343,6 +343,7 @@ import {
   carriedAnswers,
   isPrivateContextRequest,
   LEGACY_OMISSIONS,
+  readAnswersAhead,
   withoutSessionAnswers,
   withSessionAnswers,
 } from "../src/session-answers-context";
@@ -373,18 +374,17 @@ import {
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
+  keptBranchProjection,
   type LegionTurnOrigin,
   type NativeUserTurn,
   nativeMessageFingerprint,
   nativeRuntimeContext,
   nativeUserTurn,
   ordinaryStreamMessage,
-  placedByWholeBranch,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
-  transcriptMessageStream,
   transcriptMessages,
   USER_TURN_ORIGIN_ENTRY,
   type UserTurnOrigin,
@@ -4724,16 +4724,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       ring.setConversation(subject, conversationId, replace);
       const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
-      // The projection of the active branch, kept while the branch only grows at its tip: the first
-      // watch and each history page read it again, and the publisher's page index walks only the
-      // messages the array gained since its last read.
-      let projected:
-        | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
-        | undefined;
-      // The kept projection, grown by what the branch gained, or else a projection made as its
-      // reader iterates it, a message at a time, and kept once it has been read to its end: the
-      // walk of the whole transcript then holds the projection's work to its own slices.
-      const readActive = (): Iterable<unknown> | undefined => {
+      const projection = keptBranchProjection((hasDispatchFirst) => {
+        if (hasDispatchFirst) agentStreamDispatchFirst.add(ring);
+        else agentStreamDispatchFirst.delete(ring);
+      });
+      // The first watch and each history page read the branch the session is on when they read it.
+      const readActive = <T>(
+        project: (
+          active: readonly unknown[],
+          start: number,
+          origins: (entry: unknown) => LegionTurnOrigin | undefined
+        ) => T
+      ): T | undefined => {
         const current = activeSessionContext?.sessionManager;
         if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
         const active = current.getBranch();
@@ -4743,57 +4745,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           activeHandled ??= handledMessages(current.getEntries());
           return recordedDispatchTurn(activeHandled, message);
         };
-        const origins = streamTurnOrigins(ring, active, context, session, dispatchIdOf);
-        const kept = projected;
-        if (
-          kept !== undefined &&
-          kept.start === start &&
-          active.length >= kept.length &&
-          active[kept.length - 1] === kept.tip
-        ) {
-          const added = active.slice(kept.length);
-          if (!added.some(placedByWholeBranch)) {
-            const grown = transcriptMessages(added, added, origins);
-            if (grown.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
-            for (const message of grown.messages) kept.messages.push(message);
-            kept.length = active.length;
-            kept.tip = active.at(-1);
-            return kept.messages;
-          }
-        }
-        projected = undefined;
-        return (function* () {
-          const messages: unknown[] = [];
-          const stream = transcriptMessageStream(active, active.slice(start), origins);
-          for (;;) {
-            const step = stream.next();
-            if (step.done === true) {
-              if (step.value.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
-              else agentStreamDispatchFirst.delete(ring);
-              if (!step.value.placedByWholeBranch) {
-                projected = { length: active.length, messages, start, tip: active.at(-1) };
-              }
-              return;
-            }
-            messages.push(step.value);
-            yield step.value;
-          }
-        })();
+        return project(
+          active,
+          start,
+          streamTurnOrigins(ring, active, context, session, dispatchIdOf)
+        );
       };
-      const activeMessages = (): unknown[] | undefined => {
-        const read = readActive();
-        if (read === undefined || Array.isArray(read)) return read;
-        const messages = [...read];
-        // A projection read to its end is kept, and the next read grows and hands that array:
-        // hand it now too, so the publisher's page index is not built again over a copy.
-        return projected?.messages ?? messages;
-      };
-      if (hasEarlier) whole = readActive;
+      if (hasEarlier) whole = () => readActive(projection.read);
       ring.attachHistory(
         session,
         {
           read: () => {
-            const messages = activeMessages();
+            const messages = readActive(projection.messages);
             if (messages === undefined) return undefined;
             let handledOnBranch: ReadonlySet<string> | undefined;
             return {
@@ -8486,6 +8449,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch {}
   };
 
+  // What a main-loop request reads of its branch before it decides, read ahead a slice of the
+  // event loop at a time, since the first request after a resume reads every entry of a long
+  // session. Each request reads ahead after the one before it, so each still comes to its decision
+  // in the order it came (`withSessionAnswers`). A read that throws is the request's own read's to
+  // meet.
+  let readingAhead: Promise<void> = Promise.resolve();
+  const readRequestAhead = (branch: readonly unknown[]): Promise<void> => {
+    readingAhead = readingAhead
+      .then(async () => {
+        await readCardTimesAhead(branch);
+        if (atStart.dispatch.enabled) await readAnswersAhead(branch);
+      })
+      .catch(() => undefined);
+    return readingAhead;
+  };
+
   if (atStart.dispatch.enabled || inbound) {
     // Every card in a request says when this session got it, beside when it was sent
     // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
@@ -8508,7 +8487,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
       let branch: readonly unknown[] | undefined;
       const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
-      if (mainContext) recordStreamBranchEvents(id, context, readBranch);
+      if (mainContext) {
+        recordStreamBranchEvents(id, context, readBranch);
+        await readRequestAhead(readBranch());
+      }
       const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);

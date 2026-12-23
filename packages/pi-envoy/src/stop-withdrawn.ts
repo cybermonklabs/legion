@@ -35,6 +35,12 @@ const withdrawalEvents = grownWalk((entry): WithdrawalEvent | undefined => {
   return tag === undefined ? undefined : { took: tag };
 });
 
+/** Folds what `entries`, a session's branch, gained into the walk the next `withdrawnMessages`
+ *  over it takes up, a slice of the event loop at a time (`GrownFold.advance`). */
+export function readWithdrawalsAhead(entries: readonly unknown[]): Promise<void> {
+  return withdrawalEvents.advance(entries);
+}
+
 /** The message ids whose latest local event is Stop withdrawal, not a later tagged user turn.
  *  The branch is the durable source, so this set belongs to one decision, never the process; the
  *  branch's events are walked once as it grows (`grownWalk`). */

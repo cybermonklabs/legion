@@ -27,13 +27,14 @@ import {
   isSideTurn,
   leadingText,
   messageKey,
+  readPositionAhead,
   sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { answersDelta, emptyAnswersUpdate, wasReadCut } from "./session-answers-delta";
-import { withdrawnMessages } from "./stop-withdrawn";
+import { readWithdrawalsAhead, withdrawnMessages } from "./stop-withdrawn";
 import { newInputMessages, type SessionTakes } from "./untaken-messages";
 
 /** The requests a copy of this extension already decided the list for: the messages array the
@@ -299,17 +300,24 @@ export function answersSentRecord(entry: unknown): AnswersSent | undefined {
   return isAnswersSentEntry(entry) ? wholeRecord(entry) : undefined;
 }
 
-/** The answers records a session's branch holds, walked once as it grows. */
-const answersEntries = grownWalk((entry) => (isAnswersSentEntry(entry) ? entry : undefined));
+/** The answers messages a session's branch records sent, in their order, each read once per
+ *  process (`sentRecordOnce`) and walked once as the branch grows. */
+const sentRecordsOf = grownWalk((entry) =>
+  isAnswersSentEntry(entry) ? sentRecordOnce(entry) : undefined
+);
 
-/** The answers messages `entries` record sent, in their order (`sentRecordOnce`). */
+/** The answers messages `entries` record sent, in their order (`sentRecordsOf`). */
 function sentRecords(entries: readonly unknown[]): SentRecord[] {
-  const records: SentRecord[] = [];
-  for (const entry of answersEntries(entries)) {
-    const record = sentRecordOnce(entry);
-    if (record !== undefined) records.push(record);
-  }
-  return records;
+  return [...sentRecordsOf(entries)];
+}
+
+/** Folds what `entries`, a session's branch, gained into the walks a request over it takes up, a
+ *  slice of the event loop at a time: the answers messages sent, the request's place on the
+ *  branch and the Stop's withdrawals. */
+export async function readAnswersAhead(entries: readonly unknown[]): Promise<void> {
+  await sentRecordsOf.advance(entries);
+  await readPositionAhead(entries);
+  await readWithdrawalsAhead(entries);
 }
 
 /** The whole records of those of `records` whose anchor `held` names: the records a request

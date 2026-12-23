@@ -98,6 +98,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn, noteInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type {
   ContextUsage,
   HostSlashCommand,
@@ -22953,6 +22954,60 @@ describe("envoy OMP extension", () => {
       );
       expect(jobCards.size).toBeGreaterThan(0);
       expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    // A model request reads the session's branch for the ages of the cards it carries, the answers
+    // messages sent, its own place on the branch and the Stop's withdrawals. The first after a
+    // resume reads all of a long session's entries, so it reads them ahead in slices of the event
+    // loop, and a Stop or a Send that comes meanwhile waits no longer than a slice.
+    test("the first model request after a resume reads a long branch in slices of the event loop", async () => {
+      const session = "ses_delivery";
+      // While `slow`, each read of an entry's type holds the loop, as a walk of a long session's
+      // entries does.
+      let slow = false;
+      const held = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type" && slow) {
+              const end = performance.now() + 0.1;
+              while (performance.now() < end);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(1_000, new Map(), "s", session).map(held);
+      const { context, fixture } = await bootDirectSession("first-request-in-slices", {
+        branch,
+        entries: [...branch],
+      });
+      const card = {
+        role: "custom",
+        customType: "envoy-message",
+        content: "envoy:\n  event_id: sliced-card",
+        details: { event_id: "sliced-card" },
+        display: true,
+        timestamp: 1,
+      };
+      // The request's last message is not written yet, so no entry of the branch matches it.
+      const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+      let longest = 0;
+      let last = performance.now();
+      let handling = true;
+      const tick = () => {
+        const now = performance.now();
+        longest = Math.max(longest, now - last);
+        last = now;
+        if (handling) setImmediate(tick);
+      };
+      slow = true;
+      setImmediate(tick);
+      await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+      // The block that ends the request ran after the last tick.
+      longest = Math.max(longest, performance.now() - last);
+      handling = false;
+      slow = false;
+      expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

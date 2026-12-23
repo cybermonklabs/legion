@@ -416,6 +416,14 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
   return times;
 }
 
+/** Folds what `entries`, a session's branch, gained into the walks the next read of its cards'
+ *  deliveries and times takes up (`sessionReads`), a slice of the event loop at a time
+ *  (`GrownFold.advance`). */
+export async function readCardTimesAhead(entries: readonly unknown[]): Promise<void> {
+  await recordedDeliveries.advance(entries);
+  await foldBranchTimes.advance(entries);
+}
+
 /** The card `message` is, when it is an `envoy-message` card naming an event with an `envoy:` block. */
 function cardText(message: unknown): CardText | undefined {
   if (typeof message !== "object" || message === null) return undefined;

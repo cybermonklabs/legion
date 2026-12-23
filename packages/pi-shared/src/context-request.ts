@@ -6,7 +6,7 @@
  * read it this one way.
  */
 
-import { grownWalk } from "./grown-fold";
+import { grownFold } from "./grown-fold";
 import { readOnce } from "./read-once";
 
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
@@ -217,22 +217,58 @@ const replyCallsOnce = readOnce((message: object) => {
   );
 });
 
-/** The tool calls of each failed reply a session's branch holds, walked once as it grows. */
-const failedCallsOf = grownWalk((entry) => {
-  const message = entryMessage(entry);
-  if (message === undefined) return undefined;
-  const calls = failedCalls(message);
-  return calls.length === 0 ? undefined : calls;
-});
+/** What `branchPosition` folds a session's branch into, as it grows (`grownFold`): the place each
+ *  message last stands at, by role and then timestamp; the place of the last message that counts
+ *  as later; the tool calls of the failed replies so far, whose results do not count, since a
+ *  result follows the reply that made its call; and the id of the last entry that is a message. */
+interface Positions {
+  readonly places: Map<unknown, Map<unknown, number>>;
+  readonly dropped: Set<string>;
+  walked: number;
+  counted: number;
+  tip: string | undefined;
+}
+
+const positions = grownFold<Positions>(
+  () => ({ places: new Map(), dropped: new Set(), walked: 0, counted: -1, tip: undefined }),
+  (state, entry) => {
+    const index = state.walked;
+    state.walked += 1;
+    const message = entryMessage(entry);
+    if (message === undefined) return;
+    state.tip =
+      typeof entry === "object" && entry !== null && "id" in entry ? String(entry.id) : "";
+    let byTime = state.places.get(message.role);
+    if (byTime === undefined) {
+      byTime = new Map();
+      state.places.set(message.role, byTime);
+    }
+    byTime.set(message.timestamp, index);
+    for (const call of failedCalls(message)) state.dropped.add(call);
+    const failed =
+      (message.role === "assistant" &&
+        (message.stopReason === "error" || message.stopReason === "aborted")) ||
+      (message.role === "toolResult" && state.dropped.has(String(message.toolCallId)));
+    if (!failed) state.counted = index;
+  }
+);
+
+/** Folds what `entries`, a session's branch, gained into the walk the next `branchPosition` over
+ *  it takes up, a slice of the event loop at a time (`GrownFold.advance`). */
+export function readPositionAhead(entries: readonly unknown[]): Promise<void> {
+  return positions.advance(entries);
+}
 
 /**
- * Where the request's last message sits on the session's branch, matched by role and timestamp.
- * Oh My Pi's Anthropic remote compaction (`buildLiveProviderContext`) converts the conversation up
- * to its cut alone, counts the result, and keeps that many messages of the whole conversation's
- * conversion: a message added to the first would make it keep one message past the cut. A
- * main-loop request ends at a message not yet written, or at the branch's last. A failed or
- * aborted reply, and the results the host wrote for its tool calls, which a retry drops from the
- * context but not from the branch (`turn-recovery`), do not count as later.
+ * Where the request's last message sits on the session's branch, matched by role and timestamp at
+ * its last place there. Oh My Pi's Anthropic remote compaction (`buildLiveProviderContext`)
+ * converts the conversation up to its cut alone, counts the result, and keeps that many messages of
+ * the whole conversation's conversion: a message added to the first would make it keep one message
+ * past the cut. A main-loop request ends at a message not yet written, or at the branch's last. A
+ * failed or aborted reply, and the results the host wrote for its tool calls, which a retry drops
+ * from the context but not from the branch (`turn-recovery`), do not count as later. The branch is
+ * walked once as it grows (`positions`), since a request that ends at a message not yet written
+ * would otherwise walk all of it.
  */
 export function branchPosition(
   messages: readonly unknown[],
@@ -242,22 +278,8 @@ export function branchPosition(
   if (typeof last !== "object" || last === null || !("timestamp" in last) || !("role" in last)) {
     return { at: "absent" };
   }
-  const dropped = new Set(failedCallsOf(entries).flat());
-  let later = false;
-  let tip: string | undefined;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    const message = entryMessage(entry);
-    if (message === undefined) continue;
-    tip ??= typeof entry === "object" && entry !== null && "id" in entry ? String(entry.id) : "";
-    if (message.role === last.role && message.timestamp === last.timestamp) {
-      return later ? { at: "before" } : { at: "last", tip };
-    }
-    const failed =
-      (message.role === "assistant" &&
-        (message.stopReason === "error" || message.stopReason === "aborted")) ||
-      (message.role === "toolResult" && dropped.has(String(message.toolCallId)));
-    if (!failed) later = true;
-  }
-  return { at: "absent" };
+  const { places, counted, tip } = positions(entries);
+  const at = Number.isNaN(last.timestamp) ? undefined : places.get(last.role)?.get(last.timestamp);
+  if (at === undefined) return { at: "absent" };
+  return counted > at ? { at: "before" } : { at: "last", tip: tip ?? "" };
 }
