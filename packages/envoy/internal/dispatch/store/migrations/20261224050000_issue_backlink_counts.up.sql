@@ -325,6 +325,7 @@ create table public.issue_backlink_count_reports (
 create function public.issue_backlink_mark_artifacts() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -382,6 +383,7 @@ end $$;
 create function public.issue_backlink_mark_ask_block_refs() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -439,6 +441,7 @@ end $$;
 create function public.issue_backlink_mark_ask_blocks() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -491,6 +494,7 @@ end $$;
 create function public.issue_backlink_mark_block_refs() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -548,6 +552,7 @@ end $$;
 create function public.issue_backlink_mark_comment_block_refs() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -605,6 +610,7 @@ end $$;
 create function public.issue_backlink_mark_comment_blocks() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -657,6 +663,7 @@ end $$;
 create function public.issue_backlink_mark_document_blocks() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -708,6 +715,7 @@ end $$;
 create function public.issue_backlink_mark_graph_nodes() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -765,6 +773,7 @@ end $$;
 create function public.issue_backlink_mark_graph_tuples() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -822,6 +831,7 @@ end $$;
 create function public.issue_backlink_mark_issue_links() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -879,6 +889,7 @@ end $$;
 create function public.issue_backlink_mark_issues() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -936,6 +947,7 @@ end $$;
 create function public.issue_backlink_mark_message_block_refs() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -993,6 +1005,7 @@ end $$;
 create function public.issue_backlink_mark_message_blocks() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -1045,6 +1058,7 @@ end $$;
 create function public.issue_backlink_mark_refs() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   if tg_op = 'INSERT' then
     if not exists (select from new_rows) then
       return null;
@@ -1106,6 +1120,7 @@ end $$;
 create function public.issue_backlink_mark_truncate() returns trigger
 language plpgsql as $$
 begin
+  perform pg_catalog.pg_sleep(0.001);
   insert into public.issue_backlink_marks (relation, op, issues, nodes)
   values (tg_table_name, 'truncate', array(select i.key collate "C" from public.issues i order by 1), '[]');
   perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
