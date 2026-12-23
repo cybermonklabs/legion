@@ -233,9 +233,9 @@ private theorem noTimedOffer {merge n rules p e event t}
     cases p <;> simp [wanted] at selected
   case duties =>
     cases ‹NativeDuties.Event› <;> try simp at label
-    cases ‹NativeDuties.Duty› <;> try simp at label
-    subst e
-    cases p <;> simp [wanted] at selected
+    all_goals try (cases ‹NativeDuties.Duty› <;> try simp at label)
+    all_goals subst e
+    all_goals cases p <;> simp [wanted] at selected
   all_goals
     have missing : (settledAt merge n).gap = none := by assumption
     change some _ = none at missing
