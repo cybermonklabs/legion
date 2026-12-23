@@ -3,7 +3,8 @@
 A project can be paused and resumed as a whole.
 While it is paused, its daemon admits no issue, and it launches no session and hands none a task, except the controller's.
 Every other session stops with its conversation kept, and its pod stays.
-Each task, notice, start and wake that arrives meanwhile waits for the resume. The daemon spreads the released work out only when a positive wake rate is configured.
+Each task, notice, start and wake that arrives meanwhile waits for the resume.
+The daemon spreads the released work out only when a positive wake rate is configured.
 A pause is not a drain: it cuts off no turn that runs when it begins.
 `legion claims suspend --claim <token>` stops one claim at its stop timeout.
 
@@ -288,7 +289,8 @@ Its wake is not: the role still launches at the resume, and its task names the r
 **The resume.**
 A resume is one transaction and then the daemon's own steps (`store.Resume`, and `projectPause.Resumed` in `internal/daemon/pause.go`).
 The transaction ends the pause, deletes its `pause_stop` rows that have not run, and cancels each stop that still waits for a turn to end, so that role runs on.
-Then the daemon clears its flag and tells each claim that the pause has ended. This releases the claim's held launch and sends any held task.
+Then the daemon clears its flag and tells each claim that the pause has ended.
+This releases the claim's held launch and sends any held task.
 It resumes each operator's spawn that the pause stopped with a launch owed, ends the hold of each pod in which a role is live, wakes every outbox lane of the project, and applies one admission pass.
 A `pause_stop` row that read its pause open before the resume, and whose stop the claim decides after the flag is cleared, stops nothing and finishes.
 A stop that the claim decided before the flag was cleared, and that ends after the resume commits, still ends: the role stops, and since the role was live when the resume ended the pause, it is owed a launch whatever it held, and its `start` row runs at once.
@@ -306,7 +308,8 @@ A row that a pause held for a role that a pause stopped ends undelivered on thes
 An operator's spawn, a claim of an issue the daemon keeps no record of, has no `start` row to carry the launch it is owed, because the `start` row needs the issue's record.
 The resume launches such a claim itself, with the daemon's resume by rule, and a stop of one that ends after the resume launches it the same way.
 Each session with work held by the pause launches once.
-By default, no wake waits for a pacing turn. To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
+By default, no wake waits for a pacing turn.
+To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
 `worker_wake_burst` defaults to 1.
 `wakesWaiting` on `GET /legion/v1/state` lists the launches that still wait in the pacing.
 `legion state` prints them as its `wakes waiting:` line, and the summary of the controller's `read_state` counts them in its `wakes waiting <n>` line, with the moment the next one is due.
@@ -315,7 +318,8 @@ No wake launches an operator's spawn that the pause stopped owing nothing, wheth
 The admission pass promotes issues again, and each launch that it causes follows the same rule.
 
 A long queue at the resume is not reported as stuck.
-A woken role's stuck clock (`pod_resumes.clock_at`) starts at its wake, or when the pacing lets its launch out if it waits for a turn. The resume starts it again for each wake that the pause held.
+A woken role's stuck clock (`pod_resumes.clock_at`) starts at its wake, or when the pacing lets its launch out if it waits for a turn.
+The resume starts it again for each wake that the pause held.
 The stuck warning and the stranded-claim report read that clock, and both pass over a project that is paused.
 The architect-stalled wake reads none of its arms while the project is paused, and after a pause each arm counts its time from no earlier than the end of the latest pause (`stallFloor`, `internal/admit/architect_stall.go`).
 Its took-nothing arm counts nothing while the architect's launch waits in the pacing, and its slow-before-gate arm counts from no earlier than the let-out of the launch that the pause held for the architect and, once the architect has confirmed its entry's task, than that confirmation (`tookNothingSince` and `architectSlowBeforeGate`), so the resume's queue counts against that arm only while an architect's entry stays unconfirmed.
