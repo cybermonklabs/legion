@@ -1696,6 +1696,10 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 		t.Errorf("the read made %d compare reads of acme/widgets, want 0", got)
 	}
 
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merged_at = $1::text::timestamptz
+		where repo = 'acme/tools' and number = 10`, linked.merged["acme/tools#10"].mergedAt); err != nil {
+		t.Fatal(err)
+	}
 	linkPullRequests(t, handler, trunk, "https://github.com/acme/tools/pull/9", "https://github.com/acme/tools/pull/10")
 	withSide := readResults(t, handler, trunk)
 	standsAt(t, withSide, "k4", linkedAfter.ID, "a later linked merge into a side branch", model.CommitAtBasis, false)

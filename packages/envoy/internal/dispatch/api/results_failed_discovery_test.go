@@ -1214,9 +1214,8 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 		})
 	})
 
-	// A check whose ci_repo scopes it keeps the same rule: the failed discovery of its own
-	// repository can hide the merge that decides it, and for a check scoped to a linked repository,
-	// whose merge may be in any repository, so can the failed discovery of any repository.
+	// Missing a pull request in the scoped repository can hide its merge. A failed discovery
+	// elsewhere cannot supply an after_merge check's missing default-branch merge.
 	t.Run("a branch check scoped by ci_repo with no known merge reads unknown for read_failed when commit-pulls exhausts its 502 retries", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -1228,7 +1227,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 		}{
 			{"default_branch scoped to the issue's own repository", "d1", `when="default_branch" ci_repo="` + parityRepo + `"`, true, []string{"branch main"}, ""},
 			{"after_merge scoped to the issue's own repository", "m1", `when="after_merge" ci_repo="` + parityRepo + `"`, true, nil, model.ReasonReadFailed},
-			{"after_merge scoped to a linked repository", "m1", `when="after_merge" ci_repo="` + parityLinkedRepo + `"`, false, nil, model.ReasonReadFailed},
+			{"after_merge scoped to a linked repository", "m1", `when="after_merge" ci_repo="` + parityLinkedRepo + `"`, false, nil, model.ReasonNotMerged},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -1262,7 +1261,11 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 					if row.recorded {
 						rig.wantStands(t, read, row.check, branchPass, notKnownResult)
 					}
-					wantPass(t, read, row.check, notKnownPass)
+					if row.nothing == model.ReasonNotMerged {
+						wantPass(t, read, row.check, "no (no_result)")
+					} else {
+						wantPass(t, read, row.check, notKnownPass)
+					}
 				})
 			})
 		}
