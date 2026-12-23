@@ -1272,7 +1272,7 @@ const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
 func (d *destinations) addDirectSession(sessionID, label, id string, waitForLiveUnnamedMention bool) {
 	// A dot would put part of the ID in the subject's project slot.
-	if !bus.ValidSubjectToken(sessionID) {
+	if !contracts.LiteralSubjectToken(sessionID) {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
 		}

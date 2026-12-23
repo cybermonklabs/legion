@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -181,13 +180,7 @@ func SessionConsumerName(sessionID string) (string, bool) {
 // empty, with no '.', '*', '>', path separator or white space. SessionConsumerName checks a
 // session id by it, and Pull the consumer name a call answered.
 func consumerNameToken(s string) bool {
-	return !strings.ContainsAny(s, `/\`) && ValidSubjectToken(s)
-}
-
-// ValidSubjectToken reports whether s is a single literal token in a NATS subject.
-// A token can contain slashes, even though a consumer name cannot.
-func ValidSubjectToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, ".*>") && !strings.ContainsFunc(s, unicode.IsSpace)
+	return !strings.ContainsAny(s, `/\`) && contracts.LiteralSubjectToken(s)
 }
 
 // sessionConsumerNameOf is SessionConsumerName(sessionID), or ErrNoSessionConsumerName for a session

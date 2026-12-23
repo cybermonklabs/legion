@@ -1448,7 +1448,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			release(held, 0)
 			continue
 		}
-		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !bus.ValidSubjectToken(sessionID) {
+		if sessionID, direct := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix); direct && !contracts.LiteralSubjectToken(sessionID) {
 			deps.held.forget(held)
 			records = append(records, fallbackRecord{held: held, settled: true})
 			refused = append(refused, held.eventID)

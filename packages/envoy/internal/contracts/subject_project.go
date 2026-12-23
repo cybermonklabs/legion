@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -26,6 +27,12 @@ var projectKey = regexp.MustCompile(ProjectKeyPattern)
 // isLiteral reports whether token names one value: it is neither empty nor a wildcard.
 func isLiteral(token string) bool {
 	return token != "" && token != "*" && token != ">"
+}
+
+// LiteralSubjectToken reports whether s is one literal token of a NATS subject.
+// A slash is part of a token, not a separator.
+func LiteralSubjectToken(s string) bool {
+	return s != "" && !strings.ContainsAny(s, ".*>") && !strings.ContainsFunc(s, unicode.IsSpace)
 }
 
 // projectOfToken reads a token in a new-form name's project position: a project key is itself,
