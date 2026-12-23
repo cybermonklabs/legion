@@ -16,7 +16,7 @@ TIMEOUTS = ("short", "moderate", "long", "eternal")
 SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "5b0653a348fec642696a58739b20626dc0af95de"
-SEED_BLOB = "a9ecb2816ebcad68aba862ccf850572b2aeb063d"
+SEED_BLOB = "09b0482141c837f73fb5a10c9cf3bc0b40aec26b"
 
 
 @dataclass(frozen=True)
