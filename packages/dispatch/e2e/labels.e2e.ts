@@ -86,7 +86,7 @@ test("opens the issue label picker without downloading any issue rows @pr", asyn
   }
 });
 
-test("the label picker keeps the first project spelling when that label is not selected", async ({
+test("the label picker keeps issue-list order for project spelling and label sort ties", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -98,13 +98,13 @@ test("the label picker keeps the first project spelling when that label is not s
   const earlier = await createIssue({
     project: "CORE",
     title: "Active issue",
-    labels: ["frontend"],
+    labels: ["frontend", "\u00e9"],
   });
   await patchIssue(earlier.key, { status: "todo" });
   const later = await createIssue({
     project: "CORE",
     title: "Finished issue",
-    labels: ["Frontend"],
+    labels: ["Frontend", "e\u0301"],
   });
   await patchIssue(later.key, { status: "done" });
   const context = await asUser(browser, "alice");
@@ -116,10 +116,13 @@ test("the label picker keeps the first project spelling when that label is not s
     await expect(option).toHaveCount(1);
     await expect(option).toHaveText("frontend");
     await expect(option).toHaveAttribute("aria-selected", "false");
+    const accentOptions = page.getByRole("option", { name: /^(?:\u00e9|e\u0301)$/ });
+    await expect(accentOptions).toHaveText(["\u00e9", "e\u0301"]);
 
     await patchIssue(earlier.key, { status: "done" });
     await patchIssue(later.key, { status: "todo" });
     await expect(option).toHaveText("Frontend");
+    await expect(accentOptions).toHaveText(["e\u0301", "\u00e9"]);
   } finally {
     await context.close();
   }

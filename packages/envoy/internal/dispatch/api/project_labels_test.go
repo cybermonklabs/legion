@@ -62,25 +62,27 @@ func TestProjectLabelsKeepTheIssueListSpellingOrder(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
 	for _, row := range []struct {
-		key, label, status string
+		key, status string
+		labels      []string
 	}{
-		{fixture.seen.issue, "frontend", "todo"},
-		{fixture.seenWaiting, "Frontend", "done"},
+		{fixture.seen.issue, "todo", []string{"frontend", "\u00e9"}},
+		{fixture.seenWaiting, "done", []string{"Frontend", "e\u0301"}},
 	} {
 		response := fixture.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+row.key,
-			map[string]any{"labels": []string{row.label}, "status": row.status})
+			map[string]any{"labels": row.labels, "status": row.status})
 		wantStatus(t, "set spelling on "+row.key, response, http.StatusOK)
 	}
 	handler := fixture.rig.handler
 	old := wantStatus(t, "issue list control", dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/issues?project=SEEN", nil, sightOutsider), http.StatusOK)
 	issues := decodeBody[[]struct{ Labels []string }](t, old)
-	if len(issues) != 2 || len(issues[0].Labels) != 1 || issues[0].Labels[0] != "frontend" {
-		t.Fatalf("issue list does not give lowercase first: %v", issues)
+	if len(issues) != 2 || len(issues[0].Labels) != 2 ||
+		issues[0].Labels[0] != "frontend" || issues[0].Labels[1] != "\u00e9" {
+		t.Fatalf("issue list does not give lowercase and composed accents first: %v", issues)
 	}
 	response := wantStatus(t, "project labels", dispatchRequest(t, handler, http.MethodGet,
 		"/api/v2/projects/SEEN/labels", nil, sightOutsider), http.StatusOK)
-	if got := response.Body.String(); got != "{\"labels\":[\"frontend\",\"Frontend\"]}\n" {
-		t.Fatalf("project labels changed the first spelling: %s", got)
+	if got := response.Body.String(); got != "{\"labels\":[\"frontend\",\"\u00e9\",\"Frontend\",\"e\u0301\"]}\n" {
+		t.Fatalf("project labels changed the first occurrence order: %s", got)
 	}
 }
