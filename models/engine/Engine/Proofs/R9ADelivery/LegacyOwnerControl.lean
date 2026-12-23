@@ -995,7 +995,12 @@ private theorem noLegacyCarry (merge : OpaqueMerge.State) :
 
 /-- The old statement is false for this booted, causal, fair reverse-abort run. -/
 theorem lateReverseRefutesOldLiveDelivery (merge : OpaqueMerge.State) :
-    ¬ LiveDelivery (lateReverseRun merge) (project (lateReverseRun merge) (lateReverseInputs merge)) := by
+    let r := lateReverseRun merge
+    let b := project r (lateReverseInputs merge)
+    ¬ (∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
+      ¬ LegacyDutySource r n key duty →
+      DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
+        LateDutyCutover r b n key duty ∨ LegacyCarriedDuty r b n key duty) := by
   intro live
   have noRead (m attempt : Nat) :
       ¬ AccountableReadDuty (lateReverseRun merge) (project (lateReverseRun merge) (lateReverseInputs merge))
@@ -1017,14 +1022,7 @@ theorem lateReverseRefutesOldLiveDelivery (merge : OpaqueMerge.State) :
   · exact noLateCutover merge late
   · exact noLegacyCarry merge carried
 
-theorem oldLiveDeliveryNotCertified : ¬ CertifiedOriginal Temporal LiveDelivery := by
-  intro certified
-  let merge : OpaqueMerge.State := {}
-  exact lateReverseRefutesOldLiveDelivery merge (certified (lateReverseRun merge) (lateReverseInputs merge)
-    (lateReverseRunBoots merge) (lateReverseRunCausal merge) (lateReverseRunTemporal merge))
-
 #print axioms lateReverseRefutesOldLiveDelivery
-#print axioms oldLiveDeliveryNotCertified
 
 private theorem firstFenceExact (merge : OpaqueMerge.State) :
     IssueFenceAt (lateReverseRun merge) 0 0 18 .a2 .a1 :=
@@ -1113,6 +1111,22 @@ theorem lateReverseLegacyOwnershipEvidence (merge : OpaqueMerge.State) :
   rcases cuts with rfl | rfl <;> exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl⟩
 
 #print axioms lateReverseLegacyOwnershipEvidence
+
+/-- On the same run and observation, the proposed premise excludes the
+duty because the covered reverse abort retains it under A1. -/
+theorem lateReverseMeetsOwnerExclusion (merge : OpaqueMerge.State) :
+    LegacyOwnsDeliveryDuty (lateReverseRun merge) (project (lateReverseRun merge) (lateReverseInputs merge))
+      30 root (.work 9) := by
+  obtain ⟨entry, authored, afterAbort, fence, atFence, within, abort, installed, source, retained, continuity⟩ :=
+    lateReverseLegacyOwnershipEvidence merge
+  refine ⟨28, 31, heldSlot, workNineDebt, by decide, by decide, entry, Or.inl authored, ?_,
+    source, rfl, rfl, ?_, workNineDebt, retained, rfl, rfl, rfl, fun _ h => h⟩
+  · exact ⟨afterAbort, Or.inr ⟨28, 30, 1, .a1, .a2, true, by decide, by decide, rfl,
+      fence, atFence, within, abort, rfl, installed⟩⟩
+  · intro k lo hi
+    exact continuity k lo hi
+
+#print axioms lateReverseMeetsOwnerExclusion
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
