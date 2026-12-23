@@ -5,7 +5,7 @@ import Engine.Proofs.R12a.ParentFair
 import Engine.Proofs.R12a.ReportFork
 import Engine.Proofs.R12a.StopContinuation
 import Engine.Proofs.R12a.EpochReadmit
-import Engine.Proofs.R12a.TrackedStop
+import Engine.Proofs.R12a.ReplayFair
 import Engine.Proofs.R12a.StartFork
 import Engine.Proofs.R12a.PersonWaitTape
 import Engine.Proofs.R12a.ReportFair
