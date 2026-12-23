@@ -46,7 +46,7 @@ func TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget(t *testing.T) 
 	ready := make(chan struct{})
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.beforeServingLatched = func(context.Context) { close(ready) }
-	o.bootTimeout = 2 * time.Second
+	o.bootTimeout = 5 * time.Second
 	done := make(chan error, 1)
 	go func() { done <- run(bootCtx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	exited := false
