@@ -36,7 +36,7 @@ private theorem captureOnBlank {s : State} {e : TimedFleet.Event} {t : TimedFlee
     (dutiesStable : s.native.duties.captureFleet s.fleet t e = s.native.duties) :
     s.native.captureFleet s.fleet e t = s.native.afterFleet s.fleet t := by
   unfold NativeState.captureFleet
-  rw [blank]
+  rw [blank, NativeState.captureReleasePendingQuiet _ _ quiet]
   cases limits : s.native.limits <;>
     simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet, dutiesStable]
 
