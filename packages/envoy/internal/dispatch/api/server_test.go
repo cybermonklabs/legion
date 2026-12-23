@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -434,12 +436,19 @@ type testServerOptions struct {
 	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
 	// its stand-in never finishes inside.
 	claimWalkBound time.Duration
-	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
-	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
-	// mentionLookupTimeout. A case that counts the lookups that read the bound passes a function
-	// that notes each target and returns production's bound
-	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
-	mentionLookupBound func(target string) time.Duration
+	// relay builds the server with the production delivery shape from its start: an outbox beside
+	// it relaying its delivery intents (runRelayBeside) and a pglisten.Hub as Deps.Notices, so a
+	// message's create and a Retry wait for the relay's settle (awaitRelayOutcome), as cmd/dispatch
+	// runs them. Every write commits its delivery intents either way, since no write of this build
+	// sends anything itself (dispatch://INFRA-7343). Without it no outbox runs until a shared wait
+	// for what the relay does - a delivery settled, a receipt, a broadcast's copies, every event
+	// published - starts the same outbox beside the server (relayBesideOnce), and a test that waits
+	// for none runs none, as main's test servers ran none. Set it where the test reads the relay's
+	// live behaviour: a create's or a Retry's answer carrying the relay's outcome, a send at the
+	// listener, a take-over, an adoption, sends that race each other. An outbox beside every server
+	// published each event of every test, and its records and its hold's renewals were writers and
+	// pool connections of their own in each test's database.
+	relay bool
 	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
 	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
 	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
@@ -457,18 +466,17 @@ type testServerOptions struct {
 	// what it measures. The bound counts from each check's start, the seed writes' checks among
 	// them.
 	relatedBound time.Duration
-	// outboxPublishes is Deps.OutboxPublishes: the server's deployment has an outbox, so a
-	// mention's send waits for the earlier events of its owner the outbox still owes its session.
-	// False is the deployment with no outbox, which every test that runs none is.
-	outboxPublishes bool
-	// metrics is the registry the server adds its held-send gauges to (Deps.Metrics); nil is
-	// none, as every test that reads no gauge leaves it.
+	// metrics is the registry the server adds its gauges to (Deps.Metrics); nil is none, as every
+	// test that reads no gauge leaves it.
 	metrics *metrics.Registry
 	// shares is the server's ledger of each caller's database time (Deps.Shares); nil charges
 	// nothing, as every test that reads no charge leaves it.
 	shares *accesslog.Shares
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
+	// outageIssueProjects is Deps.OutageIssueProjects; none grants no daemon its outage issue
+	// while issueCreateScope is on.
+	outageIssueProjects []string
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
@@ -480,6 +488,16 @@ type testServerOptions struct {
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
+	// notices is Deps.Notices, the shared LISTEN hub the server's waits for the relay's outcome
+	// hear its settle notices on, and the test's word that it builds the delivery shape itself:
+	// newRegisteredTestServer then runs neither the hub nor an outbox beside the server, and the
+	// test runs both (newAnswersRig). Nil leaves the shape to newRegisteredTestServer.
+	notices *pglisten.Hub
+	// outboxPublisher is the publisher the outbox beside the server hands every event it decides
+	// on (runRelayBesideThrough); nil is a recorder of its own that nothing reads. A test that
+	// reads what the outbox published names its recorder here, since a second outbox of its own
+	// would stand by while this one holds the publisher hold.
+	outboxPublisher outbox.Publisher
 	// ciRecords is Deps.CIRecords, the listener's CI record the check states settler reads; nil
 	// is the process with no NATS. checkStatesCurrentHeadExpiry is
 	// Deps.CheckStatesCurrentHeadExpiry: the process runs no CI reconcile pass.
@@ -500,13 +518,23 @@ type testServerOptions struct {
 	graphExcerptLogs *slog.Logger
 }
 
-// testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
-// a session that is gone, or a listener that refuses, waits the window out before it settles, and
-// the production twelve seconds made every such test sleep that long. 750 ms leaves exactly one
-// retry: the first, after takeoverFirstBackoff (250 ms), still starts inside it whenever the first
-// try took under half a second, which a test whose take-over answers on the second try relies on,
-// and the second, 500 ms later, never does, so a window run out costs about a quarter second.
+// testTakeoverWindow is the listener take-over window of a test server that sets none. The relay
+// tries a send that finds no live session again only while its next try still starts inside the
+// window (intentShouldRetry), and the production twelve seconds made every such test wait that
+// long. The relay's first retry comes retry.Delay(1), one second, after its first try, past 750
+// ms, so such a send settles on its first try.
 const testTakeoverWindow = 750 * time.Millisecond
+
+// takeOverWaitBound is the furthest off a deadline on a server's fake clock may be for the
+// take-over rows to move the clock to it while no listener call is in flight
+// (takeOverTries.answer, stepListenerWaits). The listener client's window of a call
+// (dispatchenvoy.CallWindow, five seconds) is further off, so a move never cuts short a call
+// already on its way to the stand-in.
+const takeOverWaitBound = 2 * time.Second
+
+// shortTakeoverWindow is a listener take-over window shorter than the relay's first retry
+// (retry.BaseDelay, one second), for a row whose send must be tried once and settled.
+const shortTakeoverWindow = 125 * time.Millisecond
 
 // testReferencesClosureBound is the bound an issue's references read runs under on a test server
 // that sets none. Production's referencesClosureBound measures the machine as much as the read: on
@@ -757,10 +785,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		BuildCommit:              options.buildCommit,
 		QuestionMapETagKeys:      questionMapKeys,
 		DashboardAssets:          options.dashboardAssets,
-		OutboxPublishes:          options.outboxPublishes,
 		Metrics:                  options.metrics,
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
+		OutageIssueProjects:      options.outageIssueProjects,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
@@ -782,6 +810,18 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	// The production delivery shape, for a server that sets options.relay: a pglisten.Hub as
+	// Deps.Notices, registered on before it runs, and an outbox beside the server relaying its
+	// delivery intents (dispatch://INFRA-7343). Two kinds of server are out of it whatever they set:
+	//   - options.notices, the test's own hub: the test runs it and the outbox itself;
+	//   - a benchmark, which measures the time of its own work and whose relay nothing stops.
+	test, isTest := t.(*testing.T)
+	relaying := isTest && options.relay && options.notices == nil
+	var notices *noticeHub
+	if relaying {
+		notices = newNoticeHub(database)
+	}
+	deps.Notices = options.notices
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}
@@ -789,7 +829,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		deps.MergeBot = nil
 	}
 	mux := http.NewServeMux()
-	served := register(mux, lifetime, deps)
+	// The hub this call registers on and then runs stays out of the Deps the test reads: a second
+	// server registered on those is another process in the test's story, and registering it on a
+	// hub already running is what pglisten refuses (Hub.Handle).
+	registered := deps
+	if notices != nil {
+		registered.Notices = notices.hub
+	}
+	served := register(mux, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -801,7 +848,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.slotWait = options.slotWait
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
-	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
@@ -811,13 +857,26 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
-	// background work and its document service's; registerQuietServerUntil counts its read workers too.
-	registerQuietServerUntil(atEnd, database, served, documentService)
+	// background work, its document service's and, where an outbox relays beside it, the delivery
+	// intents due to that relay; registerQuietServerUntil counts its read workers too.
+	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
+	// The outbox and the notice hub beside the server stop through atEnd too, registered after
+	// that step: atEnd runs its steps in the reverse of the order they were registered, for
+	// newRegisteredTestServer (t.Cleanup) and for a stoppable server's stop alike, so a stopped
+	// server's relay stops with it, as a process's end stops its own outbox.
+	if relaying {
+		notices.runUntil(test, atEnd)
+		publisher := options.outboxPublisher
+		if publisher == nil {
+			publisher = &recordingOutboxPublisher{}
+		}
+		runRelayBesideUntil(served, publisher, atEnd)
+	}
 	return mux, database, deps, served
 }
 
@@ -1102,10 +1161,32 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // sort of the table's rows. A test whose earlier requests left writes running waits them out before
 // its first fingerprint (awaitBackgroundWrites): one that commits between two fingerprints reads as
 // the write of the request between them.
+//
+// duty_holds is left out: the outbox beside a test server that sets testServerOptions.relay, as
+// beside every deployment's API, renews its publisher hold there on a timer of its own while the
+// test runs (dispatch://INFRA-7343), and that renewal is no request's write. No route of this
+// server takes a duty hold - every lease is a background loop's (store.LeasePoolSize) - so the
+// table carries nothing a request could have written.
+//
+// Every other table is hashed, and three of them by the columns a write states rather than every
+// column, since the relay and the outbox beside such a server keep bookkeeping in them on their
+// own goroutines (dispatch://INFRA-7343). events leaves out the columns the outbox's record
+// writes (published_at, published_destinations, refused_destinations, attempt_count,
+// next_attempt_at, publish_error, owed_keys, owed_seq). comment_deliveries and message_deliveries
+// leave out claimed_at, which the relay renews while an attempt's intent is pending, and
+// delivery_intents leaves out the columns of the relay's tries and claim (claimed_at,
+// first_tried_at, attempt_count, last_error, next_attempt_at). A settle writes an attempt's state,
+// its intent's state and a receipt, which are hashed, so a test that fingerprints around a step
+// after its setup committed delivery intents first waits for the relay and the outbox to finish
+// (awaitRelayAndOutboxIdle).
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	rows, err := database.Pool.Query(ctx, `
+		select tablename from pg_tables
+		where schemaname = 'public'
+		  and tablename <> 'duty_holds'
+	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
@@ -1118,8 +1199,18 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	digests := make([]string, len(tables))
 	for index, table := range tables {
-		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s t)`,
-			pgx.Identifier{table}.Sanitize())
+		rows := pgx.Identifier{table}.Sanitize() + " t"
+		switch table {
+		case "events":
+			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+		case "comment_deliveries", "message_deliveries":
+			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+		case "delivery_intents":
+			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] as written from delivery_intents i) t`
+		}
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
 	var values []string
 	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
@@ -2989,8 +3080,8 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 //
 // It waits on that work itself, not on a spell of quiet. Each read (quietBusy) asks every server
 // registered on database (registerQuietServer), in this order: whether its boot mark is still
-// being taken; whether it counts detached work or a read worker running (duty.Work); whether
-// its mention sender holds a send (mentionSender.idle); then, joining each, whether a refresh of a
+// being taken; whether it counts detached work or a read worker running (duty.Work); then,
+// joining each, whether a refresh of a
 // project's statistics runs (termStats) and whether its document service has work
 // (docs.Service.IdleForTest). It then reads the database once: another backend's xid and, where
 // settled, a pending settlement. A read that finds work says which, and the wait reads again at
@@ -3037,9 +3128,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		if workRunning(served.readWorkers) {
 			return at + ": a read worker is running"
 		}
-		if !served.mentions.idle() {
-			return at + ": the mention sender holds a send"
-		}
 	}
 	projects := quietProjects(t, database)
 	joined := map[*docs.Service]bool{}
@@ -3064,19 +3152,28 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			return at + ": its document service: " + err.Error()
 		}
 	}
-	var xid, owed bool
+	// The relay beside a relaying server sends a delivery intent once it is due and settles it,
+	// writes that no counter of the server sees: an intent due now, which no back-off holds, is
+	// work the relay has started or is about to start. One the back-off holds is a try to come,
+	// not a writer running, and a server with no relay beside it leaves its intents to the test.
+	relays := slices.ContainsFunc(servers, func(quiet *quietServer) bool { return quiet.relaying.Load() })
+	var xid, owed, due bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from pg_stat_activity
 		               where datname = current_database() and backend_xid is not null and pid <> pg_backend_pid()),
-		       $1::boolean and exists (select 1 from doc_settlements_pending)
-	`, settled).Scan(&xid, &owed); err != nil {
-		t.Fatalf("read whether another backend holds an xid or a document owes its settlement: %v", err)
+		       $1::boolean and exists (select 1 from doc_settlements_pending),
+		       $2::boolean and exists (select 1 from public.delivery_intents
+		                               where state = 'pending' and (next_attempt_at is null or next_attempt_at <= now()))
+	`, settled, relays).Scan(&xid, &owed, &due); err != nil {
+		t.Fatalf("read whether another backend holds an xid, a document owes its settlement or a delivery intent is due: %v", err)
 	}
 	switch {
 	case xid:
 		return "another backend of the database holds an xid"
 	case owed:
 		return "a document owes its settlement"
+	case due:
+		return "a delivery intent is due to the relay beside a server"
 	}
 	return ""
 }
@@ -3105,21 +3202,16 @@ func workRunning(work *duty.Work) bool {
 	return work.WaitContext(ended) != nil
 }
 
-// idle reports whether the sender holds no send: none queued, parked or in flight (held, from
-// which a send leaves only once its try has returned, claimedDuring). While it holds none its
-// claims refresh writes nothing either (refreshHeldClaims). The quiet wait reads it; production
-// never asks.
-func (m *mentionSender) idle() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.held) == 0
-}
-
 // quietServer is a server the quiet wait waits out, with the document service it serves, nil for
-// a server with none of its own.
+// a server with none of its own, the handler a test drives it through (nil where the test builds
+// its own mux), and whether an outbox runs beside it relaying its delivery intents
+// (buildTestServer's relaying, or relayBesideOnce's): the relay is a writer of its own, which no
+// counter of the server sees, so the wait reads its work from the intents it has due.
 type quietServer struct {
 	served    *server
 	documents *docs.Service
+	handler   http.Handler
+	relaying  atomic.Bool
 }
 
 // quietServers is every server an API test stood up through newRegisteredTestServer or
@@ -3135,18 +3227,20 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(cleanupsOf(t), database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents, nil, false)
 }
 
-// registerQuietServerUntil records served, and documents, the document service it serves, as
-// running on database until the step it hands atEnd runs. It also counts the read workers served
-// starts past their requests (readWorkers, goReadWorker), which production leaves uncounted, so the
-// wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
-// this one, and the wait reads whichever the field holds when it reads.
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
+// registerQuietServerUntil records served, and documents, the document service it serves, and
+// handler, the mux a test drives it through, as running on database until the step it hands
+// atEnd runs, relaying its delivery intents where relaying is set. It also counts the read
+// workers served starts past their requests (readWorkers, goReadWorker), which production leaves
+// uncounted, so the wait sees them; a test that sets a counter of its own afterwards, as the
+// drive rig does, replaces this one, and the wait reads whichever the field holds when it reads.
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, handler http.Handler, relaying bool) {
 	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &quietServer{served: served, documents: documents}
+	entry := &quietServer{served: served, documents: documents, handler: handler}
+	entry.relaying.Store(relaying)
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()
@@ -3168,6 +3262,105 @@ func quietServersOn(name string) []*quietServer {
 	quietServers.Lock()
 	defer quietServers.Unlock()
 	return slices.Clone(quietServers.byDatabase[name])
+}
+
+// relayBesideOnce starts the production outbox beside the newest server registered on database -
+// the outbox buildTestServer starts beside a server that sets testServerOptions.relay, publishing
+// its events and relaying its delivery intents through the server's own relay
+// (runRelayBesideUntil) - unless one already runs: beside a server of that database, or a test's
+// own, which holds the publisher hold. A wait for what the relay or the outbox does (a delivery
+// settled, a send made, an event published) calls it first, so a test that reads a delivery runs
+// the very code cmd/dispatch runs beside its API, from the moment it waits, and a test that reads
+// none runs no outbox at all. The outbox stops when t ends, before the server's own cleanups, as
+// the relay a server starts stops before its background work is waited out.
+func relayBesideOnce(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select 1 from duty_holds where name = 'dispatch-outbox' and expires_at > now())`,
+	).Scan(&held); err != nil {
+		t.Fatalf("read whether an outbox holds the publisher hold on %s: %v", name, err)
+	}
+	if held {
+		return
+	}
+	quietServers.Lock()
+	servers := quietServers.byDatabase[name]
+	if len(servers) == 0 {
+		quietServers.Unlock()
+		t.Fatalf("no test server runs on %s, so no relay can run beside one", name)
+	}
+	for _, quiet := range servers {
+		if quiet.relaying.Load() {
+			quietServers.Unlock()
+			return
+		}
+	}
+	beside := servers[len(servers)-1]
+	beside.relaying.Store(true)
+	quietServers.Unlock()
+	runRelayBesideUntil(beside.served, &recordingOutboxPublisher{}, func(stop func()) {
+		testcleanup.Add(t, func() {
+			stop()
+			beside.relaying.Store(false)
+		})
+	})
+}
+
+// relayBesideServing is relayBesideOnce for the server a test drives through handler, the mux
+// buildTestServer answered: for a wait that reads its server through the API alone. A handler
+// the test wrapped around that mux (eachIdentifierCaller) is no registered mux, so the wait
+// starts nothing for it: such a test's server sets testServerOptions.relay itself.
+func relayBesideServing(t *testing.T, handler http.Handler) {
+	t.Helper()
+	if database, ok := storeServing(handler); ok {
+		relayBesideOnce(t, database)
+	}
+}
+
+// databaseServing is the store of the registered test server a test drives through handler, the
+// mux buildTestServer answered; it fails t when no registered server answers through handler,
+// as for a handler the test wrapped around that mux.
+func databaseServing(t *testing.T, handler http.Handler) *store.Store {
+	t.Helper()
+	database, ok := storeServing(handler)
+	if !ok {
+		t.Fatalf("no registered test server answers through handler %T: a test that wraps its server's mux sets testServerOptions.relay on it", handler)
+	}
+	return database
+}
+
+// storeServing is the store of the registered test server whose mux is handler, and whether one is.
+func storeServing(handler http.Handler) (*store.Store, bool) {
+	quietServers.Lock()
+	defer quietServers.Unlock()
+	for _, servers := range quietServers.byDatabase {
+		for _, quiet := range servers {
+			if quiet.handler == handler {
+				return quiet.served.deps.Store, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// scrape answers registry's /metrics body.
+func scrape(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return response.Body.String()
+}
+
+// warningLine is the first line of logged holding marker, "" for none.
+func warningLine(logged, marker string) string {
+	for line := range strings.SplitSeq(logged, "\n") {
+		if strings.Contains(line, marker) {
+			return line
+		}
+	}
+	return ""
 }
 
 func listedForTest(enabled bool, projects ...string) []string {

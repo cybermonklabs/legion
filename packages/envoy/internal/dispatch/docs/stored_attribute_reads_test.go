@@ -66,8 +66,6 @@ func TestEditNoticeComparisonIgnoresMalformedSpreadAroundATypedBlock(t *testing.
 			if before.Equal(after) {
 				t.Fatal("the readings compare equal before clearing spread")
 			}
-			// serverStateOnly gets its trees from markdown, which cannot carry malformed spread.
-			// Compare the stored trees after the same spread normalization instead.
 			stripListSpread(before)
 			stripListSpread(after)
 			if !before.Equal(after) {

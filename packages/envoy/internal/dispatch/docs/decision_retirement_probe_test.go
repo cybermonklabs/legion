@@ -75,13 +75,6 @@ func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing
 	}
 }
 
-// seedRetiredDecisionsHistory stores project and its issues <project>-1 to <project>-<documents>
-// as rows alone, each with a decisions document that the step retired after versions versions of
-// it: the document, its versions 1 to versions a minute apart, and its artifact_retirements row,
-// dated at its last version, as the step's own version and retirement share their transaction's
-// time, with that version as its version mark, as docs' insertArtifactRetirement records it. Its
-// update mark (updates_through 0) has no update or checkpoint above it, so no document is owed
-// again. The tables are analyzed, so the planner reads these counts.
 func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project string, documents, versions int) {
 	t.Helper()
 	ctx := context.Background()
@@ -132,19 +125,11 @@ func TestTheRetirementProbeAnswersAsDecisionsDocumentsDoes(t *testing.T) {
 	const updatesThrough = 1
 	retired := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
-		name string
-		// noVersion is whether the document holds no version, so its version mark is 0; every
-		// other document holds version 1, written by the retiring transaction at the retirement's
-		// time, its version mark.
-		noVersion bool
-		// later is when version 2, numbered after the retirement, is dated, from the retirement,
-		// or nil for no such version.
-		later *time.Duration
-		// update is the version of a stored update, 0 for none, and content whether it changed
-		// the document's content.
-		update  int64
-		content bool
-		// checkpoint is the ceiling of a prune checkpoint, 0 for none.
+		name       string
+		noVersion  bool
+		later      *time.Duration
+		update     int64
+		content    bool
 		checkpoint int64
 		want       bool
 	}{

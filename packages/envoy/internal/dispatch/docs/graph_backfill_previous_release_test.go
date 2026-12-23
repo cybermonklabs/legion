@@ -2,21 +2,14 @@ package docs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,8 +56,6 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 		id := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 		settle(t, database, id)
 	}
-	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -89,18 +80,11 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 		t.Fatalf("the backfill wrote %#v, want %d documents marked owed and the cutover complete", blocks, documents)
 	}
 
-	// An edit or a rebuild-refs of either release owes the backfilled documents a block index
-	// (document_block_versions.version to null), the mark the previous release's block index
-	// reads and drains: the backfill's own mark leaves the version alone.
 	if _, err := database.Pool.Exec(ctx, `
 		update document_block_versions set version = null
 		where artifact_id in (select artifact_id from document_blocks)`); err != nil {
 		t.Fatalf("owe the backfilled documents a block index as an edit or rebuild-refs does: %v", err)
 	}
-	// The previous release's block index takes the lease first and drains that mark: it writes
-	// the document's indexed version and nothing of the store, no tuple and no parent_block_id, a
-	// column that release does not have (migration 20261109022248). Every parent is then this
-	// build's reconciliation's to write.
 	drained, err := database.Pool.Exec(ctx, `
 		update document_block_versions b
 		set version = (select max(v.number) from artifact_versions v where v.artifact_id = b.artifact_id)
@@ -111,8 +95,6 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 	if drained.RowsAffected() != documents {
 		t.Fatalf("the previous release's pass drained %d mark(s), want the %d the backfill set", drained.RowsAffected(), documents)
 	}
-	// The backfill's own mark is no mark that release reads, so the drain leaves it on every
-	// backfilled document for this build's reconciliation.
 	var marked int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from document_block_versions
@@ -124,7 +106,6 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 			marked, documents)
 	}
 
-	// This build's reconciliation then runs as it does on every tick of every pod of it.
 	drainBlockIndex(t, service, "after the previous release drained the mark")
 
 	after := blockStates(t, database)
@@ -133,10 +114,6 @@ func TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent(t *t
 			t.Errorf("block %s states no parent: the previous release drained its document's mark, and nothing states its part_of now", address)
 		}
 	}
-	// Taking the store off cleared every parent (takeTheStoreOff), so nothing but this build's
-	// reconciliation writes parent_block_id, and a row holds the parent the seed's own indexing gave
-	// its block only where that reconciliation wrote it. The seed nests its blocks (nestedSpec), so
-	// a seed that gave no block a parent leaves this assertion nothing to compare.
 	nested := 0
 	for address, was := range before {
 		if !was.hasParent {
@@ -185,8 +162,6 @@ func TestALowerRulesDrainLeavesAHigherRulesMark(t *testing.T) {
 	settle(t, database, at)
 	drainBlockIndex(t, lower, "seed")
 
-	// Case i: the release before this one indexes the document again, so its stand is below its
-	// version, and a tick of the higher rule marks it from that version's event.
 	version := restateAsThePreviousRelease(t, database, lower, below)
 	var marked int64
 	if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{below}, w).Scan(&marked); err != nil || marked != 1 {
@@ -205,7 +180,6 @@ func TestALowerRulesDrainLeavesAHigherRulesMark(t *testing.T) {
 		t.Errorf("a build of marking rule %d left the version %d of %s unwritten after the lower rule's drain, want it written", w, version, below)
 	}
 
-	// Case ii: a backfill of the higher rule marks a document whose stand is at its version.
 	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{at}, w); err != nil {
 		t.Fatalf("mark %s at marking rule %d: %v", at, w, err)
 	}
@@ -543,9 +517,6 @@ func restateAsThePreviousRelease(t *testing.T, database *store.Store, service *S
 	return version
 }
 
-// markableDocument is a document of issue CORE-1, slug, with one version and its
-// document_block_versions row, which the statements a test runs over it mark; nothing reads its
-// text.
 func markableDocument(t *testing.T, database *store.Store, slug string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -566,9 +537,6 @@ func markableDocument(t *testing.T, database *store.Store, slug string) string {
 	return document
 }
 
-// setBlockRow sets document's document_block_versions row to stand at a version above its store,
-// which every marking statement marks, holding a mark where marked is true, and the rule rule
-// either way.
 func setBlockRow(t *testing.T, database *store.Store, document string, marked bool, rule int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -580,8 +548,6 @@ func setBlockRow(t *testing.T, database *store.Store, document string, marked bo
 	}
 }
 
-// tickWrites runs one tick of service and answers it with the documents its index pass reached
-// the commit of (Service.afterBlockIndexWrite).
 func tickWrites(t *testing.T, service *Service) (BlockIndexTick, map[string]bool) {
 	t.Helper()
 	written := map[string]bool{}
@@ -593,7 +559,6 @@ func tickWrites(t *testing.T, service *Service) (BlockIndexTick, map[string]bool
 	return reconcileBlockIndex(t, service, ""), written
 }
 
-// listed is whether service's owed listing, from the start, lists document.
 func listed(t *testing.T, service *Service, document string) bool {
 	t.Helper()
 	owed, err := service.owedDocuments(context.Background(), "")
@@ -603,8 +568,6 @@ func listed(t *testing.T, service *Service, document string) bool {
 	return slices.ContainsFunc(owed, func(listed owedDocument) bool { return listed.id == document })
 }
 
-// clearedAt is whether the row stands at version on both columns and holds no mark: what a pass
-// that won the fence at that version and cleared its mark leaves.
 func (row blockRowState) clearedAt(version int) bool {
 	return !row.marked && row.standsAt(version)
 }

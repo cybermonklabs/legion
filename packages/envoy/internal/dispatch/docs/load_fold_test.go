@@ -111,8 +111,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				requireParkedArrive(t, "the cold read", coldRead(t, artifactID), lost, gone)
 			})
 			t.Run("a log the fold cannot apply", func(t *testing.T) {
-				// The log is built for a small pending queue, which the other fixtures above
-				// park more than: shrink the store only here, and only once they are read.
 				shrinkPendingItems(t, nil, versioned)
 				artifactID := stored(t, unfoldable)
 				if got := load(t, artifactID); !bytes.Equal(got, unfoldableMerged) {
@@ -179,8 +177,6 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		first <- err
 	}()
 	testwait.Receive(t, "the first load to reach its fold", held)
-	// The first load committed its read before its fold, so every statement the store sends from
-	// here until the slot is given back is a later load's.
 	since := bounds.mark()
 	type coldRead struct {
 		loaded LoadedDocument
@@ -208,12 +204,8 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		id   uint64
 	}{{"second", secondID}, {"third", thirdID}} {
 		testwait.Until(t, "the "+waiter.name+" load to wait for the held fold slot inside its read transaction", func() (string, bool) {
-			// The holder committed its read before its fold, so the two transactions left open
-			// are the waiters', each past its read of the stored log.
 			open := idleInTransaction(t, database)
 			trace, slot := waitingForAFoldSlot(waiter.id)
-			// Read after the wait above, so it covers every statement a load sent before it
-			// reached the slot's select.
 			if bound := bounds.earlyEnd(since, time.Time{}); bound != "" {
 				t.Fatalf("a later load %s while the only slot was held: that can end its wait for the slot early; want nothing to end it but the slot or its own context's cancel", bound)
 			}
@@ -260,9 +252,6 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	}
 }
 
-// waitingForAFoldSlot reports whether the goroutine with this id waits at a select whose innermost
-// frame outside the runtime is foldRead: the wait for one of the process's fold slots, the one
-// select foldRead makes. It answers that goroutine's trace, for the wait's failure to print.
 func waitingForAFoldSlot(id uint64) (string, bool) {
 	trace, live := goroutinetest.Trace(id)
 	if !live {
@@ -357,7 +346,6 @@ func (w *waitBounds) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.Trac
 	w.settle(conn)
 }
 
-// mark is where the statements recorded from now on start, for a later earlyEnd since it.
 func (w *waitBounds) mark() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -407,8 +395,6 @@ func requireSessionTimeouts(t *testing.T, pool interface {
 	}
 }
 
-// idleInTransaction counts the sessions of the test's database that hold a transaction open
-// without running a statement in it.
 func idleInTransaction(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var sessions int
@@ -477,8 +463,6 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	})
 }
 
-// roomLoadService is a service on a database of its own whose room loads record each stored state
-// their load hook decodes (bootstrapLoadedState), by room.
 func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -494,7 +478,6 @@ func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	return service, versioned, decodes
 }
 
-// roomDecodes is every stored state a room's load hook decoded, by room, in order.
 type roomDecodes struct {
 	mu     sync.Mutex
 	states map[string][][]byte
@@ -552,7 +535,6 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 			if len(test.rows) == 1 && !bytes.Equal(stored.Update, test.rows[0]) {
 				t.Fatalf("the store loaded %d bytes of one row, want the %d-byte row as stored", len(stored.Update), len(test.rows[0]))
 			}
-			// What ygo itself decodes: nothing.
 			adapter := &servicePersistenceAdapter{store: versioned, service: service}
 			if handed, err := adapter.LoadDoc(artifactID); err != nil || len(handed) != 0 {
 				t.Fatalf("LoadDoc handed ygo %d bytes (%v), want none", len(handed), err)
@@ -587,8 +569,6 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) {
 	t.Parallel()
 	service, versioned, decodes := roomLoadService(t)
-	// Before any room opens: ygo reads the server's cap as each room loads, and the log below is
-	// built to park more than that cap holds.
 	shrinkPendingItems(t, service, versioned)
 	ctx := context.Background()
 	evicting := make(chan string, 1)
@@ -613,8 +593,6 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 		store func(t *testing.T, artifactID string)
 	}{
 		{"one stored row", func(t *testing.T, artifactID string) {
-			// A row no append takes (AppendUpdatesWithCredit decodes it under the same cap),
-			// stored as it is.
 			if _, err := service.store.Pool.Exec(ctx, `
 				insert into doc_updates (artifact_id, version, update, content_changed) values ($1, 1, $2, true)
 			`, artifactID, merged); err != nil {
@@ -648,7 +626,6 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 				if room := testwait.Receive(t, fmt.Sprintf("access %d: the room that cannot load to fail", access), evicting); room != artifactID {
 					t.Fatalf("access %d: failed room %s, want %s", access, room, artifactID)
 				}
-				// The eviction waits here, so the failure is the one this access recorded.
 				state := service.lockExistingState(artifactID)
 				if state == nil {
 					t.Fatalf("access %d: the failed room has no record", access)
@@ -685,8 +662,6 @@ func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) 
 	}
 }
 
-// wrapsDecodeError reports whether err carries want, a decode's error, as the same error: one in
-// its chain that says what want says and is the sentinel want is.
 func wrapsDecodeError(err, want error) bool {
 	if err == nil {
 		return false
