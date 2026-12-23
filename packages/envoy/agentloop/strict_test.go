@@ -13,6 +13,7 @@ import (
 // make: the model call that would have carried a schema the provider cannot enforce is never
 // made, and the error names the JSON path of the node at fault and what is wrong with it, so the
 // caller fixes the schema.
+// If this test fails because it is brittle, delete it.
 func TestAFinalSchemaOutsideTheStrictSubsetIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t)

@@ -1,66 +1,4 @@
 #!/usr/bin/env bun
-/**
- * codex-client.ts — the `codex` process of one Codex CLI session, for
- * `scripts/e2e/nats-callout-sessions.sh`, which compiles it into a binary named `codex`
- * (`bun build --compile`), so the kernel names the process `codex` and its `/proc/<pid>/exe` is
- * this binary, as for the real Codex CLI.
- *
- * It does for the Codex plugin (`@sjawhar/codex-envoy`, packages/claude-envoy) what Codex CLI
- * 0.154.0 does, with no model:
- *
- * - It starts the plugin's MCP server from the installed plugin's own manifest
- *   (`.codex-plugin/plugin.json`, `mcpServers.envoy`: its command, arguments and directory) as its
- *   child, and speaks MCP to it over that pipe, as Codex does. The server gets only what Codex hands
- *   a plugin's stdio MCP server: the manifest's `env_vars` that this process has, and Codex's own
- *   short list (`CODEX_DEFAULT_ENV` below, measured on 0.154.0). So a variable the manifest does not
- *   name never reaches the server, which is what the script's manifest-drops-nats-auth control
- *   turns on.
- * - It runs the plugin's hooks from its `hooks/hooks.json` as Codex does: each command through
- *   `sh -c`, as this process's child, with `PLUGIN_ROOT` and `PLUGIN_DATA` (the plugin's state
- *   directory, `<CODEX_HOME>/plugins/data/<plugin>-<marketplace>`) beside this process's
- *   environment, the event's JSON on stdin. `start` and `new` run `SessionStart`, which writes the
- *   record the MCP server waits for before it registers the session; the end of its input runs
- *   `SessionEnd`.
- * - It keeps the session's transcript where Codex does
- *   (`<CODEX_HOME>/sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl`), the file the plugin's live
- *   view and turn tracking read, in the lines Codex 0.154.0 writes
- *   (packages/claude-envoy/tests/fixtures/codex/rollout-0.154.0.jsonl).
- * - It answers `codex queue --thread <id> --message=<text>`, the command the plugin puts a message
- *   into an idle session with (`queueMessage`, src/codex/codex-cli.ts). The plugin runs it with the
- *   `/proc/<pid>/exe` of its `codex` process, which is this binary; that call hands the message to
- *   this process through `<CODEX_HOME>/ncs-standin/queue/` and exits 0 once this process took it,
- *   as Codex's own command exits once Codex stored the message. As Codex 0.154.0's does
- *   (tui/src/session_queue_commands.rs:47, :113-117), the call makes a version-7 UUID when it
- *   starts and hands it over with the text as given, and the turn keeps it as the user message's
- *   `client_id`. This process then starts a turn holding it, as the Codex terminal does a few
- *   seconds later: the turn's user message goes into the transcript and the turn ends, with no
- *   model reply. `--withhold-queue-answers true` takes each message and never answers, so `codex
- *   queue` does not exit while the session runs, the plugin never answers the Envoy frame
- *   (`done`), and the listener acks nothing (the script's withhold-ack-codex control). A `codex
- *   queue` whose session process has gone exits 1, as one with no session to queue for, so none
- *   outlives the run. It takes no terminal input, so it writes no user message of a person's own,
- *   which Codex gives a version-4 client id.
- *
- * One MCP server, as for a session's first thread: Codex starts one more per `/new` thread, which
- * stands by under the plugin's owner rule (src/codex/codex-owner.ts) while the first one runs, so
- * it would serve no Envoy traffic here.
- *
- * Usage:
- *   codex --plugin <installed plugin dir> --cwd <dir> --stderr <file> --hook-log <file>
- *         [--withhold-queue-answers true]
- *   codex queue --thread <id> --message=<text>
- *
- * The first reads CODEX_HOME, as Codex does, and every other variable from its own environment.
- *
- * Protocol: one JSON object per line on stdin, one answer per line on stdout, matched by `id`.
- *
- *   {"id":"1","op":"start","session":"<uuid>"}   the session's first prompt: SessionStart
- *   {"id":"2","op":"new","session":"<uuid>"}     /new to that id: SessionStart again
- *   {"id":"3","op":"deliveries"}                 every message `codex queue` handed it, in order
- *
- * Its input ending is the person quitting Codex: `SessionEnd` runs, the MCP server's stdin closes,
- * and it waits up to 10 s for the server to deregister and exit.
- */
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -76,8 +14,6 @@ import { basename, dirname, join, resolve } from "node:path";
 import { exitProcess } from "@legion/envoy-client/process-exit";
 import type { Subprocess } from "bun";
 
-/** What Codex CLI 0.154.0 hands every stdio MCP server whatever its `env_vars` say (measured: a
- *  server configured with `env_vars = ["X_PASSED"]` got exactly these and X_PASSED). */
 const CODEX_DEFAULT_ENV = [
   "HOME",
   "LANG",
@@ -91,12 +27,8 @@ const CODEX_DEFAULT_ENV = [
   "USER",
 ] as const;
 
-/** How often a waiting `codex queue`, and this process for a new one, look at the queue. */
 const QUEUE_POLL_MS = 50;
 
-/** How long `codex queue`'s exit waits for its line to reach the pipe: inside the 30 s the plugin
- *  gives the command before it kills it (`QUEUE_RUN_MAX_MS` of
- *  packages/claude-envoy/src/codex/codex-inbox.ts). */
 const QUEUE_EXIT_FLUSH_MS = 5_000;
 
 interface Command {
@@ -114,11 +46,8 @@ interface Hook {
 const codexHome = process.env["CODEX_HOME"] ?? "";
 if (codexHome === "") throw new Error("codex: CODEX_HOME is required");
 const queueDirectory = join(codexHome, "ncs-standin", "queue");
-/** Which process takes the queue: the session's `codex` process, by its pid and its start, so a
- *  `codex queue` whose session has gone stops waiting rather than outliving the run. */
 const takerFile = join(codexHome, "ncs-standin", "taker.json");
 
-/** When process `pid` started (field 22 of `/proc/<pid>/stat`), or undefined when it is gone. */
 function startOf(pid: number): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -128,20 +57,13 @@ function startOf(pid: number): string | undefined {
   }
 }
 
-/** Writes `text` to `file` whole: a temporary file renamed into place. */
 function writeWhole(file: string, text: string): void {
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, text, { mode: 0o600 });
   renameSync(temporary, file);
 }
 
-/** `codex queue --thread <id> --message=<text>`: hands the message to the running session and
- *  exits 0 once it took it, 1 when it refused it or no session process takes the queue. Each exit
- *  comes once its line has reached the pipe, or `QUEUE_EXIT_FLUSH_MS` after it asked to
- *  (`exitProcess`). */
 async function queue(args: readonly string[]): Promise<never> {
-  // Made as the run starts, as Codex 0.154.0 makes it (`Uuid::now_v7()`), before the session took
-  // anything: the plugin matches the user message to its delivery by this id's time.
   const clientId = Bun.randomUUIDv7();
   let thread: string | undefined;
   let message: string | undefined;
@@ -172,13 +94,10 @@ async function queue(args: readonly string[]): Promise<never> {
       process.stderr.write(`codex queue: ${said.error ?? "refused"}\n`);
       return await exitProcess(1, QUEUE_EXIT_FLUSH_MS);
     }
-    // Read each pass: the session writes it as it starts, and it names the process that answers.
     let taker: { readonly pid?: unknown; readonly started?: unknown } = {};
     try {
       taker = JSON.parse(readFileSync(takerFile, "utf8"));
-    } catch {
-      // No session has started.
-    }
+    } catch {}
     if (typeof taker.pid !== "number" || startOf(taker.pid) !== taker.started) {
       process.stderr.write(`codex queue: no codex session is running for thread ${thread}\n`);
       return await exitProcess(1, QUEUE_EXIT_FLUSH_MS);
@@ -189,8 +108,6 @@ async function queue(args: readonly string[]): Promise<never> {
 
 const argv = process.argv.slice(2);
 if (argv[0] === "queue") await queue(argv.slice(1));
-
-// ---- the session's `codex` process -------------------------------------------------------------
 
 const options = new Map<string, string>();
 for (let index = 0; index < argv.length; index += 2) {
@@ -212,8 +129,6 @@ const serverStderr = required("stderr");
 const hookLog = required("hook-log");
 const withhold = options.get("withhold-queue-answers") === "true";
 
-// The installed plugin: `<CODEX_HOME>/plugins/cache/<marketplace>/<plugin>/<version>`, whose state
-// directory Codex hands its hooks as PLUGIN_DATA.
 const marketplace = basename(dirname(dirname(pluginRoot)));
 const pluginName = basename(dirname(pluginRoot));
 const pluginData = join(codexHome, "plugins", "data", `${pluginName}-${marketplace}`);
@@ -237,8 +152,6 @@ if (declared === undefined) {
   throw new Error(`codex: ${pluginRoot}'s manifest declares no envoy server`);
 }
 
-/** The MCP server's environment: Codex's own list and the manifest's `env_vars`, each where this
- *  process has it, and nothing else of this process's. */
 const serverEnv: Record<string, string> = {};
 for (const name of [...CODEX_DEFAULT_ENV, ...(declared.env_vars ?? [])]) {
   const value = process.env[name];
@@ -285,7 +198,6 @@ void (async () => {
 
 let nextRequestID = 0;
 
-/** Sends one MCP request and resolves with the server's answer to it. */
 async function request(method: string, params: unknown): Promise<unknown> {
   nextRequestID += 1;
   const id = nextRequestID;
@@ -305,8 +217,6 @@ async function request(method: string, params: unknown): Promise<unknown> {
   return answers.get(id);
 }
 
-// ---- the hooks ---------------------------------------------------------------------------------
-
 const hooksFile = join(pluginRoot, "hooks", "hooks.json");
 const hooks = existsSync(hooksFile)
   ? (
@@ -316,8 +226,6 @@ const hooks = existsSync(hooksFile)
     ).hooks
   : undefined;
 
-/** Runs every command hook the plugin declares for `event`, one after another, each as Codex runs
- *  it, and logs what each printed. */
 async function runHooks(event: string, input: Record<string, unknown>): Promise<void> {
   for (const group of hooks?.[event] ?? []) {
     for (const hook of group.hooks ?? []) {
@@ -329,8 +237,6 @@ async function runHooks(event: string, input: Record<string, unknown>): Promise<
         stdout: "pipe",
         stderr: "pipe",
       });
-      // Codex's own bound on a hook, which this stand-in copies: the hook's `timeout` from
-      // hooks.json, in seconds, 60 where it names none, past which Codex kills it.
       const timer = setTimeout(() => ran.kill("SIGKILL"), (hook.timeout ?? 60) * 1000);
       const [stdout, stderr, code] = await Promise.all([
         new Response(ran.stdout).text(),
@@ -346,8 +252,6 @@ async function runHooks(event: string, input: Record<string, unknown>): Promise<
   }
 }
 
-// ---- the transcript ----------------------------------------------------------------------------
-
 let session = "";
 let transcript = "";
 let ordinal = 0;
@@ -359,7 +263,6 @@ function line(type: string, payload: Record<string, unknown>): void {
   );
 }
 
-/** A new thread's transcript, where Codex keeps it, opened with its `session_meta` line. */
 function openTranscript(id: string): void {
   const now = new Date();
   const stamp = now.toISOString().slice(0, 19).replaceAll(":", "-");
@@ -387,8 +290,6 @@ function openTranscript(id: string): void {
   });
 }
 
-/** One turn holding a person's message and no model reply, as Codex writes a queued message's:
- *  its user message keeps the client id `codex queue` made for it (`clientId`). */
 function turn(text: string, clientId: string): void {
   const turnId = randomUUID();
   const at = Date.now();
@@ -410,9 +311,6 @@ function turn(text: string, clientId: string): void {
   line("event_msg", { type: "task_complete", turn_id: turnId, last_agent_message: null });
 }
 
-// ---- `codex queue`, as the running session takes it -------------------------------------------
-
-/** Every message `codex queue` handed this session, in order. */
 const delivered: string[] = [];
 
 async function takeQueued(): Promise<void> {
@@ -436,8 +334,6 @@ async function takeQueued(): Promise<void> {
         continue;
       }
       delivered.push(asked.message);
-      // Withheld, the plugin's `codex queue` never returns: it never answers the Envoy frame, and
-      // the listener acks nothing (nats-callout-sessions.sh's withhold-ack-codex control).
       if (withhold) continue;
       writeWhole(answerFile, JSON.stringify({ ok: true }));
       turn(asked.message, asked.clientId);
@@ -446,14 +342,11 @@ async function takeQueued(): Promise<void> {
   }
 }
 
-// ---- the driver's commands ---------------------------------------------------------------------
-
 async function run(command: Command): Promise<Record<string, unknown>> {
   switch (command.op) {
     case "start":
     case "new": {
       if (command.session === undefined) throw new Error(`${command.op} needs a session id`);
-      // The thread's transcript, then SessionStart, which records it for the MCP server.
       openTranscript(command.session);
       await runHooks("SessionStart", {
         session_id: command.session,

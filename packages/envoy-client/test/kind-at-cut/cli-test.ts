@@ -5,7 +5,6 @@ import { resetAdviceMemory } from "../../src/dispatch-execute";
 import { readerEnvironment } from "./reader";
 import { type Capture, replay } from "./recordings";
 
-/** Exercise this reader with one actual base CLI invocation and the producer's HTTP answers. */
 export async function runCapturedCli(
   capture: Capture,
   name: string,

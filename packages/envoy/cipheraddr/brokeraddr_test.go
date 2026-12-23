@@ -180,6 +180,7 @@ func TestTheZeroAddressPrintsEmpty(t *testing.T) {
 // TestASlogFieldPrintsTheAddressAsAMessageMay: a log line whose field holds an Address names it
 // as String does under both of slog's handlers, so a credentialed address logs as
 // redact.NotPrinted with no marker and a clean one logs as written.
+// If this test fails because it is brittle, delete it.
 func TestASlogFieldPrintsTheAddressAsAMessageMay(t *testing.T) {
 	handlers := map[string]func(*logtest.Buffer) slog.Handler{
 		"text": func(out *logtest.Buffer) slog.Handler { return slog.NewTextHandler(out, nil) },
@@ -227,6 +228,7 @@ func TestAnAddressFmtReadsByReflectionPrintsNoCredential(t *testing.T) {
 // string, and a struct holding it in a string field, print a marker of every credentialed address
 // under every verb and under %p, so a check that finds none in an Address's output is not
 // vacuous, the hex verbs included.
+// If this test fails because it is brittle, delete it.
 func TestTheLeakCheckFindsAStringHolder(t *testing.T) {
 	type holder struct{ broker string }
 	for _, raw := range credentialed {
