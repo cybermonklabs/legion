@@ -13,6 +13,55 @@ theorem changedObligationRefutesDeadlines {rules : Rules} {r : Runner rules} {b 
   have eq := Option.some.inj ((safe.2.2.1 n id owed prior).symm.trans later)
   exact (Nat.ne_of_lt moved) (congrArg OwedRecord.deadline eq)
 
+theorem spentBudgetRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n id key} (running : (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩)
+    (spent : b.workerBudget key.issue ≤ b.workerSpent n id)
+    (ignored : ∀ m ≥ n, ¬ IssueReplaced r m key ∧ ¬ b.workerExhausted m id) : ¬ Deadlines r b := by
+  intro safe
+  obtain ⟨m, later, replaced | ⟨exhausted, _⟩⟩ := safe.2.2.2.2.1 n id key running spent
+  · exact (ignored m later).1 replaced
+  · exact (ignored m later).2 exhausted
+
+theorem repeatedRetentionRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n m id record} (later : n < m) (first : b.retained n id = some record)
+    (second : b.retained m id = some record) : ¬ Deadlines r b := by
+  intro safe
+  have retention : WorkerRetention r b := safe.2.1.2.2.2.2.2
+  exact (Nat.ne_of_lt later) ((retention.1 n id record first).2 m record second rfl)
+
+theorem repeatedNudgeRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n m id owed} (later : n < m)
+    (early : (world (r.state n)).dispatch.obligations id = some owed)
+    (late : (world (r.state m)).dispatch.obligations id = some owed)
+    (nudged : Nudged r n id) (again : Nudged r m id) : ¬ Deadlines r b := by
+  intro safe
+  have retention : WorkerRetention r b := safe.2.1.2.2.2.2.2
+  exact (Nat.ne_of_lt later) (retention.2 n m id owed owed early late rfl nudged again)
+
+theorem unendingSilenceRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n id owed attempt} (found : (world (r.state n)).dispatch.obligations id = some owed)
+    (due : owed.deadline ≤ (timed (r.state n)).now) (notRetained : ¬ AlreadyRetained r b n id owed)
+    (stuck : ∀ m ≥ n, (world (r.state m)).currentArchitect owed.key attempt ∧
+      (world (r.state m)).dispatch.decided id = none ∧ ¬ IssueReplaced r m owed.key ∧
+      ¬ RetainedOn r b m id owed attempt ∧ ¬ PermittedSilentWait r b m owed.key id owed) : ¬ Deadlines r b := by
+  intro safe
+  have silence : SilentReplacement r b := safe.2.1.2.2.2.2.1
+  obtain previous | ⟨m, later, decided | replaced | waiting | ⟨_, _, _, k, after, resolved⟩⟩ :=
+    silence n owed.key id owed attempt found rfl (stuck n (Nat.le_refl _)).2.1
+      (stuck n (Nat.le_refl _)).1 due
+  · exact notRetained previous
+  · exact decided (stuck (m + 1) (by omega)).2.1
+  · exact (stuck m later).2.2.1 replaced
+  · exact (stuck m later).2.2.2.2 waiting
+  · rcases resolved with decided | replaced | retained | waiting | ⟨_, ended, _⟩
+    · exact decided (stuck (k + 1) (by omega)).2.1
+    · exact (stuck k (by omega)).2.2.1 replaced
+    · exact (stuck k (by omega)).2.2.2.1 retained
+    · exact (stuck k (by omega)).2.2.2.2 waiting
+    · have live := (stuck (k + 1) (by omega)).1.2
+      rw [ended] at live
+      cases live
+
 theorem doubleReceiptRefutesWorkRecord {rules : Rules} {r : Runner rules} {b : Boundary}
     {n m issue action} (distinct : n < m) (first : b.actionReceipt n issue action)
     (second : b.actionReceipt m issue action) : ¬ WorkRecord r b :=
@@ -91,6 +140,10 @@ theorem unfinishedOpaqueDrainRefutesModeFence {rules : Rules} {r : Runner rules}
   cases retained
 
 #print axioms changedObligationRefutesDeadlines
+#print axioms spentBudgetRefutesDeadlines
+#print axioms repeatedRetentionRefutesDeadlines
+#print axioms repeatedNudgeRefutesDeadlines
+#print axioms unendingSilenceRefutesDeadlines
 #print axioms doubleReceiptRefutesWorkRecord
 #print axioms unapprovedEndedReportRefutesWorkRecord
 #print axioms misroutedNoticeRefutesRule
