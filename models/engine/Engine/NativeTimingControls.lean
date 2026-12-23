@@ -4,6 +4,7 @@ import Engine.ReadyRecoveryControl
 import Engine.RetentionNudgeControl
 import Engine.WorkerAuthoringControl
 import Engine.DutyDrainControl
+import Engine.WorkerRedeliveryControl
 
 namespace Engine.V7.RuleRunner.TimingControls
 

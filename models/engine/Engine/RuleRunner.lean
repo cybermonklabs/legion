@@ -751,6 +751,7 @@ inductive Event where
   | ingress (event : Ingress)
   | acceptReady (attempt : SessionId)
   | discardReady (attempt : SessionId)
+  | redeliverReady (attempt : SessionId)
   | retainReady (attempt : SessionId)
   | recoverReady (attempt : SessionId)
   | retireReady (attempt : SessionId)
@@ -894,6 +895,24 @@ def Rules.authorizesReady (rules : Rules) (s : State) (ticket : StartClock) : Pr
   rules.authorizesStartAction s.fleet ticket.key ticket.role ∧
     (s.native.limits = none ∨ rules.permitsEpoch s.fleet ticket.key)
 
+def Rules.canRedeliverWorker (rules : Rules) (s : State) (id : SessionId) (turn : WorkerTurn) : Prop :=
+  let w := s.fleet.fleet.engine.world
+  let ledger := s.native.drain.ledger s.fleet turn.key.issue
+  turn.attempt = id ∧ turn.request.runEpoch = turn.key.epoch ∧ turn.work.worker = id ∧
+  s.native.limits.isSome = true ∧
+  w.daemon.workerTickets id = some turn ∧ turn ∈ w.daemon.workerOutbox ∧
+  w.dispatch.work turn.key.issue turn.request = some turn.work ∧
+  w.daemon.attempts id = some ⟨turn.key, .worker, .running⟩ ∧
+  w.daemon.runtimeOutbox id = some turn.key ∧ s.fleet.sent id = some () ∧
+  (∃ row, w.dispatch.issues turn.key.issue = some row ∧ row.stepless = true ∧ row.modeEpoch = turn.modeEpoch) ∧
+  ledger.process ≠ .crashed ∧ ledger.phase = .active .a2 ∧ ledger.epoch = turn.modeEpoch ∧
+  ledger.effects (.executionGrant, id) = some ⟨id, .executionGrant, .a2, turn.modeEpoch⟩ ∧
+  ledger.receipts (.executionGrant, id) = some turn.modeEpoch ∧
+  ledger.dispositions (.executionGrant, id) = none ∧
+  ∃ ticket atFirst,
+    s.fleet.starts id = some ticket ∧ ticket.key = turn.key ∧ ticket.role = .worker ∧
+    s.fleet.results id = some (.running atFirst) ∧ rules.authorizesReady s ticket ∧ s.fleet.now < ticket.dueAt
+
 /-- An ordinary ready frame can immediately consume the stamped execution
 grant. A crash can instead park that exact frame outside the global buffer. -/
 def Rules.readyPermitted (rules : Rules) (s : State) (id : SessionId) : Prop :=
@@ -985,6 +1004,13 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (inactive : ¬ rules.readyPermitted s id)
       (notDeferred : ¬ ∃ frame, rules.deferReady s id frame) :
       Step rules s .daemon (.discardReady id) { s with native := { s.native with pendingInput := none } }
+  | redeliverReady (s : State) (id : SessionId) (turn : WorkerTurn)
+      (fault : rules.fleet = .redeliversWorkerFirstTurn)
+      (buffered : s.native.pendingInput = some (.ready id))
+      (ready : rules.canRedeliverWorker s id turn) :
+      Step rules s .daemon (.redeliverReady id) { s with
+        fleet := NativeTiming.mapDaemon s.fleet fun d => { d with workerOutbox := turn :: d.workerOutbox }
+        native := { s.native with pendingInput := none } }
   | retainReady (s : State) (id : SessionId) (frame : SavedReady)
       (buffered : s.native.pendingInput = some (.ready id))
       (retain : rules.deferReady s id frame) :
@@ -1413,6 +1439,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
     (step : Step rules s p event t) :
     t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
   cases step
+  case redeliverReady => exact ⟨rfl, id⟩
   case retainReady => exact ⟨rfl, id⟩
   case recoverReady => exact ⟨rfl, fun _ => by assumption⟩
   case retireReady => exact ⟨rfl, id⟩

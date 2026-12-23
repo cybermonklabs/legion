@@ -219,7 +219,18 @@ inductive Step : State → Part → Action → State → Prop where
       (runEpoch : request.runEpoch = key.epoch) (attemptId : work.worker = id)
       (available : s.world.daemon.attempts id = none) :
       Step s .daemon (.workerIntent key id) { s with world := { s.world with daemon := { s.world.daemon with
-        attempts := put s.world.daemon.attempts id (some ⟨key, .worker, .pending⟩) } } }
+        attempts := put s.world.daemon.attempts id (some ⟨key, .worker, .pending⟩)
+        workerTickets := put s.world.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) } } }
+
+theorem Step.workerIntentStampsTurn {s t : State} {key : EscalationKey} {id : SessionId}
+    (step : Step s .daemon (.workerIntent key id) t) :
+    ∃ x req work, s.world.dispatch.issues key.issue = some x ∧
+      s.world.dispatch.work key.issue req = some work ∧ req.runEpoch = key.epoch ∧
+      work.worker = id ∧ t.world.daemon.workerTickets id = some ⟨key, req, work, id, x.modeEpoch⟩ := by
+  cases step
+  exact ⟨_, _, _, by assumption, by assumption, by assumption, by assumption, by simp [put]⟩
+
+#print axioms Step.workerIntentStampsTurn
 
 theorem backoffIsCapped (r : Retry) (now cap : Nat) :
     (r.failed now cap).nextAt ≤ now + cap := by
@@ -255,6 +266,8 @@ theorem projectsWorldStep {s t : State} {p : Part} {e : Action} (step : Step s p
   | exact .endAttempt _ _ _ (by assumption) (by assumption)
   | exact .reserve _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
   | exact worldIntentAtKey _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  | exact .intentWorker _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption)
   | exact .stop _ _ _ (.architect _) _ (by assumption) (by assumption) (by assumption) (by assumption)
 
 theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Step s p e t) :

@@ -22,6 +22,7 @@ inductive Variant where
   | dropsSilentReplacement
   | ignoresSpentWorkerBudget
   | renudgesAfterRetention
+  | redeliversWorkerFirstTurn
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   | acceptsSelfPass

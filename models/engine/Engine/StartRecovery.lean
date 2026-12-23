@@ -33,6 +33,11 @@ private theorem pendingPersists {s t : World} {p : Part} {e : Event} {id : Sessi
       rw [fresh] at before
       cases before
     · simpa [put, same] using before
+  case intentWorker _ target _ _ _ _ _ _ _ _ _ _ fresh =>
+    by_cases same : id = target
+    · rw [same, fresh] at before
+      cases before
+    · simpa [put, same] using before
   case receiveRunning target old _ _ _ _ _ _ =>
     by_cases same : id = target
     · subst target

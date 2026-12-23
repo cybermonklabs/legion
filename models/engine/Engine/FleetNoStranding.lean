@@ -42,11 +42,14 @@ private theorem corePreservesTracks {s t : World} {p : Part} {e : V6.Event}
     (tracked : Tracks s.daemon.attempts starts) (noNew : ¬ createdAttemptBy e) :
     Tracks t.daemon.attempts starts := by
   cases step <;> try exact tracked
-  · exact False.elim (noNew trivial)
-  · rename_i id a _ known _ _ _ _
-    exact sameIdentityPut tracked id a { a with phase := .running } known rfl rfl
-  · rename_i id a known _
-    exact sameIdentityPut tracked id a { a with phase := .ended } known rfl rfl
+  case intent => exact False.elim (noNew trivial)
+  case intentWorker => exact False.elim (noNew trivial)
+  case receiveRunning =>
+    expose_names
+    exact sameIdentityPut tracked id a { a with phase := .running } intent rfl rfl
+  case endAttempt =>
+    expose_names
+    exact sameIdentityPut tracked id a { a with phase := .ended } current rfl rfl
 
 private theorem nonStartTracks {s t : Fleet.State} {p : Part} {e : Fleet.Action}
     {starts : Table SessionId StartClock} (step : Fleet.Step s p e t)

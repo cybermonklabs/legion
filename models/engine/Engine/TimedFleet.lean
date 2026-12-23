@@ -389,6 +389,7 @@ private theorem corePendingBefore {s t : World} {p : Part} {e : V6.Event} {id : 
     s.daemon.attempts id = some a := by
   cases move <;> try exact row
   · exact False.elim (noNew trivial)
+  · exact False.elim (noNew trivial)
   all_goals
     simp only [put] at row
     split at row
