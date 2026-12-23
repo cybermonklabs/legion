@@ -4,13 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = [
-        ":srcs",
-        "//packages/test-fixtures/sleep-rule:check-package.ts",
-        "//packages/test-fixtures/sleep-rule:check-policy.ts",
-        "//packages/test-fixtures/sleep-rule:list.ts",
-        "//packages/test-fixtures/sleep-rule:listed.ts",
-    ],
+    data = [":srcs"],
     tools = ["node"],
 )
 

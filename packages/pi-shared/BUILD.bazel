@@ -74,7 +74,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-all_files(include_sleep_rule = False)
+all_files()
 
 workspace_sources(name = "tree")
 
