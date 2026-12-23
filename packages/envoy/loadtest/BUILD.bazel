@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # Check accept backlog and recovery from synthetic observations and fixed times.
 # gazelle:exclude accept_test.go
@@ -145,6 +146,21 @@ go_library(
     ],
 )
 
+# Drive the polling workload and its seed with synthetic inputs.
+# gazelle:exclude polls_mix_test.go
+# gazelle:exclude seed_polls_test.go
+# keep
+go_test(
+    name = "loadtest_poll_workload_test",
+    size = "medium",
+    srcs = [
+        "polls_mix_test.go",
+        "seed_polls_test.go",
+    ],
+    data = ["routes-polls.txt"],  # keep
+    embed = [":loadtest_lib"],
+)
+
 # Check scheduled session counts and event stream parsing with fixed inputs.
 # gazelle:exclude main_test.go
 # gazelle:exclude sse_test.go
@@ -182,8 +198,10 @@ go_test(
 
 go_test(
     name = "loadtest_test",
+    size = "medium",
     srcs = [
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -192,12 +210,20 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "opendocs_series_test.go",
+        "pgpoll_test.go",
         "pullspy_test.go",
+        "replay_bundle_requests_test.go",
+        "replay_request_sizes_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "cluster/manifests/oidc-issuer.yaml",  # keep
+        "open-docs-2026-11-30.json",  # keep
+        "routes-polls.txt",  # keep
+        "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
@@ -216,6 +242,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
@@ -224,6 +251,24 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# Test PostgreSQL wire accounting and clock readings on fixed inputs.
+# gazelle:exclude pgclock_test.go
+# gazelle:exclude pgwire_test.go
+# keep
+go_test(
+    name = "loadtest_pg_wire_test",
+    size = "medium",
+    srcs = [
+        "pgclock_test.go",
+        "pgwire_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
 
@@ -248,6 +293,20 @@ go_test(
 # test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
+# Exercise the dashboard's live and SSE streams on a loopback server.
+# gazelle:exclude dashboard_test.go
+# keep
+go_test(
+    name = "loadtest_dashboard_stream_test",
+    size = "medium",
+    srcs = ["dashboard_test.go"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
+)
+
 # Exercise the document edit and anchor parsers without a live service.
 # gazelle:exclude replay_anchor_test.go
 # gazelle:exclude replay_edit_test.go
@@ -263,6 +322,23 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
     ],
+)
+
+# Exercise recorded replay bundles without a live capture or object store.
+# gazelle:exclude replay_bundle_test.go
+# gazelle:exclude replay_get_test.go
+# gazelle:exclude replay_pack_test.go
+# keep
+go_test(
+    name = "loadtest_replay_archive_test",
+    size = "medium",
+    srcs = [
+        "replay_bundle_test.go",
+        "replay_get_test.go",
+        "replay_pack_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_klauspost_compress//zstd"],
 )
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
@@ -291,6 +367,16 @@ harness_test(
     ],
 )
 
+# Exercise validation and serialization of a run's copy metadata.
+# gazelle:exclude copymeta_test.go
+# keep
+go_test(
+    name = "loadtest_copy_metadata_test",
+    size = "medium",
+    srcs = ["copymeta_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # Exercise marker encoding and isolation between runs without a database.
 # gazelle:exclude marker_test.go
 # keep
@@ -313,14 +399,14 @@ go_test(
     ],
 )
 
-# Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
-# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
-# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the
-# reading cluster.sh copies into the drive's pod.
+# Job test-x86_64: cluster.sh's parts fake kubectl, gh and curl; no cluster.
+# harness.sh spreads the parts over four shards under their own deadline.
+# The render part uses the pinned Helm and the vendored chart without network access.
+# Open-docs reads the reading cluster.sh copies into the drive's pod.
 # keep
-harness_test(
+tool_harness_test(
     name = "cluster_test",
-    timeout = "long",
+    size = "medium",
     src = "cluster/cluster.test.sh",
     data = glob(
         ["cluster/**"],
@@ -330,11 +416,12 @@ harness_test(
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
-    deadline = 900,
+    deadline = 300,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
+    tools = ["helm"],
 )
 
 # The transaction sampler tests use fixed records and a synthetic sample clock.
@@ -346,21 +433,32 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
-# harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
-# a deployment file names by a bare name from this directory's committed mixes.
+# Job test-x86_64: vm.sh's parts fake ssh, ssh-keygen, docker, curl, psql, nc and loadgen.
+# harness.sh spreads the parts over four shards; no VMs are started.
+# vm.sh reads the deployment file's named route mix from the committed mixes.
 # keep
 harness_test(
     name = "vm_test",
+    size = "medium",
     src = "vm/vm.test.sh",
     data = glob(
         ["vm/**"],
         exclude = ["vm/*.test.sh"],
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
-    deadline = 900,
+    deadline = 300,
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
+)
+
+# Test generator timing with controlled time and recorded HTTP requests.
+# gazelle:exclude pacing_test.go
+# keep
+go_test(
+    name = "loadtest_pacing_test",
+    size = "medium",
+    srcs = ["pacing_test.go"],
+    embed = [":loadtest_lib"],
 )
 
 # Run the replay parsers on the shared Dispatch key and fence corpus.

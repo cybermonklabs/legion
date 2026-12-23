@@ -88,43 +88,93 @@ function pendingEntries(root: string): { file: string; entry: string }[] {
     );
 }
 
-/** For each name of DRAWN, the files that import it from `@legion/design` and draw it as JSX. */
-function drawnBy(files: readonly { path: string; text: string }[]): Map<string, string[]> {
+function componentAt(node: ts.Node): string | undefined {
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent) && parent.name !== undefined) return parent.name.text;
+    if (
+      (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) &&
+      ts.isVariableDeclaration(parent.parent) &&
+      ts.isIdentifier(parent.parent.name)
+    ) {
+      return parent.parent.name.text;
+    }
+  }
+  return undefined;
+}
+
+function drawnBy(
+  files: readonly { path: string; text: string }[],
+  handHeaders: ReadonlyMap<string, ReadonlySet<number>>
+) {
   const callers = new Map(DRAWN.map((name) => [name, [] as string[]]));
+  const components = new Set<string>();
   for (const file of files) {
-    if (!file.path.endsWith(".tsx") || !file.text.includes("@legion/design")) continue;
+    const headers = handHeaders.get(file.path);
+    if (
+      !/\.[cm]?[jt]sx?$/.test(file.path) ||
+      (headers === undefined && !file.text.includes("@legion/design"))
+    ) {
+      continue;
+    }
     const source = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true);
     const locals = new Map<string, string>();
+    const namespaces = new Set<string>();
     for (const statement of source.statements) {
       if (
         !ts.isImportDeclaration(statement) ||
         !ts.isStringLiteral(statement.moduleSpecifier) ||
-        !statement.moduleSpecifier.text.startsWith("@legion/design")
+        !/^@legion\/design(?:\/|$)/.test(statement.moduleSpecifier.text) ||
+        statement.importClause?.isTypeOnly
       ) {
         continue;
       }
       const bindings = statement.importClause?.namedBindings;
-      if (bindings === undefined || !ts.isNamedImports(bindings)) continue;
+      if (bindings === undefined) continue;
+      if (ts.isNamespaceImport(bindings)) {
+        namespaces.add(bindings.name.text);
+        continue;
+      }
       for (const element of bindings.elements) {
+        if (element.isTypeOnly) continue;
         const imported = (element.propertyName ?? element.name).text;
         if (DRAWN.includes(imported)) locals.set(element.name.text, imported);
       }
     }
     const drawn = new Set<string>();
     const visit = (node: ts.Node) => {
-      if (
-        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-        ts.isIdentifier(node.tagName)
-      ) {
-        const imported = locals.get(node.tagName.text);
-        if (imported !== undefined) drawn.add(imported);
+      if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+        if (headers?.has(line)) {
+          const component = componentAt(node);
+          components.add(
+            `component with hand-drawn header: ${file.path}:${line}${component === undefined ? "" : ` ${component}`}`
+          );
+        }
+        const tag = node.tagName;
+        const imported = ts.isIdentifier(tag)
+          ? locals.get(tag.text)
+          : ts.isPropertyAccessExpression(tag) &&
+              ts.isIdentifier(tag.expression) &&
+              namespaces.has(tag.expression.text) &&
+              DRAWN.includes(tag.name.text)
+            ? tag.name.text
+            : undefined;
+        if (imported !== undefined) {
+          drawn.add(imported);
+          if (imported !== "Tooltip") {
+            const component = componentAt(node);
+            components.add(
+              `component drawing ${imported}: ${file.path}:${line}${component === undefined ? "" : ` ${component}`}`
+            );
+          }
+        }
       }
       ts.forEachChild(node, visit);
     };
-    if (locals.size > 0) visit(source);
+    if (locals.size > 0 || namespaces.size > 0 || headers !== undefined) visit(source);
     for (const name of drawn) callers.get(name)?.push(file.path);
   }
-  return callers;
+  return { callers, components };
 }
 
 const group: CensusGroup = {
@@ -158,8 +208,14 @@ const group: CensusGroup = {
     );
     const entries = paths.length > 0 ? [] : pendingEntries(repoRoot);
 
+    const handHeaders = new Map<string, Set<number>>();
     const hits: CensusHit[] = [];
     for (const violation of violations) {
+      if (violation.rule === "handHeader") {
+        const lines = handHeaders.get(violation.file) ?? new Set<number>();
+        lines.add(violation.line);
+        handHeaders.set(violation.file, lines);
+      }
       if (entries.some(({ entry }) => covers(entry, violation.file))) continue;
       hits.push({
         path: violation.file,
@@ -177,8 +233,20 @@ const group: CensusGroup = {
       }
       counts[`pending ${file} ${entry}`] = covered.length;
     }
-    for (const [name, callers] of drawnBy(files)) {
+    const inventory = drawnBy(files, handHeaders);
+    for (const [name, callers] of inventory.callers) {
       console.log(`callers of ${name}: ${callers.length > 0 ? callers.join(", ") : "none"}`);
+    }
+    for (const component of inventory.components) console.log(component);
+    for (const { path, text } of files) {
+      const mark =
+        /^\s*(?:\/\/|(?:\{\s*)?\/\*)\s*design-allow handHeader:\s*(.+?)\s*(?:\*\/\s*\}?)?$/;
+      text.split("\n").forEach((line, index) => {
+        const reason = mark.exec(line)?.[1];
+        if (reason !== undefined && /[\p{L}\p{N}]/u.test(reason)) {
+          console.log(`unchanged header: ${path}:${index + 2} ${reason}`);
+        }
+      });
     }
     return { filesRead: files.length, hits, counts, advice: hits.length > 0 ? FIX_ADVICE : [] };
   },

@@ -16,6 +16,7 @@ const dispatchFrame = (n: number): DedupeIdentity => ({
 
 /** The message the host writes for a card that names `details`. */
 const writtenCard = (details: Record<string, string>) => ({
+  role: "custom",
   customType: "envoy-message",
   content: "card",
   details,

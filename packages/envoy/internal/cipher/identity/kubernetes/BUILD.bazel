@@ -51,6 +51,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
 )
 
@@ -62,4 +63,12 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":kubernetes",
     patch = "//scripts:e2e/testdata/issue-create-receiver-pod-name.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_fixed_session",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":kubernetes",
+    patch = "//scripts:e2e/testdata/issue-create-scope-fixed-session.patch",
 )

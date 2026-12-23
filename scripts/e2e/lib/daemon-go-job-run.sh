@@ -62,21 +62,14 @@ daemon_go_shared_executable() {
     chmod 0555 "$path.part" && mv -f "$path.part" "$path"
 }
 
-# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
-# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
-# the client took out of the pinned release tarball and keeps in the build bucket, held to the
-# SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
-# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
-# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
-# set), fetches the release tarball from its primary under the row's max_time, falls back to its
-# second source, refuses a tarball of another digest, and takes the binary out of it.
-# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
-# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
-# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
-# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
-# What it says goes to standard output where it succeeds and to standard error where it fails.
+# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server that
+# packages/envoy/go.mod of the checkout in the current directory names (daemon_go_nats_build).
+# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the build
+# the client made of the tested tree's packages/envoy/go.mod and go.sum with daemon_go_nats_build,
+# with no cgo, and keeps in the build bucket, held to the SHA-256 the client read, so the Job
+# fetches nothing through the cluster's NAT. Otherwise it builds the server here.
 daemon_go_nats_server() {
-  local dir=$1 config=${2:-} said fetch copy=''
+  local dir=$1 config=${2:-} copy=''
   [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
   if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
     if ! daemon_go_shared_executable "$copy" "$dir/nats-server"; then
@@ -86,13 +79,101 @@ daemon_go_nats_server() {
     echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
     return 0
   fi
-  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
-  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
-    printf '%s\n' "$said" >&2
-    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+  daemon_go_nats_build "$dir"
+}
+
+# daemon_go_nats_build <dir>: builds at <dir>/nats-server the nats-server that
+# packages/envoy/go.mod of the checkout in the current directory names:
+# github.com/nats-io/nats-server/v2 at the module and version its replace gives where it has one,
+# else at the version its require gives, raised to the stock release v2.15.4 where that require is
+# older or missing. So the Job runs the server REF's own module pins: the nats-server fork whose
+# release the nats-hub image (//bazel/images/nats-hub) runs, where REF's go.mod replaces
+# nats-server with it, and otherwise the release its require names, or v2.15.4, the daemon
+# testnats Release, where that release is older or go.mod requires none: an older unreplaced
+# require can be below the oldest server the daemon's testnats pool accepts (oldestServer), and
+# with no require `go build -mod=mod` would take whatever release the module proxy calls newest.
+# The comparison is semantic versioning's (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), and
+# `go mod edit` reads and raises the require, or adds it, with no network. The build reads a copy
+# of go.mod and go.sum (-modfile), the raise edits only that copy, and the build may add sums to the
+# copy (GOFLAGS=-mod=mod), because the go.sum of a REF whose go.mod does not name nats-server as a
+# tool need not hold the sum of every module the server's command imports; the checkout's own
+# files stay as they are. GOWORK=off, which -modfile needs, also keeps go.work's other modules out
+# of the build. The build uses no cgo (CGO_ENABLED=0), so the binary runs on the worker image
+# whatever its C library, and the client's copy and a node's own build are the same build. Where
+# the build succeeds, it prints one line: the binary's --version, the module and version
+# `go version -m` reads in it, and the require it raised where it raised one. Where it fails, the
+# build's output and a line saying so go to standard error.
+daemon_go_nats_build() {
+  local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
+  case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+  copy=$(mktemp -d) || return 1
+  # older: the version go.mod requires nats-server at, or none where it requires none, where no
+  # replace names nats-server and that version comes before $stock; otherwise empty. release reads
+  # a version as its major, minor and patch, then 0 for a prerelease and 1 for a release, which
+  # jq's array order compares as semantic versioning orders them; a build suffix (+...) does not
+  # count.
+  cp packages/envoy/go.mod "$copy/go.mod" &&
+    { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
+    older=$(go mod edit -json "$copy/go.mod" | jq -r --arg module "$module" --arg stock "$stock" '
+      def release: capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)(?<pre>-[^+]+)?")
+        | [(.major, .minor, .patch | tonumber), (if .pre == null then 1 else 0 end)];
+      select(any(.Replace[]?; .Old.Path == $module) | not)
+      | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
+      | select(if . == "none" then true else release < ($stock | release) end)') &&
+    { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
+      -o "$dir/nats-server" "$module" 2>&1) ||
+    status=$?
+  rm -rf "$copy"
+  if [ "$status" -ne 0 ]; then
+    [ -z "$said" ] || printf '%s\n' "$said" >&2
+    echo 'the nats-server packages/envoy/go.mod names could not be built (above)' >&2
+    return "$status"
+  fi
+  # The build information's mod line, the module the server's main package is in, and the
+  # replacement on the line after it where there is one.
+  if ! version=$("$dir/nats-server" --version) ||
+    ! built=$(go version -m "$dir/nats-server" | awk -v module="$module" '
+      held && $1 == "=>" { line = line " => " $2 " " $3 }
+      { held = 0 }
+      $1 == "mod" && $2 == module { line = $2 " " $3; held = 1 }
+      END { if (line == "") exit 1; print line }'); then
+    echo "the nats-server built at $dir/nats-server names no version or module" >&2
     return 1
   fi
-  printf '%s\n' "$said"
+  if [ -n "$older" ]; then
+    from=$older
+    [ "$older" != none ] || from='no require'
+    built="$built, raised from $from to the stock $stock the daemon pool accepts"
+  fi
+  printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
+}
+
+daemon_go_jj_matches() {
+  local file=$1 sha=$2 version=$3 reported
+  [ -f "$file" ] && [ -x "$file" ] || return 1
+  printf '%s  %s\n' "$sha" "$file" | sha256sum --check --status || return 1
+  reported=$(timeout 10s "$file" --version) || return 1
+  [ "$reported" != "jj $version" ] || return 0
+  [[ $reported = "jj $version-"* && ${reported#"jj $version-"} =~ ^[a-f0-9]{7,40}$ ]]
+}
+
+daemon_go_jj() {
+  local pin=$1 dest=$2 dir sha version
+  local -a path_dirs
+  sha=$(jq -er '.sha256' <<<"$pin") || return 1
+  version=$(jq -er '.version' <<<"$pin") || return 1
+  IFS=: read -r -a path_dirs <<< "$PATH"
+  for dir in "${path_dirs[@]}"; do
+    if [ -n "$dir" ] && daemon_go_jj_matches "$dir/jj" "$sha" "$version"; then
+      cp -- "$dir/jj" "$dest" || return 1
+      break
+    fi
+  done
+  if [ ! -f "$dest" ]; then
+    daemon_go_shared_executable "$pin" "$dest" || return 1
+  fi
+  daemon_go_jj_matches "$dest" "$sha" "$version"
 }
 
 # daemon_go_postgres <config> <key> <dsn>: holds the database at <dsn> to the settings the config's
@@ -166,20 +247,12 @@ daemon_go_main() {
     chmod 0555 "$scratch/bin/prepush-strace"
     export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
   fi
-  # The jj the tested tree's .github/ci-tools.yaml pins, which the client copied into the bucket,
-  # goes first on PATH, as .github/actions/install-jj puts it first on CI's: fixturegit.PinnedJJ
-  # tests the jj on PATH whose bytes have that row's digest, and the worker image's own jj can be
-  # another release. It is on PATH only once the copy has the digest the client read.
   local jj
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then
-    mkdir -p "$scratch/jj"
-    if ! daemon_go_shared_executable "$jj" "$scratch/jj/jj"; then
-      echo "the jj copy is not the binary of sha256 $(jq -r '.sha256' <<<"$jj") that the client read" >&2
-      return 3
-    fi
-    export PATH="$scratch/jj:$PATH"
-    echo "jj: $("$scratch/jj/jj" --version), the copy at $(jq -r '.object' <<<"$jj")"
+    daemon_go_jj "$jj" "$scratch/bin/jj" ||
+      { echo "could not install the tested tree's CI-pinned Jujutsu executable" >&2; return 3; }
+    export PATH="$scratch/bin:$PATH"
   fi
   daemon_go_postgres "$config" postgres_settings "$dsn" || return 3
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
@@ -190,10 +263,17 @@ daemon_go_main() {
     return 3
   fi
   export CGO_ENABLED=1
-  local -a package_parallel=()
+  local -a package_parallel=() runfiles=()
+  local daemon_helper='' go_helper=''
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
+    if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
+      # Daemon grants use the bundled helper even when the tested tree has its own.
+      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
+      export JOB_NATS_SERVER="$scratch/bin/nats-server"
+      daemon_helper=natsimage
+    fi
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -211,19 +291,17 @@ daemon_go_main() {
     reported_port "$out/nats.log" 'Starting http monitor on [^ ]*:' port || { cat "$out/nats.log" >&2; return 3; }
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
-    # The tests of a nats-server release itself (testnats.StartContainer) start it through the
-    # image helper. This pod has no Docker, so the runner builds the tested tree's helper and names
-    # it the release binary above, which the helper then runs as a process: the release tarball's
-    # nats-server, the bytes that release's image carries.
-    if [ -d packages/envoy/internal/testnats/cmd/natsimage ]; then
+    # The tested tree's helper runs the same module build for non-daemon steps if it supports process mode.
+    if [ -f packages/envoy/internal/testnats/cmd/natsimage/process.go ] &&
+      jq -e 'any(.steps[]; .dir != "packages/daemon")' "$config" >/dev/null; then
       local release
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
-      go -C packages/envoy build -o "$scratch/bin/natsimage" ./internal/testnats/cmd/natsimage || return 3
+      go_helper="$scratch/bin/natsimage-go"
+      go -C packages/envoy build -o "$go_helper" ./internal/testnats/cmd/natsimage || return 3
       [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid nats-server release: $release" >&2; return 3; }
-      export LEGION_TEST_NATS_IMAGE_HELPER="$scratch/bin/natsimage"
       export "TESTNATS_SERVER_${release//./_}=$scratch/bin/nats-server"
-      echo "NATS image helper: $scratch/bin/natsimage, running nats-server $release as a process"
+      echo "NATS image helper: $go_helper, running nats-server $release as a process"
     fi
   fi
   local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
@@ -235,6 +313,12 @@ daemon_go_main() {
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
+    runfiles=()
+    if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
+      runfiles=("RUNFILES_DIR=$scratch/bin" "LEGION_TEST_NATS_IMAGE_HELPER=$daemon_helper")
+    elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
+      runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
+    fi
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
     local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
@@ -248,7 +332,7 @@ daemon_go_main() {
     if [ "$whole" = true ]; then
       # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -278,13 +362,13 @@ daemon_go_main() {
         local -a skip=()
         [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT \
           DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
-          "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
+          "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
       fi
     else
@@ -297,10 +381,11 @@ daemon_go_main() {
         *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
       esac
       daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
+        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi
-    if [ "$dir" = packages/envoy ]; then
+    if [[ $dir == packages/envoy &&
+      ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
       python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \

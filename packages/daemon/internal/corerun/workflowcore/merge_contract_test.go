@@ -113,8 +113,7 @@ func loadedTasks(s workflow.State) []loadedTask {
 	return tasks
 }
 
-// mergeContractBroken is each part of the Lean copy's MergeContract (Cores/Workflow/DoneKept.lean)
-// that s breaks, naming its task, each read as the copy states it:
+// mergeContractBroken lists the merge rules s breaks and names each task:
 //   - last: a merge is the last place of its task's line;
 //   - unattesting: no merge attests;
 //   - notPassed: a task whose line holds a merge is not passed;
@@ -155,8 +154,7 @@ func contractStep(position int) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 }
 
-// The loader's contract on the tasks that merge (the Lean copy's MergeContract, which guarantee
-// 7a(2) reads): each state the loader gives from the store keeps all four of its parts, and each
+// Each state the loader gives from the store keeps all four merge rules, and each
 // case's tasks load as the case says, so no part holds of a state that holds no merge, no attesting
 // step beside one, no task at a merge or no wait. Main's engine wrote the rows before the deploy,
 // so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
@@ -283,9 +281,8 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 // unmerged (record.ChangeMerged), so the load is refused still, the hold now from merging: tasks
 // done with nothing merged are the defect the hold stops. An issue whose record stands at done, as
 // the release before left an issue it finished, loads at done: the hold leaves a done issue as it
-// stands. With TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded it is the Go test that backs the Lean
-// copy's loader contract (Progress.OneSink): the load holds a stored plan of this shape, and intake
-// holds every plan of two or more tasks to one task that no task needs. The case "two merging tasks
+// stands. This test checks the load of a stored plan with a unique task that no task needs;
+// intake requires that shape for every plan of two or more tasks. The case "two merging tasks
 // at the merge" of TestTheLoaderKeepsTheMergeContract loads the same two tasks with no needs, a
 // done and b at its merge, which the hold leaves unheld since b takes the issue's merge.
 func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {

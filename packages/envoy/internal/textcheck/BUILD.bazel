@@ -1,4 +1,5 @@
 load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/bun:defs.bzl", "bun_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -42,6 +43,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
@@ -107,4 +109,16 @@ tree_files(
     srcs = ["//packages/envoy:tree"],
     name_suffixes = [".go"],
     names = ["go.mod"],
+)
+
+# Embedded commands can import the browser harness from an arbitrary file, not just TS/JS.
+bun_test(
+    name = "dispatch_harness_imports_test",
+    size = "medium",
+    srcs = ["dispatch-harness-imports.test.ts"],
+    bun_args = ["./dispatch-harness-imports.test.ts"],
+    data = ["//:tree"],
+    deadline = 300,
+    git_index = "ids",
+    script = None,
 )

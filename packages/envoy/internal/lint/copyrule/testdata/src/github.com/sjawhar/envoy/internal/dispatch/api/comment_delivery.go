@@ -1,5 +1,5 @@
-// Package api is the API's send of a mention, one road of a mention's copy, which names
-// copyrule.Holder as a value.
+// Package api is a package outside the two roads of a mention's copy, which names copyrule.Holder
+// as a value and plants a statement of the rule.
 package api
 
 import (

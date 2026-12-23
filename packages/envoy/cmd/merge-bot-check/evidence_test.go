@@ -5,12 +5,16 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 func TestStagingUsesAttemptOne(t *testing.T) {
@@ -222,5 +226,357 @@ func TestGoalPassesOverTheVerdictJob(t *testing.T) {
 	if err != nil || len(evidence.FailedTargets) != 1 || evidence.FailedTargets["20"] == nil ||
 		len(downloaded) != 1 || !strings.Contains(downloaded[0], "/20/zip") {
 		t.Fatalf("evidence=%+v downloads=%v err=%v; want only leg 20", evidence, downloaded, err)
+	}
+}
+
+// The job and artifact identities, start, canonical options and aborted finish come from
+// https://github.com/cybermonklabs/legion/actions/runs/50944622511. Omitted events cannot turn
+// its aborted Bazel build into a completed test run.
+const (
+	oneJobFixtureRun = "50944622511"
+	oneJobFixtureSHA = "7cce7e776e7c22138159ad387142005e4ea56dd0"
+	oneJobFixtureID  = "157268913349"
+	oneJobAbortedBEP = `{"id":{"started":{}},"started":{"uuid":"73c2a8d8-a332-42af-9736-29929f1938e7","command":"build"}}
+{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"7cce7e776e7c22138159ad387142005e4ea56dd0"}}}
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"remote_cache","optionValue":"grpcs://cache.example"},{"optionName":"remote_upload_local_results","optionValue":"true"}]}}]}}
+{"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"}}
+{"id":{"targetCompleted":{"label":"//packages/daemon/internal/workflow/workflowtest:workflowtest"}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}
+`
+)
+
+func oneJobEvidenceServer(t *testing.T, runID, head, artifactID, jobs, artifacts string, entries ...[2]string) *httptest.Server {
+	t.Helper()
+	runPath := "/repos/cybermonklabs/legion/actions/runs/" + runID
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case runPath, runPath + "/attempts/1":
+			_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_branch":"infra-6469/least-ci","actor":{"login":"sjawhar-agent[bot]","id":329211056},"triggering_actor":{"login":"sjawhar-agent[bot]","id":329211056},"status":"completed","conclusion":"failure"}`, runID, head)
+		case runPath + "/attempts/1/jobs":
+			_, _ = fmt.Fprint(w, jobs)
+		case runPath + "/artifacts":
+			_, _ = fmt.Fprint(w, artifacts)
+		case "/repos/cybermonklabs/legion/actions/artifacts/" + artifactID + "/zip":
+			if len(entries) == 0 {
+				t.Errorf("unexpected artifact download %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			z := zip.NewWriter(w)
+			for _, entry := range entries {
+				f, err := z.Create(entry[0])
+				if err == nil {
+					_, err = fmt.Fprint(f, entry[1])
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			if err := z.Close(); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+const oneJobFixtureJobs = `{"total_count":1,"jobs":[{"id":157268913349,"name":"ci","status":"completed","conclusion":"failure","run_id":50944622511,"run_attempt":1,"head_sha":"7cce7e776e7c22138159ad387142005e4ea56dd0","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"},{"name":"Collect failed test reports","number":7,"status":"completed","conclusion":"success"}]}]}`
+const oneJobFixtureArtifacts = `{"total_count":1,"artifacts":[{"id":17502006780,"name":"bazel-bep","size_in_bytes":26591917,"expired":false,"workflow_run":{"id":50944622511,"head_sha":"7cce7e776e7c22138159ad387142005e4ea56dd0"}}]}`
+
+func TestStagingCollectsOneJobBazelEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, jobs, artifacts string
+		entries               [][2]string
+		collectError, unknown string
+		failedJob             bool
+	}{
+		{
+			name: "failed job and aborted build", jobs: oneJobFixtureJobs, artifacts: oneJobFixtureArtifacts,
+			entries: [][2]string{{"bep.json", oneJobAbortedBEP}}, unknown: "incomplete", failedJob: true,
+		},
+		{
+			name: "wrong root entry", jobs: oneJobFixtureJobs, artifacts: oneJobFixtureArtifacts,
+			entries: [][2]string{{"ordinary/bep.json", oneJobAbortedBEP}}, collectError: "bep.json",
+		},
+		{
+			name: "wrong artifact", jobs: oneJobFixtureJobs,
+			artifacts: strings.Replace(oneJobFixtureArtifacts, `"bazel-bep"`, `"other-bep"`, 1),
+			unknown:   "bazel-bep", failedJob: true,
+		},
+		{
+			name: "wrong job", jobs: strings.Replace(oneJobFixtureJobs, `"ci"`, `"ci (dispatch)"`, 1),
+			artifacts: oneJobFixtureArtifacts,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", tc.jobs, tc.artifacts, tc.entries...)
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			o := options{repo: "cybermonklabs/legion", run: 50944622511, sha: oneJobFixtureSHA}
+			var evidence stagingRecord
+			err := collectStaging(t.Context(), c, o, &evidence)
+			if tc.collectError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.collectError) {
+					t.Fatalf("collection error = %v, want %q", err, tc.collectError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := checkStaging(&evidence, o)
+			if tc.failedJob {
+				if !strings.Contains(strings.Join(out.failures, "\n"), "required job ci ("+oneJobFixtureID+") completed with failure") {
+					t.Errorf("failures = %q, want the failed ci job", out.failures)
+				}
+			} else if !strings.Contains(strings.Join(out.failures, "\n"), "missing job") {
+				t.Errorf("failures = %q, want a missing verdict", out.failures)
+			}
+			if tc.unknown != "" && !strings.Contains(strings.Join(out.unknown, "\n"), tc.unknown) {
+				t.Errorf("unknown = %q, want %q", out.unknown, tc.unknown)
+			}
+			cache, found := evidence.Caches["bazel-bep"]
+			if tc.name == "failed job and aborted build" {
+				if len(cache.Invocations) != 1 || cache.Invocations[0].Command != "build" ||
+					cache.Invocations[0].Options["remote_upload_local_results"] != "true" ||
+					cache.Identity.HeadSHA != oneJobFixtureSHA {
+					t.Errorf("cache evidence = %+v, want the aborted build's cache invocation", cache)
+				}
+			} else if found {
+				t.Error("unrelated evidence was accepted for the new layout")
+			}
+		})
+	}
+}
+
+func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
+	const start = `{"started":{"uuid":"invocation-1","command":"test"}}
+{"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"remote_cache","optionValue":"grpcs://cache.example"},{"optionName":"remote_upload_local_results","optionValue":"true"}]}}]}}
+`
+	const clean = start + `{"finished":{"exitCode":{"name":"SUCCESS","code":0}}}
+{"lastMessage":true}
+`
+	for _, tc := range []struct {
+		name, stream, fault string
+		code                int
+	}{
+		{"complete", clean, "", 0},
+		{"contradictory exit code", start + `{"finished":{"exitCode":{"name":"BUILD_FAILURE","code":0}},"lastMessage":true}`, "contradictory exit code", 3},
+		{"event after last message", clean + `{"progress":{}}`, "data after lastMessage", 3},
+		{"aborted build", oneJobAbortedBEP, "incomplete Bazel invocation evidence", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invocation, err := runner.ReadBazelBEP(strings.NewReader(tc.stream))
+			if tc.code == 0 {
+				if err != nil || invocation.Command != "test" || invocation.ExitCode != 0 {
+					t.Fatalf("complete Bazel invocation = %+v, error = %v", invocation, err)
+				}
+			} else if !errors.Is(err, runner.ErrIncompleteBazelBEP) {
+				t.Fatalf("incomplete Bazel invocation = %+v, error = %v", invocation, err)
+			}
+
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+			fixture.Jobs = []job{{ID: 1, Name: "ci", Status: "completed", Conclusion: "success"}}
+			fixture.Caches = map[string]stagingCache{
+				"bazel-bep": {Identity: cacheIdentity{RunID: fixture.Run.ID, HeadSHA: fixture.Run.HeadSHA}},
+			}
+			handle := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
+					handle(w, r)
+					return
+				}
+				archive := zip.NewWriter(w)
+				f, err := archive.Create("bep.json")
+				if err == nil {
+					_, err = fmt.Fprint(f, tc.stream)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				if err := archive.Close(); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+func TestGoalReadsOneJobBazelEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, jobs, artifacts string
+		entries               [][2]string
+		want                  string
+	}{
+		{
+			name: "aborted build", jobs: oneJobFixtureJobs, artifacts: oneJobFixtureArtifacts,
+			entries: [][2]string{{"bep.json", oneJobAbortedBEP}}, want: "bep.json",
+		},
+		{
+			name: "not completed", jobs: strings.Replace(oneJobFixtureJobs, `"status":"completed"`, `"status":"in_progress"`, 1),
+			artifacts: oneJobFixtureArtifacts, want: "not completed",
+		},
+		{
+			name: "Bazel step did not fail", jobs: strings.Replace(oneJobFixtureJobs, `"number":6,"status":"completed","conclusion":"failure"`, `"number":6,"status":"completed","conclusion":"success"`, 1),
+			artifacts: oneJobFixtureArtifacts, want: "Build and test",
+		},
+		{
+			name: "wrong artifact", jobs: oneJobFixtureJobs,
+			artifacts: strings.Replace(oneJobFixtureArtifacts, `"bazel-bep"`, `"bazel-failed-157268913349"`, 1),
+			want:      "bazel-bep",
+		},
+		{
+			name: "wrong artifact head", jobs: oneJobFixtureJobs,
+			artifacts: strings.Replace(oneJobFixtureArtifacts, oneJobFixtureSHA, strings.Repeat("a", 40), 1),
+			want:      "head",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", tc.jobs, tc.artifacts, tc.entries...)
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511)
+			if err == nil || !strings.Contains(err.Error(), "job ci") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("evidence = %+v, error = %v; want job ci and %q", e, err, tc.want)
+			}
+			if len(e.Jobs) != 1 || e.Jobs[0].Conclusion != "failure" || len(e.FailedTargets) != 0 {
+				t.Fatalf("evidence = %+v, want failed job and no attributed test failures", e)
+			}
+		})
+	}
+}
+
+func TestGoalReplayDoesNotSkipFailedCI(t *testing.T) {
+	r := goalWeekRecord(t)
+	goalFailedJob(nil)(r)
+	e := &r.Landed[0].Evidence
+	e.Jobs[0].Name, e.Jobs[0].Status = "ci", "completed"
+	e.Run.Path = ".github/workflows/ci.yaml"
+	out := checkGoal(r, options{})
+	if !strings.Contains(strings.Join(out.failures, "\n"), "despite failed one-job CI") {
+		t.Fatalf("failures = %q, want a refusal to land on a known red job even without Bazel evidence", out.failures)
+	}
+}
+
+// This projection keeps the failing test's event and configuration identities and links from
+// https://github.com/cybermonklabs/legion/actions/runs/50950708441.
+const oneJobFailedTestBEP = `{"id":{"started":{}},"children":[{"buildMetadata":{}},{"structuredCommandLine":{"commandLineLabel":"canonical"}},{"targetConfigured":{"label":"//tools/tagged-tests:ci_acceptance_failure"}},{"buildFinished":{}}],"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
+{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"90d9faa641dc8bfcc06b3d80a61106bd11ebc583"}}}
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"remote_cache","optionValue":"grpcs://cache.example"},{"optionName":"remote_upload_local_results","optionValue":"true"}]}}]}}
+{"id":{"targetConfigured":{"label":"//tools/tagged-tests:ci_acceptance_failure"}},"children":[{"targetCompleted":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}}],"configured":{"testSize":"SMALL"}}
+{"id":{"targetCompleted":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"children":[{"testResult":{"label":"//tools/tagged-tests:ci_acceptance_failure","run":1,"shard":1,"attempt":1,"configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}}],"completed":{"success":true}}
+{"id":{"testResult":{"label":"//tools/tagged-tests:ci_acceptance_failure","run":1,"shard":1,"attempt":1,"configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testResult":{"status":"FAILED"}}
+{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
+{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}
+`
+
+const oneJobFailureRun = 50950708441
+const oneJobFailureHead = "90d9faa641dc8bfcc06b3d80a61106bd11ebc583"
+
+func oneJobFailedTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	const artifactID = "17501867181"
+	const jobs = `{"total_count":1,"jobs":[{"id":157289092452,"name":"ci","status":"completed","conclusion":"failure","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"}]}]}`
+	const artifacts = `{"total_count":1,"artifacts":[{"id":17501867181,"name":"bazel-bep","size_in_bytes":4232955,"expired":false,"workflow_run":{"id":50950708441,"head_sha":"90d9faa641dc8bfcc06b3d80a61106bd11ebc583"}}]}`
+	return oneJobEvidenceServer(t, "50950708441", oneJobFailureHead, artifactID, jobs, artifacts,
+		[2]string{"bep.json", oneJobFailedTestBEP},
+		[2]string{"build.json", "not the test run"},
+		[2]string{"failed-tests/tools/tagged-tests/ci_acceptance_failure/test.log", "not read as failure evidence"},
+	)
+}
+
+func TestStagingReadsCompletedOneJobBazelEvidence(t *testing.T) {
+	server := oneJobFailedTestServer(t)
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	o := options{repo: "cybermonklabs/legion", run: oneJobFailureRun, sha: oneJobFailureHead}
+	var evidence stagingRecord
+	if err := collectStaging(t.Context(), c, o, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	out := checkStaging(&evidence, o)
+	if len(out.unknown) != 0 || !strings.Contains(strings.Join(out.failures, "\n"), "required job ci (157289092452) completed with failure") {
+		t.Fatalf("failures = %q, unknown = %q; want a failed ci job with readable cache evidence", out.failures, out.unknown)
+	}
+}
+
+func TestGoalAttributesOneJobFailedTargetWithoutInventingAnInputKey(t *testing.T) {
+	server := oneJobFailedTestServer(t)
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const label = "//tools/tagged-tests:ci_acceptance_failure"
+	got := e.FailedTargets["157289092452"]
+	if got == nil || len(got.Targets) != 1 || got.Targets[0].Label != label ||
+		got.Targets[0].Status != "FAILED" || len(got.Targets[0].FailedInputKeys) != 0 {
+		t.Fatalf("ci job evidence = %+v, want %s failed without an input key", got, label)
+	}
+	r := goalWeekRecord(t)
+	land := r.Landed[0]
+	land.Evidence = e
+	var out result
+	goalCheckEvidence(r, land, "staging run", &out)
+	if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), label) {
+		t.Fatalf("failures = %q, summary = %q; want red job and failed label %s without inferring input keys", out.failures, out.summary, label)
+	}
+}
+
+func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
+	evidence := oneJobFailedTestServer(t)
+	defer evidence.Close()
+	var downloaded atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/cybermonklabs/legion/actions/artifacts/17501867181/zip":
+			downloaded.Store(true)
+		case "/repos/cybermonklabs/legion/actions/runs/50950708441":
+			if downloaded.Load() {
+				_, _ = fmt.Fprint(w, `{"id":50950708441,"run_attempt":2}`)
+				return
+			}
+		}
+		evidence.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	got, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun)
+	if err == nil || !strings.Contains(err.Error(), "attempt 2") || len(got.FailedTargets) != 0 {
+		t.Fatalf("evidence = %+v, error = %v; want a refusal to attribute a replaced artifact", got, err)
+	}
+}
+
+func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success"})
+	for i := range r.Jobs {
+		if r.Jobs[i].Name == "ci-ok" {
+			r.Jobs[i].Conclusion = "failure"
+		}
+	}
+	r.Caches["bazel-bep"] = stagingCache{}
+	out := checkStaging(&r, options{})
+	if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "required job ci-ok") {
+		t.Fatalf("failures = %q, unknown = %q; want only the ci-ok failure with the leg evidence readable", out.failures, out.unknown)
+	}
+}
+
+func TestGoalDoesNotReadAnAmbiguousCIJobLayout(t *testing.T) {
+	jobs := `{"total_count":2,"jobs":[{"id":1,"name":"ci","status":"completed","conclusion":"success"},{"id":2,"name":"other","status":"completed","conclusion":"success"}]}`
+	server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", jobs, "")
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511)
+	if err == nil || !strings.Contains(err.Error(), "not the only job") || len(e.Jobs) != 2 {
+		t.Fatalf("evidence = %+v, error = %v; want an ambiguous ci layout error", e, err)
 	}
 }

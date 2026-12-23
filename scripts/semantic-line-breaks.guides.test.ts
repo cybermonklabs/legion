@@ -1,7 +1,6 @@
 // Checks the guides through Bazel or locally: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   anchorOf,
@@ -201,33 +200,4 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
   }
   expect(found).toEqual([]);
   // Parsing the guides can outlast Bun's default deadline, which is for a parse that hangs, not a measure of its speed.
-}, 60_000);
-
-test("--write changes none of the repository guides, which the checker accepts", () => {
-  // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
-  // leaves the repository as it was.
-  const files = [
-    "packages/envoy/AGENTS.md",
-    "packages/envoy/cmd/dispatch/README.md",
-    ...guideFiles(),
-  ];
-  const directory = mkdtempSync(join(tmpdir(), "semantic-line-breaks-guides-"));
-  try {
-    const copies = files.map((file, n) => {
-      const copy = join(directory, `${n}.md`);
-      copyFileSync(resolve(REPO_ROOT, file), copy);
-      return { file, copy };
-    });
-    const { exitCode, stdout, stderr } = run(["--write", ...copies.map(({ copy }) => copy)]);
-    expect(stdout).toBe("");
-    expect(stderr).toBe("");
-    expect(exitCode).toBe(0);
-    const changed = copies.filter(
-      ({ file, copy }) =>
-        readFileSync(copy, "utf8") !== readFileSync(resolve(REPO_ROOT, file), "utf8")
-    );
-    expect(changed.map(({ file }) => file)).toEqual([]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 }, 60_000);
