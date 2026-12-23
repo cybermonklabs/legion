@@ -364,11 +364,11 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				stands: phase.Implementing, state: supervise.StateRetired, kept: true,
 				why: "this row changes the claim's mark alone, leaving it below the owed row: a row written after the stop is the workflow's next start of this worker — the re-admission's, the held phase's retry — and ending it would take the issue out of the waiting line with nothing left to start its phase"},
 			{name: "a retired claim holding an unconfirmed task of the row's own run", root: "LEGION-720", key: "LEGION-721",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true, kept: true,
-				why: "this row changes the task the claim holds alone, giving it this row's own generation and phase unconfirmed: the claim kept the work of this very row, so the row is not a start the stop outlived"},
+				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true,
+				why: "a stored, unconfirmed task does not keep a start that predates the stop"},
 			{name: "a retired claim whose owed row stood in the outbox when it was stopped", root: "LEGION-730", key: "LEGION-731",
 				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true,
-				why: "all three terms hold: the operator stopped the worker, the row was already in the outbox when they did, and the claim works no task of this row, so the row's only effect when a slot came would be to start the stopped worker"},
+				why: "the stop overtook the start, so the row would only revive the stopped worker"},
 		}
 		pool := migratedPool(t)
 		capFiller(t, pool, "LEGION-700", "LEGION-701")
@@ -552,7 +552,7 @@ func TestTheWaitsRetirementIsNoStop(t *testing.T) {
 		token := seedReturningParent(t, pool)
 		spPass(t, pool, admission)
 		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, true)
-		if stamped, err := st.StampStop(context.Background(), token); err != nil || !stamped {
+		if stamped, err := st.StampStop(context.Background(), token, 0); err != nil || !stamped {
 			t.Fatalf("the stop of the retired %s stamped %t, %v; want it stamped: the wait's retirement left no mark", token, stamped, err)
 		}
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -306,25 +307,33 @@ type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
 	Asked bool
+
+	retirementMark int64
+	markAttempted  bool
 }
 
 type RequestTreeClose struct {
 	Claim       claim.Token
 	IfUnstarted bool
+	WriteMark   int64
 }
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-type RequestIssueClose struct{ Claim claim.Token }
+type RequestIssueClose struct {
+	Claim     claim.Token
+	WriteMark int64
+}
 
 type RequestOperatorClose struct{ Claim claim.Token }
 
 type RequestRetry struct {
-	Claim          claim.Token
-	FreshSession   bool
-	Readmission    Readmission
-	OneAttemptLeft bool
-	Start          StartWork
+	Claim           claim.Token
+	FreshSession    bool
+	Readmission     Readmission
+	OneAttemptLeft  bool
+	Start           StartWork
+	CheckRetirement func(context.Context) error
 }
 
 type RequestAskedRetry struct {
@@ -2063,6 +2072,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
+		if err := m.checkStartRetirement(ctx, r.CheckRetirement); err != nil {
+			return err
+		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -2102,6 +2114,8 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	})
 }
 
+var ErrRetryWaitsForRetirement = wait.Routine(wait.New("the claim's retirement has not been recorded yet"))
+
 func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 	if err := askedBy(m, "retry", ev.(RequestAskedRetry).By); err != nil {
 		return err
@@ -2114,7 +2128,8 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
+	request := ev.(RequestStop)
+	by := request.By
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -2122,7 +2137,11 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
-		return m.end(ctx, endStopped)
+		mark := request.retirementMark
+		if !request.markAttempted {
+			mark = m.reserveStopMark(ctx, request.Claim)
+		}
+		return m.end(ctx, endStopped, mark)
 	}
 	closable, err := m.treeClosable(ctx)
 	if err != nil {
@@ -2132,7 +2151,8 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func stopRetired(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
+	request := ev.(RequestStop)
+	by := request.By
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -2141,7 +2161,7 @@ func stopRetired(m *Machine, ctx context.Context, ev Event) error {
 	}
 	var stamped bool
 	if err := m.write(ctx, func(ctx context.Context) error {
-		s, err := m.deps.Store.StampStop(ctx, m.claim.Token)
+		s, err := m.deps.Store.StampStop(ctx, m.claim.Token, request.retirementMark)
 		stamped = stamped || s
 		return err
 	}); err != nil {
@@ -2153,13 +2173,26 @@ func stopRetired(m *Machine, ctx context.Context, ev Event) error {
 	return nil
 }
 
+func (m *Machine) reserveStopMark(ctx context.Context, token claim.Token) int64 {
+	ordering, cancel := m.bounded(ctx)
+	mark, err := m.deps.Store.NextRetirementMark(ordering)
+	cancel()
+	if err != nil {
+		m.log.WarnContext(ctx, "supervise: could not reserve the stop's order; retirement will take its order when written",
+			"claim", token, "error", err)
+		return 0
+	}
+	return mark
+}
+
 func treeClose(m *Machine, ctx context.Context, ev Event) error {
-	if ev.(RequestTreeClose).IfUnstarted && !m.claim.Unstarted() {
+	close := ev.(RequestTreeClose)
+	if close.IfUnstarted && !m.claim.Unstarted() {
 		m.log.Info("supervise: the close of a claim no start had run against is left: a start has run against it since",
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, noEnd, close.WriteMark)
 }
 
 func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
@@ -2167,11 +2200,11 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, noEnd, 0)
 }
 
-func issueClose(m *Machine, ctx context.Context, _ Event) error {
-	return m.end(ctx, noEnd)
+func issueClose(m *Machine, ctx context.Context, ev Event) error {
+	return m.end(ctx, noEnd, ev.(RequestIssueClose).WriteMark)
 }
 
 func forgetSession(m *Machine, ctx context.Context, ev Event) error {
@@ -2221,7 +2254,7 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, noEnd, 0)
 }
 
 func operatorCloseRetired(m *Machine, ctx context.Context, _ Event) error {
@@ -2251,11 +2284,11 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 	return m.deps.TreeClosable(ctx, m.claim)
 }
 
-func (m *Machine) end(ctx context.Context, cause string) error {
+func (m *Machine) end(ctx context.Context, cause string, mark int64) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade)
+	return m.retire(ctx, cause, releaseMade, mark)
 }
 
 func rootStopRefusal(state ClaimState, closable bool) error {
@@ -2307,7 +2340,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.treeRoot() {
 		return m.suspended(ctx, SuspendedByExit, nil, stopOwed)
 	}
-	return m.retire(ctx, noEnd, releaseOwed)
+	return m.retire(ctx, noEnd, releaseOwed, 0)
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {

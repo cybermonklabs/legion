@@ -179,6 +179,7 @@ type relaunchingStore struct {
 	currentHash []byte
 	current     supervise.Claim
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
@@ -191,7 +192,9 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 }
 
 // StampStop is the store's mark of a retired claim's stop, which no case here reads.
-func (s *relaunchingStore) StampStop(context.Context, claim.Token) (bool, error) { return false, nil }
+func (s *relaunchingStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
+}
 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
@@ -215,6 +218,13 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *relaunchingStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()

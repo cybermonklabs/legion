@@ -73,8 +73,12 @@ func (s *switchStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	return s.now().PutClaim(ctx, c)
 }
 
-func (s *switchStore) StampStop(ctx context.Context, token claim.Token) (bool, error) {
-	return s.now().StampStop(ctx, token)
+func (s *switchStore) StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error) {
+	return s.now().StampStop(ctx, token, mark)
+}
+
+func (s *switchStore) NextRetirementMark(ctx context.Context) (int64, error) {
+	return s.now().NextRetirementMark(ctx)
 }
 
 func (s *switchStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {

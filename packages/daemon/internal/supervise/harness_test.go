@@ -223,18 +223,19 @@ func (c *fakeClock) Live() int {
 }
 
 type memStore struct {
-	mu         sync.Mutex
-	claims     map[claim.Token]Claim
-	deliveries map[claim.Token]Delivery
-	confirmed  map[claim.Token]Delivery
-	puts       []Claim
-	writes     []string
-	failures   map[string]error
-	onPut      func(Claim)
-	holds      map[Hold]claim.Token
-	stopIn     string
-	stop       func()
-	stamped    []claim.Token
+	mu             sync.Mutex
+	claims         map[claim.Token]Claim
+	deliveries     map[claim.Token]Delivery
+	confirmed      map[claim.Token]Delivery
+	puts           []Claim
+	writes         []string
+	failures       map[string]error
+	onPut          func(Claim)
+	retirementMark int64
+	holds          map[Hold]claim.Token
+	stopIn         string
+	stop           func()
+	stamped        []claim.Token
 }
 
 func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
@@ -370,7 +371,7 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 
-func (s *memStore) StampStop(_ context.Context, token claim.Token) (bool, error) {
+func (s *memStore) StampStop(_ context.Context, token claim.Token, _ int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["StampStop"]; err != nil {
@@ -378,6 +379,16 @@ func (s *memStore) StampStop(_ context.Context, token claim.Token) (bool, error)
 	}
 	s.stamped = append(s.stamped, token)
 	return true, nil
+}
+
+func (s *memStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["NextRetirementMark"]; err != nil {
+		return 0, err
+	}
+	s.retirementMark++
+	return s.retirementMark, nil
 }
 
 func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
