@@ -2908,10 +2908,11 @@ export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
 /** `api.ClaimTaskRequest`, the body of `POST /legion/v1/claims/task`: a live role's session asking,
  * between its turns, for the task the daemon records for its claim's step. It carries what
- * `claims/owed` carries — the claim, the session the claim records, and the registration's secret
- * — and no generation, and the daemon refuses it as it refuses an owed request: a blank field by
- * its name, an unknown claim, a wrong secret or an unrecorded session with `Invalid session
- * secret`, and a stale plugin with the stale-contract 409. A failed or retired claim, asked from
+ * `claims/owed` carries — the claim, the session the claim records, and the registration's secret,
+ * each required and non-empty, as the daemon's own reading of the body requires them (a body
+ * without one is undecodable, 400) — and no generation. The daemon refuses an unknown claim, a
+ * wrong secret or an unrecorded session with `Invalid session secret`, and a stale plugin with
+ * the stale-contract 409, as it refuses an owed request. A failed or retired claim, asked from
  * the session it records, is answered that nothing is to start. `forget` is the `deliveryId` of an
  * earlier answer the plugin could not put in front of its agent: the request then asks for no
  * task, and the daemon ends that answer's claim at once, so its own sends of the task go on and the

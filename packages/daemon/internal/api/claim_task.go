@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -15,19 +18,43 @@ import (
 
 // ClaimTaskRequest is the body of POST /legion/v1/claims/task: the claim the asking session holds,
 // that session, and the secret the claim's registration issued it, the three fields claims/owed
-// carries. Forget, where set, is the delivery id of an earlier answer that the session's plugin
-// could not put in front of its agent: the request asks for no task, and the daemon ends that
-// ask's mark (supervise.Machine.ForgetAsk), so no turn of another origin is taken for the task and
-// the task stays pending for the next ask. Carried, where set, is the delivery id of an earlier
-// answer whose text the plugin saw start or join its agent's turn: the request asks for no task,
-// and the daemon confirms that delivery by that turn (supervise.Machine.AskCarried), the only way
-// a turn no prompt of the daemon's started is taken for an answered task.
+// carries, each required (UnmarshalJSON). Forget, where set, is the delivery id of an earlier
+// answer that the session's plugin could not put in front of its agent: the request asks for no
+// task, and the daemon ends that ask's mark (supervise.Machine.ForgetAsk), so no turn of another
+// origin is taken for the task and the task stays pending for the next ask. Carried, where set, is
+// the delivery id of an earlier answer whose text the plugin saw start or join its agent's turn:
+// the request asks for no task, and the daemon confirms that delivery by that turn
+// (supervise.Machine.AskCarried), the only way a turn no prompt of the daemon's started is taken
+// for an answered task.
 type ClaimTaskRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
 	Secret     string      `json:"secret"`
 	Forget     string      `json:"forget,omitempty"`
 	Carried    string      `json:"carried,omitempty"`
+}
+
+// UnmarshalJSON reads the body strictly, a member the request does not name refused, and refuses
+// a body whose claimToken, sessionId or secret is absent or empty, by the field's name: the request
+// schema requires the three, non-empty (LegionClaimTaskRequest in
+// packages/contracts/src/legion-api.ts), so the route's own reading of its body (readBody) refuses
+// such a body with the 400 every undecodable body gets (refuseBadBody), and the route's handler
+// checks no field.
+func (r *ClaimTaskRequest) UnmarshalJSON(data []byte) error {
+	type wire ClaimTaskRequest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var body wire
+	if err := decoder.Decode(&body); err != nil {
+		return err
+	}
+	for _, f := range []field{{"claimToken", string(body.ClaimToken)}, {"sessionId", body.SessionID}, {"secret", body.Secret}} {
+		if f.value == "" {
+			return errors.New(f.name + " is required")
+		}
+	}
+	*r = ClaimTaskRequest(body)
+	return nil
 }
 
 // ClaimTaskResponse is the body POST /legion/v1/claims/task answers: Task, the text of the task
@@ -70,9 +97,10 @@ const (
 // silent (dispatch://INFRA-3570, R42 of its spec). It answers, in this order:
 //
 //   - D1. The refusals and the answers to a retired or failed claim claims/owed gives
-//     (askingClaim): a blank field 400 by its name, an unknown claim, a wrong secret and a session
-//     the claim does not record claim.InvalidSecret, a stale plugin the stale-contract 409, and no
-//     task to a retired or failed claim's recorded session.
+//     (askingClaim): an unknown claim, a wrong secret and a session the claim does not record
+//     claim.InvalidSecret, a stale plugin the stale-contract 409, and no task to a retired or
+//     failed claim's recorded session. A body with no claim, session or secret, or a blank one,
+//     is undecodable (ClaimTaskRequest.UnmarshalJSON) and gets the 400 every such body gets.
 //   - D2. No task while a wait the claim declared on its run stands (claimRun), before the time it
 //     named: the agent that declared a wait is told nothing again before that time.
 //   - D3. The claim's pending task of its issue's current run and phase that no turn has

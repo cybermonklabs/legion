@@ -95,8 +95,8 @@ func promptRanNoTurn(t *testing.T, h *harness, clock *turnClock, c liveClaim, id
 }
 
 // The route never answers another live claim's task: another claim's token, a wrong secret, a
-// session the claim does not record and an unknown claim are each claim.InvalidSecret, and a body
-// naming no claim is a 400 naming the field.
+// session the claim does not record and an unknown claim are each claim.InvalidSecret. Its twin, in
+// the same test: the claim's own token, session and secret are answered.
 func TestClaimTaskRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 	h, _, tester := taskHarness(t)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -111,22 +111,71 @@ func TestClaimTaskRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 		{"a wrong secret", tester.token, tester.session, "not-the-secret", claim.InvalidSecret.Status, claim.InvalidSecret.Message},
 		{"a wrong session", tester.token, implementer.session, tester.secret, claim.InvalidSecret.Status, claim.InvalidSecret.Message},
 		{"a claim the daemon does not hold", "legion-legion-legion-999-tester", tester.session, tester.secret, claim.InvalidSecret.Status, claim.InvalidSecret.Message},
-		{"a body naming no claim", "", tester.session, tester.secret, http.StatusBadRequest, "claimToken is required"},
-		{"a body naming no session", tester.token, "", tester.secret, http.StatusBadRequest, "sessionId is required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantRefusal(t, askTask(h, tc.token, tc.session, tc.secret), tc.status, tc.message)
 		})
 	}
+	if recorder := askTask(h, tester.token, tester.session, tester.secret); recorder.Code != http.StatusOK {
+		t.Fatalf("the tester asking with its own secret = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+}
+
+// The request's schema requires its claim, session and secret, non-empty, as LegionClaimTaskRequest
+// requires them: a body without one, or with one empty, does not decode (ClaimTaskRequest's
+// UnmarshalJSON), and the route answers it the 400 every undecodable body gets (refuseBadBody),
+// naming the field, with no check of its own. A whole body decodes. Red before the requirement was
+// the type's, where such a body decoded and the route's own check answered "<field> is required".
+// Its plant (prs1-plant-task-schema.patch, run off-box): the type requires nothing.
+func TestClaimTaskRequestRequiresItsClaimSessionAndSecret(t *testing.T) {
+	h, _, tester := taskHarness(t)
+	whole := func() map[string]string {
+		return map[string]string{"claimToken": string(tester.token), "sessionId": tester.session, "secret": tester.secret}
+	}
+	raw, err := json.Marshal(whole())
+	if err != nil {
+		t.Fatalf("encode the whole body: %v", err)
+	}
+	var decoded ClaimTaskRequest
+	if err := json.Unmarshal(raw, &decoded); err != nil ||
+		decoded != (ClaimTaskRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}) {
+		t.Fatalf("the whole body decodes to %+v, %v; want the tester's claim, session and secret", decoded, err)
+	}
+	for _, name := range []string{"claimToken", "sessionId", "secret"} {
+		for _, form := range []string{"absent", "empty"} {
+			t.Run(name+" "+form, func(t *testing.T) {
+				body := whole()
+				if form == "absent" {
+					delete(body, name)
+				} else {
+					body[name] = ""
+				}
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatalf("encode the body: %v", err)
+				}
+				var req ClaimTaskRequest
+				if err := json.Unmarshal(raw, &req); err == nil || err.Error() != name+" is required" {
+					t.Fatalf("a body with %s %s decodes with error %v, want %q", name, form, err, name+" is required")
+				}
+				wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/task", body, nil),
+					http.StatusBadRequest, "invalid request body: "+name+" is required")
+			})
+		}
+	}
 }
 
 // A claim the daemon relaunched for a later plugin contract is refused the stale-caller 409, as
-// every claim route refuses it, so a process on the earlier contract is answered no task.
+// every claim route refuses it, so a process on the earlier contract is answered no task. Its twin,
+// in the same test: the same claim, asked while its plugin is current, is answered.
 func TestClaimTaskRefusesAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	session := "ses_tester"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	if recorder := askTask(h, token, session, current.Secret); recorder.Code != http.StatusOK {
+		t.Fatalf("the claim asking while its plugin is current = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
 	stale := DaemonAPIVersion() - 1
 	h.makeStale(t, token, session, current.Secret, stale)
 	wantRefusal(t, askTask(h, token, session, current.Secret), http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)

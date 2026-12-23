@@ -106,7 +106,9 @@ type OwedResponse struct {
 // packages/pi-shared/src/phase-reminder.ts).
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
+	) {
 		return
 	}
 	_, c, ok := s.askingClaim(w, r, req.ClaimToken, req.SessionID, req.Secret, AnswerOwed, OwedResponse{},
@@ -159,18 +161,17 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 
 // askingClaim authenticates a live role's session asking a read of its own claim — what it owes
 // (claimOwed), what task to start (claimTask) — by the claim token, the session and the secret of
-// its body, and answers what both routes answer before they read the record: a blank field 400 by
-// its name, an unknown claim, a live claim's wrong secret and a session the claim does not record
-// claim.InvalidSecret, and a stale plugin the stale-contract 409. A retired claim asked from the
-// session it records, and a failed claim this daemon holds asked from that session or from any
-// where it records none, are answered nothing under answer (claimOwed says why). ok is false where
-// it answered; one and the name the request in its log and refusal.
+// its body, and answers what both routes answer before they read the record: an unknown claim, a
+// live claim's wrong secret and a session the claim does not record claim.InvalidSecret, and a
+// stale plugin the stale-contract 409. A retired claim asked from the session it records, and a
+// failed claim this daemon holds asked from that session or from any where it records none, are
+// answered nothing under answer (claimOwed says why). ok is false where it answered; one and the
+// name the request in its log and refusal. Each caller has already refused a body with a blank
+// field: claimOwed by its own check (requireFields), claimTask by its body's decoding
+// (ClaimTaskRequest.UnmarshalJSON).
 func (s *server) askingClaim(w http.ResponseWriter, r *http.Request, token claim.Token, session, secret string, answer AnswerID, nothing any,
 	one, the string,
 ) (*supervise.Machine, supervise.Claim, bool) {
-	if !s.requireFields(w, r, field{"claimToken", string(token)}, field{"sessionId", session}, field{"secret", secret}) {
-		return nil, supervise.Claim{}, false
-	}
 	m, c, ok := s.authenticated(token, secret)
 	if !ok {
 		c, held, found, read := s.claimWithoutSecret(w, r, token, one, the)

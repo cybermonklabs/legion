@@ -4112,6 +4112,22 @@ test("the claim task answer carries a task, empty when there is nothing to start
   expect(LegionClaimTaskResponse.safeParse({}).success).toBeFalse();
 });
 
+// The claim task request requires its claim, session and secret, each non-empty, as the daemon's
+// own reading of the body does (`api.ClaimTaskRequest`): a client cannot send it without them.
+test("the claim task request requires its claim, session and secret, each non-empty", () => {
+  const whole = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+  };
+  expect(LegionClaimTaskRequest.parse(whole)).toEqual(whole);
+  for (const name of ["claimToken", "sessionId", "secret"] as const) {
+    const absent = Object.fromEntries(Object.entries(whole).filter(([key]) => key !== name));
+    expect(LegionClaimTaskRequest.safeParse(absent).success).toBe(false);
+    expect(LegionClaimTaskRequest.safeParse({ ...whole, [name]: "" }).success).toBe(false);
+  }
+});
+
 // `legionStrandedClaim` exactly as contract 45 holds it (`legion-v19.0.0`, this branch's base on
 // main): three keys, strict. Every plugin parses the state with the schema of the contract it
 // was built at, and a Kubernetes deployment relaunches no stale session (INFRA-945 spec R10),
