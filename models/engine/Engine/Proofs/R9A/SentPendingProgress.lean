@@ -104,12 +104,13 @@ private theorem protectedAfterDeadlineStaysValid (r : Runner Original) (boot : B
 /-- Any exact sent pending ticket settles under the original causal run
 and its unconditional services. Recurring protection after the deadline
 means the same valid saved frame survives, not a stream of new arrivals. -/
-theorem sentPendingSettles (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
+theorem sentPendingSettlesAtExactCut (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
     (service : Temporal r) {limits : Limits} (cfg : (r.state 0).native.limits = some limits)
     (n id : Nat) (ticket : StartClock) (pending : (timed (r.state n)).pending id ticket)
-    (sent : (timed (r.state n)).sent id = some ()) : ∃ m ≥ n, StartSettled r (project r input) m id ticket := by
+    (sent : (timed (r.state n)).sent id = some ()) :
+    ∃ m ≥ n, (timed (r.state m)).pending id ticket ∧ StartSettled r (project r input) m id ticket := by
   by_cases leaves : ∃ j ≥ n, ¬ (timed (r.state j)).pending id ticket
-  · exact sentPendingExitSettles r input boot causal cfg n id ticket pending sent leaves
+  · exact sentPendingExactExitCut r input boot causal cfg n id ticket pending sent leaves
   · have forever : ∀ m ≥ n, (timed (r.state m)).pending id ticket :=
       fun m later => Classical.byContradiction fun no => leaves ⟨m, later, no⟩
     have recurring := eternallyPendingNeedsRecurringProtection r boot service cfg n id ticket sent forever
@@ -123,8 +124,17 @@ theorem sentPendingSettles (r : Runner Original) (input : InputTrace) (boot : Bo
       (fun m after => forever m (Nat.le_trans bound after))
       (fun k later => recurring k (Nat.le_trans bound later))
     obtain ⟨m, later, settled⟩ := persistentProtectedFrameSettles r input boot service cfg begin id frame stays
-    exact ⟨m, Nat.le_trans bound later, settled⟩
+    have final := Nat.le_trans bound later
+    exact ⟨m, final, forever m final, settled⟩
 
+theorem sentPendingSettles (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
+    (service : Temporal r) {limits : Limits} (cfg : (r.state 0).native.limits = some limits)
+    (n id : Nat) (ticket : StartClock) (pending : (timed (r.state n)).pending id ticket)
+    (sent : (timed (r.state n)).sent id = some ()) : ∃ m ≥ n, StartSettled r (project r input) m id ticket := by
+  obtain ⟨m, later, _, settled⟩ := sentPendingSettlesAtExactCut r input boot causal service cfg n id ticket pending sent
+  exact ⟨m, later, settled⟩
+
+#print axioms sentPendingSettlesAtExactCut
 #print axioms sentPendingSettles
 
 end Engine.V7.Contracts.Proofs.R9A
