@@ -149,11 +149,18 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 		{"cold issue share", "meaning_partial", "graph_cold"},
 		{"reach fails", "meaning_partial", "reach_failed"},
 		{"held comment graph", "meaning_partial", "graph_held"},
+		{"filter budget", "meaning_partial", "filter_budget"},
 		{"cold document and held comment", "meaning_partial", "graph_cold"},
 		{"unmarked", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			database := storetest.OpenFilled(t, walkTwinBaseFilled(t))
+			// The walk-twin seed holds no comment an author filter passes beside nearer ones it
+			// refuses, so the filter-budget row runs on the filtered fixture.
+			filled := walkTwinBaseFilled(t)
+			if row.cause == searchCauseFilterBudget {
+				filled = filteredBaseFilled(t)
+			}
+			database := storetest.OpenFilled(t, filled)
 			markMeaningVectorGraphsResident(t, database)
 			registry, fake := metrics.New(), clocktest.New(time.Now())
 			options := walkTwinServerOptions(t, database, nil)
@@ -225,12 +232,28 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				}
 			case "reach fails":
 				seedExec(t, database, "make the reach unavailable", `alter table public.meaning_vectors_residency rename to unavailable_residency`)
+			case "filter budget":
+				// An author search whose every slice is a dependent one: T below each comment slice's
+				// count walks it at the filtered fixture's depth, and FFAR's walk comes back short of
+				// its passing rows; every document slice is read by its codes, so the answer holds rows.
+				parameters.text, parameters.author = filteredQuery, filteredAuthor
+				served.meaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
+					return kind
+				}
+				served.meaningFilteredTuning = func(graph string, budget meaningFilteredBudget) meaningFilteredBudget {
+					budget.allowance, budget.passRows, budget.exactWindows = searchStatementBound, filteredAmpleRows, filteredAmpleRows
+					if graph == "comment" {
+						budget.exactWindows = 1
+					}
+					return budget
+				}
 			}
 			if strings.HasPrefix(row.cause, "embed_") || row.cause == "no_embedder" {
 				served.meaningArmsInline = false
 			}
 			if row.name == "held comment graph" || row.name == "cold document and held comment" {
-				drive, finish = holdDegradedGraphSwap(t, served, database, answered)
+				drive, finish = holdDegradedGraphSwap(t, served, database, "public."+store.MeaningGraphName("meaning_vectors_p_home", "comment"), answered)
 			}
 			before := searchDegradedCounts(t, registry)
 			go func() {
@@ -245,7 +268,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				finish()
 			}
 			served.detached.Wait()
-			stored := oneSearchRecord(t, database, "words = $1", "meridian")
+			stored := oneSearchRecord(t, database, "words = $1", parameters.text)
 			record := searchRecordThroughAPI(t, handler, stored.ID)
 			if row.name == "embedding canceled" {
 				if got.err == nil || len(got.answer.Results) != 0 || got.answer.Total != 0 || got.answer.Degraded != "" {
@@ -278,10 +301,12 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	}
 }
 
-func holdDegradedGraphSwap[A any](t *testing.T, served *server, database *store.Store, answered <-chan A) (drive, finish func()) {
+// holdDegradedGraphSwap holds a search's first item until a REINDEX CONCURRENTLY of graph, begun
+// before the search, has swapped a new graph in, so the search's reach read the graph its walk then
+// finds moved: drive runs beside the search, and finish waits for the rebuild to end.
+func holdDegradedGraphSwap[A any](t *testing.T, served *server, database *store.Store, graph string, answered <-chan A) (drive, finish func()) {
 	t.Helper()
 	ctx := t.Context()
-	graph := "public." + store.MeaningGraphName("meaning_vectors_p_home", "comment")
 	var original uint32
 	if err := database.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, graph).Scan(&original); err != nil {
 		t.Fatal(err)

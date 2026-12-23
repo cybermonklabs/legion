@@ -113,6 +113,10 @@ type meaningVectorArmKind struct {
 	// graph_nodes, which the first helper of a meaning queue locks before any item
 	// (meaningQueueLocks), so an item a lock wait ends on another connection runs there.
 	relations []string
+	// itemLive is the count pass's join of a search_items row s to its owner where the owner is
+	// live as live tests it (meaningItemArm.passStatement), so a deleted item is read and not
+	// counted. Only the document and comment arms, whose filtered slices take the pass, set it.
+	itemLive string
 }
 
 // meaningColumn is one typed column of a selection read back from jsonb (jsonb_to_recordset).
@@ -527,8 +531,10 @@ const meaningVectorReadFailedLine = "dispatch search: reading how the meaning ar
 
 // meaningItemKind is what one item of a search's meaning queue reads (meaningQueue): the walk of
 // one slice's graph, the exact read of one slice, the short read after a walk that handed up fewer
-// rows than its limit, the read of the rows of no project, or one arm's candidate statement after
-// the merge.
+// rows than its limit, the read of the rows of no project, one arm's candidate statement after
+// the merge, and in a filtered search a kind's count pass and the exact read of a dependent
+// slice's counted codes (meaningFilteredSQL). No item at a cut is a pass or a code read, so a
+// cut's items stop at the candidate statement.
 type meaningItemKind int
 
 const (
@@ -537,11 +543,13 @@ const (
 	meaningShortItem
 	meaningNoneItem
 	meaningCandidatesItem
+	meaningPassItem
+	meaningCodeItem
 )
 
 // meaningItemMarker names each item kind in the comment that opens its statement, which a test's
 // tracer and pg_stat_activity read: /* meaning walk issue */ and so on.
-var meaningItemMarker = [...]string{"walk", "exact", "short", "none", "candidates"}
+var meaningItemMarker = [...]string{"walk", "exact", "short", "none", "candidates", "pass", "code"}
 
 // meaningItemStatement is one item kind's statement for one arm: its text, the first parameter it
 // binds after searchMeaningQueryArguments' own, and each parameter its text reads nowhere, which

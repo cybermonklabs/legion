@@ -11,11 +11,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -34,10 +36,15 @@ const (
 	walkTwinReader     = "bob"
 	walkTwinCheckTitle = "Zenithprobe quillon"
 	walkTwinCheckText  = "Zenithprobe quillon."
-	// walkTwinItems is how many readable items of each kind HOME holds, and how many hidden items
-	// of each kind the fixture adds to PRIV: several times the tuples a lowered walk reads
-	// (walkTwinLowered), so a walk at those settings reads part of a partition.
+	// walkTwinItems is how many readable items of each kind HOME holds, and how many hidden
+	// answered questions and messages the fixture adds to PRIV: several times the tuples a lowered
+	// walk reads (walkTwinLowered), so a walk at those settings reads part of a partition.
 	walkTwinItems = 120
+	// walkTwinHiddenPassing is how many hidden issues, documents and comments the fixture adds to
+	// PRIV: two more than the documents or comments HOME and SIDE hold together, so PRIV alone holds
+	// more rows that pass each filter of a count pass, its issues among them for status, than every
+	// project of the twin.
+	walkTwinHiddenPassing = 2*walkTwinItems + 2
 )
 
 func walkTwinVector(text string) []float32 {
@@ -304,23 +311,25 @@ func (w *walkTwinWorld) takeCut(t *testing.T) {
 	fillTextVersionsPast(t, w.database, w.cut)
 }
 
-// addHiddenRows writes, as alice, walkTwinItems issues, answered questions, messages, documents and
-// comments in PRIV, which the readers may not read, each nearer the query than any readable row,
-// and a comment of no project on another session's conversation file, whose windows are nearer
-// still.
+// addHiddenRows writes, as alice, walkTwinHiddenPassing issues, documents and comments and
+// walkTwinItems answered questions and messages in PRIV, which the readers may not read, each
+// nearer the query than any readable row, and a comment of no project on another session's
+// conversation file, whose windows are nearer still.
 func (w *walkTwinWorld) addHiddenRows(t *testing.T) {
 	t.Helper()
 	var host string
 	if err := w.database.Pool.QueryRow(t.Context(), `select key from issues where project_key = 'PRIV' and title = 'Private thread'`).Scan(&host); err != nil {
 		t.Fatalf("%s: find PRIV's host issue: %v", w.side, err)
 	}
-	for n := range walkTwinItems {
+	for n := range walkTwinHiddenPassing {
 		w.hidden = append(w.hidden, "issue "+createSearchIssue(t, w.production, "PRIV", fmt.Sprintf("Concealed meridian ledger %d", n+1), ""))
-		ask := createSearchAsk(t, w.production, host, fmt.Sprintf("Concealed meridian valve %d?", n+1), "Yes", "No")
-		answerSearchAsk(t, w.production, ask, map[string]any{"text": fmt.Sprintf("Concealed valve %d is in the vault.", n+1)})
-		w.hidden = append(w.hidden, "ask "+ask)
-		message := createIssueMessage(t, w.production, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n+1)}, "alice")
-		w.hidden = append(w.hidden, "message "+message.ID)
+		if n < walkTwinItems {
+			ask := createSearchAsk(t, w.production, host, fmt.Sprintf("Concealed meridian valve %d?", n+1), "Yes", "No")
+			answerSearchAsk(t, w.production, ask, map[string]any{"text": fmt.Sprintf("Concealed valve %d is in the vault.", n+1)})
+			w.hidden = append(w.hidden, "ask "+ask)
+			message := createIssueMessage(t, w.production, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n+1)}, "alice")
+			w.hidden = append(w.hidden, "message "+message.ID)
+		}
 		document := uploadIssueDocument(t, w.production, host, fmt.Sprintf("concealed-%d.md", n+1), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n+1, n+1))
 		w.hidden = append(w.hidden, "document "+document.ID)
 		comment := decodeBody[model.Comment](t, asOfWrite(t, w.production, http.MethodPost, "/api/v1/issues/"+host+"/comments",
@@ -447,6 +456,91 @@ var walkTwinSettings = []struct {
 	lowered bool
 }{{"production's settings", false}, {"lowered settings", true}}
 
+// walkTwinPassFilter is a form of walkTwinPresentForms that sets one filter a count pass reads by,
+// with the statement that counts the rows it passes of kind $2 in project $1, or in every project
+// where $1 is empty: the kind's search_items rows, and for status its issues too, as R counts them.
+type walkTwinPassFilter struct{ form, passing string }
+
+var walkTwinPassFilters = []walkTwinPassFilter{
+	{"status set", `select (select count(*) from issues where ($1 = '' or project_key = $1) and status = 'triage')
+		+ (select count(*) from search_items s join issues i on i.key = s.issue_key
+		    where ($1 = '' or s.project_key = $1) and s.kind = $2 and i.status = 'triage')`},
+	{"author set", `select count(*) from search_items where ($1 = '' or project_key = $1) and kind = $2 and author ->> 'id' = 'alice'`},
+	{"updated_since set", `select count(*) from search_items where ($1 = '' or project_key = $1) and kind = $2 and written_at >= '2000-01-01T00:00:00Z'`},
+}
+
+// passing is how many rows of kind filter passes in project of w's database, or in every project
+// of it where project is empty.
+func (w *walkTwinWorld) passing(t *testing.T, filter walkTwinPassFilter, kind, project string) int64 {
+	t.Helper()
+	var n int64
+	if err := w.database.Pool.QueryRow(t.Context(), filter.passing, project, kind).Scan(&n); err != nil {
+		t.Fatalf("%s: count the %s rows %s passes: %v", w.side, kind, filter.form, err)
+	}
+	return n
+}
+
+// walkTwinFiltered is a server of a walk-twin world for its filtered searches, on a clock only a
+// test moves, with the test binary's time left as the search's bound and each kind's allowance, R
+// as the check sets it and its filtered work's events recorded: no timing difference then moves a
+// path or a mark, and no other search competes for its extended-budget place.
+type walkTwinFiltered struct {
+	world   *walkTwinWorld
+	handler http.Handler
+	served  *server
+
+	mu       sync.Mutex
+	passRows int64
+	events   []meaningFilteredEvent
+}
+
+func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
+	t.Helper()
+	options := walkTwinServerOptions(t, w.database, nil)
+	options.clock = clocktest.New(time.Now())
+	f := &walkTwinFiltered{world: w}
+	f.handler, _, _, f.served = newRegisteredTestServer(t, options)
+	bound := sharedWaitBound(t)
+	f.served.searchBound = bound
+	f.served.meaningFilteredTuning = func(_ string, budget meaningFilteredBudget) meaningFilteredBudget {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		budget.allowance, budget.passRows = bound, f.passRows
+		return budget
+	}
+	f.served.meaningFilteredSeen = func(event meaningFilteredEvent) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.events = append(f.events, event)
+	}
+	return f
+}
+
+var walkTwinPathNames = [...]string{
+	meaningFilteredPass: "pass", meaningFilteredCode: "code read", meaningFilteredWalk: "walk",
+	meaningFilteredFallback: "fallback", meaningFilteredFirstSearch: "first-search walk",
+}
+
+// list is the world's meaning list of target as walkTwinReader at R rows, and the paths of the
+// statements its slices of graph started, by project.
+func (f *walkTwinFiltered) list(t *testing.T, target, graph string, rows int64) (walkTwinAnswer, map[string][]string) {
+	t.Helper()
+	f.mu.Lock()
+	f.passRows, f.events = rows, nil
+	f.mu.Unlock()
+	answer := f.world.meaningListWith(t, target, f.handler, walkTwinReader)
+	f.served.detached.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	started := map[string][]string{}
+	for _, event := range f.events {
+		if event.started && event.graph == graph && event.project != "" {
+			started[event.project] = append(started[event.project], walkTwinPathNames[event.path])
+		}
+	}
+	return answer, started
+}
+
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	filled := walkTwinBaseFilled(t)
@@ -541,6 +635,38 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 			}
 			if !approximate {
 				t.Errorf("the %s arm at the cut at the lowered settings answered what an exact read answers in every form, so no compared read walked approximately", kind)
+			}
+		}
+	})
+
+	t.Run("filtered slices beside a hidden project past R", func(t *testing.T) {
+		fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
+		for _, kind := range filteredKinds {
+			forms := walkTwinPresentForms(kind)
+			for _, filter := range walkTwinPassFilters {
+				at := slices.IndexFunc(forms, func(form struct{ name, target string }) bool { return form.name == filter.form })
+				// R fits every row the filter passes on the twin, in any project, so only the hidden
+				// rows can take a pass that reads past its projects over R.
+				rows := twin.passing(t, filter, kind, "")
+				if hidden := fixture.passing(t, filter, kind, "PRIV"); hidden <= rows {
+					t.Fatalf("PRIV holds %d %s rows %s passes, want more than R %d", hidden, kind, filter.form, rows)
+				}
+				what := fmt.Sprintf("the %s arm, %s, at R %d", kind, filter.form, rows)
+				got, gotStarted := fixtureReads.list(t, forms[at].target, kind, rows)
+				want, wantStarted := twinReads.list(t, forms[at].target, kind, rows)
+				if got.exact != want.exact {
+					t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
+				}
+				for _, side := range []struct {
+					name    string
+					started map[string][]string
+				}{{fixture.side, gotStarted}, {twin.side, wantStarted}} {
+					for _, project := range []string{"HOME", "SIDE"} {
+						if !slices.Equal(side.started[project], []string{walkTwinPathNames[meaningFilteredCode]}) {
+							t.Errorf("%s: the %s's %s slice started %v, want one code read", what, side.name, project, side.started[project])
+						}
+					}
+				}
 			}
 		}
 	})

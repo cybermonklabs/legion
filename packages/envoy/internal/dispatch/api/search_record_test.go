@@ -492,9 +492,10 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 // is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
 // first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
 // uuid id, a long title and a long snippet; and every other column at the largest value it takes
-// (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
-// and caller id are stored as the access log cuts them, its words whole and marked whole, and its
-// row holds no title and no snippet.
+// (each step, the cold-budget drops at their full sample, a filtered_pass step of each kind at its
+// longest outcome and largest time, the longest shape and fallback reason, a vector set, a route's
+// status). Its client and caller id are stored as the access log cuts them, its words whole and
+// marked whole, and its row holds no title and no snippet.
 //
 // The third is an answerer search, whose words no route bounds, of 2,000 such characters, its
 // question's client 300 bytes: its record keeps the first 1,000 UTF-16 units of the words, marks
@@ -656,6 +657,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	t.Logf("the full cold-budget drop sample takes %d JSON bytes", len(sampleJSON))
 	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
+	widest := slices.MaxFunc([]meaningFilteredOutcome{meaningFilteredComplete, meaningFilteredRowBound, meaningFilteredTimedOut, meaningFilteredIndexesMissing},
+		func(a, b meaningFilteredOutcome) int { return len(a.String()) - len(b.String()) })
+	passes := []searchStep{
+		{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: "document"},
+		{Name: searchStepFilteredPass, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
+	}
+	trace.steps = append(trace.steps, passes...)
 	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
 	trace.settle(context.Background(), answered, nil)
@@ -685,6 +693,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if dropAt < 0 || exactRecord.Steps[dropAt].Dropped == nil || exactRecord.Steps[dropAt].Dropped.Count != math.MaxInt ||
 		!slices.Equal(exactRecord.Steps[dropAt].Dropped.Sample, dropped.Sample) {
 		t.Fatalf("the exact worst record did not retain all 10 dropped meaning items: %+v", exactRecord.Steps)
+	}
+	if kept := slices.DeleteFunc(slices.Clone(exactRecord.Steps), func(step searchStep) bool { return step.Name != searchStepFilteredPass }); !slices.Equal(kept, passes) {
+		t.Fatalf("the exact worst record kept the filtered_pass steps %+v, want %+v", kept, passes)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {

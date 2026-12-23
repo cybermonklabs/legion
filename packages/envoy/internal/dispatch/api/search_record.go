@@ -37,6 +37,7 @@ const (
 	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
+	searchStepFilteredPass    = "filtered_pass"
 )
 
 const (
@@ -44,6 +45,13 @@ const (
 	searchOutcomeFailed   = "failed"
 	searchOutcomeTimedOut = "timed_out"
 	searchOutcomeCanceled = "canceled"
+)
+
+// A filtered_pass step's outcome beside ok and timed_out: the pass stopped at its row bound R, or
+// found a pass index not ready.
+const (
+	searchOutcomeRowBound       = "row_bound"
+	searchOutcomeIndexesMissing = "indexes_missing"
 )
 
 var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}

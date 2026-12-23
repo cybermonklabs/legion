@@ -24,11 +24,16 @@ import (
 // Hamming distance to the query's bits to the kind's L and merged to its D, then reranked by key for
 // the full vector's distance; a larger one whose graph is cold or missing is left out, marked
 // graph_cold or graph_missing, and its documents and comments take the meaning of their own windows
-// where their keyword arms keep them (searchOwnWindowLegs). Neither arm reads a whole large slice
-// exactly or a short walk's slice again (exactWhenUnwalkable, exactWhenShort): at ten times a
-// whole-slice read sorts tens of millions of copies. A comment of no project, one on an agent
-// conversation's file, has no copy in any partition: a search of every project reads such comments
-// exactly from embeddings, its owner rule tested before any limit.
+// where their keyword arms keep them (searchOwnWindowLegs). In a search filtered by status, author
+// or a written time, a larger slice waits for its kind's one count pass over every such slice of
+// the search: a complete count of at most T windows reads those windows' codes exactly, whatever
+// the graph's state, and any other end of the pass walks the graph, where it can, with the filter
+// before the limit at hnsw.max_scan_tuples 1, marked filter_budget where the walk comes back short
+// of what the pass proved (meaningFilteredSQL, meaningQueue.markFiltered). Neither arm reads a
+// whole large slice exactly or a short walk's slice again (exactWhenUnwalkable, exactWhenShort): at
+// ten times a whole-slice read sorts tens of millions of copies. A comment of no project, one on an
+// agent conversation's file, has no copy in any partition: a search of every project reads such
+// comments exactly from embeddings, its owner rule tested before any limit.
 //
 // Each item joins each window to its owner, its source embeddings row and q inside its read, so a
 // window the reader may not see, one whose owner is in another project than the partition's (a move
@@ -62,6 +67,11 @@ var (
           left join lateral (select s.search from search_items s where s.kind = 'document' and s.id = a.id::text limit 1) s on true
           left join lateral (select x.slug from artifacts x where x.id::text = a.id::text limit 1) x on true`,
 		rowsCounted: `count(e.covers) + count(i.updated_at) + count(p.key) + count(ds.created_at) + count(s.search) + count(x.slug)`,
+		itemLive: `
+    join lateral (select 1 from artifacts la
+                   where la.id = ` + store.CanonicalUUID("s.id") + `
+                     and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = la.id and ad.deleted_at is not null)") + `
+                   limit 1) live on true`,
 	}
 	meaningVectorCommentArm = meaningVectorArmKind{
 		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: searchCommentKind,
@@ -100,6 +110,8 @@ var (
 		rowsJoins: `
           left join lateral (select s.search from search_items s where s.kind = 'comment' and s.id = c.id::text limit 1) s on true`,
 		rowsCounted: `count(e.covers) + count(i.updated_at) + count(a.slug) + count(p.key) + count(s.search)`,
+		itemLive: `
+    join lateral (select 1 from comments lc where lc.id = ` + store.CanonicalUUID("s.id") + ` and lc.deleted_at is null limit 1) live on true`,
 	}
 )
 

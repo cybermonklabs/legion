@@ -34,6 +34,8 @@ type serverSearchState struct {
 	meaningConn0OffShared       bool
 	afterMeaningQueueLocks      func(ctx context.Context)
 	beforeMeaningItem           func(ctx context.Context, item meaningItemSeen) []string
+	meaningFilteredTuning       func(graph string, budget meaningFilteredBudget) meaningFilteredBudget
+	meaningFilteredSeen         func(event meaningFilteredEvent)
 	meaningQueueLockLeaves      []string
 	meaningItemRewrite          func(sql string) string
 	meaningTimeoutsToConn0      bool

@@ -54,7 +54,10 @@ import (
 // share of the time left and what is left of the search's cold budget (meaningColdBudget), inside a
 // savepoint, so a walk its share ends drops that slice alone, marked graph_cold, and its connection
 // goes on. A cold document or comment slice, and a missing graph of those kinds, is left out and
-// marked; an issue, ask or message slice whose graph is not built is read exactly, unmarked.
+// marked; an issue, ask or message slice whose graph is not built is read exactly, unmarked. A
+// filtered search's count pass and its dependent slices' work run the same way, each within its
+// own allowance (filteredTimeout): work its allowance ends is discarded, a slice it leaves out is
+// marked filter_budget, and its connection goes on.
 
 // meaningQueueHelpers is how many helper connections a search of more than one project opens beside
 // its own, and meaningQueueOneProjectHelpers how many a search of one project opens: a meaning slot
@@ -69,12 +72,13 @@ const (
 // recorded warm: a cold item runs only within the queue's first meaningColdBudget, under the
 // smaller of its share and the budget left, and one not started by then is dropped. Without the
 // cap, a queue after a restart, every graph cold, would hold its slot about 13.7 s, and 4 slots
-// would fill within about 2 s at 2 searches a second. meaningColdReserve is
-// the time a cold item's share leaves round 2 and the page.
-const (
-	meaningColdBudget  = time.Second
-	meaningColdReserve = time.Second
-)
+// would fill within about 2 s at 2 searches a second.
+const meaningColdBudget = time.Second
+
+// meaningShareReserve is the time an item's share of the time left (shareLocked) keeps for the
+// search's final work: round 2's merge and keyed rerank, and the page. It keeps the time, and
+// promises no final work completes within it.
+const meaningShareReserve = time.Second
 
 // The costs the queue orders its items by, highest first, as measured times spread them: a walk of an
 // issue or ask graph, of a message graph, and an exact read per 1,000 copies by the reach's
@@ -103,7 +107,8 @@ const meaningArmsExportSQL = `select pg_export_snapshot()`
 const meaningArmsExportFailedLine = "dispatch search: exporting the meaning transaction's snapshot failed, so the search began again and runs its meaning queue on its own connection"
 
 // meaningItemSavepoint is the savepoint conn 0 and the first helper put around each item, and any
-// connection around a cold walk, so a failed item rolls back to it and the connection goes on.
+// connection around a cold walk or filtered work, so a failed item rolls back to it and the
+// connection goes on.
 const (
 	meaningItemSavepoint = "savepoint meaning_item"
 	meaningItemRelease   = "release savepoint meaning_item"
@@ -278,30 +283,35 @@ func (role meaningRole) String() string {
 
 // meaningItem is one item of a search's meaning queue: what it reads (kind) of which arm's slice,
 // whether that slice's graph is cold, its cost, and for a short item the rows its walk handed up,
-// for a candidate statement the arguments the merge gave it.
+// for a candidate statement the arguments the merge gave it. A filtered search's pass holds its
+// kind's pass, and each item of a dependent slice that slice; a retry or a hand-off of the item to
+// another connection carries the same ones.
 type meaningItem struct {
-	kind    meaningItemKind
-	arm     *meaningVectorArmKind
-	project string
-	copies  int64
-	cold    bool
-	cost    float64
-	walked  int
-	own     []any
+	kind     meaningItemKind
+	arm      *meaningVectorArmKind
+	project  string
+	copies   int64
+	cold     bool
+	cost     float64
+	walked   int
+	own      []any
+	filtered *meaningFilteredSlice
+	pass     *meaningFilteredPassState
 }
 
 // meaningItemSeen is what a test's hook reads of an item a connection took
 // (server.beforeMeaningItem): the connection, 0 for conn 0 and each helper's number in the order it
-// opened, its role, the item, and for a cold walk its share of the time left as it stood when the
-// item was taken (coldShare).
+// opened, its role, the item, for filtered work its path, and for a cold walk or filtered work its
+// share of the time left as it stood when the item was taken (shareLocked).
 type meaningItemSeen struct {
-	conn    int
-	role    meaningRole
-	kind    meaningItemKind
-	graph   string
-	project string
-	cold    bool
-	share   time.Duration
+	conn     int
+	role     meaningRole
+	kind     meaningItemKind
+	graph    string
+	project  string
+	cold     bool
+	filtered meaningFilteredPath
+	share    time.Duration
 }
 
 // meaningRow is one row an item handed up, read off its jsonb object: the window's copy id, its
@@ -344,13 +354,15 @@ type meaningConnState struct {
 }
 
 // meaningItemAnswer is what an item answered: its flag (a walk's gate, a short item's choice of its
-// exact rows), its rows, a walk's graph check, and whether it was dropped before it ran or rolled
-// back to its savepoint.
+// exact rows), its rows, a walk's graph check, whether it was dropped before it ran (a cold walk
+// past its budget) or found no allowance left before it ran (filtered work), the bound it ran
+// under beside the search's time left as it started, and whether it rolled back to its savepoint.
 type meaningItemAnswer struct {
 	flag       bool
 	rows       string
 	held       bool
 	dropped    bool
+	exhausted  bool
 	timeout    time.Duration
 	left       time.Duration
 	rolledBack bool
@@ -405,6 +417,11 @@ type meaningQueue struct {
 	causes                  []string
 	coldDrops               searchColdDrops
 	plans                   []SearchPlanItem
+	// filteredPasses is each kind's count pass of a filtered search, in the queue's arms' order.
+	filteredPasses []*meaningFilteredPassState
+	// filteredPlace is whether build took the process's extended-budget place
+	// (meaningSlots.tryFilteredPlace), which stop alone gives back.
+	filteredPlace bool
 }
 
 // meaningQueueArms is the arms a search's meaning queue serves, in meaningVectorArmKinds' order:
@@ -492,7 +509,9 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 
 // stop cancels every helper still running, wakes each one waiting for an item, and waits for each to
 // end, so no item of a search outlives it; pgx then closes a cancelled helper's connection, which
-// Postgres finds within client_connection_check_interval (searchClientConnectionCheck).
+// Postgres finds within client_connection_check_interval (searchClientConnectionCheck). Only then,
+// with no filtered work of the search left in Go and every helper's connection given back, does it
+// give back the extended-budget place where build took it, whatever ended the search.
 func (q *meaningQueue) stop() {
 	for _, cancel := range q.cancels {
 		cancel()
@@ -502,6 +521,13 @@ func (q *meaningQueue) stop() {
 	q.changed.Broadcast()
 	q.mu.Unlock()
 	q.wait.Wait()
+	q.mu.Lock()
+	held := q.filteredPlace
+	q.filteredPlace = false
+	q.mu.Unlock()
+	if held {
+		q.s.meaningSearchSlots().releaseFilteredPlace()
+	}
 }
 
 // errMeaningQueueStopped ends the items of a queue whose search has ended (meaningQueue.stop).
@@ -667,7 +693,8 @@ func meaningQueueLocks(projects, relations []string) *pgx.Batch {
 }
 
 // lockRelations is every relation the queue's items read beside meaning_vectors: at a cut, the
-// relations the window tests and the shadows they read name too (searchAsOfItemRelations).
+// relations the window tests and the shadows they read name too (searchAsOfItemRelations), and in a
+// filtered search the search_items its count passes read.
 func (q *meaningQueue) lockRelations() []string {
 	relations := []string{"embeddings", "graph_nodes"}
 	for _, arm := range q.arms {
@@ -675,6 +702,9 @@ func (q *meaningQueue) lockRelations() []string {
 	}
 	if q.cutItems != nil {
 		relations = append(relations, searchAsOfItemRelations...)
+	}
+	if q.filteredSearch() {
+		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)
 	relations = slices.Compact(relations)
@@ -732,8 +762,13 @@ func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error 
 // a walk item for each walked slice, a cold walk for each cold issue, ask or message slice, an exact
 // item for each slice read exactly and for each issue, ask or message slice whose graph is missing,
 // and a read of the rows of no project for each arm that has one where the search reads them. A
-// cold or missing document or comment slice is left out and marked. The items are ordered by cost,
-// highest first, and the cold budget counts from now.
+// cold or missing document or comment slice is left out and marked. In a filtered search, each
+// document or comment slice not read exactly waits instead for its kind's one count pass, which
+// build queues and whose answer queues the slice's item (recordPass), once the search has taken
+// the process's extended-budget place, which it tries once for both kinds, without waiting; a
+// search refused it runs no pass and gives each such slice a first-search walk
+// (queueFirstSearches). The items are ordered by cost, highest first, and the cold budget counts
+// from now.
 func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -741,7 +776,19 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	if failed {
 		q.causes = append(q.causes, searchCauseReachFailed)
 	}
+	filtered := q.filteredSearch()
+	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	for _, slice := range read {
+		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
+			pass := passes[slice.arm]
+			if pass == nil {
+				pass = &meaningFilteredPassState{graph: slice.arm.graph.Key, budget: q.s.meaningFilteredBudgetOf(slice.arm),
+					slices: map[string]*meaningFilteredSlice{}}
+				passes[slice.arm] = pass
+			}
+			pass.slices[slice.project] = &meaningFilteredSlice{pass: pass, reach: slice.reach}
+			continue
+		}
 		item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
 		switch slice.reach.State {
 		case store.MeaningReachExact:
@@ -762,6 +809,19 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 			item.kind = meaningExactItem
 		}
 		q.queue(item)
+	}
+	if len(passes) > 0 {
+		q.filteredPlace = q.s.meaningSearchSlots().tryFilteredPlace()
+	}
+	for _, arm := range q.arms {
+		switch pass := passes[arm]; {
+		case pass == nil:
+		case q.filteredPlace:
+			q.filteredPasses = append(q.filteredPasses, pass)
+			q.queue(&meaningItem{kind: meaningPassItem, arm: arm, pass: pass})
+		default:
+			q.queueFirstSearches(arm, pass)
+		}
 	}
 	if q.noProject && !failed {
 		for _, arm := range q.arms {
@@ -805,6 +865,7 @@ func (q *meaningQueue) cost(item *meaningItem) float64 {
 // ends the search, where one did.
 func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) error {
 	defer q.recordColdDrops(searchTraceOf(ctx))
+	defer q.recordFilteredPasses(searchTraceOf(ctx))
 	q.setVector(ctx, vector)
 	reads := false
 	q.mu.Lock()
@@ -938,23 +999,27 @@ func (q *meaningQueue) timeLeft() time.Duration {
 	return q.deadline.Sub(q.clock.Now())
 }
 
-// coldShare is a cold walk's share of the time left now: the time left less meaningColdReserve
-// divided by ⌈items not yet started, this one among them, ÷ connections taking items⌉, at most the
-// time left.
-func (q *meaningQueue) coldShare() time.Duration {
+// share is an item's share of the time left now (shareLocked).
+func (q *meaningQueue) share() time.Duration {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.coldShareLocked(q.clock.Now())
+	return q.shareLocked(q.clock.Now())
 }
 
-func (q *meaningQueue) coldShareLocked(now time.Time) time.Duration {
+// shareLocked is the share of the time left at now of an item that starts then: the time left
+// less meaningShareReserve, divided by ⌈items not yet started, this one among them, ÷ connections
+// taking items⌉, at most the time left. A cold walk's bound (coldTimeout) and filtered work's
+// allowance (filteredTimeout) are each held to it at every start, so no one item spends the time
+// the items queued behind it and the search's final work need; a share that is not positive starts
+// nothing.
+func (q *meaningQueue) shareLocked(now time.Time) time.Duration {
 	left := q.deadline.Sub(now)
 	waiting := len(q.shared) + len(q.firstOwn) + len(q.conn0Own) + 1
 	takers := max(q.takers, 1)
-	return min((left-meaningColdReserve)/time.Duration((waiting+takers-1)/takers), left)
+	return min((left-meaningShareReserve)/time.Duration((waiting+takers-1)/takers), left)
 }
 
-// coldTimeout is the bound of a cold walk starting now: the smaller of its share (coldShare) and
+// coldTimeout is the bound of a cold walk starting now: the smaller of its share (shareLocked) and
 // what is left of the cold budget, or the time left where a test sets that
 // (server.meaningColdUnderTimeLeft), and false where nothing is left, so the item is dropped
 // without running.
@@ -966,7 +1031,7 @@ func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
 		left := q.deadline.Sub(now)
 		return left, left > 0
 	}
-	timeout := q.coldShareLocked(now)
+	timeout := q.shareLocked(now)
 	if budget := cmp.Or(q.s.meaningColdBudget, meaningColdBudget); budget > 0 {
 		timeout = min(timeout, q.started.Add(budget).Sub(now))
 	}
@@ -1004,9 +1069,12 @@ const meaningWalkSearchTop = 1000
 // searchMeaningScan's.
 const meaningWalkSearchRestored = "400"
 
-// statement is item's statement: the present's, kept for the process (meaningItemSQL), or the
-// search's own at a cut.
+// statement is item's statement: the present's, kept for the process (meaningItemSQL, and
+// meaningFilteredSQL for a pass or a code read), or the search's own at a cut.
 func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
+	if item.kind == meaningPassItem || item.kind == meaningCodeItem {
+		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
+	}
 	if q.cutItems != nil {
 		return q.cutItems[item.arm][item.kind]
 	}
@@ -1029,6 +1097,12 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 		arguments = append(arguments, item.project, item.walked)
 	case meaningCandidatesItem:
 		arguments = append(arguments, item.own...)
+	case meaningPassItem:
+		arguments = append(arguments, item.pass.projects(), item.pass.budget.passRows,
+			max(item.pass.budget.exactWindows, int64(q.walkDepth(item.arm))))
+	case meaningCodeItem:
+		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
+			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {
@@ -1039,30 +1113,41 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 }
 
 // runItem runs item on conn as one batch, as state's role runs it: in a savepoint on conn 0 and the
-// first helper and for a cold walk anywhere; under the time left, or a cold walk under its share
-// (coldTimeout), checked once a test's hook has run, so a cold item past its budget runs nothing;
-// a walk with sorts off, its graph's hnsw.ef_search and a test's lowered settings, every one
-// restored after the walk in the same batch, and the graph check for its one slice after it. The
-// bound, and on conn 0 while a helper holds a connection the lowering of lock_timeout to
+// first helper, and for a cold walk or filtered work anywhere; under the time left, a cold walk
+// under its share (coldTimeout) and filtered work under its allowance (filteredTimeout), each
+// checked once a test's hook has run, so a cold item past its budget, or filtered work with no
+// allowance left, runs nothing; a walk with sorts off, its graph's hnsw.ef_search and a test's
+// lowered settings, and a filtered walk at hnsw.max_scan_tuples 1 after them, so no test raises it,
+// every one restored after the walk in the same batch, and the graph check for its one slice after
+// it. The bound, and on conn 0 while a helper holds a connection the lowering of lock_timeout to
 // meaningArmsLockWait (once every helper has ended, the restore of what it read), are set in a
 // statement of their own before the batch and outside the savepoint, since PostgreSQL takes a
 // statement's locks as it parses it, before the batch runs a setting queued in it (readReach). A
 // failed item rolls back to its savepoint where it has one.
 func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *meaningConnState, item *meaningItem) (meaningItemAnswer, error) {
 	var extra []string
+	path := item.filteredPath()
 	if hook := q.s.beforeMeaningItem; hook != nil {
-		seen := meaningItemSeen{conn: state.conn, role: state.role, kind: item.kind, graph: item.arm.graph.Key, project: item.project, cold: item.cold}
-		if item.cold {
-			seen.share = q.coldShare()
+		seen := meaningItemSeen{conn: state.conn, role: state.role, kind: item.kind, graph: item.arm.graph.Key, project: item.project, cold: item.cold, filtered: path}
+		if item.cold || path != 0 {
+			seen.share = q.share()
 		}
 		extra = hook(ctx, seen)
 	}
 	answer := meaningItemAnswer{left: q.timeLeft()}
 	answer.timeout = answer.left
-	if item.cold {
+	switch {
+	case item.cold:
 		timeout, ok := q.coldTimeout()
 		if !ok {
 			answer.dropped = true
+			return answer, nil
+		}
+		answer.timeout = timeout
+	case path != 0:
+		timeout, ok := q.filteredTimeout(item)
+		if !ok {
+			answer.exhausted = true
 			return answer, nil
 		}
 		answer.timeout = timeout
@@ -1080,7 +1165,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		return answer, err
 	}
 	batch := &pgx.Batch{}
-	savepoint := state.role != meaningOtherHelper || item.cold
+	savepoint := state.role != meaningOtherHelper || item.cold || path != 0
 	if savepoint {
 		batch.Queue(meaningItemSavepoint)
 	}
@@ -1090,6 +1175,9 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		settings = append(settings, "hnsw.ef_search", q.walkSearch(item.arm), "enable_sort", "off")
 		for _, setting := range q.s.meaningWalkSettings {
 			settings = append(settings, setting.name, setting.value)
+		}
+		if item.filtered != nil {
+			settings = append(settings, "hnsw.max_scan_tuples", meaningFilteredScanTuples)
 		}
 	}
 	for at := 0; at < len(settings); at += 2 {
@@ -1105,6 +1193,10 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	batch.Queue(statement.sql, arguments...)
 	restores := 0
 	if walk {
+		if item.filtered != nil {
+			queueLocalSetting(batch, "hnsw.max_scan_tuples", meaningScanTuplesRestored)
+			restores++
+		}
 		for at := len(q.s.meaningWalkSettings) - 1; at >= 0; at-- {
 			queueLocalSetting(batch, q.s.meaningWalkSettings[at].name, q.s.meaningWalkSettings[at].restore)
 			restores++
@@ -1116,6 +1208,9 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	}
 	if savepoint {
 		batch.Queue(meaningItemRelease)
+	}
+	if path != 0 && q.s.meaningFilteredSeen != nil {
+		q.s.meaningFilteredSeen(meaningFilteredEvent{graph: item.arm.graph.Key, project: item.project, path: path, started: true, allowance: answer.timeout})
 	}
 	results := conn.SendBatch(ctx, batch)
 	err := func() error {
@@ -1197,10 +1292,13 @@ func (q *meaningQueue) conn0Lock(ctx context.Context, conn meaningConn, state *m
 
 // settle takes item's answer or its error, on the connection whose role is role, and answers
 // whether that connection ends:
-//   - an answer is recorded (record), and a cold item dropped unrun is marked graph_cold;
+//   - an answer is recorded (record), a cold item dropped unrun is marked graph_cold, and filtered
+//     work that found no allowance left ran out of its time (filteredTimedOut);
 //   - a cold walk its share or budget ended before the search's deadline (SQLSTATE 57014 under a
 //     timeout shorter than the time left) drops that slice, marked graph_cold, and its connection,
 //     rolled back to its savepoint, goes on;
+//   - filtered work its own deadline ended the same way ran out of its time (filteredTimedOut), and
+//     its connection, rolled back to its savepoint on whichever connection it ran, goes on;
 //   - SQLSTATE 57014 otherwise, or the search's end, ends the search;
 //   - a lock wait that ran out (55P03) on conn 0 or another helper sends the item to the first
 //     helper, which holds every lock an item takes; on the first helper it waited for a relation
@@ -1215,9 +1313,13 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.changed.Broadcast()
 	q.running--
 	if err == nil {
-		if answer.dropped {
+		switch {
+		case answer.dropped:
 			q.causes = append(q.causes, searchCauseGraphCold)
 			q.coldDrops.add(item.arm.kind, item.project)
+			return false
+		case answer.exhausted:
+			q.filteredTimedOut(item)
 			return false
 		}
 		if recordErr := q.record(item, answer); recordErr != nil {
@@ -1228,12 +1330,16 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	}
 	state := store.ReadSQLState(err)
 	usable := role != meaningOtherHelper || answer.rolledBack
+	local := state.Is(pgerrcode.QueryCanceled) && answer.timeout < answer.left && answer.rolledBack
 	switch {
 	case ctx.Err() != nil:
 		q.fatal = cmp.Or(q.fatal, err)
 		return true
-	case state.Is(pgerrcode.QueryCanceled) && item.cold && answer.timeout < answer.left && answer.rolledBack:
+	case local && item.cold:
 		q.causes = append(q.causes, searchCauseGraphCold)
+		return false
+	case local && item.filteredPath() != 0:
+		q.filteredTimedOut(item)
 		return false
 	case state.Is(pgerrcode.QueryCanceled):
 		q.fatal = cmp.Or(q.fatal, err)
@@ -1265,8 +1371,14 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 // for an arm that reads such a slice exactly and the mark graph_held for one that leaves it out; a
 // short item for a walk that handed up fewer rows than its limit, of an arm that tests that; a
 // short item's exact rows in place of its walk's where its count found more rows than the walk
-// handed up; an exact read's rows; the rows of no project; and a candidate statement's answer.
+// handed up; an exact read's rows; the rows of no project; and a candidate statement's answer. In
+// a filtered search it keeps a pass's answer and queues its dependent slices' items (recordPass),
+// a code read's rows as its slice's walk rows, ranked by their Hamming distance as a walk's are,
+// and a filtered walk's rows with the mark filter_budget where they fall short (markFiltered).
 func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error {
+	if item.kind == meaningPassItem {
+		return q.recordPass(item, answer)
+	}
 	var objects []json.RawMessage
 	if err := json.Unmarshal([]byte(answer.rows), &objects); err != nil {
 		return fmt.Errorf("read the rows of a meaning %s item: %w", meaningItemMarker[item.kind], err)
@@ -1301,6 +1413,9 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			return nil
 		}
 		rows.walks[item.project] = read
+		if item.filtered != nil && q.markFiltered(item, read) {
+			q.causes = append(q.causes, searchCauseFilterBudget)
+		}
 		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
 			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read)})
 		}
@@ -1315,6 +1430,8 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		rows.exactProjects = append(rows.exactProjects, item.project)
 	case meaningNoneItem:
 		rows.none = read
+	case meaningCodeItem:
+		rows.walks[item.project] = read
 	}
 	return nil
 }
@@ -1438,7 +1555,7 @@ func (q *meaningQueue) reach() meaningVectorReach {
 }
 
 // degraded is the causes the queue marked, in the order it marked them: a slice left out cold,
-// missing or held, or a reach that could not be read.
+// missing or held, a reach that could not be read, or a filtered slice its budget left short.
 func (q *meaningQueue) degraded() []string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -1457,6 +1574,23 @@ func (q *meaningQueue) recordColdDrops(trace *searchTrace) {
 	dropped := searchColdDrops{Count: q.coldDrops.Count, Sample: slices.Clone(q.coldDrops.Sample)}
 	q.mu.Unlock()
 	trace.steps = append(trace.steps, searchStep{Name: searchStepColdDropped, Dropped: &dropped})
+}
+
+// recordFilteredPasses appends to the search's record one filtered_pass step for each kind's pass
+// that ended: its graph kind, its time P and its outcome. It runs on the search's own goroutine, as
+// the trace requires.
+func (q *meaningQueue) recordFilteredPasses(trace *searchTrace) {
+	if trace == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, pass := range q.filteredPasses {
+		if pass.outcome != 0 {
+			trace.steps = append(trace.steps, searchStep{Name: searchStepFilteredPass, US: pass.preparation.Microseconds(),
+				Outcome: pass.outcome.String(), Path: pass.graph})
+		}
+	}
 }
 
 // recordPlan keeps, for ExplainSearch, item's statement, its arguments, the settings its batch set
