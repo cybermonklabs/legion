@@ -27,8 +27,7 @@
         "repository_unreadable",
         "read_failed",
         "not_merged",
-        "no_pull_request_on_branches",
-        "not_yet_due"
+        "no_pull_request_on_branches"
       ],
       "type": "string"
     },
