@@ -64,7 +64,7 @@ import {
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -91,12 +91,6 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
-import {
-  REREAD_DEADLINE_MS,
-  type RereadMemory,
-  readOpenRecords,
-  rereadRecords,
-} from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -558,9 +552,7 @@ export default function legionExtension(pi: PiApi): void {
 
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's
    *  rule, in the same process), or undefined where the session has none. */
-  const sessionDispatchClient = async (
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
-  ): Promise<DispatchClient | undefined> => {
+  const sessionDispatchClient = async (): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
@@ -573,35 +565,7 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
           userAgent: PI_LEGION_USER_AGENT,
-          ...options,
         });
-  };
-
-  /** What the controller's re-read keeps of each session between its requests
-   *  (`rereadRecords`): due to be read again at the session's first request in this process. */
-  const rereads = new Map<string, RereadMemory>();
-  const rereadMemory = (sessionID: string): RereadMemory => {
-    let memory = rereads.get(sessionID);
-    if (memory === undefined) {
-      memory = { text: undefined, due: true, readAt: undefined };
-      rereads.set(sessionID, memory);
-    }
-    return memory;
-  };
-
-  /**
-   * Whether the host is compacting `sessionID` now, read off the live `AgentSession` in the host's
-   * roster as pi-envoy reads it for people's answers (`liveSessionCompacting`). A host with no
-   * roster, a session the roster does not list, and a read that throws read as not compacting; the
-   * re-read then still leaves a compaction's conversion alone by where the request ends on the
-   * branch (`branchPosition`).
-   */
-  const hostCompacting = async (sessionID: string): Promise<boolean> => {
-    try {
-      return liveSessionCompacting(sessionID);
-    } catch {
-      return false;
-    }
   };
 
   /**
@@ -630,6 +594,7 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
+    const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
     stallWatch = createStallWatchdog({
       now: Date.now,
       limits,
@@ -672,13 +637,13 @@ export default function legionExtension(pi: PiApi): void {
         // `pi`'s own method, called on `pi` as every other send of this entry is.
         sendMessage: (message, options) => pi.sendMessage(message, options),
       }),
-      exits: createStallExits({
-        stateDir: requiredEnvironment(process.env, "LEGION_STATE_DIR"),
-        session,
-        now: Date.now,
-        log: logger,
-      }),
-      exitProcess: (code) => exitProcess(code),
+      exits:
+        session.kind === "controller"
+          ? undefined
+          : {
+              counter: createStallExits({ stateDir, session, now: Date.now, log: logger }),
+              exitProcess: (code) => exitProcess(code),
+            },
       log: logger,
     });
   };
@@ -1118,63 +1083,11 @@ export default function legionExtension(pi: PiApi): void {
   // The recreated-workspace notice: the recovery kept the saved copy in the process's live
   // context, so once it is sent again every later request of this process would carry it twice:
   // the first copy, where the history put it, is the one each request keeps.
-  //
-  // The controller's job and its open records go into the first request of its main loop after
-  // each compaction and each restart (`src/controller-open-records.ts`), last.
-  pi.on("context", async (event, context) => {
-    const messages =
-      resentNoticeId === undefined
-        ? undefined
-        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
-    return sent === undefined ? undefined : { messages: sent };
+  pi.on("context", async (event) => {
+    if (resentNoticeId === undefined) return;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
+    return messages === undefined ? undefined : { messages };
   });
-
-  /**
-   * The re-read's messages for one request of the controller's own session, or undefined for any
-   * other session, a `task` subagent's included, and for a project with no Dispatch key. Its reads
-   * run under one client bounded at `REREAD_DEADLINE_MS`, as `readOpenRecords` bounds them, since
-   * the host holds the request for this handler.
-   */
-  const rereadControllerRecords = async (
-    messages: readonly unknown[],
-    context: SessionContext
-  ): Promise<unknown[] | undefined> => {
-    const sessionID = context.sessionManager.getSessionId();
-    if (subagentEvent(context) || !controllerSession.isClaimedSession(sessionID)) return undefined;
-    const project = process.env.LEGION_PROJECT?.trim().toUpperCase();
-    if (project === undefined || project === "") return undefined;
-    return await rereadRecords(
-      {
-        messages,
-        branch: context.sessionManager.getBranch?.() ?? [],
-        compacting: await hostCompacting(sessionID),
-        read: async (since) => {
-          try {
-            const client = await sessionDispatchClient({
-              deadlineMs: REREAD_DEADLINE_MS,
-              retryNoRoute: false,
-            });
-            if (client === undefined) {
-              return { kind: "failed", reason: "this session has no Dispatch configuration" };
-            }
-            return await readOpenRecords(client, project, since);
-          } catch (error) {
-            return { kind: "failed", reason: messageFor(error) };
-          }
-        },
-        // The entry belongs to the session the request was built from; once the host is on
-        // another, it is written nowhere, and the next request of that session decides again.
-        record: (customType, data) => {
-          if (context.sessionManager.getSessionId() === sessionID) pi.appendEntry(customType, data);
-        },
-        project,
-        now: Date.now,
-      },
-      rereadMemory(sessionID)
-    );
-  };
 
   // A reply the provider's stream ended, which the host's agent loop awaits this handler for
   // while the run that produced it still runs on its route: a refused reply keeps that route for
@@ -1517,7 +1430,7 @@ export default function legionExtension(pi: PiApi): void {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
-        dispatch: () => sessionDispatchClient(),
+        dispatch: sessionDispatchClient,
       })
     );
   };
