@@ -264,8 +264,8 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 
 // OpenServer is Open for the serving process (cmd/dispatch's openServerStore) and for each
 // operator command that writes through its store (cmd/dispatch's openMigratedWithoutBlockSchema,
-// which every migrating subcommand opens its database through, premortem-convert,
-// redeliver-webhooks and lens-kind-add): its connections, every separate pool's and every copy of
+// which every migrating subcommand opens its database through, migrate's release work
+// (migrateRelease), premortem-convert, redeliver-webhooks and lens-kind-add): its connections, every separate pool's and every copy of
 // its configuration's among them, carry the transaction watch (transactionWatch), whose observer
 // reads on a pool of its own (observerPoolSize) and writes its records and its lifecycle records
 // to the default logger. It takes Open's options: every operator command passes none and opens
