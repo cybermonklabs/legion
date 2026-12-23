@@ -394,6 +394,7 @@ private theorem sameFleetBeforeFence {s t : State} {p e}
     exact .admission _ move keep gap permitted parent native drain
   | parent move keep gap permitted native drain =>
     exact .parent _ move keep gap permitted native drain
+  | dropChildFailureDuty => cases (‹ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem throughGrant (rules : Rules) (shape : rules = {} ∨ rules = growingRule)
     (merge : OpaqueMerge.State) :
@@ -475,7 +476,8 @@ private theorem lateBasisStep (rules : Rules) (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ consumed
       cases kind <;> cases consumed
   exact .fleet s (.native raw) (by intro i h; cases h) rfl trivial
-    (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule])) native drain
+    (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule,
+      ParentCapacityControls.childFailureEnqueue])) native drain
 
 private def withLateDuty (s : State) : State :=
   let f := NativeDuties.recordCheck s.fleet grantKey basisRow lateSubject (some .holds) 0

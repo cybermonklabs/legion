@@ -469,6 +469,7 @@ private theorem faultKeepsBase {s t : RuleRunner.State} {p a}
     rcases ParentCapacityControls.originalMoves move with actual | ⟨rfl, observation⟩
     · exact .parent _ (.native actual kept) mode gap permits native drain
     · exact .parent _ (.observed observation) mode gap permits native drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem faultKeepsVerdict {s t : RuleRunner.State} {v}
     (step : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
