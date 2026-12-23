@@ -89,6 +89,9 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	answer.Session, _ = session.Extra[ClaimSession].(string)
 	answer.Person, _ = session.Extra[ClaimPerson].(string)
 	answer.PersonPod, _ = session.Extra[ClaimPersonPod].(bool)
+	if answer.PersonPod {
+		answer.SandboxUID, _ = session.Extra[claimSandboxUID].(string)
+	}
 	answer.Service, _ = session.Extra[ClaimService].(string)
 	answer.Machine, _ = session.Extra[ClaimMachine].(string)
 	answer.ProjectScope, _ = session.Extra[ClaimProjectScope].(string)

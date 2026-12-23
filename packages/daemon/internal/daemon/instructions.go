@@ -79,19 +79,6 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 			return nil, "", "", err
 		}
 	}
-	for _, prompt := range reads.rolePrompts {
-		name, stateDir := prompt.name, cfg.StateDir
-		if err := keep(instructionsCopy{
-			source:   prompt.source,
-			contents: prompt.words,
-			read:     prompt.read,
-			write: func(contents []byte) error {
-				return config.WriteRolePrompt(contents, stateDir, name)
-			},
-		}); err != nil {
-			return nil, "", "", err
-		}
-	}
 	return copies, deployment, guidance, nil
 }
 
