@@ -130,7 +130,7 @@ def request (r : Rules) : Prop :=
   let refusedSeen := RequestTransport.seen .preconditionFailed
   (Path {} (ready pending) (ready (RequestTransport.seen .committed)) ∧
     Path r (ready pending) (ready lost) ∧
-    Step r (ready lost) .daemon (.request (.retry 6)) (ready pending) ∧ ¬ lost.retryValid 6) ∧
+    Step r (ready lost) .daemon (.request (.retry 6)) (ready RequestTransport.retried) ∧ ¬ lost.retryValid 6) ∧
   (Path {} (refused pending) (refused refusedSeen) ∧
     Path r (refused pending) (refused refusedSeen) ∧
     Step r (refused refusedSeen) .daemon (.request (.retry 5)) (refused refusedSeen) ∧

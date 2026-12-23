@@ -218,7 +218,45 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ duty, Services r .daemon fun input => ∃ id, timedEvent input = some (.base (.work (.enqueue id duty)))) ∧
   (∀ key attempt, DutyService r (.parent key) attempt) ∧
   (∀ issue attempt, Services r .daemon (· = .drain (.cancelStart issue attempt))) ∧
-  (∀ attempt, Services r .daemon (· = .retireOlder attempt))
+  (∀ attempt, Services r .daemon (· = .retireOlder attempt)) ∧
+  (∀ attempt, Services r .daemon (· = .recoverReady attempt)) ∧
+  (∀ attempt, Services r .daemon (· = .retireReady attempt))
+
+/-- Dispatch may finish or abort. Service selects the owning issue and its
+active drain epoch, not a preferred conclusion or an assumed successful CAS. -/
+def DrainConclusionService {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ issue epoch, Services r .dispatch fun event =>
+    (∃ target, event = .drain (.finishSwitch issue epoch target)) ∨
+    event = .drain (.abortSwitch issue epoch) ∨
+    ((r.state 0).modeIssue = some issue ∧
+      ((∃ target, event = .mode (.finishSwitch epoch target)) ∨ event = .mode (.abortSwitch epoch)))
+
+def ServicesAt {rules : Rules} (r : Runner rules) (p : Part)
+    (selects : RuleRunner.State → RuleRunner.Event → Prop) : Prop :=
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ e t, selects (r.state m) e ∧
+      RuleRunner.Step (r.policy m) (r.state m) p e t ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e) →
+    ∃ m ≥ n, r.owner m = p ∧ selects (r.state m) (r.event m)
+
+def NativeDispositionSelects (issue epoch : Nat) (address : NativeDrain.Addr) (source : OpaqueModeDrain.Effect)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  let ledger := s.native.drain.ledger s.fleet issue
+  (∃ old target, ledger.phase = .draining old target) ∧ ledger.epoch = epoch ∧
+  ledger.effects address = some source ∧ ledger.dispositions address = none ∧
+  (event = .drain (.cancel issue address) ∨ event = .drain (.complete issue address) ∨
+    ∃ id, event = .drain (.transfer issue address id))
+
+def AttachedDispositionSelects (issue epoch : Nat) (source : OpaqueModeDrain.Effect)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  s.modeIssue = some issue ∧ (∃ old target, s.mode.phase = .draining old target) ∧
+  s.mode.epoch = epoch ∧ s.mode.effects source.id = some source ∧ s.mode.dispositions source.id = none ∧
+  ∃ disposition, event = .mode (.dispose source.id disposition)
+
+/-- Scope each service opportunity to the actual pending row in the active
+drain. Selection says which handler runs, not what it writes. -/
+def DrainDispositionService {rules : Rules} (r : Runner rules) : Prop :=
+  (∀ issue epoch address source, ServicesAt r .dispatch (NativeDispositionSelects issue epoch address source)) ∧
+  (∀ issue epoch source, ServicesAt r .dispatch (AttachedDispositionSelects issue epoch source))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
@@ -230,7 +268,8 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue, Services r .dispatch (· = .drain (.boot issue))) ∧
   (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot)) ∧
   (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed) ∧
-  (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt)))
+  (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt))) ∧
+  DrainConclusionService r ∧ DrainDispositionService r
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
@@ -427,6 +466,29 @@ def PausedFrom {rules : Rules} (r : Runner rules) (n : Nat) (kept : RuleRunner.S
   ∃ episode, ∀ k ≥ n, (fleet (r.state k)).release = .active episode ∧
     (∃ owner, (timed (r.state k)).releaseActor = some owner) ∧ kept (r.state k)
 
+inductive OwedLaunch where
+  | architect (key : EscalationKey)
+  | worker (key : EscalationKey) (attempt : SessionId)
+  | send (attempt : SessionId) (ticket : StartClock)
+
+def OwedLaunch.key : OwedLaunch → EscalationKey
+  | .architect key | .worker key _ => key
+  | .send _ ticket => ticket.key
+
+def LaunchRunnable {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat) : OwedLaunch → Prop
+  | .architect key => OfferedStart r b n key ∧ ¬ (world (r.state n)).openPersonWait key
+  | .worker key id => WorkerOwed (r.state n) key id ∧ (fleet (r.state n)).startsOpen
+  | .send id ticket => PendingStart (r.state n) id ticket ∧ (fleet (r.state n)).startsOpen ∧
+      ¬ StartNoLongerOwed r b n id ticket.key
+
+/-- Reconnect and boot must overlap while this exact launch remains owed and
+otherwise runnable. The premise commits no handler, intent, send or receipt. -/
+def JointLaunchAvailability {rules : Rules} (r : Runner rules) (b : Boundary) (launch : OwedLaunch) : Prop :=
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, LaunchRunnable r b m launch) →
+    ∀ k ≥ n, ∃ m ≥ k, LaunchRunnable r b m launch ∧
+      (∀ cursor, (r.state m).gap = some cursor → cursor.connected = true) ∧
+      ((r.state m).native.drain.ledger (timed (r.state m)) launch.key.issue).process ≠ .crashed
+
 def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n episode id ticket, (fleet (r.state n)).release = .active episode → PendingStart (r.state n) id ticket →
     ¬ StartNoLongerOwed r b n id ticket.key →
@@ -445,7 +507,9 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r b before id ticket ∧ StartSent r m id key
     (∀ key, ArchitectOwed s key →
       let due := ((fleet s).engine.retries key |>.getD {}).nextAt
-      (due ≤ (timed s).now → ∃ m, inGap m ∧ (clears m key ∨ starts (n + 1) m key)) ∧
+      (due ≤ (timed s).now → JointLaunchAvailability r b (.architect key) →
+        (∀ id ticket, ticket.key = key → ticket.role = .architect → JointLaunchAvailability r b (.send id ticket)) →
+        ∃ m, inGap m ∧ (clears m key ∨ starts (n + 1) m key)) ∧
       ((timed s).now < due →
         (∃ m ≥ n + 1, clears m key ∧ ∀ k, n < k → k < m → ¬ eligibleAt due k) ∨
         ∃ begin ≥ n + 1, ∃ nextEpisode, eligibleAt due begin ∧
@@ -461,15 +525,16 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
         (timed (r.state (m + 1))).results id = some (.obsolete (timed (r.state m)).now))))
 
 def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  (∀ n key, OfferedStart r b n key → ∃ m ≥ n,
+  (∀ n key, OfferedStart r b n key → JointLaunchAvailability r b (.architect key) → ∃ m ≥ n,
     (∃ id ticket, ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r b m id ticket) ∨
     IssueReplaced r m key ∨ (world (r.state m)).openPersonWait key ∨ PausedFrom r m (ArchitectOwed · key) ∨
     (∃ x y, (world (r.state n)).dispatch.issues key.issue = some x ∧
        (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch)) ∧
   (∀ n key id, WorkerOwed (r.state n) key id → (fleet (r.state n)).startsOpen →
+    JointLaunchAvailability r b (.worker key id) →
     ∃ m ≥ n, (∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r b m id ticket) ∨
       IssueReplaced r m key ∨ b.cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id)) ∧
-  (∀ n id ticket, SubmittedStart r b n id ticket →
+  (∀ n id ticket, SubmittedStart r b n id ticket → JointLaunchAvailability r b (.send id ticket) →
     ((∃ m > n, StartDisposition r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket)) ∧
     ((∃ m > n, StartSettled r b m id ticket) ∨ ∃ m > n, PausedFrom r m (PendingStart · id ticket))) ∧
   (∀ n id ticket, StartWritten r n id ticket → SubmittedStart r b n id ticket) ∧
@@ -479,7 +544,9 @@ def StartProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     ((fleet (r.state (n + 1))).admission.wanted key →
       ArchitectOwed (r.state (n + 1)) key ∧ key ∉ (world (r.state (n + 1))).daemon.exhausted ∧
       ∃ retry, (fleet (r.state (n + 1))).engine.retries key = some retry ∧
-        retry.nextAt ≤ (timed (r.state n)).now + (timed (r.state n)).backoffCap))
+        retry.nextAt ≤ (timed (r.state n)).now + (timed (r.state n)).backoffCap)) ∧
+  (∀ n id ticket, (timed (r.state n)).pending id ticket → (timed (r.state n)).sent id = some () →
+    ∃ m ≥ n, StartSettled r b m id ticket)
 
 def DutyOpen (s : RuleRunner.State) (key : EscalationKey) : DutyId → Prop
   | .work id => ∃ d, (world s).dispatch.obligations id = some d ∧ d.key = key ∧
@@ -566,11 +633,13 @@ def ReadyFrameService {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     StartSent r send id ticket.key → send < arrival → b.runtimeReady arrival id →
     (timed (r.state arrival)).now < ticket.dueAt → (timed (r.state arrival)).results id = none →
     (timed (r.state arrival)).current ticket.key →
-    ∀ n ≥ arrival,
-      (∀ k, arrival ≤ k → k < n → ¬ Seen r k (.connected id) ∧ ¬ StartNoLongerOwed r b k id ticket.key) →
-      (StartNoLongerOwed r b n id ticket.key ∨
-        ((timed (r.state n)).now < ticket.dueAt ∧ ¬ Seen r n (.timeout id) ∧
-          ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id))
+    ∃ settled ≥ arrival,
+      (Seen r settled (.connected id) ∨ StartNoLongerOwed r b settled id ticket.key) ∧
+      ∀ n, arrival ≤ n → n < settled →
+        (¬ Seen r n (.timeout id) ∧ ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id) ∧
+        ((timed (r.state n)).now < ticket.dueAt ∨
+          ∃ frame, (r.state n).native.savedReady id = some frame ∧ frame.ticket = ticket ∧
+            frame.arrival ≤ (timed (r.state arrival)).now)
 
 def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty, FirstExecutable r n key duty →
@@ -626,7 +695,28 @@ def LiveRelease {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKe
     (fleet (r.state n)).release = .active episode ∧ (timed (r.state n)).releaseActor = some actor ∧
     (∀ k, m < k → k ≤ n → (fleet (r.state k)).release = .active episode)
 
-def WakeProgress {rules : Rules} (r : Runner rules) : Prop :=
+/-- A tracked attempt need not wait for launch availability after send or
+after an observed authorized invalidation of that same ticket. -/
+def SettlementDue {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat) (ticket : StartClock) : Prop :=
+  (timed (r.state n)).sent id = some () ∨
+  JointLaunchAvailability r b (.send id ticket) ∨
+  ∃ m ≥ n, PendingStart (r.state m) id ticket ∧ StartNoLongerOwed r b m id ticket.key
+
+def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (ask : Nat) : Prop :=
+  ∃ id ticket owed record, PendingStart (r.state n) id ticket ∧ ticket.key = key ∧
+    ticket.role = .architect ∧ (r.state n).native.duties.sources owed = some (.answer ask, key) ∧
+    (world (r.state n)).dispatch.obligations owed = some record ∧ record.key = key ∧
+    (SettlementDue r b n id ticket → ∃ k ≥ n, PendingStart (r.state k) id ticket ∧ StartSettled r b k id ticket ∧
+      (Seen r k (.connected id) ∨ IssueReplaced r (k + 1) key ∨
+        ((world (r.state (k + 1))).dispatch.obligations owed = some record ∧
+          ((world (r.state (k + 1))).dispatch.decided owed ≠ none ∨
+            (DutyOpen (r.state (k + 1)) key (.work owed) ∧
+              (ArchitectOwed (r.state (k + 1)) key ∨
+                ∃ wait, CurrentWait (r.state (k + 1)) key wait ∧
+                  (world (r.state (k + 1))).dispatch.personAnswers wait = none))))))
+
+def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = some () →
     ∃ m ≥ n, IssueReplaced r m key ∨
@@ -637,10 +727,11 @@ def WakeProgress {rules : Rules} (r : Runner rules) : Prop :=
         (ArchitectOwed (r.state (m + 1)) key ∨
           (∃ attempt id, (world (r.state (m + 1))).currentArchitect key attempt ∧
             DutyOpen (r.state (m + 1)) key id) ∨
-          ∃ attempt owed since, (world (r.state (m + 1))).currentArchitect key attempt ∧
+          (∃ attempt owed since, (world (r.state (m + 1))).currentArchitect key attempt ∧
             (r.state m).native.duties.sources owed = some (.answer ask, key) ∧
             (world (r.state m)).dispatch.decided owed ≠ none ∧
-            (r.state (m + 1)).native.choice.candidate key since))
+            (r.state (m + 1)).native.choice.candidate key since) ∨
+          WakePendingStart r b (m + 1) key ask))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, CurrentWait (r.state n) key ask →
@@ -665,16 +756,35 @@ def PendingGrant {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationK
       (fleet (r.state m)).grants res.id = some res ∧ (fleet (r.state m)).grantReplies res.id = none ∧
       (fleet (r.state (m + 1))).grantReplies res.id = some ((fleet (r.state m)).admission.answer res).1
 
+def ChoiceSupersededAt {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (since : Nat) : Prop :=
+  ¬ (r.state (n + 1)).native.choice.candidate key since ∧
+  (r.state (n + 1)).native.choice.superseded key since ∧
+  (IssueReplaced r (n + 1) key ∨ (∃ ask, CurrentWait (r.state (n + 1)) key ask) ∨
+    (∃ duty, DutyOpen (r.state (n + 1)) key duty) ∨
+    ∃ id req, (fleet (r.state (n + 1))).finalRequests id = some req ∧ req.key = key ∧
+      (fleet (r.state (n + 1))).finalReplies id = none)
+
+def PendingChoice {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  ∃ since, (r.state n).native.choice.candidate key since ∧
+    ∃ m ≥ n, (r.state m).native.choice.candidate key since ∧
+      ((∃ owed, r.event m = .openChoice key owed ∧
+        (world (r.state m)).dispatch.obligations owed = none ∧
+        (r.state (m + 1)).native.choice.opened key = some owed ∧
+        (world (r.state (m + 1))).dispatch.obligations owed =
+          some ⟨key, since, since + r.limits.choice key.issue⟩) ∨ ChoiceSupersededAt r m key since)
+
 def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) : Prop :=
   let s := r.state n
   PendingGrant r n key ∨
   (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
-    (∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
+    (JointLaunchAvailability r b (.architect key) →
+      ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
     (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none)) ∨
   (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
     (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
-    ∃ m ≥ n, StartSettled r b m id ticket) ∨
+    (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
   (∃ ask, CurrentWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
     ∃ m ≥ n, IssueReplaced r m key ∨
       (Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
@@ -696,13 +806,14 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     ((∃ id, DutyOpen s key id ∧ DeliveryOutcome r b n key id) ∨ (b.awaitingChoice n key ∧
       ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
         LiveRelease r m key ∨
-        (ArchitectOwed (r.state m) key ∧ ∃ k ≥ m, ∃ id ticket,
-          ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket))) ∧ (timed s).current key) ∨
+        (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
+          ∃ k ≥ m, ∃ id ticket, ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket)))) ∧
+    (timed s).current key) ∨
   (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
-    ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
-      ticket.key = key ∧ ticket.role = .worker) ∨
-  (∃ id after, RuleRunner.Step (r.policy n) s .dispatch (.openChoice key id) after ∧
-    RuleRunner.NativeUrgency.permits (r.policy n) s (.openChoice key id))
+    (JointLaunchAvailability r b (.worker key id) →
+      ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
+        ticket.key = key ∧ ticket.role = .worker)) ∨
+  PendingChoice r n key
 
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
   k.current (world s) ∧ (fleet s).hasAdmittedSlot k.parent ∧
@@ -762,6 +873,23 @@ def PermittedSilentWait {rules : Rules} (r : Runner rules) (b : Boundary) (n : N
       ∀ m ≥ n, CurrentWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
         (world (r.state m)).daemon.nudged id = some t
 
+def ArchitectDepartedWithDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat)
+    (owed : OwedRecord) (attempt : SessionId) : Prop :=
+  (Seen r n (.base (.engine (.engine (.attemptEnded attempt)))) ∨
+    Seen r n (.base (.engine (.failedAttempt attempt)))) ∧
+  (world (r.state n)).currentArchitect owed.key attempt ∧
+  (world (r.state (n + 1))).daemon.attempts attempt = some ⟨owed.key, .architect, .ended⟩ ∧
+  (world (r.state n)).dispatch.obligations id = some owed ∧
+  (world (r.state (n + 1))).dispatch.obligations id = some owed ∧
+  (world (r.state n)).dispatch.decided id = none ∧ (world (r.state (n + 1))).dispatch.decided id = none ∧
+  (world (r.state (n + 1))).daemon.nudged id = (world (r.state n)).daemon.nudged id ∧
+  (ArchitectOwed (r.state (n + 1)) owed.key ∨ PermittedSilentWait r b (n + 1) owed.key id owed) ∧
+  ∃ m > n, IssueReplaced r m owed.key ∨ (world (r.state m)).dispatch.decided id ≠ none ∨
+    PermittedSilentWait r b m owed.key id owed ∨ LiveRelease r m owed.key ∨
+    (JointLaunchAvailability r b (.architect owed.key) →
+      ∃ next ticket, next ≠ attempt ∧ ticket.role = .architect ∧ ticket.key = owed.key ∧
+        SubmittedStart r b m next ticket)
+
 def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key id d attempt, (world (r.state n)).dispatch.obligations id = some d → d.key = key →
     (world (r.state n)).dispatch.decided id = none →
@@ -769,9 +897,11 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
     AlreadyRetained r b n id d ∨
     ∃ m ≥ n, (world (r.state (m + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r m key ∨
       PermittedSilentWait r b m key id d ∨
+      ArchitectDepartedWithDebt r b m id d attempt ∨
       (∃ t, (world (r.state (m + 1))).daemon.nudged id = some t ∧ t ≤ (timed (r.state m)).now ∧
         ∃ k ≥ m, (world (r.state (k + 1))).dispatch.decided id ≠ none ∨ IssueReplaced r k key ∨
           RetainedOn r b k id d attempt ∨ PermittedSilentWait r b k key id d ∨
+          ArchitectDepartedWithDebt r b k id d attempt ∨
           (t + b.replaceLimit key.issue ≤ (timed (r.state k)).now ∧
             (world (r.state (k + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩ ∧
             (ArchitectOwed (r.state (k + 1)) key ∨
@@ -782,7 +912,7 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
       ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∧
-  KeepPersonWait r b ∧ WakeProgress r ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
+  KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id decision, (world (r.state m)).agents.decisions id ≠ some decision →
@@ -827,7 +957,9 @@ def singleOwnership {rules : Rules} (r : Runner rules) : Prop :=
       (t.request.map RequestTransport.Cursor.timedOut) = (s.request.map RequestTransport.Cursor.timedOut)) ∧
     (p ≠ .dispatch → (t.gap.map GapControls.Cursor.published) = (s.gap.map GapControls.Cursor.published)) ∧
     (∀ c d, s.request = some c → t.request = some d → c.wire ≠ d.wire →
-      (r.event n = .request (.publish c.id) ∧ p = .dispatch ∧ d.wire = (fleet s).workReplies c.id) ∨
+      ((r.event n = .request (.publish c.id) ∨
+        ∃ reply, r.event n = .request (.replay c.id reply) ∧ d.wire = some reply) ∧
+        p = .dispatch ∧ d.wire = (fleet s).workReplies c.id) ∨
       ((r.event n = .request (.receive c.id) ∨ r.event n = .request (.lose c.id)) ∧
         p = .daemon ∧ d.wire = none ∧ (fleet t).workReplies = (fleet s).workReplies)) ∧
     (t.mode.landed ≠ s.mode.landed → ∃ id, r.event n = .mode (.landAuthorizedMerge id) ∧ p = .agent) ∧
@@ -1127,8 +1259,9 @@ def AppliedFleetEffect {rules : Rules} (r : Runner rules) (n : Nat) (issue : Iss
   (kind = .start ∧ ∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.send id)) ∨
   (kind = .executionGrant ∧
     ∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.connected id)) ∨
-  (kind = .admissionGrant ∧
-    ∃ res grant, (fleet s).grants id = some res ∧ res.key.issue = issue ∧
+  (∃ generation, kind = .admissionGrant generation ∧
+    ∃ res grant x, (fleet s).grants id = some res ∧ res.key.issue = issue ∧
+      (world s).dispatch.issues issue = some x ∧ x.modeEpoch = generation ∧
       (fleet s).grantReplies id = none ∧ (fleet t).grantReplies id = some (.committed grant)) ∨
   (kind = .reportAcceptance ∧ ∃ report, (world s).dispatch.recordedReports id = none ∧
     (world t).dispatch.recordedReports id = some report ∧ report.key.issue = issue) ∨
@@ -1169,6 +1302,29 @@ theorem appliedTypedReceiptHasCapture {rules : Rules} (r : Runner rules) (n issu
 
 #print axioms appliedTypedReceiptHasCapture
 
+/-- The mode compare-and-set passes one outstanding grant generation to the
+new decider. It carries the same reservation and canonical reply identity. -/
+def GrantHandoverAt {rules : Rules} (r : Runner rules) (n issue id old new : Nat) : Prop :=
+  let s := r.state n
+  let t := r.state (n + 1)
+  r.owner n = .dispatch ∧
+  ((∃ epoch target, r.event n = .drain (.finishSwitch issue epoch target) ∧ new = epoch) ∨
+    (∃ epoch, r.event n = .drain (.abortSwitch issue epoch) ∧ new = epoch + 1) ∨
+    (s.modeIssue = some issue ∧
+      ((∃ epoch target, r.event n = .mode (.finishSwitch epoch target) ∧ new = epoch) ∨
+       (∃ epoch, r.event n = .mode (.abortSwitch epoch) ∧ new = epoch + 1)))) ∧
+  NativeDrain.HeldPendingGrant (timed s) issue id ∧
+  (fleet t).occupied = (fleet s).occupied ∧ (world t).daemon.slots = (world s).daemon.slots ∧
+  (fleet t).grants id = (fleet s).grants id ∧ (fleet t).grantReplies id = none ∧ old < new ∧
+  ((s.native.drain.rows issue).effects (.admissionGrant old, id)).isSome = true ∧
+  (s.native.drain.rows issue).receipts (.admissionGrant old, id) = none ∧
+  (s.native.drain.rows issue).dispositions (.admissionGrant old, id) = none ∧
+  (t.native.drain.rows issue).dispositions (.admissionGrant old, id) = some (.grantHandedOver new) ∧
+  (s.native.drain.rows issue).effects (.admissionGrant new, id) = none ∧
+  ∃ x, (world t).dispatch.issues issue = some x ∧ x.modeEpoch = new ∧
+    (t.native.drain.rows issue).effects (.admissionGrant new, id) =
+      some ⟨id, .admissionGrant new, NativeDrain.issueMode x, new⟩
+
 def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n effect, r.event n = .mode (.commit effect) → effect.kind ≠ .mergeAuthorization →
     ∃ issue x, (r.state n).modeIssue = some issue ∧ (world (r.state n)).dispatch.issues issue = some x ∧
@@ -1198,8 +1354,9 @@ def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ((r.state n).modeIssue = some issue ∧ ∃ epoch target, r.event n = .mode (.finishSwitch epoch target))) →
     (∀ old target, (b.modeLedger (n + 1) issue).phase ≠ .draining old target) →
     ∀ addr effect, (b.modeLedger n issue).effects addr = some effect → effect.kind ≠ .mergeAuthorization →
-    ∃ d, (b.modeLedger n issue).nativeDispositions addr = some d ∧
-      (b.modeLedger (n + 1) issue).nativeDispositions addr = some d) ∧
+    (∃ d, (b.modeLedger n issue).nativeDispositions addr = some d ∧
+      (b.modeLedger (n + 1) issue).nativeDispositions addr = some d) ∨
+    ∃ old new, addr = (.admissionGrant old, effect.id) ∧ GrantHandoverAt r n issue effect.id old new) ∧
   (∀ n issue addr d, (b.modeLedger (n + 1) issue).nativeDispositions addr = some d →
     (b.modeLedger n issue).nativeDispositions addr ≠ some d →
     (b.modeLedger n issue).nativeDispositions addr = none ∧
@@ -1214,7 +1371,9 @@ def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           ∃ obligation owed, b.drainTransfer n issue addr obligation ∧
             (world (r.state n)).dispatch.obligations obligation = none ∧
             (world (r.state (n + 1))).dispatch.obligations obligation = some owed ∧ owed.key.issue = issue ∧
-            (∀ deadline, dl = some deadline → owed.deadline = deadline))) ∧
+            (∀ deadline, dl = some deadline → owed.deadline = deadline)
+      | .grantHandedOver new => ∃ old, addr = (.admissionGrant old, effect.id) ∧
+          GrantHandoverAt r n issue effect.id old new)) ∧
   (∀ n issue id, b.cancelledStart n id →
     (∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue) →
     ∃ x effect, (world (r.state n)).dispatch.issues issue = some x ∧
@@ -1277,6 +1436,7 @@ inductive Input where
   | releaseBegin (episode : Nat) | releaseEnd (episode : Nat)
   | releaseQueued (episode : Nat) (actor : ReleaseActor)
   | wireLoss (request : Nat)
+  | workReplyReplay (request : Nat) (reply : WorkReply)
   | replyLoss (request : RequestRef)
   | senderAccepted (request : RequestRef)
   | silence (request : RequestRef)
@@ -1300,6 +1460,7 @@ def InputTrace.at (input : InputTrace) (n : Nat) : Option Input :=
 The after-state, not this label, records whether the event took effect. -/
 def nativeInputAt : RuleRunner.Event → Option Input
   | .queueRelease episode actor => some (.releaseQueued episode actor)
+  | .request (.replay id reply) => some (.workReplyReplay id reply)
   | .dutyInput (.work id) attempt => some (.dutyTaken (.work id) attempt)
   | .dutyInput (.refusal id) attempt => some (.dutyTaken (.refusal id) attempt)
   | .dutyInput (.parent id) attempt => some (.dutyTaken (.parent id) attempt)
@@ -1318,7 +1479,7 @@ def nativeInputAt : RuleRunner.Event → Option Input
 def Input.isNativeIntake : Input → Prop
   | .dutyTaken .. | .trainResult .. | .implementation .. | .pass .. | .retract ..
   | .trainCandidate .. | .selectedDelivery .. | .observedOpenDelivery ..
-  | .releaseQueued .. | .eligibility .. => True
+  | .releaseQueued .. | .workReplyReplay .. | .eligibility .. => True
   | _ => False
 
 def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
@@ -1422,6 +1583,19 @@ theorem fittedEligibility {rules : Rules} (r : Runner rules) (input : InputTrace
   cases event <;> simp [nativeInputAt]
   case dutyInput duty _ => cases duty <;> simp
   case trainInput event => cases event <;> simp
+  case request event => cases event <;> simp
+
+theorem fittedWorkReplyReplay {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (fits : FitsInputs r input) (n id : Nat) (reply : WorkReply) :
+    input.at n = some (.workReplyReplay id reply) ↔ r.event n = .request (.replay id reply) := by
+  rw [fittedNativeIntake r input fits n (.workReplyReplay id reply) trivial]
+  generalize r.event n = event
+  cases event <;> simp [nativeInputAt]
+  case dutyInput duty _ => cases duty <;> simp
+  case trainInput event => cases event <;> simp
+  case request event => cases event <;> simp
+
+#print axioms fittedWorkReplyReplay
 
 theorem Runner.ingressAt {rules : Rules} (r : Runner rules) (n : Nat) (event : RuleRunner.Ingress)
     (taken : r.event n = .ingress event) :
@@ -1485,9 +1659,9 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
     (match effect.kind with
      | .start => effect.epoch = x.modeEpoch ∧
          ∃ ticket, StartWritten r n id ticket ∧ ticket.key.issue = issue
-     | .admissionGrant =>
-         effect.epoch = x.modeEpoch ∧ ∃ res, (fleet s).grants id = none ∧
-           (fleet t).grants id = some res ∧ res.key.issue = issue
+     | .admissionGrant generation =>
+         effect.epoch = x.modeEpoch ∧ generation = effect.epoch ∧
+           ∃ res, (fleet s).grants id = none ∧ (fleet t).grants id = some res ∧ res.key.issue = issue
      | .executionGrant =>
          ∃ a before ticket, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧
            StartSent r n id a.key ∧ before < n ∧ StartWritten r before id ticket ∧
@@ -1517,6 +1691,9 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
 def ModeQueueAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
     (effect : OpaqueModeDrain.Effect) : Prop :=
   NativeModeQueue r n issue effect ∨
+  (∃ old new x, GrantHandoverAt r n issue effect.id old new ∧
+    (world (r.state (n + 1))).dispatch.issues issue = some x ∧
+    effect = ⟨effect.id, .admissionGrant new, NativeDrain.issueMode x, new⟩) ∨
     ((r.state n).modeIssue = some issue ∧ r.event n = .mode (.queue effect))
 
 def ModeCommitAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
@@ -1763,7 +1940,7 @@ theorem Runner.retireOlderWhenRecurring {rules : Rules} (r : Runner rules) (n id
     ∃ m ≥ n, r.event m = .retireOlder id ∧ ∃ attempt,
       (world (r.state m)).daemon.attempts id = some attempt ∧
       (world (r.state (m+1))).daemon.attempts id = some { attempt with phase := .ended } := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler⟩ := service
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, handler, _⟩ := service
   obtain ⟨m, later, _, fired⟩ := handler id n (by
     intro k bound
     obtain ⟨m, after, attempt, row, found, current, older, live, urgent⟩ := recurs k bound
@@ -2060,7 +2237,8 @@ private def ExactlyOne : List Prop → Prop
 def SingleFault (m : Rules) : Prop :=
   ExactlyOne [m.fleet ≠ Original.fleet, m.merge ≠ Original.merge, m.mode ≠ Original.mode,
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
-    m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread]
+    m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
+    m.dropsCrashedReady ≠ Original.dropsCrashedReady]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧

@@ -70,9 +70,10 @@ private def authors (f t : TimedFleet.State) (e : TimedFleet.Event)
   | .start k sid, .start | .worker k sid, .start =>
       decide (sid = id ∧ k.issue = i ∧ f.starts id = none) &&
         ((t.starts id).any fun ticket => decide (ticket.key = k))
-  | .base (.admission (.reserve rid)), .admissionGrant =>
+  | .base (.admission (.reserve rid)), .admissionGrant generation =>
       decide (rid = id ∧ f.fleet.grants id = none) &&
-        ((t.fleet.grants id).any fun r => decide (r.key.issue = i))
+        ((t.fleet.grants id).any fun r => decide (r.key.issue = i)) &&
+        ((b.dispatch.issues i).any fun x => decide (x.modeEpoch = generation))
   | .base (.engine (.engine (.reportAuthored rid))), .reportAcceptance =>
       decide (rid = id ∧ b.agents.reports id = none) &&
         ((c.agents.reports id).any fun r => decide (r.key.issue = i))
@@ -137,10 +138,11 @@ def captureCommit (f t : TimedFleet.State) (e : TimedFleet.Event)
         ((b.daemon.attempts id).any fun attempt =>
           decide (attempt.key.issue = i ∧
             c.daemon.attempts id = some { attempt with phase := .running }))
-  | .base (.admission (.reply rid)), .admissionGrant =>
+  | .base (.admission (.reply rid)), .admissionGrant generation =>
       decide (rid = id ∧ f.fleet.grantReplies id = none) &&
         (match t.fleet.grantReplies id with | some (.committed _) => true | _ => false) &&
-        ((f.fleet.grants id).any fun r => decide (r.key.issue = i))
+        ((f.fleet.grants id).any fun r => decide (r.key.issue = i)) &&
+        ((b.dispatch.issues i).any fun x => decide (x.modeEpoch = generation))
   | .base (.work (.answer rid)), .reportAcceptance =>
       (match f.fleet.workRequests rid with | some (.deliver report) => decide (report = id) | _ => false) &&
         decide (b.dispatch.recordedReports id = none) &&
@@ -307,14 +309,100 @@ theorem captureBlank {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : No
   change ({ effects := _, receipts := _ } : Rows) = {}
   rw [effects, receipts]
 
+/-- The reservation remains in the working set even before Dispatch changes
+the issue's status from todo to working. A fence changes neither identity. -/
+def HeldPendingGrant (f : TimedFleet.State) (i id : Nat) : Prop :=
+  ∃ res ∈ f.fleet.occupied, res.id = id ∧ res.key.issue = i ∧ res.route = .needsGrant ∧
+    f.fleet.grants id = some res ∧ f.fleet.grantReplies id = none ∧
+    ∃ x, (world f).dispatch.issues i = some x ∧ x.key i = res.key ∧
+      (x.row.status = .todo ∨ x.active)
+
+def State.oldGrantAddr (s : State) (f : TimedFleet.State) (i id : Nat) : Addr :=
+  (.admissionGrant ((s.ledger f i).epoch - 1), id)
+
+def State.canHandoverGrant (s : State) (f : TimedFleet.State) (i generation id : Nat) : Prop :=
+  HeldPendingGrant f i id ∧
+    (s.rows i).effects (s.oldGrantAddr f i id) ≠ none ∧
+    (s.rows i).receipts (s.oldGrantAddr f i id) = none ∧
+    (s.rows i).dispositions (s.oldGrantAddr f i id) = none ∧
+    (s.rows i).effects (.admissionGrant generation, id) = none
+
+/-- Every ordinary effect has a prior disposition. A held, unanswered grant
+instead transfers its own generation inside the same phase compare-and-set. -/
+def State.coveredAtSwitch (s : State) (f : TimedFleet.State) (i generation : Nat) : Prop :=
+  (∀ id, HeldPendingGrant f i id → s.canHandoverGrant f i generation id) ∧
+  ∀ a e, (s.rows i).effects a = some e →
+    (∃ d, (s.rows i).dispositions a = some d) ∨
+    ∃ id, a = s.oldGrantAddr f i id ∧ s.canHandoverGrant f i generation id
+
+theorem State.coveredAtSwitchOfNoneHeld (s : State) (f : TimedFleet.State) (i generation : Nat)
+    (covered : (s.ledger f i).covered) (noneHeld : ∀ id, ¬ HeldPendingGrant f i id) :
+    s.coveredAtSwitch f i generation :=
+  ⟨fun id held => (noneHeld id held).elim, fun a e saved => Or.inl (covered a e saved)⟩
+
+noncomputable def State.handoverGrants (s : State) (f : TimedFleet.State) (i : IssueId)
+    (target : Mode) (generation : Nat) : State := by
+  classical
+  let row := s.rows i
+  exact s.setRows i { row with
+    effects := fun a =>
+      if a.1 = .admissionGrant generation ∧ s.canHandoverGrant f i generation a.2 then
+        some ⟨a.2, .admissionGrant generation, target, generation⟩
+      else row.effects a
+    dispositions := fun a =>
+      if a = s.oldGrantAddr f i a.2 ∧ s.canHandoverGrant f i generation a.2 then
+        some (.grantHandedOver generation)
+      else row.dispositions a }
+
+theorem State.handoverGrantsKeepsControl (s : State) (f : TimedFleet.State) (i : IssueId)
+    (target : Mode) (generation : Nat) :
+    (s.handoverGrants f i target generation).control = s.control := rfl
+
+theorem State.handoverGrantsNoneHeld (s : State) (f : TimedFleet.State) (i : IssueId)
+    (target : Mode) (generation : Nat) (noneHeld : ∀ id, ¬ HeldPendingGrant f i id) :
+    s.handoverGrants f i target generation = s := by
+  have impossible : ∀ id, ¬ s.canHandoverGrant f i generation id := fun id eligible => noneHeld id eligible.1
+  unfold State.handoverGrants
+  simp [impossible]
+  cases s
+  simp only [State.setRows]
+  congr
+  funext j
+  split
+  · subst j
+    rfl
+  · rfl
+
+theorem State.handoverGrantExactly {s : State} {f : TimedFleet.State} {i generation id : Nat}
+    (target : Mode) (eligible : s.canHandoverGrant f i generation id) :
+    let next := s.handoverGrants f i target generation
+    (next.rows i).effects (.admissionGrant generation, id) =
+      some ⟨id, .admissionGrant generation, target, generation⟩ ∧
+    (next.rows i).dispositions (s.oldGrantAddr f i id) = some (.grantHandedOver generation) ∧
+    (next.rows i).effects (s.oldGrantAddr f i id) = (s.rows i).effects (s.oldGrantAddr f i id) := by
+  have distinct : (s.ledger f i).epoch - 1 ≠ generation := by
+    intro same
+    have addr : s.oldGrantAddr f i id = (.admissionGrant generation, id) := by
+      simp only [State.oldGrantAddr, same]
+    exact eligible.2.1 (addr.symm ▸ eligible.2.2.2.2)
+  simp [State.handoverGrants, State.setRows, State.oldGrantAddr, eligible, distinct]
+
+theorem State.handoverGrantKeepsReceipts (s : State) (f : TimedFleet.State) (i j : IssueId)
+    (target : Mode) (generation : Nat) :
+    ((s.handoverGrants f i target generation).rows j).receipts = (s.rows j).receipts := by
+  by_cases same : j = i
+  · subst j
+    simp [State.handoverGrants, State.setRows]
+  · simp [State.handoverGrants, State.setRows, same]
+
 /-- The older attached mode event is still used by row 26 controls. It must
 check the same native drain before switching the tracked issue. -/
 def State.permitsAttached (s : State) (f : TimedFleet.State) (i : IssueId)
     (variant : OpaqueModeDrain.Variant) : OpaqueModeDrain.Event → Prop
   | .fence _ => ∃ m, (s.ledger f i).phase = .active m
-  | .finishSwitch _ _ => (s.ledger f i).covered ∨
+  | .finishSwitch epoch _ => s.coveredAtSwitch f i epoch ∨
       (variant = .uncheckedRecoveryDrain ∧ (s.ledger f i).process = .recovered)
-  | .abortSwitch _ => (s.ledger f i).covered
+  | .abortSwitch epoch => s.coveredAtSwitch f i (epoch + 1)
   | .commit effect => effect.kind = .mergeAuthorization ∨
       (s.ledger f i).phase = .active effect.mode ∧ (s.ledger f i).epoch = effect.epoch ∨
       variant = .uncheckedEpoch
@@ -327,6 +415,22 @@ def mirrorsControl : OpaqueModeDrain.Event → Bool
 def State.followAttached (s : State) (i : IssueId) (next : OpaqueModeDrain.State)
     (event : OpaqueModeDrain.Event) : State :=
   if mirrorsControl event then s.setControl i ⟨next.phase, next.epoch, next.process⟩ else s
+
+noncomputable def State.switchAttachedGrants (s : State) (f : TimedFleet.State) (i : IssueId)
+    (next : OpaqueModeDrain.State) : OpaqueModeDrain.Event → State
+  | .finishSwitch _ target => s.handoverGrants f i target next.epoch
+  | .abortSwitch _ =>
+    match next.phase with
+    | .active old => s.handoverGrants f i old next.epoch
+    | .draining .. => s
+  | _ => s
+
+theorem State.switchAttachedGrantsKeepsControl (s : State) (f : TimedFleet.State) (i : IssueId)
+    (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
+    (s.switchAttachedGrants f i next event).control = s.control := by
+  cases event <;> try rfl
+  unfold State.switchAttachedGrants
+  cases next.phase <;> rfl
 
 /-- Reflection changes only Dispatch's issue-mode fields. During drain the
 old mode remains recorded but the new epoch and native phase fence its effects. -/
@@ -414,7 +518,8 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
         (s.setRows i ((s.rows i).dispose (.start, id) .cancelled)) (retireStart f id ticket)
   | cancel (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect)
       (draining : InDrain s f i) (openRow : Uncommitted s i a effect)
-      (noLiveStart : a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i) :
+      (noLiveStart : a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i)
+      (noHeldGrant : ∀ generation, a.1 = .admissionGrant generation → ¬ HeldPendingGrant f i a.2) :
       Step s f .dispatch (.cancel i a) (s.setRows i ((s.rows i).dispose a .cancelled)) f
   | complete (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect) (stamp : Nat)
       (draining : InDrain s f i) (openRow : Open s i a effect)
@@ -426,7 +531,8 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
       (found : (world f).dispatch.issues i = some x)
       (distinct : id ≠ effect.id) (fresh : (world f).dispatch.obligations id = none)
       (undecided : (world f).dispatch.decided id = none)
-      (deadline : ∀ d, effect.kind.deadline = some d → due = d) :
+      (deadline : ∀ d, effect.kind.deadline = some d → due = d)
+      (noHeldGrant : ∀ generation, a.1 = .admissionGrant generation → ¬ HeldPendingGrant f i a.2) :
       Step s f .dispatch (.transfer i a id)
         (s.setRows i { (s.rows i).dispose a (.transferred effect.kind.deadline) with
           transfers := put (s.rows i).transfers a (some id) })
@@ -435,16 +541,18 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
       (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
       (draining : (s.ledger f i).phase = .draining old target)
       (current : (s.ledger f i).epoch = epoch) (sameEpoch : x.modeEpoch = epoch)
-      (covered : (s.ledger f i).covered) :
+      (covered : s.coveredAtSwitch f i epoch) :
       Step s f .dispatch (.finishSwitch i epoch target)
-        (s.setControl i { phase := .active target, epoch := epoch }) (reflect f i x target epoch)
+        ((s.handoverGrants f i target epoch).setControl i { phase := .active target, epoch := epoch })
+        (reflect f i x target epoch)
   | abortSwitch (s : State) (f : TimedFleet.State) (i : IssueId) (x : Issue) (old target : Mode) (epoch : Nat)
       (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
       (draining : (s.ledger f i).phase = .draining old target)
       (current : (s.ledger f i).epoch = epoch) (sameEpoch : x.modeEpoch = epoch)
-      (covered : (s.ledger f i).covered) :
+      (covered : s.coveredAtSwitch f i (epoch + 1)) :
       Step s f .dispatch (.abortSwitch i epoch)
-        (s.setControl i { phase := .active old, epoch := epoch + 1 }) (reflect f i x old (epoch + 1))
+        ((s.handoverGrants f i old (epoch + 1)).setControl i { phase := .active old, epoch := epoch + 1 })
+        (reflect f i x old (epoch + 1))
   | crash (s : State) (f : TimedFleet.State) (i : IssueId)
       (live : (s.ledger f i).process ≠ .crashed) :
       Step s f .dispatch (.crash i)
@@ -501,11 +609,12 @@ theorem Step.otherCutoverIssue {s f p e next t i j}
       (world t).dispatch.issues j = (world f).dispatch.issues j := by
   cases step <;> simp [Event.cutoverIssue] at cutover
   all_goals subst i
-  all_goals simp [State.setControl, State.setRows, reflect, writeObligation, retireStart, world, put, different]
+  all_goals simp [State.setControl, State.setRows, State.handoverGrants, reflect, writeObligation, retireStart,
+    world, put, different]
 
 theorem Step.finishCovered {s f t next p i epoch target}
     (step : Step s f p (.finishSwitch i epoch target) next t) :
-    p = .dispatch ∧ (s.ledger f i).covered ∧ next.rows = s.rows ∧
+    p = .dispatch ∧ s.coveredAtSwitch f i epoch ∧ next.rows = (s.handoverGrants f i target epoch).rows ∧
       (next.ledger t i).phase = .active target ∧ (next.ledger t i).epoch = epoch := by
   cases step
   exact ⟨rfl, by assumption, rfl, by simp [State.ledger, State.setControl, put],
@@ -590,7 +699,8 @@ private def moved1 := fenced1.setRows 1 {
   (fenced1.rows 1).dispose waitAddr (.transferred (some 42)) with
   transfers := put (fenced1.rows 1).transfers waitAddr (some 8) }
 private def fleetMoved1 := writeObligation fleet1 8 ⟨fixtureIssue.key 1, 0, 42⟩
-private def switched1 := moved1.setControl 1 { phase := .active .a1, epoch := 1 }
+private noncomputable def switched1 :=
+  (moved1.handoverGrants fleetMoved1 1 .a1 1).setControl 1 { phase := .active .a1, epoch := 1 }
 private def fleetSwitched1 :=
   reflect fleetMoved1 1 { fixtureIssue with modeEpoch := 1 } .a1 1
 
@@ -618,13 +728,17 @@ theorem twoIssueInterleave :
       exact ⟨.transferred (some 42), rfl⟩
     · simp [State.ledger, moved1, fenced1, fenced0, State.setRows, State.setControl,
         Rows.dispose, fixture, same] at found
-  exact ⟨.fence _ _ 0 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
+  have noneHeld : ∀ id, ¬ HeldPendingGrant fleetMoved1 1 id := by
+    rintro _ ⟨_, impossible, _⟩
+    cases impossible
+  have handed := moved1.handoverGrantsNoneHeld fleetMoved1 1 .a1 1 noneHeld
+  refine ⟨.fence _ _ 0 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
     .fence _ _ 1 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
     .transfer _ _ 1 waitAddr waitEffect 8 { fixtureIssue with modeEpoch := 1 } 42
-      live1 open1 rfl (by decide) rfl rfl preserveDue,
+      live1 open1 rfl (by decide) rfl rfl preserveDue (by intro _ wrong; cases wrong),
     .finishSwitch _ _ 1 { fixtureIssue with modeEpoch := 1 } .a2 .a1 1
-      rfl (by decide) rfl rfl rfl covered1,
-    rfl, rfl, rfl, rfl, rfl⟩
+      rfl (by decide) rfl rfl rfl (moved1.coveredAtSwitchOfNoneHeld _ _ _ covered1 noneHeld),
+    ?_, ?_, ?_, ?_, rfl⟩ <;> simp [switched1, handed] <;> rfl
 
 private def startKey : EscalationKey := ⟨0, 0⟩
 private def startTicket : TimedFleet.StartClock := ⟨startKey, .architect, 13⟩

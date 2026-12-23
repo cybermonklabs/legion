@@ -5,12 +5,13 @@ namespace Engine.V7.RequestTransport
 open Engine.V6
 
 inductive Variant where
-  | original | removesRetryContract
+  | original | removesRetryContract | dropsTimedOutRetry
   deriving DecidableEq
 
 inductive Event where
   | publish (id : Nat) | lose (id : Nat) | receive (id : Nat) | retry (id : Nat)
   | silence (id : Nat)
+  | replay (id : Nat) (reply : WorkReply)
 
 /-- One request already submitted in the shared work outbox. The sender's
     receipt is separate from Dispatch's durable answer and from the wire. -/
@@ -19,6 +20,7 @@ structure Cursor where
   wire : Option WorkReply := none
   receipt : Option WorkReply := none
   timedOut : Bool := false
+  retained : Option WorkReply := none
 
 def Cursor.retryValid (c : Cursor) (id : Nat) : Prop :=
   c.receipt = none ∧ c.timedOut = true ∧ id = c.id
@@ -26,24 +28,31 @@ def Cursor.retryValid (c : Cursor) (id : Nat) : Prop :=
 inductive Step (v : Variant) (fleet : TimedFleet.State) : Cursor → Part → Event → Cursor → Prop where
   | publish (c : Cursor) (duty : DispatchDuty) (reply : WorkReply)
       (pending : fleet.fleet.workRequests c.id = some duty)
-      (durable : fleet.fleet.workReplies c.id = some reply) (quiet : c.wire = none) :
+      (durable : fleet.fleet.workReplies c.id = some reply) (quiet : c.wire = none)
+      (unseen : c.receipt = none) (outstanding : c.timedOut = false) :
       Step v fleet c .dispatch (.publish c.id) { c with wire := some reply }
+  | replay (c : Cursor) (duty : DispatchDuty) (reply : WorkReply)
+      (pending : fleet.fleet.workRequests c.id = some duty)
+      (durable : fleet.fleet.workReplies c.id = some reply) (retained : c.retained = some reply)
+      (quiet : c.wire = none) (unseen : c.receipt = none) (expired : c.timedOut = true) :
+      Step v fleet c .dispatch (.replay c.id reply) { c with wire := some reply }
   | lose (c : Cursor) (reply : WorkReply) (sent : c.wire = some reply) (unseen : c.receipt = none) :
-      Step v fleet c .daemon (.lose c.id) { c with wire := none, timedOut := true }
+      Step v fleet c .daemon (.lose c.id) { c with wire := none, timedOut := true, retained := some reply }
   | silence (c : Cursor) (duty : DispatchDuty) (pending : fleet.fleet.workRequests c.id = some duty)
       (quiet : c.wire = none) (unseen : c.receipt = none) (notExpired : c.timedOut = false) :
       Step v fleet c .daemon (.silence c.id) { c with timedOut := true }
   | receive (c : Cursor) (reply : WorkReply) (sent : c.wire = some reply) (unseen : c.receipt = none) :
-      Step v fleet c .daemon (.receive c.id) { c with wire := none, receipt := some reply, timedOut := false }
+      Step v fleet c .daemon (.receive c.id) {
+        c with wire := none, receipt := some reply, timedOut := false, retained := none }
   | retry (c : Cursor) (id : Nat) (duty : DispatchDuty) (pending : fleet.fleet.workRequests c.id = some duty)
-      (allowed : c.retryValid id ∨ v = .removesRetryContract ∧
+      (allowed : (c.retryValid id ∧ v ≠ .dropsTimedOutRetry) ∨ v = .removesRetryContract ∧
         (c.receipt = some .preconditionFailed ∧ id = c.id ∨ c.timedOut = true ∧ id ≠ c.id)) :
       Step v fleet c .daemon (.retry id) { c with timedOut := false }
 
 theorem originalRetryUsesUnansweredSameId {fleet c next id p}
     (move : Step .original fleet c p (.retry id) next) : c.retryValid id := by
   cases move with
-  | retry _ _ _ allowed => exact allowed.resolve_right (by simp)
+  | retry _ _ _ allowed => exact (allowed.resolve_right (by simp)).1
 
 private def issue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def report : AuthoredReport := ⟨⟨0, 0⟩, 2, 3, .workReady, 0, ⟨0, 1⟩, 9⟩
@@ -167,23 +176,28 @@ private def refusedInput : TimedFleet.State := { submitted with fleet := { submi
   engine := { world := {} } } }
 def refused : TimedFleet.State := { refusedInput with fleet := { refusedInput.fleet with
   workReplies := put refusedInput.fleet.workReplies 5 (some .preconditionFailed) } }
-def pending : Cursor := ⟨5, none, none, false⟩
+def pending : Cursor := { id := 5 }
 def onWire (reply : WorkReply) : Cursor := { pending with wire := some reply }
-def lost : Cursor := { pending with timedOut := true }
+def lost : Cursor := { pending with timedOut := true, retained := some .committed }
+def retried : Cursor := { lost with timedOut := false }
+def resent : Cursor := { retried with wire := some .committed }
+def replayed : Cursor := { lost with wire := some .committed }
 def seen (reply : WorkReply) : Cursor := { pending with receipt := some reply }
 
 theorem lostAnswerRetriesSameId :
     Step .original accepted pending .dispatch (.publish 5) (onWire .committed) ∧
     Step .original accepted (onWire .committed) .daemon (.lose 5) lost ∧
-    Step .original accepted lost .daemon (.retry 5) pending ∧
-    Step .original accepted (onWire .committed) .daemon (.receive 5) (seen .committed) ∧
+    Step .original accepted lost .daemon (.retry 5) retried ∧
+    Step .original accepted retried .dispatch (.publish 5) resent ∧
+    Step .original accepted resent .daemon (.receive 5) (seen .committed) ∧
     Step .removesRetryContract accepted pending .dispatch (.publish 5) (onWire .committed) ∧
     Step .removesRetryContract accepted (onWire .committed) .daemon (.lose 5) lost ∧
-    Step .removesRetryContract accepted lost .daemon (.retry 6) pending ∧
+    Step .removesRetryContract accepted lost .daemon (.retry 6) retried ∧
     ¬ lost.retryValid 6 := by
-  exact ⟨.publish _ (.deliver 4) .committed rfl rfl rfl, .lose _ _ rfl rfl,
-    .retry _ _ (.deliver 4) rfl (Or.inl ⟨rfl, rfl, rfl⟩), .receive _ _ rfl rfl,
-    .publish _ (.deliver 4) .committed rfl rfl rfl, .lose _ _ rfl rfl,
+  exact ⟨.publish _ (.deliver 4) .committed rfl rfl rfl rfl rfl, .lose _ _ rfl rfl,
+    .retry _ _ (.deliver 4) rfl (Or.inl ⟨⟨rfl, rfl, rfl⟩, by decide⟩),
+    .publish _ (.deliver 4) .committed rfl rfl rfl rfl rfl, .receive _ _ rfl rfl,
+    .publish _ (.deliver 4) .committed rfl rfl rfl rfl rfl, .lose _ _ rfl rfl,
     .retry _ _ (.deliver 4) rfl (Or.inr ⟨rfl, Or.inr ⟨rfl, by decide⟩⟩),
     fun bad => (by decide : 6 ≠ 5) bad.2.2⟩
 
@@ -194,16 +208,36 @@ theorem refusalIsNotReplayed :
     Step .removesRetryContract refused (onWire .preconditionFailed) .daemon (.receive 5) (seen .preconditionFailed) ∧
     Step .removesRetryContract refused (seen .preconditionFailed) .daemon (.retry 5) (seen .preconditionFailed) ∧
     ¬ (seen .preconditionFailed).retryValid 5 := by
-  exact ⟨.publish _ (.deliver 4) .preconditionFailed rfl rfl rfl, .receive _ _ rfl rfl,
-    .publish _ (.deliver 4) .preconditionFailed rfl rfl rfl, .receive _ _ rfl rfl,
+  exact ⟨.publish _ (.deliver 4) .preconditionFailed rfl rfl rfl rfl rfl, .receive _ _ rfl rfl,
+    .publish _ (.deliver 4) .preconditionFailed rfl rfl rfl rfl rfl, .receive _ _ rfl rfl,
     .retry _ _ (.deliver 4) rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩), fun bad => by cases bad.1⟩
 
 -- A submitted request whose sender has not seen any publication can expire.
 theorem unansweredWorkExpiresWithoutPublication :
-    Step .original submitted pending .daemon (.silence 5) lost ∧
-    Step .original submitted lost .daemon (.retry 5) pending ∧
+    let silent := { pending with timedOut := true }
+    Step .original submitted pending .daemon (.silence 5) silent ∧
+    Step .original submitted silent .daemon (.retry 5) pending ∧
     submitted.fleet.workReplies 5 = none := by
   exact ⟨.silence pending (.deliver 4) rfl rfl rfl rfl,
-    .retry _ _ (.deliver 4) rfl (Or.inl ⟨rfl, rfl, rfl⟩), rfl⟩
+    .retry _ _ (.deliver 4) rfl (Or.inl ⟨⟨rfl, rfl, rfl⟩, by decide⟩), rfl⟩
+
+/-- A replay offers the exact retained answer before a sender retries. It
+does not clear the timeout or repeat a work effect. -/
+theorem lostAnswerReplaysRetained :
+    Step .original accepted (onWire .committed) .daemon (.lose 5) lost ∧
+    Step .original accepted lost .dispatch (.replay 5 .committed) replayed ∧
+    Step .original accepted replayed .daemon (.receive 5) (seen .committed) := by
+  exact ⟨.lose _ _ rfl rfl, .replay _ (.deliver 4) .committed rfl rfl rfl rfl rfl rfl,
+    .receive _ _ rfl rfl⟩
+
+#print axioms lostAnswerReplaysRetained
+
+/-- The selected fault alone removes a lawful expired-request retry. -/
+theorem droppedRetryExcludesSend {fleet c next id p}
+    (move : Step .dropsTimedOutRetry fleet c p (.retry id) next) : False := by
+  cases move with
+  | retry _ _ _ allowed => exact allowed.elim (fun h => h.2 rfl) (fun h => by cases h.1)
+
+#print axioms droppedRetryExcludesSend
 
 end Engine.V7.RequestTransport
