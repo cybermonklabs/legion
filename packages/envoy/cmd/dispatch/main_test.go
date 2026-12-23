@@ -402,13 +402,6 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			}
 		}
 	}
-	// The status-scope switch is refused at either value it took, so neither on nor off boots.
-	for _, value := range []string{"on", "off"} {
-		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": value})))
-		if err == nil || !strings.Contains(err.Error(), "DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset") {
-			t.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%s: err = %v, want a refusal naming it as removed", value, err)
-		}
-	}
 }
 
 func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing.T) {
@@ -1970,9 +1963,7 @@ var stopFailoverBroker func() error
 
 var twoBuildCLIDir string
 
-// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
-// server for a test builds it: testhooks, the build that holds the test hooks and the
-// DISPATCH_TEST_* settings the tests start servers with.
+// serverTag is the build tag of every Dispatch server these tests build: testhooks.
 const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that

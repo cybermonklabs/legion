@@ -21,7 +21,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes := state.leases, state.wakes
-	deliveryReconcileLeases, intakeLeases, legionIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake
+	deliveryReconcileLeases, intakeLeases, legionIntakeLeases, ciIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake, leases.ciIntake
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := natsClient != nil
@@ -36,7 +36,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
 	// a client, exactly like the outbox (startOutbox). Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
@@ -45,14 +45,18 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.DeliveryReconcileInterval > 0 {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
+	if boot.ParentPullRequestReadEvery > 0 {
+		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
+	}
 	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	// Woken loop with a recurring missed-notification scan; each batch claims its own work.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
-	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
-	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
+	// waitIntakes waits for the four intakes to stop once ctx is cancelled: the two delivery
+	// intakes, the Legion state intake and the CI intake. StartIntakes, legion.StartIntake and
+	// delivery.StartCIIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
 	// waitIntakes does too. The shutdown runs it before it closes the database pool: each stop
 	// closes its intakes' NATS clients after their Runs return, then waits for any hand-back
@@ -112,12 +116,30 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakes()
 			os.Exit(1)
 		}
+		// The CI intake, the one writer of Dispatch's CI record, reads
+		// the GitHub lane's CI copies on the notification stream through its durable dispatch-ci,
+		// which it creates itself and never deletes. It needs no GitHub App. It takes a client of
+		// its own without the intakes' write deadline,
+		// since it publishes replay messages, payloads of up to the hub's 1 MiB. A connect that
+		// fails stops the other intakes before the exit, since they may hold their durables already.
+		connectCIIntake := func(name string) (*bus.Client, error) {
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+		}
+		stopCIIntake, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met)
+		if err != nil {
+			slog.Error("dispatch: connect the CI intake to NATS", "error", err)
+			cancel()
+			stopIntakes()
+			stopLegionIntake()
+			os.Exit(1)
+		}
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
+			stopCIIntake()
 		}
 	} else {
-		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
+		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
