@@ -123,8 +123,8 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	// These rows measure the edit's own work, so the latest version is this build's before them.
 	stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 	// The rendering's totals are stored, as the index pass of the version an edit starts from
-	// records them (recordVersionTotals), so these rows measure the edit and not the once-only
-	// measure of a rendering no pass reached (TestAnEditOfAnUntotalledRenderingMeasuresItOnce).
+	// records them (recordVersionTotals), so these rows measure the edit and not the owed index of
+	// a version holding none (TestAnEditOfAVersionWithNoTotalsIndexesAsTheOwedIndex).
 	seedVersionTotals(t, service, artifactID)
 	// One record of the document's renders serves every row: the package allows one record at a
 	// time and takes it away when the test ends (countRenders), so each row reads the renders

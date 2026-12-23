@@ -96,10 +96,11 @@ func measureTreeTotals(tree *pmdoc.Node) (string, pmdoc.DocumentTotals, error) {
 
 // seedVersionTotals stores the totals of the rendering service holds of artifactID, as the index
 // pass of the version an edit starts from records them (recordVersionTotals), so the edit a test
-// measures next starts from a rendering whose totals are stored rather than measuring them once,
-// which TestAnEditOfAnUntotalledRenderingMeasuresItOnce holds on its own. A rendering the measure
-// refuses - a guarded document, whose blocks do not read as their own bytes - stores nothing, as
-// the index pass stores nothing for it, and the edit takes its whole path for the guard's cause.
+// measures next starts from a rendering whose totals are stored rather than owing its block index,
+// which TestAnEditOfAVersionWithNoTotalsIndexesAsTheOwedIndex holds on its own. A rendering the
+// measure refuses - a guarded document, whose blocks do not read as their own bytes - stores
+// nothing, as the index pass stores nothing for it, and the edit takes its whole path for the
+// guard's cause.
 func seedVersionTotals(tb testing.TB, service *Service, artifactID string) {
 	tb.Helper()
 	tree, err := serviceTree(service, artifactID)
