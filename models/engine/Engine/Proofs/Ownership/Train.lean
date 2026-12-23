@@ -521,9 +521,15 @@ private theorem eventuallyPublish (r : Runner Original) (input : InputTrace) (bo
       have durable := forwardRow cells stable (n+1) m atLeast result.native entry.2
       obtain ⟨next, publish⟩ := NativeFinalization.Step.publishEnabled (r.state m).native.finalization
         (r.state m).fleet key result.native durable (absent m atLeast)
-      refine ⟨m, after, .finalization (.publish key result.native), _, rfl, ?_, quietUrgent r m _ free⟩
+      let updated : RuleRunner.State := { r.state m with
+        native := { (r.state m).native with finalization := next } }
+      have act : RuleRunner.Step Original (r.state m) .dispatch (.finalization (.publish key result.native)) updated :=
+        .finalization _ trivial (by
+          rw [show decide (Original.fleet = Audit.Variant.acceptsSelfPass) = false by decide]
+          exact publish) (tracks m atLeast)
+      refine ⟨m, after, .finalization (.publish key result.native), updated, rfl, ?_, quietUrgent r m _ free⟩
       rw [policyOriginal]
-      exact .finalization _ trivial publish (tracks m atLeast))
+      exact act)
     have actual := (r.nativeStepAt m _ taken (by intro a bad; cases bad)).finalizationEffect
     have wrote := (actual.publishedAt_iff _ _).mpr rfl
     exact never ⟨m+1, by omega, wrote.2⟩
